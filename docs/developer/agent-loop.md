@@ -86,8 +86,20 @@ Then, **each iteration**:
    `agents/core/llm/tool_protocol.py::ToolTurn`. Every provider's wire format is parsed
    through one fail-closed boundary into `ToolCall`s. Usage is reported to the meter.
 5. **No calls → done.** `MODEL_RESPONSE` with the turn's text.
-6. **Calls.** Bounded to the per-step cap (+1 overflow call that is answered with a
-   refusal), the assistant message is appended, then `_execute_turn_calls`:
+6. **Calls.** First the wire is cleaned
+   (`agents/core/agent_runtime.py::_unique_step_calls`, H411). A call sent twice in one
+   response under the same id, with the same tool and arguments, is dropped, so it runs
+   once and the transcript lists it once. Two such calls that both arrive without an id
+   are one call too on the OpenAI-compatible parse path, which keeps the provider's ids
+   as sent. Ollama and Gemini native give each id-less call a distinct synthetic id
+   while parsing (`agents/core/llm/tool_dialects.py::ollama_tool_calls`,
+   `agents/core/llm/tool_dialects.py::gemini_tool_calls`), so two identical id-less
+   calls from them stay two calls, and each runs. A missing call id, or one already
+   used in this turn, is replaced by a fresh runtime id before anything keys on it. A
+   provider-replay turn is left as sent, because its dialect refuses a duplicate id
+   itself. The calls are then bounded to the per-step cap (+1 overflow call that is
+   answered with a refusal), the assistant message is appended, then
+   `_execute_turn_calls`:
    - `plan_tool_batch` splits the step into ordered groups: consecutive parallel-safe
      calls run concurrently, anything else is a barrier that runs alone, in provider
      order;
@@ -121,7 +133,10 @@ When the budget runs out: `ITERATION_LIMIT`, with a reply that says so.
 
 - **Events** (`tool_requested`, `tool_started`, `tool_result` / `tool_failed`,
   `tool_result_untrusted`, `tool_profile`, `tool_batch_planned`,
-  `tool_loop_stall_notice`, `tool_offer_refreshed`, ...) go to the agent's sink and
+  `tool_loop_stall_notice`, `tool_offer_refreshed`, `tool_call_id_rewritten` with the
+  provider's own id in `provider_call_id`, `tool_call_duplicate_dropped` under the id
+  of the call that ran (also in `same_as`) with the dropped copy's provider id in
+  `provider_call_id`, ...) go to the agent's sink and
   into `agents/core/observability/tool_events.py`: bounded, in memory, names and
   reasons only — never arguments or results. Read them with `nerva tools` or
   `GET /api/admin/tool-events`.
@@ -154,7 +169,15 @@ When the budget runs out: `ITERATION_LIMIT`, with a reply that says so.
 - A gated call's effect happens after approval, in `ToolRPCServer.execute`, not in the
   turn that proposed it.
 - An event sink, a usage sink or a trajectory note that fails never fails the turn.
+- A call sent twice in one response under the same id, with the same tool and
+  arguments, runs once (step 6). No two calls of a turn share an id, in its transcript
+  or in its trail, unless a provider-replay response (left as sent, step 6) brings one:
+  a call's rows carry its own id, and a dropped copy's row carries the id of the call
+  that ran, never the provider's (which may be empty, or another call's). A later
+  response that asks again for a call that already ran, under the same id, still runs
+  it: an id alone cannot tell a replay from a provider that reuses its ids.
 - Tests pin each of these: `tests/test_agent_runtime_v2.py` (loop shape, exits,
   stragglers), `tests/test_tool_result_taint.py` (the fence),
   `tests/test_tool_profiles.py` (the offer), `tests/test_trajectory_export.py` (the
-  saved turn).
+  saved turn), `tests/test_h411_wire_recovery.py` (malformed calls; repeated, reused
+  and missing call ids and the trail rows they leave; a 413 that runs no tool again).

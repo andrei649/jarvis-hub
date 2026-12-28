@@ -199,6 +199,28 @@ def test_symlinked_profile_directory_cannot_prove_activation_migration(tmp_path,
     assert json.loads(clock.read_text()) == record
 
 
+def test_refused_profile_root_keeps_foreign_activation_unchanged(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ii.ID_FILE).write_text("a" * 32)
+    monkeypatch.setenv("JARVIS_HOME", str(home))
+    monkeypatch.setenv("JARVIS_PROFILE", "work")
+    clock = tmp_path / "foreign_activation.json"
+    record = {"schema": first_action.SCHEMA, "install_id": "b" * 32,
+              "installed_at": 1.0, "inferred_at_boot": False, "activated": None}
+    clock.write_text(json.dumps(record))
+
+    def refused_root():
+        raise RuntimeError("selected profile path is linked")
+
+    monkeypatch.setattr(paths, "data_root", refused_root)
+    assert first_action.mark_installed(clock, now=2.0)["migration_required"] is True
+    assert first_action.infer_install_at_boot(clock, now=2.0)["migration_required"] is True
+    task = SimpleNamespace(id=1, kind="k", decided_by="owner", decision="accept")
+    assert first_action.record_first_action(task, clock, now=3.0) is None
+    assert json.loads(clock.read_text()) == record
+
+
 def test_profile_hub_locks_stay_separate_from_shared_id(tmp_path, monkeypatch):
     home = tmp_path / "home"
     monkeypatch.setenv("JARVIS_HOME", str(home))

@@ -1,36 +1,35 @@
-import React, { useRef, useState } from 'react';
-import { apiGet, apiPost } from '../api/client';
-import { historyOwnerKey } from '../chat-history-search';
+import React, { useEffect, useRef, useState } from 'react';
+import { apiGet } from '../api/client';
+import { onOwnerSession } from '../api/owner-session';
+import { historyOwnerKey, searchHistory, type Hit as ChatHit, type HistoryPage } from '../chat-history-search';
 import './WorkshopSearch.css';
 
 type WorkshopHit = { kind: 'project' | 'source' | 'artifact'; board_id: string; card_id?: string;
   source_id?: string; version?: number; title: string; snippet: string };
-type ChatHit = { session_id: string; turn: number; role: string; timestamp: string | null;
-  agent_id: string | null; snippet: string };
-
 const validWorkshopHit = (hit: any): hit is WorkshopHit => hit && ['project', 'source', 'artifact'].includes(hit.kind)
   && typeof hit.board_id === 'string' && hit.board_id.length <= 64 && typeof hit.title === 'string' && hit.title.length <= 140
   && typeof hit.snippet === 'string' && hit.snippet.length <= 180;
-const validChatHit = (hit: any): hit is ChatHit => hit && /^[A-Za-z0-9_-]{1,128}$/.test(hit.session_id)
-  && Number.isSafeInteger(hit.turn) && hit.turn >= 0 && ['user', 'assistant'].includes(hit.role)
-  && (hit.timestamp === null || typeof hit.timestamp === 'string')
-  && (hit.agent_id === null || typeof hit.agent_id === 'string')
-  && typeof hit.snippet === 'string' && hit.snippet.length <= 484;
 
 const copy = {
   en: { heading: 'Find saved work', query: 'Search projects, sources, artifacts and chats', search: 'Search',
     workshop: 'Workshop results', chats: 'Chat results', empty: 'No matching saved work.', open: 'Open exact result',
     board: 'Open board', version: 'Version', sources: 'Sources', linked: 'Linked cards', usedBy: 'Used by',
     unavailable: 'Search is unavailable.', chatUnavailable: 'Chat search needs owner access.',
+    chatFailed: 'Chat search is unavailable. Try again.',
     changed: 'This result changed. Search again.', detached: 'Source detached',
     limited: 'Results are limited. Narrow the search for more.',
+    chatPage: 'Chat page', previousChatPage: 'Previous chat page', nextChatPage: 'Next chat page',
+    searchChanged: 'Chat search changed. Search again.',
   },
   ro: { heading: 'Găsește lucrări salvate', query: 'Caută proiecte, surse, artefacte și conversații', search: 'Caută',
     workshop: 'Rezultate din atelier', chats: 'Rezultate din conversații', empty: 'Nicio lucrare salvată nu corespunde.', open: 'Deschide rezultatul exact',
     board: 'Deschide planșa', version: 'Versiune', sources: 'Surse', linked: 'Carduri legate', usedBy: 'Folosită de',
     unavailable: 'Căutarea nu este disponibilă.', chatUnavailable: 'Căutarea conversațiilor cere acces de proprietar.',
+    chatFailed: 'Căutarea conversațiilor nu este disponibilă. Încearcă din nou.',
     changed: 'Acest rezultat s-a schimbat. Caută din nou.', detached: 'Sursa este detașată',
     limited: 'Rezultatele sunt limitate. Restrânge căutarea.',
+    chatPage: 'Pagina conversațiilor', previousChatPage: 'Pagina anterioară din conversații',
+    nextChatPage: 'Pagina următoare din conversații', searchChanged: 'Căutarea conversațiilor s-a schimbat. Caută din nou.',
   },
 };
 
@@ -39,34 +38,68 @@ export function WorkshopSearch({ lang, onOpenBoard }: { lang: string; onOpenBoar
   const generation = useRef(0);
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<WorkshopHit[]>([]);
-  const [chatHits, setChatHits] = useState<ChatHit[]>([]);
+  const [chatPages, setChatPages] = useState<HistoryPage[]>([]);
+  const [chatPage, setChatPage] = useState(0);
+  const resultStart = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { resultStart.current?.focus(); }, [chatPage]);
+  const currentChatPage = chatPages[chatPage] || null;
+  const chatHits = currentChatPage?.hits || [];
   const [item, setItem] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [chatError, setChatError] = useState('');
   const [searched, setSearched] = useState(false);
-  const [limited, setLimited] = useState(false);
+  const [workshopLimited, setWorkshopLimited] = useState(false);
+
+  useEffect(() => onOwnerSession(() => {
+    ++generation.current; setChatPages([]); setChatPage(0); setItem(null); setChatError(''); setBusy(false);
+  }), []);
 
   const search = async (event: React.FormEvent) => {
     event.preventDefault();
     const term = query.trim();
     if (!term || busy) return;
     const seq = ++generation.current;
+    const owner = historyOwnerKey();
     setBusy(true); setItem(null); setError(''); setChatError(''); setSearched(false);
+    setChatPages([]); setChatPage(0); setHits([]); setWorkshopLimited(false);
     const [workshop, chats] = await Promise.allSettled([
       apiGet<{ ok: boolean; hits: WorkshopHit[]; truncated: boolean }>(`/api/workshop/search?query=${encodeURIComponent(term)}&limit=20`, { timeoutMs: 12000 }),
-      apiPost<{ hits: ChatHit[]; truncated: boolean }>('/sessions/search', { query: term, limit: 20 }, { admin: true, timeoutMs: 12000 }),
+      searchHistory(term, undefined, 12000),
     ]);
     if (seq !== generation.current) return;
     if (workshop.status === 'fulfilled' && Array.isArray(workshop.value.hits)
       && workshop.value.hits.length <= 20 && workshop.value.hits.every(validWorkshopHit)) {
-      setHits(workshop.value.hits); setLimited(workshop.value.truncated);
+      setHits(workshop.value.hits); setWorkshopLimited(workshop.value.truncated);
     } else { setHits([]); setError(s.unavailable); }
-    if (chats.status === 'fulfilled' && Array.isArray(chats.value.hits)
-      && chats.value.hits.length <= 20 && chats.value.hits.every(validChatHit)) {
-      setChatHits(chats.value.hits); setLimited((value) => value || chats.value.truncated);
-    } else { setChatHits([]); setChatError(s.chatUnavailable); }
+    if (owner === historyOwnerKey() && chats.status === 'fulfilled') {
+      setChatPages([chats.value]);
+    } else { setChatPages([]); setChatError(chats.status === 'rejected' && chats.reason?.status === 409
+      ? s.searchChanged : chats.status === 'rejected' && [401, 403].includes(chats.reason?.status)
+        ? s.chatUnavailable : s.chatFailed); }
     setSearched(true); setBusy(false);
+  };
+
+  const nextChat = async () => {
+    if (busy || !currentChatPage) return;
+    setItem(null); setChatError('');
+    if (chatPages[chatPage + 1]) { setChatPage(chatPage + 1); return; }
+    const cursor = currentChatPage.next_cursor;
+    if (!cursor) return;
+    const seq = ++generation.current;
+    const owner = historyOwnerKey();
+    setBusy(true);
+    try {
+      const data = await searchHistory(query.trim(), cursor, 12000);
+      if (seq !== generation.current || owner !== historyOwnerKey()) return;
+      setChatPages(value => [...value, data]);
+      setChatPage(value => value + 1);
+    } catch (error: any) { if (seq === generation.current && owner === historyOwnerKey()) {
+      if (error?.status === 409) { setChatPages([]); setChatPage(0); setChatError(s.searchChanged); }
+      else if ([401, 403].includes(error?.status)) { setChatPages([]); setChatPage(0); setChatError(s.chatUnavailable); }
+      else setChatError(s.chatFailed);
+    } }
+    finally { if (seq === generation.current) setBusy(false); }
   };
 
   const inspect = async (hit: WorkshopHit) => {
@@ -100,7 +133,12 @@ export function WorkshopSearch({ lang, onOpenBoard }: { lang: string; onOpenBoar
         || !turn.content.includes(snippet)) throw new Error('changed');
       if (seq === generation.current) setItem({ kind: 'chat', session_id: hit.session_id, turn: hit.turn,
         role: hit.role, content: turn.content });
-    } catch { if (seq === generation.current) setError(s.changed); }
+    } catch (error: any) {
+      if (seq !== generation.current) return;
+      if ([401, 403].includes(error?.status)) {
+        setChatPages([]); setChatPage(0); setChatError(s.chatUnavailable);
+      } else setError(s.changed);
+    }
     finally { if (seq === generation.current) setBusy(false); }
   };
 
@@ -108,22 +146,33 @@ export function WorkshopSearch({ lang, onOpenBoard }: { lang: string; onOpenBoar
     <h3>{s.heading}</h3>
     <form onSubmit={search}>
       <label>{s.query}{' '}<input className="n-field" type="search" maxLength={120} value={query}
-        onChange={(event) => { ++generation.current; setQuery(event.target.value); setItem(null); setSearched(false); setBusy(false); }} /></label>
+        onChange={(event) => { ++generation.current; setQuery(event.target.value); setItem(null); setSearched(false);
+          setHits([]); setChatPages([]); setChatPage(0); setError(''); setChatError(''); setBusy(false); }} /></label>
       <button type="submit" className="n-btn" disabled={busy || !query.trim()}>{s.search}</button>
     </form>
     {error && <p role="alert">{error}</p>}
     {chatError && <p role="status">{chatError}</p>}
-    {searched && limited && <p role="status">{s.limited}</p>}
-    {searched && !hits.length && !chatHits.length && <p>{s.empty}</p>}
+    {searched && (workshopLimited || currentChatPage?.incomplete)
+      && <p role="status">{s.limited}</p>}
+    {searched && !error && !chatError && !hits.length && !chatHits.length && !currentChatPage?.next_cursor && <p>{s.empty}</p>}
     {hits.length > 0 && <div><h4>{s.workshop}</h4><ol>{hits.map((hit) =>
       <li key={`${hit.kind}:${hit.board_id}:${hit.card_id || hit.source_id || ''}:${hit.version || ''}`}>
         <strong>{hit.title}</strong> · {hit.kind} {hit.version ? `v${hit.version}` : ''} · {hit.board_id}
         <p>{hit.snippet}</p><button type="button" className="n-btn" disabled={busy} onClick={() => void inspect(hit)}>{s.open}</button>
       </li>)}</ol></div>}
-    {chatHits.length > 0 && <div><h4>{s.chats}</h4><ol>{chatHits.map((hit) =>
+    {currentChatPage && <div><h4 ref={resultStart} tabIndex={-1}>{s.chats}</h4><ol>{chatHits.map((hit) =>
       <li key={`${hit.session_id}:${hit.turn}`}><strong>{hit.session_id} · {hit.turn + 1}</strong>
         <p>{hit.snippet}</p><button type="button" className="n-btn" disabled={busy} onClick={() => void inspectChat(hit)}>{s.open}</button>
-      </li>)}</ol></div>}
+      </li>)}</ol>
+      {(chatPage > 0 || currentChatPage.next_cursor)
+        && <nav aria-label={s.chats}><span role="status">{s.chatPage} {chatPage + 1}</span>{' '}
+          {chatPage > 0 && <button type="button" className="n-btn" disabled={busy} onClick={() => {
+            setChatPage(chatPage - 1); setItem(null); setChatError('');
+          }}>{s.previousChatPage}</button>}{' '}
+          {currentChatPage.next_cursor
+            && <button type="button" className="n-btn" disabled={busy} onClick={() => void nextChat()}>{s.nextChatPage}</button>}
+        </nav>}
+    </div>}
     {item && <section aria-label={s.open}>
       <h4>{item.title || item.source?.label || item.session_id} {item.version ? `v${item.version}` : ''}</h4>
       {item.kind === 'artifact' && <>

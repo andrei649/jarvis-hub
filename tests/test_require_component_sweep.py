@@ -59,11 +59,11 @@ DELIBERATELY_UNCONVERTED = {
     ("oauth.py", "oracle_resolve_conflicts"),
 }
 
-# Sites where the guard itself stays hand-written (it tests two components, or
-# it sits mid-handler rather than in the preamble) but the 503 *body* is minted
+# Sites where the guard checks additional state or sits mid-handler, but the 503 *body* is minted
 # by the shared factory, so the response shape is still defined in one place.
 SHARED_FACTORY_ONLY = {
     ("security.py", "capabilities_check"),
+    ("sessions.py", "view_session"),
     ("skills.py", "sandbox_execute"),
 }
 

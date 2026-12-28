@@ -96,6 +96,57 @@ def test_incident_ack_and_history_survive_delete_with_owner_gate(hub):
         reopened.close()
 
 
+def test_run_history_routes_page_by_exclusive_id_without_writes(hub):
+    client, store, _orch = hub
+    first, second = _job(store), _job(store)
+    runs = [store.record_run(job.id, started_at="2026-01-01T00:00:00+00:00",
+                             finished_at="2026-01-01T00:00:00+00:00", status="ok")
+            for job in (first, second, first, second)]
+    assert store.delete(first.id)
+    for path, query, expected in (
+        ("/api/jobs/runs", {}, [runs[3].id, runs[2].id, runs[1].id, runs[0].id]),
+        ("/api/jobs/runs", {"job_id": first.id}, [runs[2].id, runs[0].id]),
+        (f"/api/jobs/{first.id}/runs", {}, [runs[2].id, runs[0].id]),
+    ):
+        assert client.get(path, params={**query, "limit": 1}).status_code == 401
+        seen, before = [], None
+        while True:
+            response = client.get(path, params={**query, "limit": 1,
+                                                **({"before": before} if before else {})}, headers=ADMIN)
+            assert response.status_code == 200
+            assert "no-store" in response.headers["cache-control"]
+            payload = response.json()
+            assert list(payload) == ["runs", "next_before"]
+            seen.extend(run["id"] for run in payload["runs"])
+            before = payload["next_before"]
+            if before is None:
+                break
+        assert seen == expected
+        assert client.get(path, params={**query, "before": expected[0], "limit": 100},
+                          headers=ADMIN).json()["runs"][0]["id"] == expected[1]
+        for invalid in ("0", "-1", str(2**63), "bad", "1.5"):
+            assert client.get(path, params={**query, "before": invalid}, headers=ADMIN).status_code == 422
+    assert [row.id for row in store.runs_recent()] == [runs[3].id, runs[2].id, runs[1].id, runs[0].id]
+
+
+def test_run_history_cursor_ignores_newer_inserts_and_missing_ids(hub):
+    client, store, _orch = hub
+    job = _job(store)
+    rows = [store.record_run(job.id, started_at=utc_now(), finished_at=utc_now(), status="ok")
+            for _ in range(3)]
+    for path in ("/api/jobs/runs", f"/api/jobs/{job.id}/runs"):
+        first = client.get(path, params={"limit": 1}, headers=ADMIN).json()
+        latest_id = first["runs"][0]["id"]
+        assert first["next_before"] == latest_id
+        newer = store.record_run(job.id, started_at=utc_now(), finished_at=utc_now(), status="ok")
+        second = client.get(path, params={"limit": 1, "before": first["next_before"]}, headers=ADMIN).json()
+        assert [row["id"] for row in second["runs"]] == [latest_id - 1]
+        assert second["next_before"] == latest_id - 1
+        assert newer.id not in [row["id"] for row in second["runs"]]
+        assert client.get(path, params={"limit": 1, "before": rows[0].id},
+                          headers=ADMIN).json() == {"runs": [], "next_before": None}
+
+
 def test_kv_query_key_roundtrip_bounds_and_legacy_note(hub):
     client, store, _orch = hub
     job = _job(store)

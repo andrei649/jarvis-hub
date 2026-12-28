@@ -8,6 +8,7 @@ from agents.core import settings_db
 from agents.core.skills import bundles, slash_load
 from tests.test_h026_skill_bundles import (  # noqa: F401
     _BODIES,
+    _TOKEN,
     _answered,
     _hub,
     _md_skill,
@@ -15,6 +16,66 @@ from tests.test_h026_skill_bundles import (  # noqa: F401
     _write,
     isolated,
 )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["/chat", "/chat/stream"])
+async def test_preload_is_explicit_each_turn_and_preserves_history(tmp_path, monkeypatch, route):
+    import httpx
+
+    from agents import web
+
+    names = ("weather", "news", "notes", "imported", "athena only")
+    orch, seen = _hub(tmp_path, monkeypatch, *(_md_skill(name) for name in names))
+    orch.session_id = "s"
+    monkeypatch.setattr(web, "orch", orch)
+    monkeypatch.setattr(web, "ADMIN_TOKEN", _TOKEN)
+    transport = httpx.ASGITransport(app=web.app, client=("127.0.0.1", 5000))
+    plain = {"agent": "athena", "message": "Plan today"}
+    selected = dict(plain, preload_skills=[bundles.slugify(n) for n in names])
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as client:
+            assert (await client.post(route, json=selected)).status_code == 403
+            client.headers["X-Admin-Token"] = _TOKEN
+            for bad in ([], ["weather"] * 2, ["a", "b", "c", "d", "e", "f"], ["../weather"]):
+                assert (await client.post(route, json=dict(plain, preload_skills=bad))).status_code == 422
+            assert (await client.post(route, json=dict(selected, message="/help"))).status_code == 422
+            assert not seen.sent
+            for turn in range(4):
+                response = await client.post(route, json=selected)
+                assert response.status_code == 200, response.text
+                assert len(seen.sent) == turn + 1
+                prompt = seen.sent[-1]
+                positions = [prompt.index(_BODIES[n]) for n in names]
+                assert positions == sorted(positions)
+                assert all(prompt.count(_BODIES[n]) == 1 for n in names)
+            orch.router.classify.assert_not_awaited()
+            history = await orch.memory.get_history("s")
+            assert history[0]["content"] == plain["message"]
+            assert all(_BODIES[n] not in str(history) for n in names)
+            await client.post(route, json=plain)
+            assert len(seen.sent) == 5 and all(_BODIES[n] not in seen.sent[-1] for n in names)
+            settings_db.put_category("skills", {"disabled": ["news"]})
+            for body in (selected, dict(plain, preload_skills=["missing"])):
+                refused = await client.post(route, json=body)
+                assert "nothing was sent to the model" in refused.text.lower()
+            assert len(seen.sent) == 5
+    finally:
+        orch.checkpoints.close()
+
+
+@pytest.mark.asyncio
+async def test_preload_cannot_be_projected_to_cloud(monkeypatch):
+    from types import SimpleNamespace
+
+    from agents import web
+    from agents.core import chat_cloud_history as history
+
+    req = web.ChatRequest(message="Plan today", preload_skills=["weather"])
+    turn = await history.prepare(None, req, owner=True)
+    monkeypatch.setattr(history.data_handling, "resolve", lambda *a: SimpleNamespace(policy="cloud"))
+    with history.web_turn(turn), pytest.raises(history.data_handling.DataHandlingRefused, match="skill"):
+        history.cloud_prompt(None, None, "model", "jarvis", "s")
 
 
 def test_resolution_normalizes_names_and_folders_and_reserves_commands():
@@ -75,6 +136,28 @@ async def test_owner_slash_loads_one_skill_through_shared_turn(tmp_path, monkeyp
         assert "[learn:" in seen.sent[-1]
         assert proposed == [True]
     orch.checkpoints.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_web_picker_stack_stays_with_selected_default_recipient(tmp_path, monkeypatch, stream):
+    from agents.core import chat_cloud_history as history
+    from agents.core.agent import Agent
+
+    orch, seen = _hub(tmp_path, monkeypatch, _md_skill("weather", agents=("jarvis",)),
+                      _md_skill("news", agents=("jarvis",)))
+    agent = Agent("jarvis", {}, orch.llm_router)
+    agent.soul = {"content": "identity"}
+    agent._checkpoint_manager = orch.checkpoints
+    orch.agents["jarvis"] = agent
+    message = "/weather /news plan today"
+    try:
+        with history.web_turn(history.WebTurn(message, "s", "jarvis")):
+            reply, _ = await _say(orch, message, stream=stream)
+        assert _answered(reply) and len(seen.sent) == 1
+        assert all(_BODIES[n] in seen.sent[0] for n in ("weather", "news"))
+    finally:
+        orch.checkpoints.close()
 
 
 @pytest.mark.asyncio
@@ -324,6 +407,32 @@ def test_stack_preserves_slash_path_as_instruction(tmp_path, monkeypatch):
     path_inv = slash_load.resolve("/weather /tmp/file", orch.skills)
     assert path_inv.skill_names == ("weather",) and path_inv.instruction == "/tmp/file"
     orch.checkpoints.close()
+
+
+@pytest.mark.asyncio
+async def test_repeated_explicit_stack_does_not_duplicate_recent_skill_bodies(tmp_path, monkeypatch):
+    orch, seen = _hub(tmp_path, monkeypatch, _md_skill("weather"), _md_skill("news"))
+    try:
+        for _ in range(2):
+            await _say(orch, "/weather /news plan today")
+        assert len(seen.sent) == 2
+        assert all(seen.sent[-1].count(_BODIES[n]) == 1 for n in ("weather", "news"))
+    finally:
+        orch.checkpoints.close()
+
+
+def test_preload_refuses_a_late_partial_read(tmp_path, monkeypatch):
+    orch, _ = _hub(tmp_path, monkeypatch, _md_skill("weather"), _md_skill("news"))
+    token = bundles.bind_turn(("weather", "news"))
+    try:
+        inv = slash_load.resolve_preload(bundles.preload_skills(), orch.skills, taken=lambda _: False)
+        assert slash_load.begin_load(inv, orch.skills, owner=True, session="s") is None
+        settings_db.put_category("skills", {"disabled": ["news"]})
+        assert bundles.turn_block(orch.skills, "athena", session="s") == ""
+        assert bundles.commit_turn() == 0
+    finally:
+        bundles.reset_turn(token)
+        orch.checkpoints.close()
 
 
 def test_stack_prompt_rechecks_each_member_after_initial_read(tmp_path, monkeypatch):

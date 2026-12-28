@@ -107,6 +107,13 @@ def test_the_hub_is_started_like_start_sh_and_the_hud_waits_for_readyz():
     main = (SRC / "main.rs").read_text(encoding="utf-8")
     start = main.split("fn start_hub_then_hud(", 1)[1].split("\nfn ", 1)[0]
     assert start.index("owner.ensure()") < start.index("open_windows(&opener)")
+    # A failed check must leave the independent startup window available. It
+    # gets neither the HUD's commands nor a general-purpose navigation surface.
+    assert "startup::Phase::Unavailable" in start
+    recovery = (SRC / "startup.rs").read_text(encoding="utf-8")
+    assert "context.webview_label() != LABEL" in recovery
+    assert "NewWindowResponse::Deny" in recovery
+    assert "default-src 'none'" in recovery
     assert "owner.release()" in main.split(".run(|app, event|", 1)[1]
 
 

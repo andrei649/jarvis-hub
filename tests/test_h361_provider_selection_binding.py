@@ -91,8 +91,15 @@ def test_owner_route_no_echo_and_strict_body(client, service, tmp_path, selected
                        'synthetic-api-key-not-echoed', actor=owner())
     path = '/api/admin/llm/provider-selection'
     assert client.get(path).status_code == 401
+    assert client.get(path + '?choices=true').status_code == 401
     before = client.get(path, headers=HEADERS)
     assert before.status_code == 200 and before.json() == {'status': 'unselected'}
+    choices_before = client.get(path + '?choices=true', headers=HEADERS)
+    assert choices_before.status_code == 200
+    assert choices_before.json() == {'revision': provider_selection.current_revision(),
+        'choices': [{'provider': 'synthetic-addon', 'model': 'synthetic-model',
+                     'package_hash': artifact['package_hash'], 'host': 'synthetic.invalid',
+                     'data_policy': 'unknown', 'active': False}]}
     body = {'provider': 'synthetic-addon', 'package_hash': artifact['package_hash'],
             'model': 'synthetic-model', 'expected_revision': provider_selection.current_revision(),
             'acknowledge_unknown_price': True, 'acknowledge_data_policy': True}
@@ -104,10 +111,19 @@ def test_owner_route_no_echo_and_strict_body(client, service, tmp_path, selected
     assert selected.json()['revision'] == body['expected_revision'] + 1
     status = client.get(path, headers=HEADERS)
     assert status.status_code == 200 and status.json() == selected.json()
+    choices_selected = client.get(path + '?choices=true', headers=HEADERS)
+    assert choices_selected.status_code == 200
+    assert choices_selected.json()['revision'] == selected.json()['revision']
+    assert choices_selected.json()['choices'] == [{
+        **choices_before.json()['choices'][0], 'active': True}]
     clear = client.request('DELETE', path, headers=HEADERS,
                            json={'expected_revision': selected.json()['revision']})
     assert clear.status_code == 200 and clear.json()['status'] == 'cleared'
-    for response in (before, invalid, selected, status, clear):
+    choices_cleared = client.get(path + '?choices=true', headers=HEADERS)
+    assert choices_cleared.json() == {
+        'revision': clear.json()['revision'], 'choices': choices_before.json()['choices']}
+    for response in (before, choices_before, invalid, selected, status,
+                     choices_selected, clear, choices_cleared):
         assert 'no-store' in response.headers.get('cache-control', '')
         assert 'synthetic-api-key-not-echoed' not in response.text
 

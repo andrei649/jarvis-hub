@@ -3,6 +3,7 @@ marketplace.py — Dynamic Skill sharing registry & Agent Marketplace.
 Provides SQLite DB persistence, ZIP packaging/unpacking, and dynamic loader integration.
 """
 
+import hashlib
 import io
 import json
 import logging
@@ -158,6 +159,10 @@ class BrokerOnlyInstall(PermissionError):
     """
 
 
+class StaleMarketplaceRevision(ValueError):
+    """The selected package, review state, or local source changed."""
+
+
 class SkillMarketplace:
     def __init__(self, skills_dir: Optional[str] = None, db_path: Optional[str] = None,
                  *, history: Optional[SkillHistory] = None, clock=None):
@@ -173,7 +178,7 @@ class SkillMarketplace:
         self.db_path = Path(db_path) if db_path else DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         # Guard concurrent publish/install from async task runners (H7.4).
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         # H507 — what the last install's code looks like (warn-only; never blocks).
         self.last_install_warnings: list = []
         # H349 — the folder the last install created (None when it replaced its own
@@ -227,9 +232,63 @@ class SkillMarketplace:
         }
         if name:
             out["name"] = name
-            out["current_version"] = self._history.current_version(name)
-            out["rollback_target"] = self._history.rollback_target(name)
+            conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+            try:
+                with self._lock:
+                    conn.execute("BEGIN")
+                    current = conn.execute("SELECT version FROM marketplace_skills WHERE name = ?",
+                                           (name,)).fetchone()
+                    prior = conn.execute(
+                        "SELECT version FROM marketplace_skill_versions WHERE name = ? "
+                        "ORDER BY archived_at DESC, rowid DESC LIMIT 1", (name,)).fetchone()
+                    out["current_version"] = current[0] if current else None
+                    out["rollback_target"] = prior[0] if prior else None
+            finally:
+                conn.close()
         return out
+
+    @staticmethod
+    def _revision(conn: sqlite3.Connection, table: str, row: sqlite3.Row) -> dict:
+        digest = hashlib.sha256()
+        with conn.blobopen(table, "package_zip", row["rowid"], readonly=True) as blob:
+            while chunk := blob.read(1024 * 1024):
+                digest.update(chunk)
+        package_sha = digest.hexdigest()
+        fields = {key: row[key] for key in (
+            "name", "version", "description", "author", "agents", "requires",
+            "published_at", "review_status", "signature")}
+        revision = hashlib.sha256(json.dumps(
+            {**fields, "sha256": package_sha}, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")).hexdigest()
+        return {"revision": revision, "sha256": package_sha,
+                "version": row["version"], "published_at": row["published_at"],
+                "review_status": row["review_status"], "signed": bool(row["signature"]),
+                "agents": [part for part in (row["agents"] or "").split(",") if part],
+                "requires": [part for part in (row["requires"] or "").split(",") if part],
+                "description": row["description"], "author": row["author"]}
+
+    def versions_view(self, name: str) -> dict:
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        try:
+            conn.row_factory = sqlite3.Row
+            with self._lock:
+                conn.execute("BEGIN")
+                current = conn.execute(
+                    "SELECT rowid, name, version, description, author, agents, requires, "
+                    "published_at, review_status, signature FROM marketplace_skills WHERE name = ?",
+                    (name,)).fetchone()
+                if current is None:
+                    raise FileNotFoundError(f"Skill '{name}' not found in registry database.")
+                archived = conn.execute(
+                    "SELECT rowid, name, version, description, author, agents, requires, "
+                    "published_at, review_status, signature FROM marketplace_skill_versions "
+                    "WHERE name = ? ORDER BY archived_at DESC, rowid DESC LIMIT ?",
+                    (name, _VERSION_KEEP)).fetchall()
+                return {"name": name, "current": self._revision(conn, "marketplace_skills", current),
+                        "archived": [self._revision(conn, "marketplace_skill_versions", row)
+                                     for row in archived]}
+        finally:
+            conn.close()
 
     def _registry_version(self, name: str) -> Optional[str]:
         """The version a skill is registered at, or None if not registered."""
@@ -278,7 +337,8 @@ class SkillMarketplace:
             (name, name, _VERSION_KEEP),
         )
 
-    def restore_prior_package(self, skill_name: str) -> dict:
+    def restore_prior_package(self, skill_name: str, *, expected_revision: str | None = None,
+                              target_revision: str | None = None) -> dict:
         """Roll a skill's marketplace package back to its most recently archived prior
         version (0.58 Pack Manager). The *current* package is archived first, so a
         rollback is **reversible** — calling again rolls forward. The restored package
@@ -291,26 +351,42 @@ class SkillMarketplace:
         if not name:
             return {"ok": False, "error": "skill name required"}
         restored_version = previous_version = None
-        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=60)
         try:
             conn.row_factory = sqlite3.Row
             with self._lock:
+                conn.execute("BEGIN IMMEDIATE")
                 current = conn.execute(
-                    "SELECT version FROM marketplace_skills WHERE name = ?", (name,)
+                    "SELECT rowid, name, version, description, author, agents, requires, "
+                    "published_at, review_status, signature FROM marketplace_skills WHERE name = ?", (name,)
                 ).fetchone()
                 if current is None:
                     return {"ok": False, "error": f"skill '{name}' not in registry"}
-                prior = conn.execute(
-                    "SELECT rowid, * FROM marketplace_skill_versions WHERE name = ? "
-                    "ORDER BY archived_at DESC, rowid DESC LIMIT 1",
-                    (name,),
-                ).fetchone()
+                if expected_revision is not None and self._revision(
+                        conn, "marketplace_skills", current)["revision"] != expected_revision:
+                    raise StaleMarketplaceRevision("current marketplace revision changed")
+                if target_revision is None:
+                    prior = conn.execute(
+                        "SELECT rowid, * FROM marketplace_skill_versions WHERE name = ? "
+                        "ORDER BY archived_at DESC, rowid DESC LIMIT 1", (name,)).fetchone()
+                else:
+                    prior = None
+                    for candidate in conn.execute(
+                            "SELECT rowid, name, version, description, author, agents, requires, "
+                            "published_at, review_status, signature FROM marketplace_skill_versions WHERE name = ? "
+                            "ORDER BY archived_at DESC, rowid DESC LIMIT ?", (name, _VERSION_KEEP)):
+                        if self._revision(conn, "marketplace_skill_versions", candidate)["revision"] == target_revision:
+                            prior = conn.execute(
+                                "SELECT rowid, * FROM marketplace_skill_versions WHERE rowid = ?",
+                                (candidate["rowid"],)).fetchone()
+                            break
                 if prior is None:
+                    if target_revision is not None:
+                        raise StaleMarketplaceRevision("target marketplace revision changed")
                     return {"ok": False, "error": f"no prior version archived for '{name}'"}
-                # Archive the current row (so this rollback is itself reversible), drop
-                # the snapshot we're restoring from the archive, then make it current.
-                self._archive_current(conn, name)
+                # Free the selected slot first so a full archive keeps every other choice.
                 conn.execute("DELETE FROM marketplace_skill_versions WHERE rowid = ?", (prior["rowid"],))
+                self._archive_current(conn, name)
                 conn.execute(
                     "INSERT OR REPLACE INTO marketplace_skills "
                     "(name, version, description, author, agents, requires, package_zip, "
@@ -407,9 +483,10 @@ class SkillMarketplace:
 
         zip_data = zip_buffer.getvalue()
 
-        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=60)
         try:
             with self._lock:
+                conn.execute("BEGIN IMMEDIATE")
                 # 0.58 rollback: snapshot the version about to be replaced so
                 # restore_prior_package can bring it back. No-op on a first publish.
                 self._archive_current(conn, manifest.get("name", skill_name))
@@ -582,13 +659,25 @@ class SkillMarketplace:
         finally:
             conn.close()
 
-    def set_review_status(self, skill_name: str, status: str) -> bool:
+    def set_review_status(self, skill_name: str, status: str, *,
+                          expected_revision: str | None = None) -> bool:
         """Moderate a marketplace skill (H12.12). status ∈ {pending, approved, rejected}."""
         if status not in (REVIEW_PENDING, REVIEW_APPROVED, REVIEW_REJECTED):
             raise ValueError(f"invalid review status: {status}")
-        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=60)
         try:
+            conn.row_factory = sqlite3.Row
             with self._lock:
+                conn.execute("BEGIN IMMEDIATE")
+                if expected_revision is not None:
+                    row = conn.execute(
+                        "SELECT rowid, name, version, description, author, agents, requires, "
+                        "published_at, review_status, signature FROM marketplace_skills WHERE name = ?",
+                        (skill_name,)).fetchone()
+                    if row is None:
+                        raise ValueError(f"Skill '{skill_name}' not found in registry database.")
+                    if self._revision(conn, "marketplace_skills", row)["revision"] != expected_revision:
+                        raise StaleMarketplaceRevision("current marketplace revision changed")
                 cur = conn.execute(
                     "UPDATE marketplace_skills SET review_status = ? WHERE name = ?",
                     (status, skill_name),
@@ -608,7 +697,8 @@ class SkillMarketplace:
     def reject_skill(self, skill_name: str) -> bool:
         return self.set_review_status(skill_name, REVIEW_REJECTED)
 
-    def install_skill(self, skill_name: str) -> bool:
+    def install_skill(self, skill_name: str, *, expected_revision: str | None = None,
+                      expected_source: str | None = None) -> bool:
         """
         Fetch a dynamic skill package from the database and extract it.
 
@@ -616,10 +706,12 @@ class SkillMarketplace:
         a skill moderated to 'approved' may be installed — an un-reviewed or
         rejected package is refused.
         """
-        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False, timeout=60)
         try:
             conn.row_factory = sqlite3.Row
             with self._lock:
+                if expected_revision is not None:
+                    conn.execute("BEGIN IMMEDIATE")
                 acquired = conn.execute(
                     "SELECT 1 FROM marketplace_acquired_skills WHERE name = ?",
                     (skill_name,),
@@ -629,14 +721,26 @@ class SkillMarketplace:
                         "sandbox broker is the only install path for acquired packages"
                     )
                 row = conn.execute(
-                    "SELECT package_zip, review_status, version FROM marketplace_skills WHERE name = ?",
+                    "SELECT rowid, name, version, description, author, agents, requires, "
+                    "package_zip, published_at, review_status, signature FROM marketplace_skills WHERE name = ?",
                     (skill_name,),
                 ).fetchone()
-            if not row:
-                raise ValueError(f"Skill '{skill_name}' not found in registry database.")
-            zip_data = row["package_zip"]
-            status = row["review_status"] or REVIEW_PENDING
-            version = row["version"]
+                if not row:
+                    raise ValueError(f"Skill '{skill_name}' not found in registry database.")
+                zip_data = row["package_zip"]
+                status = row["review_status"] or REVIEW_PENDING
+                version = row["version"]
+                if expected_revision is not None:
+                    if self._revision(conn, "marketplace_skills", row)["revision"] != expected_revision:
+                        raise StaleMarketplaceRevision("current marketplace revision changed")
+                    self._enforce_skill_contract("install", skill_name, review_status=status, version=version)
+                    if status != REVIEW_APPROVED:
+                        raise PermissionError("skill package must be approved before guarded install")
+                    installed = self.install_from_zip(zip_data, expected_name=skill_name,
+                                                      expected_source=expected_source)
+                    if installed:
+                        self._record_history(skill_name, version, "install")
+                    return installed
         finally:
             conn.close()
 
@@ -652,6 +756,25 @@ class SkillMarketplace:
         if installed:
             self._record_history(skill_name, version, "install")
         return installed
+
+    def preview_package(self, skill_name: str, expected_revision: str) -> bytes:
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        try:
+            conn.row_factory = sqlite3.Row
+            with self._lock:
+                conn.execute("BEGIN")
+                if conn.execute("SELECT 1 FROM marketplace_acquired_skills WHERE name = ?",
+                                (skill_name,)).fetchone():
+                    raise BrokerOnlyInstall("sandbox broker is the only install path for acquired packages")
+                row = conn.execute("SELECT rowid, * FROM marketplace_skills WHERE name = ?",
+                                   (skill_name,)).fetchone()
+                if row is None:
+                    raise FileNotFoundError(f"Skill '{skill_name}' not found in registry database.")
+                if self._revision(conn, "marketplace_skills", row)["revision"] != expected_revision:
+                    raise StaleMarketplaceRevision("current marketplace revision changed")
+                return row["package_zip"]
+        finally:
+            conn.close()
 
     def _safe_skill_dir(self, raw_name: str, *, action: str = "install") -> Path:
         """Resolve a skill name to a directory strictly inside ``skills_dir``.
@@ -801,7 +924,8 @@ class SkillMarketplace:
             except OSError:
                 logger.warning("could not sweep an abandoned skill install staging dir")
 
-    def install_from_zip(self, zip_bytes: bytes) -> bool:
+    def install_from_zip(self, zip_bytes: bytes, *, expected_name: str | None = None,
+                         expected_source: str | None = None) -> bool:
         """
         Extract a skill package (zip bytes) into the skills/ directory.
 
@@ -824,19 +948,20 @@ class SkillMarketplace:
             package = staging / "package"
             # Bytes that are not a readable zip are an ArchiveRejected (a ValueError),
             # so the install-zip route answers 400, not 500.
-            written = archive_safe.extract_zip_bytes(zip_bytes, package,
-                                                     limits=SKILL_PACKAGE_LIMITS)
-            manifest_parts = self._find_manifest(written)
-            skill_md_bytes = package.joinpath(*manifest_parts).read_bytes()
-            # H350 — checked before its name picks a folder or anything is placed.
-            require_valid(skill_md_bytes)
-            # The folder is the name that check validated (the frontmatter ``name``, or the
-            # heading dialect's one '# ' line), never a heading in the body (review-H350 F6).
-            skill_name = declared_name(skill_md_bytes) or ""
+            from . import install_preview
+            manifest_parts, skill_md_bytes, skill_name = install_preview.unpack(zip_bytes, package)
+            if expected_name is not None and skill_name != expected_name:
+                raise StaleMarketplaceRevision("package name differs from selected marketplace entry")
 
             # skill_name is still the package's own. Validate the derived folder BEFORE
             # anything is placed, or a name like '..' relocates target_dir outside skills_dir.
-            target_dir = self._safe_skill_dir(skill_name)
+            if expected_name is not None:
+                try:
+                    target_dir = install_preview.target(self, skill_name)
+                except ValueError as exc:
+                    raise StaleMarketplaceRevision("local skill target changed") from exc
+            else:
+                target_dir = self._safe_skill_dir(skill_name)
             if target_dir.exists() and not self._holds_skill(target_dir.joinpath(*manifest_parts), skill_name):
                 # A reinstall replaces its own folder; another skill's is never swapped out.
                 raise SkillDocumentInvalid([Problem(
@@ -897,6 +1022,13 @@ class SkillMarketplace:
                 (provenance_dir / EXTERNAL_SOURCE_MARKER).write_text(marker, encoding="utf-8")
 
             self.last_created = None
+            if expected_source is not None:
+                try:
+                    source_revision = install_preview.source_revision(target_dir)
+                except ValueError as exc:
+                    raise StaleMarketplaceRevision("local skill source changed") from exc
+                if source_revision != expected_source:
+                    raise StaleMarketplaceRevision("local skill source changed")
             self._place(package, target_dir, staging)
             if not existed:
                 self.last_created = target_dir

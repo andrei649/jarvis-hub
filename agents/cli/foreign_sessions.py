@@ -99,8 +99,8 @@ def read_file(source: str, path: str | Path) -> dict:
             finally:
                 os.close(directory)
         else:
-            if any(part.is_symlink() for part in (candidate, *candidate.parents)):
-                raise ForeignSourceError("symlinked foreign source")
+            if any(part.is_symlink() or part.is_junction() for part in (candidate, *candidate.parents)):
+                raise ForeignSourceError("Choose the original JSONL path without symlinks or directory junctions.")
             fd = os.open(candidate, flags)
     except OSError as exc:
         raise ForeignSourceError("foreign source unreadable") from exc

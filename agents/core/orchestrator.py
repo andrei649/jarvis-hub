@@ -636,7 +636,9 @@ def _precompress_checkpoint(orch, sid: str):
     """H427 — the checkpoint the compressor awaits before it evicts turns: every
     registered provider (the transcript archive by default) sees them first, and with
     ``memory.compression_checkpoint_required`` on, a checkpoint that did not land keeps
-    the transcript uncompressed. Audited in the signed intent log. With ``memory.persist``
+    the transcript uncompressed. Landed means read back: only a provider whose
+    ``verify_pre_compress`` found the evicted turns in its store counts (the archive reads
+    its file again from disk). Audited in the signed intent log. With ``memory.persist``
     off the archive writes nothing to disk, so a required checkpoint fails closed."""
     from .memory import precompress
 
@@ -650,7 +652,7 @@ def _precompress_checkpoint(orch, sid: str):
 
     async def _checkpoint(evicted, transcript):
         await precompress.run_checkpoint(providers, evicted, transcript, required=required,
-                                         session_id=sid, audit=audit)
+                                         session_id=sid, audit=audit, verified_only=True)
 
     return _checkpoint
 
@@ -1152,6 +1154,9 @@ class Orchestrator:
         # summary waiting for a reply that can show it to the owner (H674 notices).
         self._review_tasks: dict[str, asyncio.Task] = {}
         self._review_notices: dict[str, str] = {}
+        # H403: where those summaries are kept across a restart (load_agents opens it);
+        # without it they live in process memory only.
+        self._review_notice_store = None
         self.curator = None             # SkillCurator, built in load_agents
         self.curator_operations = None  # exact-card owner lifecycle/recovery operations
         # Daily Reflection & Graph Consolidation (H5.15)
@@ -1494,6 +1499,15 @@ class Orchestrator:
                 MemoryProposalStore, _dp("learning", "memory_proposals.json"))
 
             self.reviewer = self._build_background_reviewer()
+            # H403 — the review summaries the last run had not shown yet wait for the
+            # owner's next reply again; every change to them is saved from now on.
+            try:
+                from .learning.review_policy import ReviewNoticeStore
+                self._restore_review_notices(await asyncio.to_thread(
+                    ReviewNoticeStore, _dp("learning", "review_notices.json"), limit=_REVIEW_NOTICES_LIMIT))
+            except Exception:
+                logger.warning("review notices: the saved summaries could not be opened; new ones are "
+                               "kept for this run only", exc_info=True)
             self.install_history_guards()
             await self.settle_memory_proposals()
 
@@ -1690,11 +1704,12 @@ class Orchestrator:
             require_scope=True,
         )
 
-    def _memory_proposal_apply(self):
+    def _memory_proposal_apply(self, loop=None):
         """H443 — the writer of an approved memory proposal: the living memory while
         cognition memory and the owner's switch are on, the review's injection scan, the
         intent log."""
         from .learning.background_review import _default_detect
+        from .learning.direct_memory import apply_direct
         from .learning.memory_proposals import apply_to_rings
         from .memory_tool import switched_on
 
@@ -1704,8 +1719,13 @@ class Orchestrator:
                 return None
             return cog.module("memory")
 
-        return apply_to_rings(_living, switched_on=lambda: switched_on(self.get_setting),
-                              detect=_default_detect, audit=lambda: getattr(self, "intent_log", None))
+        def enabled():
+            return switched_on(self.get_setting)
+
+        return apply_to_rings(_living, switched_on=enabled, detect=_default_detect,
+                              audit=lambda: getattr(self, "intent_log", None),
+                              direct=lambda rec: apply_direct(self, rec, loop=loop, living=_living,
+                                                              switched_on=enabled))
 
     async def settle_memory_proposals(self, proposal_id: Optional[str] = None) -> dict:
         """H443 — bring held memory writes to what their approval cards say (one, or all):
@@ -1716,10 +1736,11 @@ class Orchestrator:
             return {}
         queue = getattr(self, "action_approvals", None)
         try:
-            apply = self._memory_proposal_apply()
+            from .learning.direct_memory import settle_off_loop
+            apply = self._memory_proposal_apply(asyncio.get_running_loop())
             if proposal_id is not None:
-                return await asyncio.to_thread(store.settle_one, str(proposal_id), queue, apply)
-            return await asyncio.to_thread(store.settle, queue, apply)
+                return await settle_off_loop(store.settle_one, str(proposal_id), queue, apply)
+            return await settle_off_loop(store.settle, queue, apply)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1733,9 +1754,10 @@ class Orchestrator:
         if store is None:
             return {"ok": False, "reason": "unavailable"}
         try:
-            return await asyncio.to_thread(
+            from .learning.direct_memory import settle_off_loop
+            return await settle_off_loop(
                 store.decide, str(proposal_id), bool(approved), getattr(self, "action_approvals", None),
-                self._memory_proposal_apply(), by=by, reason=reason)
+                self._memory_proposal_apply(asyncio.get_running_loop()), by=by, reason=reason)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1744,13 +1766,21 @@ class Orchestrator:
             logger.warning("memory proposal %s could not be decided now", proposal_id, exc_info=True)
             return {"ok": False, "reason": "unavailable"}
 
-    def _review_scope(self, channel: Optional[str], session_id: Optional[str] = None):
+    def _review_scope(self, channel: Optional[str], session_id: Optional[str] = None,
+                      agents: tuple = ()):
         """H443 — what a review of the turn in flight inherits from it (``review_policy``):
         its principal and surface, whether it read untrusted content or its conversation
         is not on the clean list, whether its posture was offered the ``memory`` and
         ``skill_propose`` tools (the tool-profile resolver's own answer) and the approval
         dial. Read in the turn's context, before it is reset. Fails closed: a turn that
-        cannot be placed is nobody's, and is not reviewed."""
+        cannot be placed is nobody's, and is not reviewed.
+
+        H675 — *agents* are the agents that answered the turn. Each one's own ``tools:``
+        list narrows what its turn is offered, read as the turn's resolver reads it
+        (``config.agents[id].tools``), so a leg's tool counts as offered only when every
+        one of them was offered it: the review gets the legs it has AND its parents had,
+        and a tool absent from any of them is absent from the review. None named (a
+        ``/refine``): the posture alone."""
         from .learning.review_policy import LEG_TOOLS, ReviewScope
 
         sid = self._review_key(session_id if session_id is not None else self.session_id)
@@ -1769,9 +1799,15 @@ class Orchestrator:
                              and where in OPERATOR_TURN_CHANNELS)
             # Both tools are registered ungated (memory_tool, skills/tools).
             rows = [{"name": name, "gated": False} for name in LEG_TOOLS.values()]
-            offered, _withheld = resolve_tools(rows, posture=posture, settings=self.get_setting,
-                                               shared_session=self.on_shared_session())
-            names = {str(row.get("name")) for row in offered}
+            shared = self.on_shared_session()
+            parents = list(dict.fromkeys(str(agent_id) for agent_id in agents or () if agent_id))
+            table = (getattr(getattr(self, "config", None), "agents", None) or {}) if parents else {}
+            lists = [getattr(table.get(agent_id), "tools", None) for agent_id in parents] or [None]
+            names = set(LEG_TOOLS.values())
+            for patterns in lists:
+                offered, _withheld = resolve_tools(rows, posture=posture, agent_patterns=patterns,
+                                                   settings=self.get_setting, shared_session=shared)
+                names &= {str(row.get("name")) for row in offered}
             store = getattr(self, "memory_proposals", None)
             tainted = _turn_is_untrusted() or store is None or not store.is_clean(sid)
             return ReviewScope(
@@ -2053,7 +2089,9 @@ class Orchestrator:
         turn on the reflection channel, the living memory while cognition memory is on and,
         H422, the owner's memory switch (``memory.core_enabled``, which no posture sets),
         which keeps the nightly lessons out of the curated core ring when it is off, and the
-        intent log, which records a lesson a full ring refused."""
+        intent log, which records a lesson a full ring refused. H443: the review's ledger and
+        the approval queue, so a conversation that is not proven clean has its lessons held
+        for the owner and nothing of it promoted to the graph."""
         from .memory_tool import switched_on
         from .paths import data_path
 
@@ -2080,6 +2118,11 @@ class Orchestrator:
             living_memory=_reflection_living_memory,
             core_enabled=lambda: switched_on(getattr(self, "get_setting", None)),
             audit=lambda: getattr(self, "intent_log", None),
+            # H443: it writes on its own only from a conversation the review's ledger holds
+            # clean; any other conversation's lessons wait there for the owner.
+            memory_proposals=lambda: getattr(self, "memory_proposals", None),
+            approvals=lambda: getattr(self, "action_approvals", None),
+            require_clean=True,
         )
 
     def load_runtime_settings(self):
@@ -2230,6 +2273,10 @@ class Orchestrator:
 
     async def start_channels(self):
         self._pending_inputs_stopped = False
+        # H426: a stop closed the turn-embedding queue; channels that start again reopen it.
+        reopen = getattr(getattr(self, "memory", None), "reopen_embeddings", None)
+        if reopen is not None:
+            reopen()
         prior_lifecycle = self.__dict__.get("_channel_lifecycle")
         if prior_lifecycle is not None and prior_lifecycle.closed:
             # Reopen the persisted route index; retain transcript/session IDs.
@@ -2326,7 +2373,17 @@ class Orchestrator:
         # bounded chance to land before the backends close, and say what it dropped.
         memory = getattr(self, "memory", None)
         flush = getattr(memory, "flush_embeddings", None)
-        if flush is not None:
+        drain = getattr(memory, "drain_embeddings", None)
+        if drain is not None:
+            # H426 — the memory manager's own drain: it closes the queue first (nothing
+            # queued later is written after it) and counts what it dropped.
+            from agents.core.lifecycle_budget import MEMORY_DRAIN_BUDGET
+
+            try:
+                await drain(MEMORY_DRAIN_BUDGET)
+            except Exception as e:
+                logger.warning(f"Error draining turn embeddings: {e}")
+        elif flush is not None:
             try:
                 await asyncio.wait_for(flush(), timeout=5.0)
             except asyncio.TimeoutError:
@@ -2820,11 +2877,17 @@ class Orchestrator:
             return True  # unreadable quick commands: no shadowing
 
     def _skill_turn_agent(self, channel, agent_override, intent):
-        """Run one explicitly selected skill with one recipient, without fan-out or re-teaching."""
+        """Keep desktop skill selections with the recipient shown in the picker."""
         load = skill_bundles.current_load()
-        if not load or not load.single:
+        if not load or load.bundle is not None:
             return agent_override
         agent = agent_override
+        if not agent and channel == "web":
+            from .chat_cloud_history import selected_agent
+
+            agent = selected_agent()
+        if not load.single and not agent:
+            return agent_override
         if not agent:
             # The HUD sends no override for Jarvis. Keep its own procedures with it.
             skill = self.skills.get_skill(load.skill_name)
@@ -2838,17 +2901,19 @@ class Orchestrator:
         return agent
 
     async def _begin_skill_load(self, text: str, agent_override: str | None = None):
-        """H079: an owner's single skill loads through the shared guarded turn context."""
-        if current_principal().admin is not True:
-            return None, False
+        """Resolve explicit skills through the same owner and per-agent checks."""
+        preload = skill_bundles.preload_skills()
         loader = getattr(self, "skills", None)
-        if loader is None:
+        if current_principal().admin is not True or loader is None:
+            if preload:
+                return CommandOutcome("skill", "refused", "The skill could not be loaded; nothing was sent to the model."), False
             return None, False
         from .skills import slash_load
         from .skills.template_vars import SETTING as TEMPLATE_VARS_SETTING
 
         try:
-            inv = slash_load.resolve(text, loader, taken=self._command_name_taken)
+            inv = (slash_load.resolve_preload(preload, loader, taken=self._command_name_taken)
+                   if preload else slash_load.resolve(text, loader, taken=self._command_name_taken))
             if inv is None:
                 return None, False
             answer = slash_load.begin_load(inv, loader, owner=True, agent=agent_override or "",
@@ -3005,12 +3070,11 @@ class Orchestrator:
                 migrate_session(base, sid)
                 if base == self._session_id_default:
                     self._session_id_default = sid
+                from .session_transition import record_new_session
+
+                record_new_session(base, sid, command=command[1:])
                 if command == "/undo":
                     return f"Removed the last exchange. Earlier conversation is preserved. Session: {sid}."
-                if command == "/new":
-                    from .session_transition import record_new_session
-
-                    record_new_session(base, sid)
                 return f"Started a new conversation. Your previous conversation is still saved. Session: {sid}."
         except (OSError, ValueError, KeyError, TypeError):
             logger.warning("direct session change unavailable", exc_info=True)
@@ -3019,7 +3083,8 @@ class Orchestrator:
 
     async def _second_brain_project_reply(self, text: str, channel: str, agent_override: str | None):
         """A bounded project answer from the validated register, before any cloud route."""
-        if channel != "web" or agent_override not in (None, "jarvis") or current_principal().admin is not True:
+        if (skill_bundles.preload_skills() or channel != "web" or agent_override not in (None, "jarvis")
+                or current_principal().admin is not True):
             return None
         from .memory.second_brain import local_project_view_allowed, project_reply
 
@@ -3237,7 +3302,7 @@ class Orchestrator:
         return str(getattr(self, "_session_id_default", None))
 
     @asynccontextmanager
-    async def turn_lease(self, session_key: Optional[str] = None):
+    async def turn_lease(self, session_key: Optional[str] = None, *, idle_only: bool = False):
         """One turn at a time per session (Hermes absorption 0.5).
 
         Yields True once this async context holds the session's lease and False when
@@ -3265,6 +3330,7 @@ class Orchestrator:
         probe.release()
         # Tolerate a bare instance (test doubles build the orchestrator without __init__).
         table = self.__dict__.setdefault("_turn_leases", {})
+        finished = self.__dict__.setdefault("_turn_finished_at", {})
         max_wait = getattr(self, "_turn_lease_max_wait", _TURN_LEASE_MAX_WAIT_SECONDS)
         lock = table.get(key)
         if lock is None:
@@ -3272,10 +3338,18 @@ class Orchestrator:
                 for stale_key, stale in list(table.items()):
                     if not stale.locked():
                         del table[stale_key]
+                        finished.pop(stale_key, None)
             lock = asyncio.Lock()
             table[key] = lock
+        # Leave the boundary to a follow-up from the person who just spoke.
+        if idle_only and (lock.locked() or time.monotonic() - finished.get(key, -10.0) < 2):
+            yield False
+            return
         try:
-            await asyncio.wait_for(lock.acquire(), timeout=max_wait)
+            if idle_only:
+                await lock.acquire()
+            else:
+                await asyncio.wait_for(lock.acquire(), timeout=max_wait)
         except asyncio.TimeoutError:
             logger.warning(
                 "turn lease not acquired within %.0fs — answering busy instead of starting "
@@ -3314,6 +3388,7 @@ class Orchestrator:
                 holders.pop(id(holder), None)
                 _turn_holder.reset(holder_token)
             _held_turn_leases.reset(token)
+            finished[key] = time.monotonic()
             lock.release()
             binding.__exit__(None, None, None)
             admission.release()
@@ -3624,7 +3699,7 @@ class Orchestrator:
 
     @measure_turn_latency
     async def handle_input(self, text: str, channel: str = "voice", agent_override: str = None,
-                           session_id: str = None) -> str:
+                           session_id: str = None, preload_skills: tuple[str, ...] = ()) -> str:
         from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused
         from .approval_outcomes import bind_approval_turn, close_approval_turn
 
@@ -3636,7 +3711,7 @@ class Orchestrator:
         channel_token = skill_switches.bind_turn_channel(channel)
         # H326: one real turn for the loaded-skills carry, however many prompts it builds.
         carry_token = bind_carry_turn()
-        bundle_token = skill_bundles.bind_turn()   # H026: a /<bundle> load is this turn's
+        bundle_token = skill_bundles.bind_turn(preload_skills)   # H026: a /<bundle> load is this turn's
         # The reply is one string, so an approval this turn queues would otherwise
         # be unnameable. The collector adopts a sink the caller opened (that is how
         # /chat reads the ids back); otherwise the turn gets its own, so a voice or
@@ -3840,7 +3915,8 @@ class Orchestrator:
             return project_reply
 
         t_c0 = time.perf_counter()
-        intent = await self.router.classify(text, self.agents)
+        classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
+        intent = await classify(text, self.agents)
         if reply_language:
             intent.context = {**(intent.context or {}), "_reply_language": reply_language}
         t_classify = int((time.perf_counter() - t_c0) * 1000)
@@ -3975,7 +4051,8 @@ class Orchestrator:
 
     @measure_turn_latency
     async def handle_input_stream(self, text: str, channel: str = "voice", on_token: Callable = None,
-                                  agent_override: str = None, session_id: str = None) -> str:
+                                  agent_override: str = None, session_id: str = None,
+                                  preload_skills: tuple[str, ...] = ()) -> str:
         from .session_continuation import CONTINUATION_REFUSED_REPLY, ContinuationRefused
         from .approval_outcomes import bind_approval_turn, close_approval_turn
 
@@ -3984,7 +4061,7 @@ class Orchestrator:
         origin_token = bind_turn_action_origin(channel)
         channel_token = skill_switches.bind_turn_channel(channel)   # see handle_input
         carry_token = bind_carry_turn()          # H326: see handle_input
-        bundle_token = skill_bundles.bind_turn()   # H026: see handle_input
+        bundle_token = skill_bundles.bind_turn(preload_skills)   # H026: see handle_input
         approvals_token = bind_turn_approvals()  # see handle_input
         meter_token = _TURN_METER_MAPS.set({})
         unproven_token = open_unproven_reads()     # H443: read an unproven conversation
@@ -4207,7 +4284,8 @@ class Orchestrator:
             return project_reply
 
         t_c0 = time.perf_counter()
-        intent = await self.router.classify(text, self.agents)
+        classify = self.router.classify_deterministic if skill_bundles.preload_skills() else self.router.classify
+        intent = await classify(text, self.agents)
         t_classify = int((time.perf_counter() - t_c0) * 1000)
         t_route = 5
         if reply_language:
@@ -4511,7 +4589,8 @@ class Orchestrator:
                     # The agent and its window, as Agent.process passes them: without them
                     # the default stream path showed no context or cache metric and poisoned
                     # the conversation's cache epoch (review of #1321).
-                    with model_usage_scope(
+                    from .llm.local_fallback import fallback_models
+                    with fallback_models() as alternatives, model_usage_scope(
                             model=model, route=route_name,
                             agent_id=getattr(agent, "id", None) or agent_id,
                             context_window=(effective_window.authoritative_tokens()
@@ -4541,7 +4620,7 @@ class Orchestrator:
                 # is the thing that ran — not the agent's configured model, which no
                 # agents.yaml entry sets and which therefore reads as a local id for
                 # every agent on every route.
-                self._last_models[agent_id] = model or ""
+                self._last_models[agent_id] = alternatives.get(agent_id, model or "")
                 self._last_latencies[agent_id] = (time.perf_counter() - t_s0) * 1000
                 # DRA-24: the real size of the request that just went out. With a cache
                 # bound, `prompt` was rebuilt from tail history only and the system
@@ -4706,8 +4785,9 @@ class Orchestrator:
         return plugin_gatherer.any_agent_can(self, plugin, intent)
 
     async def _gather_plugin_data(self, text: str, intent) -> dict:
-        if _turn_is_guest():
-            return {}          # G12 review: a guest never reads the owner's live data
+        if _turn_is_guest() or skill_bundles.preload_skills():
+            # Keep automatic lookups out of explicitly local skill turns.
+            return {}
         return await plugin_gatherer.gather_plugin_data(self, text, intent)
 
     def _extract_location(self, text: str) -> str:
@@ -5602,8 +5682,10 @@ class Orchestrator:
     _REVIEW_SKIP_CHANNELS = frozenset(
         {"reflection", "autonomy", "learning_review", "subagent"})
 
-    def _spawn_background_review(self, text: str, synthesized: str, channel: str) -> None:
-        """H20: spawn the per-turn learning distiller (fire-and-forget, gated)."""
+    def _spawn_background_review(self, text: str, synthesized: str, channel: str,
+                                 agents: tuple = ()) -> None:
+        """H20: spawn the per-turn learning distiller (fire-and-forget, gated). *agents*:
+        the agents that answered the turn, which bound what its review may do (H675)."""
         try:
             if self.session_id in self.memory.conversation.foreign_origins:
                 return
@@ -5623,7 +5705,7 @@ class Orchestrator:
             # a turn that is not the owner's is not reviewed (no model call, no budget, no
             # cadence count), and with the approval dial on ``off`` the proactive pass is
             # paused like the rest of the machine's own work.
-            scope = self._review_scope(channel)
+            scope = self._review_scope(channel, agents=agents)
             if not scope.admitted:
                 logger.debug("background review skipped (not the owner's turn)")
                 return
@@ -5721,8 +5803,10 @@ class Orchestrator:
         mode = notification_mode(getattr(self, "get_setting", None), platform or None)
         if mode == "off":
             # H443 (display.memory_notifications): no line. The reviews still ran and
-            # wrote; nothing is kept to show later.
-            notices.clear()
+            # wrote; nothing is kept to show later (H403: on disk neither).
+            if notices:
+                notices.clear()
+                await self._save_review_notices()
             return cancelled
         # A preview of a fact is shown where the fact came from, or on the hub's own
         # screen: another conversation's facts are not sent to a chat service.
@@ -5739,10 +5823,13 @@ class Orchestrator:
             explain = getattr(notice, "explain", "")
             return f"{line}\n{explain}" if line and explain else line
 
+        # H403: what this turn takes off the waiting list is taken off the disk too.
+        changed = False
         if mode == "on":
             # A pass that only skipped things has no `on` line: nothing to keep for it.
             for sid in [sid for sid in notices if not str(notices[sid])]:
                 notices.pop(sid, None)
+                changed = True
         if local_unbound:
             # Nobody signed in at the hub's own machine: this turn is shown (and uses up)
             # only its own conversation's notice, counts only; the others wait for the
@@ -5761,6 +5848,9 @@ class Orchestrator:
                     while len(explained) > 4096:
                         explained.pop()
                 notices.pop(sid, None)
+                changed = True
+        if changed:
+            await self._save_review_notices()
         return cancelled
 
     async def refine(self, focus: str = "", session_id: Optional[str] = None) -> dict:
@@ -5922,7 +6012,8 @@ class Orchestrator:
             logger.info("learning review: %s", action)
         if isinstance(result, dict) and conversation_unclean:
             result["held_unclean"] = True
-        self._queue_review_summary(self.session_id, result, scope)
+        if self._queue_review_summary(self.session_id, result, scope):
+            await self._save_review_notices()
 
     def _attribute_review_usage(self, session_id: Optional[str], result: dict, usage: dict,
                                 *, trigger: str = "turn") -> None:
@@ -5967,24 +6058,25 @@ class Orchestrator:
         except Exception:
             logger.debug("review cost record skipped", exc_info=True)
 
-    def _queue_review_summary(self, session_id: Optional[str], result: dict, scope=None) -> None:
+    def _queue_review_summary(self, session_id: Optional[str], result: dict, scope=None) -> bool:
         """H403 — keep the pass's result for the session's next reply; a pass that did
-        nothing leaves no notice. Bounded per process, oldest session first. Only the
+        nothing leaves no notice. Bounded, oldest session first. Only the
         owner's own turns queue one: a stranger's review (a group chat, a non-admin token)
         must not put its summary in the pool the owner's replies drain, and the pool is
         never shown to anyone else (``_settle_background_review``). H443: what the line
         says (``display.memory_notifications``: nothing, what happened, or that with a
-        preview of each fact) is decided where it is shown."""
+        preview of each fact) is decided where it is shown. Whether a notice was queued:
+        the caller then saves the pool (``_save_review_notices``)."""
         from .learning.review_policy import unclean_explanation, review_notice
 
         notice = review_notice(result)
         if notice is None:
-            return
+            return False
         if scope is None:
             if current_principal().admin is not True:
-                return
+                return False
         elif scope.owner is not True and scope.local_unbound is not True:
-            return
+            return False
         if scope is not None and scope.local_unbound is True:
             # H443: a turn nobody signed in to (the local voice loop, the terminal) — its
             # held writes are told to the owner at their next turn, as counts, never the
@@ -6001,6 +6093,42 @@ class Orchestrator:
         while len(notices) >= _REVIEW_NOTICES_LIMIT:
             del notices[next(iter(notices))]
         notices[self._review_key(session_id)] = notice
+        return True
+
+    def _restore_review_notices(self, store) -> None:
+        """H403 — attach the store of waiting review summaries and take back what it
+        held: the summaries a run before a restart had not shown yet wait for the owner's
+        next reply again, as if this run had queued them, oldest first (one this run
+        queued already is newer and wins). Every later change is saved to the store."""
+        notices = self.__dict__.setdefault("_review_notices", {})
+        merged = dict(getattr(store, "notices", None) or {})
+        for sid, notice in notices.items():
+            merged.pop(sid, None)
+            merged[sid] = notice
+        while len(merged) > _REVIEW_NOTICES_LIMIT:
+            del merged[next(iter(merged))]
+        notices.clear()
+        notices.update(merged)
+        self._review_notice_store = store
+
+    async def _save_review_notices(self) -> None:
+        """H403 — after a change, put the waiting review summaries on disk, so a restart
+        neither loses one not yet shown nor shows one again. The snapshot is taken here,
+        on the event loop, and written off it; a write that finishes after a newer one is
+        dropped. A hub without the store keeps them in process memory only. A failed
+        write never fails the turn or the review: it is logged, and the copy in memory
+        still serves this run."""
+        store = self.__dict__.get("_review_notice_store")
+        if store is None:
+            return
+        try:
+            number, data = store.snapshot(self.__dict__.get("_review_notices") or {})
+            await asyncio.to_thread(store.write, number, data)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("review notices could not be saved; the summaries waiting for the owner are "
+                           "kept for this run only", exc_info=True)
 
     async def _record_living_memory_after_turn(
         self,
@@ -6295,8 +6423,10 @@ class Orchestrator:
         )
         # H20 learning loop: fire-and-forget per-turn review (default-off, gated
         # inside — cognition.review_enabled + cadence/daily budget). Never blocks
-        # the turn; never raises into the seam.
-        self._spawn_background_review(text, synthesized, channel)
+        # the turn; never raises into the seam. H675: bounded by every agent that
+        # answered (the responder, and each agent a synthesized reply was made from).
+        answered = (responder_id, *(responses if isinstance(responses, dict) else ()))
+        self._spawn_background_review(text, synthesized, channel, agents=answered)
 
     async def complete_selected_image_turn(
         self, *, session_id: str, agent_id: str, question: str, answer: str,
@@ -7080,6 +7210,7 @@ class Orchestrator:
         # that agent as unpriced instead of at some other turn's model.
         self._last_models = {}
 
+        from .llm.local_fallback import fallback_models
         from .llm.usage_context import observer_scope
 
         reported_usage = {}
@@ -7137,7 +7268,7 @@ class Orchestrator:
                         plan.routes[agent_id], list(plan.anchor_rows), plan.instance, usage)
 
             try:
-                with observer_scope(meter):
+                with fallback_models() as alternatives, observer_scope(meter):
                     from .restart_runtime import runtime_for
 
                     resp = await asyncio.wait_for(
@@ -7146,6 +7277,8 @@ class Orchestrator:
                             **({"prepared": prepared} if prepared is not None else {}))),
                         timeout=seconds,
                     )
+                if agent_id in alternatives:
+                    self._last_models[agent_id] = alternatives[agent_id]
                 if isinstance(resp, str) and resp.strip():
                     if (resp in (LOCAL_SELECTION_UNAVAILABLE_REPLY, CLOUD_SELECTION_UNAVAILABLE_REPLY)
                             or resp.startswith(f"[{agent_id} no LLM backend]")):
@@ -7503,6 +7636,7 @@ class Orchestrator:
                         metadata["input_tokens"],
                         metadata["output_tokens"],
                         model=routed_model or cost_tracker.UNPRICED_MODEL,
+                        provider_usage=reported is not None,
                         # The route decides whether money moved; the id cannot. A paid
                         # OpenRouter id like "deepseek/deepseek-chat" reads exactly like
                         # an Ollama tag, and pricing the local families on the string
@@ -7664,6 +7798,10 @@ class Orchestrator:
             if not is_valid_session_id(session_id) or (memory_dir() / f"{session_id}.json").exists():
                 raise ValueError("new session ID unavailable")
         sid = await self.memory.new_session(session_id) if session_id is not None else await self.memory.new_session()
+        from .session_continuation import current_instance
+        from .session_transition import capture_created_session
+
+        capture_created_session(sid, current_instance(getattr(self, "checkpoints", None), sid))
         conversation = getattr(self.memory, "conversation", None)
         if session_id is not None and getattr(conversation, "persist", False):
             conversation._save_snapshot(sid)

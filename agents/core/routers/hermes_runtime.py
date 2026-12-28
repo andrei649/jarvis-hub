@@ -12,8 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.websockets import WebSocketDisconnect
 
-from agents.core.env_config import env_str
-from agents.core.host_policy import allowed_hosts, host_accepted
+from agents.core.host_policy import connection_host_accepted
 
 from ._deps import admin_guard
 
@@ -129,10 +128,8 @@ def _upgrade_request(ws: WebSocket) -> tuple[Request, str | None]:
     """Run the HTTP host/admin policy on a WebSocket upgrade."""
     if ws.query_params:
         raise HTTPException(403, "unsupported Hermes query")
-    server = ws.scope.get("server") or ("", 0)
     host = ws.headers.get("host", "")
-    if not host_accepted(host, bind_host=env_str("JARVIS_HOST", "127.0.0.1"),
-                         server_host=server[0] or "", allowed=allowed_hosts()):
+    if not connection_host_accepted(ws):
         raise HTTPException(403, "host not allowed")
     scheme = "https" if ws.url.scheme == "wss" else "http"
     origin = ws.headers.get("origin")

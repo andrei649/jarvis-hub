@@ -42,6 +42,7 @@ Apply = Callable[[Any, Any], Awaitable[dict]]
 BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     "settings.retention": ("agents.core.retention", "apply_approved"),   # H262
     "settings.voice_command": ("agents.core.voice.command_settings", "apply_approved"),   # H613
+    "memory.forget": ("agents.core.memory.removal", "apply_approved"),
     "backup.restore": ("agents.core.backup", "apply_approved"),   # H010: staged, then the hub restarts
     "skills.tap_add": ("agents.core.skills.taps", "apply_approved"),   # H025: a skill source is a trust root
     # G21 · H142: the HUD file browser's rename and delete, re-walked before they apply.
@@ -63,6 +64,7 @@ _APPLY: dict[str, Apply] = {}
 #: Kinds some processes must leave for another one: kind → (module, function), the
 #: function answering ``task`` with a reason to leave it APPROVED here, or None.
 BUILTIN_HOLDS: dict[str, tuple[str, str]] = {
+    "memory.forget": ("agents.core.memory.removal", "held_here"),
     "backup.restore": ("agents.core.backup", "restore_held_here"),   # H010 review r6
     # H624: only the hub can restart itself into the new (or previous) code.
     "hub.update": ("agents.core.hub_update_apply", "held_here"),
@@ -105,6 +107,8 @@ def enqueue(orch: Any, kind: str, *, title: str, payload: dict, preview: dict) -
             agent="owner", kind=kind, title=title,
             payload={**payload, "risk_tier": RISK_TIER, "reversible": False, "preview": preview},
             risk_tier=RISK_TIER, autonomy_level="ask", origin="manual",
+            # Keep reviewed private memory IDs in the local decision inbox.
+            **({"attention_mode": "none"} if kind == "memory.forget" else {}),
         )
     except HubUpdateActive:
         # A different signed update card already owns the durable singleton.

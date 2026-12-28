@@ -35,6 +35,9 @@ CHANNEL_STOP_BUDGET = 3.0
 CHANNEL_START_BUDGET = 30.0
 TASK_CANCEL_BUDGET = 2.0
 CLOSE_STEP_BUDGET = 3.0
+#: H426 — how long the stop gives queued long-term memory writes (turn embeddings) to land
+#: before they are dropped and counted (Hermes' ``_SYNC_DRAIN_TIMEOUT_S``).
+MEMORY_DRAIN_BUDGET = 5.0
 
 
 def warmup_timeout(value: Any) -> float:
@@ -165,5 +168,5 @@ async def wait_task(task: asyncio.Future, budget: float, what: str) -> bool:
 
 __all__ = [
     "CHANNEL_START_BUDGET", "CHANNEL_STOP_BUDGET", "CLOSE_STEP_BUDGET", "DEFAULT_WARMUP_TIMEOUT", "TASK_CANCEL_BUDGET", "WARMUP",
-    "WARMUP_SETTING", "WarmupState", "bounded", "gate_warmup", "wait_task", "warmup_timeout",
+    "MEMORY_DRAIN_BUDGET", "WARMUP_SETTING", "WarmupState", "bounded", "gate_warmup", "wait_task", "warmup_timeout",
 ]

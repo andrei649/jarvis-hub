@@ -208,7 +208,8 @@ def _goal_probe(orch: Any):
     return probe
 
 
-def tick_decision(orch: Any, session_id: str, state: Any, *, now: float | None = None, kernel=None):
+def tick_decision(orch: Any, session_id: str, state: Any, *, now: float | None = None, kernel=None,
+                  agent: str = "jarvis", budget_since=None, wall_seconds=DEFAULT_MAX_WALL_SECONDS):
     """May this tick run? ``(allowed, reason)``.
 
     With the Action Kernel on (``JARVIS_ACTION_KERNEL``), the tick is a
@@ -221,15 +222,15 @@ def tick_decision(orch: Any, session_id: str, state: Any, *, now: float | None =
     from .kernel.budget import BudgetLedger, BudgetLimits
     from .llm.request_context import session_scope
 
-    ledger = BudgetLedger(limits=BudgetLimits(max_wall_seconds=float(DEFAULT_MAX_WALL_SECONDS)))
-    since = _budget_since(session_id) if session_id else None
+    ledger = BudgetLedger(limits=BudgetLimits(max_wall_seconds=float(wall_seconds)))
+    since = budget_since if budget_since is not None else (_budget_since(session_id) if session_id else None)
     ledger.start(float(since or getattr(state, "created_at", 0.0) or time.time()))
     max_ticks = int(getattr(state, "max_ticks", 0) or 0)
     if max_ticks:
         # The tick about to fire counts: ticks_fired + 1 may not exceed the backstop.
         ledger.register_dimension("loop_ticks", limit=max_ticks,
                                   used=int(getattr(state, "ticks_fired", 0) or 0) + 1, unit="ticks")
-    action = Action(kind=TICK_KIND, agent="jarvis", title="Loop wakeup",
+    action = Action(kind=TICK_KIND, agent=agent, title="Loop wakeup",
                     payload={"session_id": session_id,
                              "tick": int(getattr(state, "ticks_fired", 0) or 0) + 1, "risk_tier": 0},
                     origin="generated")
@@ -266,7 +267,7 @@ def tick_decision(orch: Any, session_id: str, state: Any, *, now: float | None =
     policy = getattr(getattr(orch, "autonomy", None), "policy", None) or getattr(orch, "autonomy_policy", None)
     if policy is not None:
         try:
-            mode = policy.effective_mode("jarvis")
+            mode = policy.effective_mode(agent)
         except Exception:  # noqa: BLE001
             mode = "off"
         if mode == "off":

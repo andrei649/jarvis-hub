@@ -233,6 +233,27 @@ async def test_telegram_stream_masks_frames_and_holds_a_possible_silence():
 
 # ── silence and visible failure on the channel turn ──────────────────────────────
 
+
+@pytest.fixture
+def job_runner(tmp_path):
+    from types import SimpleNamespace
+
+    from agents.core.autonomy.jobs import JobRunner, JobStore
+
+    store = JobStore(tmp_path / "jobs.db")
+    try:
+        def start(channels):
+            runner = JobRunner(store, orch=SimpleNamespace(channels=channels),
+                               scheduler=lambda: None, quiet=lambda: False)
+            job = runner.create(name="outbound safety", schedule_text="0 9 * * *",
+                                action={"type": "remind", "message": "fixture"})
+            return runner, job
+
+        yield start
+    finally:
+        store.close()
+
+
 def test_the_router_drops_silence():
     decision = DeliveryRouter().resolve(SessionSource(channel="telegram", sender="1"), text="[SILENT]")
     assert decision.send is False and decision.reason == "agent-silence"
@@ -256,14 +277,11 @@ async def test_the_manager_sends_nothing_for_silence():
 
 
 @pytest.mark.asyncio
-async def test_job_delivery_leaves_silence_to_the_agent_gate():
+async def test_job_delivery_leaves_silence_to_the_agent_gate(job_runner):
     """An agent job's ``[SILENT]`` is suppressed before delivery (``jobs_gates`` →
     ``Suppressed: model_silent``, covered in tests/test_job_gates.py). ``_send`` itself
     keeps the no-agent contract: a script whose output is literally ``[SILENT]`` is
     delivered as written (tests/test_job_gates.py::test_no_agent_silent_token_is_literal_output)."""
-    from types import SimpleNamespace
-
-    from agents.core.autonomy.jobs import JobRunner
     from agents.core.autonomy.jobs_gates import is_silent_response
 
     assert is_silent_response("[SILENT]")
@@ -275,10 +293,10 @@ async def test_job_delivery_leaves_silence_to_the_agent_gate():
             sent.append(message)
             return True
 
-    runner = JobRunner.__new__(JobRunner)
-    runner._orch = SimpleNamespace(channels={"ntfy": _Fake()})
-    assert (await runner._send("[SILENT]", "ntfy")) == "delivered to ntfy"
+    runner, job = job_runner({"ntfy": _Fake()})
+    assert (await runner._deliver("[SILENT]", "ntfy", job=job)) == "delivered to ntfy"
     assert sent == ["[SILENT]"]
+    assert [row["status"] for row in runner.store.deliveries.list()] == ["sent"]
 
 
 @pytest.mark.asyncio
@@ -287,22 +305,18 @@ async def test_job_delivery_leaves_silence_to_the_agent_gate():
     (f"key={ANTHROPIC}\x00", "key=[REDACTED:anthropic_key]"),
 ])
 async def test_job_literal_delivery_reaches_telegram_without_bypassing_safety(
-    monkeypatch, message, expected,
+    monkeypatch, job_runner, message, expected,
 ):
-    from types import SimpleNamespace
-
-    from agents.core.autonomy.jobs import JobRunner
-
     monkeypatch.setenv("AUTONOMY_OWNER_CHAT_ID", "5")
     channel = _telegram()
-    runner = JobRunner.__new__(JobRunner)
-    runner._orch = SimpleNamespace(channels={"telegram": channel})
-    assert await runner._send(message, "telegram") == "delivered to telegram"
+    runner, job = job_runner({"telegram": channel})
+    assert await runner._deliver(message, "telegram", job=job) == "delivered to telegram"
     assert len(channel.client.posts) == 1
     method, body = channel.client.posts[0]
     assert method == "sendMessage" and body["text"] == expected
     assert body["chat_id"] == 5
     assert "_literal_job_output" not in body
+    assert [row["status"] for row in runner.store.deliveries.list()] == ["sent"]
 
 
 @pytest.mark.asyncio

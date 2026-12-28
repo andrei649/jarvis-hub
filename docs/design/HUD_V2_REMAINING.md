@@ -1,10 +1,81 @@
 # HUD v2 — Remaining work (next PR)
 
+Desktop Company Room offers an explicit [task completion check](../automations-operations.md#verify-an-approved-goal) before approval. Native mobile remains frozen. Independent output checks and replanning remain open.
+
+Desktop Chat and Jobs show [scheduled configuration problems](../automations-operations.md#check-a-job-before-it-starts) with an explicit recheck. Repair and resume are separate decisions.
+
+Desktop Chat and Jobs can [acknowledge a scheduled incident](../automations-operations.md#acknowledge-a-scheduled-incident) and check the recorded result. Native mobile remains outside this change during the freeze.
+
+Desktop Chat and Jobs show the [scheduler callback and missed-slot history](../automations-operations.md#check-the-scheduler-and-missed-runs). Refresh to inspect the serving process, linked request and recorded run. [Older attempts](../automations-operations.md#find-an-older-run) are available per job and across jobs, including retained records after deletion. Native mobile stays frozen.
+
+Desktop Chat supports [one recurring instruction per saved conversation](../automations-operations.md#repeat-an-instruction-in-the-same-conversation).
+The [Background work panel](../automations-operations.md#run-one-task-in-the-background) reports saved replies and reviews for recurring and one-off work. Start or cancel one task per saved chat. Refresh saved messages or open another conversation from its notice. Live Telegram delivery and notifications outside desktop Chat remain open. Native mobile stays frozen.
+
+Desktop Chat and Jobs share [owner review of suggested schedules](../automations-operations.md#review-a-suggestion-from-chat). The Chat tool can propose creation, edits and pauses. Review the current and proposed settings and the delivery destination. Older clients receive only creation suggestions. Native mobile has no proposal review during the freeze.
+
+Desktop Chat and Jobs share [same-tab recovery](../automations-operations.md#recover-a-missing-creation-reply)
+for template and custom creation. Keep cross-tab recovery open. Native mobile stays frozen.
+
+Desktop Chat opens the [scheduled jobs panel](../automations-operations.md#manage-a-reminder-from-chat) from Options. It shares the existing administrator checks and template editor. The entry and delete confirmation support English and Romanian. Some editor controls remain English. Native mobile stays frozen.
+
+Desktop Provider Quota now shows [daily estimates and a private comparison](../DAILY_USE_P0.md#check-daily-cloud-spending).
+The limit link filters Settings to the relevant field. Native mobile stays frozen.
+
+[Chat save warnings](../chat-reconnect.md#when-a-chat-save-cannot-be-confirmed)
+keep text available in the current desktop tab when the hub reports a failed
+snapshot. Native mobile has no corresponding recovery panel. The separate
+[native startup window](../../desktop/README.md#if-the-desktop-cannot-start)
+can retry before the HUD loads. It is desktop-only. Recovery after a crash in
+an open workspace remains separate work.
+
+In [desktop Chat](../chat-reconnect.md#find-name-or-copy-a-conversation-from-chat),
+`/open` selects a saved conversation in the current window and `/branch` opens
+the existing copy review. Native mobile has no equivalent command dialog.
+The shared owner command `/title` reads or renames the selected conversation.
+
+Desktop Chat can [reconnect a typed reply](../chat-reconnect.md#resume-the-same-reply) in the same
+page. In **Options**, enable reconnect or **Hold follow-ups** independently.
+The latter keeps later typed messages in the tab for individual release. A short interruption can now recover
+ordered events without submitting the prompt again. A notice above the input
+explains the retry. If the window ends or the hub can no longer resume,
+check the fragment and activity before repeating work. Owners can also opt into [saved fragments](../chat-reconnect.md#read-an-interrupted-answer-after-reopening)
+and reopen recent interrupted text after a reload or hub restart. Desktop users can separately enable
+[encrypted browser copies](../chat-reconnect.md#recover-unsent-text) of
+the composer and held text. Unlocking is read-only. Live generation,
+attachments and automatic queue restoration remain open. Mobile stays frozen.
+
+The optional desktop hub copy includes [tool outcomes](../chat-reconnect.md#check-what-an-interrupted-tool-did)
+under recent questions. Reopen as the owner for a fresh check of signed file
+receipts. Keep unknown effects visible. Other action paths and native mobile
+still need separate evidence.
+
+Desktop text sends and held follow-ups now check the [selected chat instance](../chat-reconnect.md#when-a-conversation-is-replaced). Keep the hub and desktop versions together. Native mobile, vision requests and recovery across a restart remain separate work.
+
+December 8 · Desktop Chat watches the selected conversation while the tab is open. If another window deletes it, Nerva can offer **Open current chat** before the next send. Your draft stays in the field. Check the recipient and attachments after switching. The notice never sends, selects or resumes a conversation by itself.
+
+The owner-only presence endpoint supports waiting up to 20 seconds for a deletion and returns no transcript. The browser checks about every four seconds while connected. Short reads leave connections available for other windows. A refused, unavailable or ambiguous read cannot declare the conversation gone. Before opening another chat from this notice the client checks again. A refused send still has its own recovery path on older hubs.
+
+Desktop Chat can [open the same conversation in another window](../chat-reconnect.md#open-the-same-chat-in-another-window). Refresh the saved messages from Options. Live generation stays in its original window. Native shell pop-outs, cross-device continuity and native mobile remain outside this browser trial.
+
+The two-window routing test uses a disposable hub, a real deletion and local model responders. It checks the notice, the draft and the single restored send in the new history. Reusing the same ID for another conversation still needs a send-time identity check. Native mobile stays frozen.
+
+Desktop Chat [Steer](../chat-reconnect.md#correct-a-running-local-reply) keeps unconfirmed corrections available after Stop or a lost connection. Optional encrypted copies label corrections separately. [Workshop tasks](../chat-reconnect.md#return-a-workshop-correction-to-chat) can now save a shared correction and return a held revision once to the original desktop chat. Two windows retained a readable copy after a lost response. Check recovery across a full restart. Native mobile stays frozen.
+
+Desktop Sessions offers [explicit read and unread marks](../hermes-preview.md#track-unread-replies) with a filter over loaded pages. Native mobile remains frozen. System alerts, background delivery and unread message counts are outside this control.
+
+Owners can [branch a retained chat and move a conversation](../hermes-preview.md#branch-a-chat-or-move-it-to-a-project) in desktop Sessions or the terminal. Native mobile remains frozen and has no corresponding controls. Editor conversations stay in their bound workspace.
+
+Owners can [browse by source and recorded tool calls](../hermes-preview.md#browse-by-source-and-recorded-calls) in desktop Sessions and the terminal. The optional owner page projection leaves the recent guest and native mobile lists unchanged. Mobile remains frozen.
+
+Owners can [order local conversation alternatives](../DAILY_USE_P0.md#try-another-model-on-the-same-local-server) in desktop Model Setup or the CLI. GET and PUT `/api/admin/local-fallbacks` review and replace the profile list. Native mobile remains frozen.
+
+The [local task model menu](../DAILY_USE_P0.md#choose-the-local-model-for-a-side-task) is available in desktop Model Setup and the CLI. The admin editor changes one reviewed task at a time through GET and PUT `/api/admin/task-models`. Network Monitor identifies recorded attempts by task when available. The chat model stays separate. Native mobile remains frozen.
+
 December 8 · SW-03 · If a text send fails because its conversation disappeared, choose **Open current chat** to read the current history. Review the recipient, then use **Restore message** in an empty composer. Send it yourself when ready. Save a newer draft before clearing the field. The recovery copy covers plain typed text in this tab only. Copy anything you need before reloading, changing accounts, choosing another conversation from history or discarding the copies. Review attachments separately.
 
 An interrupted stream can leave partial text on screen. Check history, approvals and activity before retrying an action. Opening another chat never replays a request. Startup and desktop recovery also identify a change of conversation. Durable recovery after restart remains open. This change covers the desktop browser. Mobile stays frozen.
 
-The authenticated two-window case in `frontend/e2e/routing-consent.spec.ts` creates a disposable chat, opens it in both windows and deletes it from one. The second window receives the real refusal, opens the current conversation and restores the question. Only an explicit send reaches the loopback streaming model. The new history contains the question once. This exercises recovery on send. A proactive notification before the next request, other clients and device trials remain open.
+The authenticated two-window case lives in `frontend/e2e/routing-consent.spec.ts`. Other clients and device trials remain open.
 
 December 8 · Multi-window chat safety. If another window switches the shared session during a history read, `GET /memory` can return `409 session_changed`. Refresh the selection before reading again. A session clear refuses an absent selection or a switch during authorization. If a switch happens after clearing starts, a successful response with `selection_changed` true and `new_session` null means the original was cleared. Keep the newer selection and never repeat that clear automatically. These protections apply to the existing HTTP endpoints. Mobile remains frozen.
 
@@ -15,6 +86,8 @@ If a reply finishes during Stop, read its result and any pending approvals. If t
 December 8 · SW-01 · Open the version at the bottom of the main HUD to inspect the running installation. The panel compares the script in this tab with the installed HUD entry and the server's startup commit with the checkout now on disk. Save drafts before reloading a stale tab. A changed server revision needs a restart when work is safe to interrupt. No restart or reload happens automatically.
 
 The authenticated `GET /api/status/runtime` returns the profile name and kind without paths. A custom root can still use the default profile name. The model readings describe the hub. Check the destination and history selection for each message. Missing Git metadata, a development server or an older backend can leave values unknown. Matching revisions cannot detect uncommitted Python edits. The comparison is desktop-only while mobile is frozen.
+
+December 9 · Named profiles can be started from the terminal with `nerva profile start NAME --port PORT` and routed by `nerva -p NAME` through a local port record and hub identity check. A stale record, wrong explicit URL or legacy hub is refused. `-p default` checks the default hub without named-profile discovery; an unselected command and standalone tools keep their existing routing. This covers trusted loopback use: preflight and command are separate connections, with no protection against a hostile listener replacement. The desktop **Profiles** picker now opens verified running profiles in separate browser tabs. The direct local owner can reach Chat, Sessions, Skills and Jobs. Starting a profile still requires the terminal. Profile deletion remains open. Native mobile stays frozen. See [Local named profiles](../profile-lifecycle.md).
 
 December 7 (`F58` · `HX-18`, `HX-22` / `E03`). Console → Build → Browser Broker (`frontend/src/panels/browser-broker.tsx`) adds EN/RO **Take over browser / Preia browserul** (`POST /api/browser/broker/sessions/{session_id}/takeover`) with an active takeover banner fencing agent dispatches (`409 human_takeover_active`), **Hand back to Nerva / Redă controlul către Nerva** (`POST .../handback`) with optional operator notes, and an HTTPS origin-bound **Password-blind vault fill / Completare oarbă din seif** region (`POST .../vault-fill`) with zero secret bytes exposed in HTTP responses, logs, transcripts, or DOM. Mobile: frozen, 2026-11-25.
 
@@ -1866,3 +1939,19 @@ H697 local continuation (2026-11-13, V53): initial transcript rehydration and de
 2026-11-13 local V69 (H005, still partial): `sessions history` adds bounded owner keyset traversal beyond the recent20 list, with exact-agent/unassigned, age and loaded metadata query filters. Explicit result/page caps, cursor continuation and stop reasons distinguish exhausted pages from a partial scan. Strict bounded whitelisted pages, dedup/order preservation and buffered output refuse malformed/repeated cursors or late failures without false completion. Default recent listing and existing session mutations/exports remain unchanged. Filtering is client-side within the scanned pages; source/tool-call filters, interactive browse and fixed snapshot isolation remain separate. CLI-only parity; existing UI/endpoints unchanged.
 
 2026-11-14 Lot 2 HUD reachability + H032 MoA presets: wired 13 previously uncalled backend routes into HUD v2 (`UNCALLED_BACKLOG` 54 -> 41) and added Console → Admin → MoA Presets (`MoaPresetsPanel`). `SubAgentsPanel` now exposes incremental transcript inspection (`/api/subagents/{id}/transcript`), final result lookup (`/api/subagents/{id}/result`), and batch completion claim (`/api/subagents/claim`). `A2AInboxPanel` adds outbound peer registry CRUD (`DELETE /api/a2a/peers/{name}`). `OAuthPanel` adds Nous Portal account status, PKCE login start, poll, and logout (`/api/oauth/nous/{status,login,poll,logout}`). `McpPanel` renders pending host elicitation cards and posts schema-typed answers (`/api/admin/mcp/elicitations/{card_id}/answer`). `ChannelDeliveriesDisclosure` adds `dead_targets` listing and `lift gone flag` (`/api/channels/dead-targets/clear`). `JobsPanel` adds durable incident acknowledgement (`/api/jobs/incidents/{incident_id}/ack`), cross-job recent runs (`/api/jobs/runs`), and structured KV notepad editing (`/api/jobs/{job_id}/notepad/keys`). `MoaPresetsPanel` manages `moa:<name>` committee presets, global activation, recent quorum/speedup telemetry, and one-shot governed synthesis over `/api/llm/moa/*`. Verified via backend parity/auth/OpenAPI gates and Vitest; live external provider and physical mobile device acceptance remain separate.
+
+## Automatic dashboard weather
+
+Opening Chat loads the dashboard. Automatic weather is now off by default,
+including on upgrades without a saved choice. To enable it, open **All
+settings** in the desktop console, search for **Automatic dashboard weather**
+under **General**, turn it on and save. The weather plugin must also be
+available. Asking for weather in chat still uses the normal plugin controls.
+
+When enabled, dashboard refreshes can contact wttr.in. The service sees the
+public IP address and can infer approximate location. The dashboard shares
+the result with users who can view it and caches it for up to two minutes.
+Turn the setting off to stop future dashboard lookups. A request already
+sent cannot be recalled. The desktop omits the city when the service
+supplies none. The dashboard response keeps the same fields for clients.
+Native mobile has no separate control.

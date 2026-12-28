@@ -73,6 +73,7 @@ class ProviderFailure:
     model: str | None
     status: int | None
     kind: str
+    retryable_local: bool = False
 
     def message(self) -> str:
         """A line composed from the fields alone (no provider text)."""
@@ -156,7 +157,8 @@ def provider_failure_scope():
 
 
 def note_provider_failure(provider: str, model: str | None, exc: BaseException | None = None, *,
-                          kind: str | None = None, status: int | None = None) -> None:
+                          kind: str | None = None, status: int | None = None,
+                          retryable_local: bool = False) -> None:
     """Record a failed call for the open scope; a no-op outside one. Never raises."""
     notes = _FAILURES.get()
     if notes is None:
@@ -166,6 +168,7 @@ def note_provider_failure(provider: str, model: str | None, exc: BaseException |
         notes.append(ProviderFailure(
             provider=str(provider or "unknown"), model=str(model) if model else None,
             status=status if status is not None else found_status,
-            kind=kind if kind in FAILURE_KINDS else found_kind))
+            kind=kind if kind in FAILURE_KINDS else found_kind,
+            retryable_local=retryable_local))
     except Exception:  # noqa: BLE001 — a note is never worth a failed reply
         logging.getLogger(__name__).debug("provider failure not noted", exc_info=True)

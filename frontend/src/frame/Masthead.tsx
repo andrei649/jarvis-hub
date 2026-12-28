@@ -36,6 +36,7 @@ import { AreaDrawer } from './AreaDrawer';
 import { AreaNav, inAppClick } from './AreaNav';
 import { fitRow, mediaMatches, spillsOver, stepsOf, textCut, useFitWatch, writeSteps } from './fit';
 import { MASTHEAD_STRINGS } from './frame-strings';
+import { ProfilePicker } from './ProfilePicker';
 import { StopButton } from './StopButton';
 import { fmt, LANGS, pick, type Lang } from './strings';
 import { useKillSwitch } from './useKillSwitch';
@@ -222,6 +223,7 @@ export function Masthead(props: MastheadProps) {
         {findChord && <kbd className="n-kbd n-masthead__key" data-key={findChord} aria-hidden="true" />}
       </button>
       <div className="n-masthead__tools">
+        <ProfilePicker lang={lang} demo={props.demo} />
         <LangSeg lang={lang} setLang={setLang} />
         <SchemeToggle lang={lang} scheme={scheme} theme={theme} setScheme={setScheme} />
         <button type="button" className="n-masthead__tool" data-anchor="glance" aria-label={s.glanceLabel} title={s.glanceLabel} onClick={() => onGlance()}>

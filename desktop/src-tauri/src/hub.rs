@@ -14,6 +14,7 @@ use crate::hub_policy::{self, Launch, Mode, Observed, Plan, Record};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use sysinfo::{
@@ -31,6 +32,8 @@ pub struct Owner {
     record_path: PathBuf,
     dir_file: PathBuf,
     log_path: PathBuf,
+    closing: AtomicBool,
+    lifecycle: Mutex<()>,
     record: Mutex<Option<Record>>,
     child: Mutex<Option<Child>>,
 }
@@ -65,6 +68,37 @@ fn still_ours(record: &Record) -> bool {
     }
 }
 
+fn open_log(path: &Path) -> Result<std::fs::File, String> {
+    let parent = path.parent().ok_or("no log directory")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let previous = parent.join("hub.previous.log");
+    for candidate in [path, &previous] {
+        if let Ok(metadata) = std::fs::symlink_metadata(candidate) {
+            if !metadata.file_type().is_file() {
+                return Err(format!("unsafe hub log path: {}", candidate.display()));
+            }
+        }
+    }
+    if path.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string())?;
+        }
+        std::fs::rename(path, &previous)
+            .map_err(|error| format!("could not rotate hub log: {error}"))?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path).map_err(|e| e.to_string())
+}
+
 impl Owner {
     pub fn new(data_dir: PathBuf, log_dir: PathBuf, config_dir: PathBuf) -> Self {
         Self {
@@ -73,6 +107,8 @@ impl Owner {
             record_path: data_dir.join(hub_policy::RECORD_FILE),
             dir_file: config_dir.join(hub_policy::DIR_FILE),
             log_path: log_dir.join("hub.log"),
+            closing: AtomicBool::new(false),
+            lifecycle: Mutex::new(()),
             record: Mutex::new(None),
             child: Mutex::new(None),
         }
@@ -115,6 +151,10 @@ impl Owner {
     /// Make sure a hub answers `/readyz`, starting one only when nothing listens.
     /// Blocking: call it off the main thread.
     pub fn ensure(&self) -> Result<Outcome, String> {
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        if self.closing.load(Ordering::SeqCst) {
+            return Err("the desktop app is closing".into());
+        }
         let mode = hub_policy::parse_mode(std::env::var(hub_policy::ENV_MODE).ok().as_deref())
             .unwrap_or_else(|why| {
                 eprintln!("{why}");
@@ -147,18 +187,21 @@ impl Owner {
                 record.shell = std::process::id();
                 self.write_record(&record)?;
                 *self.record.lock().unwrap() = Some(record.clone());
-                let mut alive = || still_ours(&record);
+                let mut alive = || !self.closing.load(Ordering::SeqCst) && still_ours(&record);
                 if hub_policy::wait_ready(
                     self.addr,
                     self.boot_timeout,
                     Duration::from_millis(500),
                     &mut alive,
                 ) {
-                    return Ok(Outcome::Owned);
+                    return self.open_outcome(Outcome::Owned);
                 }
                 // An orphan that never became ready: reap it, then start fresh.
                 eprintln!("Nerva hub: the earlier hub never became ready; stopping it");
-                self.release();
+                self.stop_owned();
+                if self.closing.load(Ordering::SeqCst) {
+                    return Err("the desktop app is closing".into());
+                }
                 if mode == Mode::External {
                     return Err("the hub this shell started earlier never became ready".into());
                 }
@@ -175,6 +218,9 @@ impl Owner {
     /// Start a hub from a checkout that passes every check; otherwise start nothing,
     /// say why, and wait for one the owner starts.
     fn spawn_or_wait(&self) -> Result<Outcome, String> {
+        if self.closing.load(Ordering::SeqCst) {
+            return Err("the desktop app is closing".into());
+        }
         match self.resolve() {
             Ok(launch) => self.spawn(launch),
             Err(why) => {
@@ -182,13 +228,7 @@ impl Owner {
                 let _ = notify_rust::Notification::new()
                     .appname("Nerva")
                     .summary("Start the Nerva hub yourself")
-                    .body(&crate::notify::clean(
-                        &format!(
-                            "Run start.sh, or set {} to your Nerva folder. {why}",
-                            hub_policy::ENV_DIR
-                        ),
-                        200,
-                    ))
+                    .body("Run start.sh, or set NERVA_DESKTOP_HUB_DIR to your Nerva folder.")
                     .show();
                 self.wait_external()
             }
@@ -200,11 +240,19 @@ impl Owner {
             self.addr,
             self.boot_timeout,
             Duration::from_millis(500),
-            &mut || true,
+            &mut || !self.closing.load(Ordering::SeqCst),
         ) {
-            Ok(Outcome::External)
+            self.open_outcome(Outcome::External)
         } else {
             Err(format!("no Nerva hub became ready at http://{}", self.addr))
+        }
+    }
+
+    fn open_outcome(&self, outcome: Outcome) -> Result<Outcome, String> {
+        if self.closing.load(Ordering::SeqCst) {
+            Err("the desktop app is closing".into())
+        } else {
+            Ok(outcome)
         }
     }
 
@@ -241,11 +289,26 @@ impl Owner {
         Ok(launch)
     }
 
-    fn spawn(&self, launch: Launch) -> Result<Outcome, String> {
-        if let Some(parent) = self.log_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    // Never leave an untracked service running if the ownership record cannot be saved.
+    fn record_child(&self, record: Record, mut child: Child) -> Result<(), String> {
+        if let Err(why) = self.write_record(&record) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(why);
         }
-        let log = std::fs::File::create(&self.log_path).map_err(|e| e.to_string())?;
+        eprintln!(
+            "Nerva hub: started pid {} (launch {}), log {}",
+            record.pid,
+            record.nonce,
+            self.log_path.display()
+        );
+        *self.record.lock().unwrap() = Some(record);
+        *self.child.lock().unwrap() = Some(child);
+        Ok(())
+    }
+
+    fn spawn(&self, launch: Launch) -> Result<Outcome, String> {
+        let log = open_log(&self.log_path)?;
         let err_log = log.try_clone().map_err(|e| e.to_string())?;
         let mut command = Command::new(&launch.python);
         command
@@ -289,20 +352,15 @@ impl Owner {
             exe,
             shell: std::process::id(),
         };
-        self.write_record(&record)?;
-        eprintln!(
-            "Nerva hub: started pid {pid} (launch {}), log {}",
-            record.nonce,
-            self.log_path.display()
-        );
-        *self.record.lock().unwrap() = Some(record);
-        *self.child.lock().unwrap() = Some(child);
+        self.record_child(record, child)?;
         let mut alive = || {
-            self.child
-                .lock()
-                .unwrap()
-                .as_mut()
-                .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+            !self.closing.load(Ordering::SeqCst)
+                && self
+                    .child
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .is_some_and(|c| matches!(c.try_wait(), Ok(None)))
         };
         if hub_policy::wait_ready(
             self.addr,
@@ -310,9 +368,12 @@ impl Owner {
             Duration::from_millis(500),
             &mut alive,
         ) {
-            return Ok(Outcome::Owned);
+            return self.open_outcome(Outcome::Owned);
         }
-        self.release();
+        self.stop_owned();
+        if self.closing.load(Ordering::SeqCst) {
+            return Err("the desktop app is closing".into());
+        }
         // Another hub took the port while ours was starting (ours then exits on the
         // bind): use that one rather than report a failure.
         if hub_policy::port_open(self.addr, Duration::from_millis(500)) {
@@ -328,11 +389,19 @@ impl Owner {
     /// carry the recorded start time and executable. A hub the shell did not start is
     /// never touched.
     pub fn release(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        self.stop_owned();
+    }
+
+    fn stop_owned(&self) {
         let record = self.record.lock().unwrap().clone();
         let mut child = self.child.lock().unwrap().take();
         if let Some(record) = record {
             stop(&record, child.as_mut());
             self.clear_record();
+        } else if let Some(child) = child.as_mut() {
+            let _ = child.kill();
         }
         if let Some(mut child) = child {
             let _ = child.wait();
@@ -404,10 +473,104 @@ fn stop(record: &Record, mut child: Option<&mut Child>) {
     hard_stop(record, &mut child);
 }
 
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use std::io::Write;
+    use std::sync::Arc;
+
+    #[test]
+    fn keeps_only_the_latest_previous_log_and_preserves_logs_on_rotation_error() {
+        let root = std::env::temp_dir().join(format!("nerva-log-{}", hub_policy::new_nonce()));
+        let current = root.join("hub.log");
+        for value in ["first", "second", "third"] {
+            let mut log = open_log(&current).unwrap();
+            log.write_all(value.as_bytes()).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&current).unwrap(), "third");
+        assert_eq!(
+            std::fs::read_to_string(root.join("hub.previous.log")).unwrap(),
+            "second"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&current, &root.join("hub.previous.log")] {
+                assert_eq!(
+                    std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+        }
+        std::fs::remove_file(root.join("hub.previous.log")).unwrap();
+        std::fs::create_dir(root.join("hub.previous.log")).unwrap();
+        assert!(open_log(&current).is_err());
+        assert_eq!(std::fs::read_to_string(&current).unwrap(), "third");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn app_exit_cancels_the_boot_wait_and_closes_the_owner() {
+        let root = std::env::temp_dir().join(format!("nerva-exit-{}", hub_policy::new_nonce()));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut owner = Owner::new(root.join("data"), root.join("logs"), root.join("config"));
+        owner.addr = listener.local_addr().unwrap();
+        owner.boot_timeout = Duration::from_secs(30);
+        let owner = Arc::new(owner);
+        let waiter = Arc::clone(&owner);
+        let waiting = std::thread::spawn(move || {
+            let _guard = waiter.lifecycle.lock().unwrap();
+            waiter.wait_external()
+        });
+        // Wait for the actual readiness probe before quitting. Closing the
+        // socket releases its read without relying on process scheduling.
+        let (probe, _) = listener.accept().unwrap();
+        drop(listener);
+        drop(probe);
+        let (done, finished) = std::sync::mpsc::channel();
+        let closing = Arc::clone(&owner);
+        std::thread::spawn(move || {
+            closing.release();
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("quit waited for the full boot timeout");
+        assert!(waiting.join().unwrap().is_err());
+        assert!(owner.ensure().is_err());
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn failed_record_write_reaps_the_exact_child() {
+        let root = std::env::temp_dir().join(format!("nerva-record-{}", hub_policy::new_nonce()));
+        std::fs::create_dir_all(&root).unwrap();
+        let blocked = root.join("blocked-data");
+        std::fs::write(&blocked, "not a directory").unwrap();
+        let owner = Owner::new(blocked, root.join("logs"), root.join("config"));
+        let exe = which("sleep").unwrap();
+        let child = Command::new(&exe).arg("30").spawn().unwrap();
+        let pid = child.id();
+        let record = Record {
+            pid,
+            started: 1,
+            nonce: hub_policy::new_nonce(),
+            exe,
+            shell: std::process::id(),
+        };
+        assert!(owner.record_child(record, child).is_err());
+        assert!(
+            live(pid).is_none(),
+            "failed ownership record left a child running"
+        );
+        assert!(owner.read_record().is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     /// A stand-in checkout whose `serve.py` answers `/readyz` on a test port.
     fn fake_checkout(root: &Path, port: u16) -> PathBuf {
@@ -489,6 +652,19 @@ mod tests {
         // Quit stops it and drops the record.
         second.release();
         assert!(second.read_record().is_none());
+        // The simulated crashed shell is still the parent in this test. Reap
+        // its child before checking the port. During exit the executable can
+        // disappear from /proc before the kernel closes the listening socket.
+        let mut child = first.child.lock().unwrap().take().unwrap();
+        let deadline = std::time::Instant::now() + STOP_GRACE;
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the adopted service did not exit");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(!hub_policy::port_open(
             second.addr,
             Duration::from_millis(300)
@@ -516,8 +692,9 @@ mod tests {
         );
         assert!(third.read_record().is_none());
 
-        // A forged record naming that external process (wrong start time) is ignored.
-        third
+        // A new shell ignores a forged record naming that external process (wrong start time).
+        let fourth = owner(Duration::from_secs(20));
+        fourth
             .write_record(&Record {
                 pid: theirs.id(),
                 started: 1,
@@ -526,13 +703,16 @@ mod tests {
                 shell: std::process::id(),
             })
             .unwrap();
-        assert_eq!(third.ensure(), Ok(Outcome::External));
-        third.release();
+        assert_eq!(fourth.ensure(), Ok(Outcome::External));
+        fourth.release();
         assert!(
             matches!(theirs.try_wait(), Ok(None)),
             "a forged record kills nothing"
         );
-        assert!(third.read_record().is_none(), "the stale record is dropped");
+        assert!(
+            fourth.read_record().is_none(),
+            "the stale record is dropped"
+        );
 
         let _ = theirs.kill();
         let _ = theirs.wait();
@@ -542,7 +722,7 @@ mod tests {
             std::env::temp_dir().join(format!("nerva-hub-test-{}", hub_policy::new_nonce()));
         let planted = fake_checkout(&shared, port);
         std::env::set_var(hub_policy::ENV_DIR, &planted);
-        let why = third.resolve().unwrap_err();
+        let why = fourth.resolve().unwrap_err();
         assert!(why.contains("not safe to run"), "{why}");
         // A per-user hub-dir.txt names the checkout when the variable is unset.
         std::env::remove_var(hub_policy::ENV_DIR);
@@ -552,7 +732,7 @@ mod tests {
             dir.to_str().unwrap(),
         )
         .unwrap();
-        assert_eq!(third.resolve().map(|l| l.dir), Ok(dir.clone()));
+        assert_eq!(fourth.resolve().map(|l| l.dir), Ok(dir.clone()));
         let _ = std::fs::remove_dir_all(&shared);
         let _ = std::fs::remove_dir_all(&root);
     }

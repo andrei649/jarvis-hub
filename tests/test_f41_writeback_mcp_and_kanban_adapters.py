@@ -128,23 +128,37 @@ def test_mcp_router_wires_spend_options_and_consent_grant_revoke_routes(monkeypa
     assert srv.tool_costs == {"run_sql": 0.25}
     srv.tools = [MCPTool("run_sql", "Execute SQL", {"type": "object"}, "paid-db", {"readOnlyHint": False})]
 
+    offered = client.get("/api/admin/mcp").json()["servers"][0]["tools"][0]
+    digest = offered["definition_digest"]
+    assert digest == srv.tools[0].definition_digest
+    assert offered["input_schema"] == srv.tools[0].input_schema
+    endpoint = "/api/admin/mcp/paid-db/consent"
+    assert client.post(endpoint, json={"tool": "run_sql"}).status_code == 422
+    changed = MCPTool("run_sql", "Changed SQL", {"type": "object"}, "paid-db", {"readOnlyHint": False})
+    original = srv.tools
+    srv._replace_tools([changed])
+    stale = client.post(endpoint, json={"tool": "run_sql", "definition_digest": digest})
+    assert stale.status_code == 409 and stale.json()["error"] == "definition_changed"
+    assert srv.revoke_consent() == 0
+    srv._replace_tools(original)
+
     grant_once = client.post(
         "/api/admin/mcp/paid-db/consent",
-        json={"tool": "run_sql", "duration": "once"},
+        json={"tool": "run_sql", "definition_digest": digest, "duration": "once"},
     )
     assert grant_once.status_code == 200, grant_once.text
     assert grant_once.json()["duration"] == "once"
 
     missing_sid = client.post(
         "/api/admin/mcp/paid-db/consent",
-        json={"tool": "run_sql", "duration": "session"},
+        json={"tool": "run_sql", "definition_digest": digest, "duration": "session"},
     )
     assert missing_sid.status_code == 400
     assert missing_sid.json()["error"] == "session_id_required"
 
     grant_session = client.post(
         "/api/admin/mcp/paid-db/consent",
-        json={"tool": "run_sql", "duration": "session", "session_id": "chat-9"},
+        json={"tool": "run_sql", "definition_digest": digest, "duration": "session", "session_id": "chat-9"},
     )
     assert grant_session.status_code == 200, grant_session.text
 
@@ -155,7 +169,7 @@ def test_mcp_router_wires_spend_options_and_consent_grant_revoke_routes(monkeypa
 
     cross_site = client.post(
         "/api/admin/mcp/paid-db/consent",
-        json={"tool": "run_sql", "duration": "once"},
+        json={"tool": "run_sql", "definition_digest": digest, "duration": "once"},
         headers={"sec-fetch-site": "cross-site"},
     )
     assert cross_site.status_code == 403

@@ -164,7 +164,7 @@ async def test_daytime_delivery_is_unchanged_and_costs_no_budget(store, no_estop
 
 
 @pytest.mark.asyncio
-async def test_a_refused_flush_keeps_the_rest_in_order(store, no_estop):
+async def test_legacy_holds_require_review_even_when_transport_recovers(store, no_estop):
     telegram = _Telegram(ok=False)
     runner, _scheduler, state = _runner(store, _orch(telegram), quiet=True)
     job = runner.create(name="a", schedule_text="every day at 3", action=REMIND)
@@ -172,10 +172,12 @@ async def test_a_refused_flush_keeps_the_rest_in_order(store, no_estop):
         store.hold(job.id, message, None)
     state["quiet"] = False
     assert await runner.flush_held() == 0
-    assert [h.text for h in store.held()] == ["one", "two"]   # nothing lost, nothing reordered
+    rows = store.deliveries.list(open_only=True)
+    assert [r["status"] for r in rows] == ["unknown", "unknown"]
+    assert [store.deliveries.preview(r["id"])["text"] for r in reversed(rows)] == ["one", "two"]
     telegram.ok = True
-    assert await runner.flush_held() == 2
-    assert [t for t, _ in telegram.sent] == ["one", "one", "two"][1:] or [t for t, _ in telegram.sent][-2:] == ["one", "two"]
+    assert await runner.flush_held() == 0
+    assert telegram.sent == []
     assert store.held_count() == 0
 
 

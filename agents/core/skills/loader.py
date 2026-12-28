@@ -742,17 +742,18 @@ class Skill:
             "environments": self.environments,
             "requires_apps": self.requires_apps,
             "required_env": self.required_env,
-            # H342: the required names set nowhere (never a value).
+            # H342: the required names set nowhere, then the declared credential files not in
+            # place (never a value, never a file's content).
             "setup_needed": self._setup_needed(),
             "hermes": self.hermes_meta,
         }
 
     def _setup_needed(self) -> list[str]:
-        if not self.required_env:
+        if not self.required_env and not self.required_files:
             return []
         from . import skill_secrets
 
-        return skill_secrets.missing(self)
+        return skill_secrets.missing(self) + skill_secrets.missing_files(self)
 
     @property
     def description(self) -> str:
@@ -798,6 +799,13 @@ class Skill:
                 if isinstance(e, dict) and e.get("name")]
 
     @property
+    def required_files(self) -> list[str]:
+        """Paths of the credential files the skill declares (H342); never their content."""
+        from . import skill_secrets
+
+        return [row["path"] for row in skill_secrets.declared_files(self)]
+
+    @property
     def hermes_meta(self) -> dict:
         return dict(self.manifest.get("hermes", {}))
 
@@ -824,10 +832,11 @@ class Skill:
         if ready != "ready":
             logger.info("Skill '%s' is %s; command '%s' refused", self.name, why, command)
             return f"[skill:{self.name}] is {why}"
-        if runnable and self.required_env:
+        if runnable and (self.required_env or self.required_files):
             # H496 (review M1): a skill that declares credentials runs on the owner's — its
             # stored setup values, or the same names from the hub's own environment, which
-            # its code reads. A guest turn runs it only when the owner shared the skill.
+            # its code reads, or the credential files the owner put in its folder (H342). A
+            # guest turn runs it only when the owner shared the skill.
             # Every path that runs a skill command (the model's tools, a plain-text
             # ``skill command`` dispatched by the orchestrator) comes through here.
             from agents.core.security.credential_scope import KIND_SKILL, allowed
@@ -837,14 +846,16 @@ class Skill:
                                self.name)
                 return (f"[skill:{self.name}] uses the owner's credentials, which are not "
                         "shared with guests")
-            # H342: a runnable skill whose required variables are set nowhere does not run.
+            # H342: a runnable skill whose required variables are set nowhere, or whose
+            # declared credential files are not in its folder, does not run.
             from . import skill_secrets
 
             unset = skill_secrets.missing(self)
-            if unset:
-                logger.info("Skill '%s' needs setup (%d variable(s)); command '%s' refused",
-                            self.name, len(unset), command)
-                return skill_secrets.setup_message(self.name, unset)
+            absent = skill_secrets.missing_files(self)
+            if unset or absent:
+                logger.info("Skill '%s' needs setup (%d variable(s), %d credential file(s)); "
+                            "command '%s' refused", self.name, len(unset), len(absent), command)
+                return skill_secrets.setup_message(self.name, unset, absent)
             stored = skill_secrets.skill_env(self)
             secrets = tuple(stored.values())
             if stored and (context or not cmd_fn):
@@ -1107,18 +1118,20 @@ class SkillLoader:
         only to date what was learned, never to decide trust."""
         return self._approval_store.approved_times(paths)
 
-    def note_usage(self, name: str, kind: str) -> None:
+    def note_usage(self, name: str, kind: str, *more: str) -> None:
         """H354 — count one ``view`` or ``patch`` of a skill in the attached sidecar.
 
         ``use`` is counted by the skill's own hook when it runs; the reads (``skill_view``)
         and edits (the owner's batch route, an approved batch) that never run it come
-        through here. Best-effort like that hook: no sidecar attached, or a broken one,
-        is a no-op and never fails the call that asked."""
+        through here. H349: ``more`` counts further kinds in the same write — a
+        ``skill_view`` served in full is ``view`` and ``use``. Best-effort like that hook:
+        no sidecar attached, or a broken one, is a no-op and never fails the call that
+        asked."""
         store = self._usage
         if store is None:
             return
         try:
-            store.bump(name, kind)
+            store.bump(name, kind, *more)
         except Exception:
             logger.debug("usage note skipped for %s/%s", name, kind, exc_info=True)
 

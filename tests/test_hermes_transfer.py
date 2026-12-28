@@ -113,6 +113,7 @@ def test_review_apply_repeat_retrieve_and_undo(tmp_path):
     cp.initialize()
     try:
         assert status(cp, first["session_id"]).source == "hermes"
+        assert cp.session_title(first["session_id"])["title"] == "Hermes · One"
         assert [r["content"] for r in seed(cp, first["session_id"])] == [
             "synthetic hello", "synthetic answer"]
         assert all(r["foreign_origin"] == "hermes" for r in seed(cp, first["session_id"]))
@@ -336,3 +337,71 @@ def test_receipts_do_not_create_an_empty_profile_or_cross_profiles(tmp_path):
     assert not (destination / "checkpoints").exists()
     assert cli(source, args)[0] == 2
     assert cli(destination, [*args, "--source-root", str(source)])[0] == 2
+
+
+def test_split_review_rejects_old_page_consent_and_recovers_after_interruption(tmp_path, monkeypatch):
+    from scripts import hermes_transfer as transfer
+
+    source, destination = fixture(tmp_path)
+    with sqlite3.connect(source / "state.db") as db:
+        db.execute("DELETE FROM messages WHERE session_id='chat_one'")
+        # A question at the 100th position must stay with its answer.
+        db.executemany("INSERT INTO messages(session_id,role,content,timestamp,active) VALUES (?,?,?,?,1)",
+                       [("chat_one", "assistant" if i % 2 == 0 else "user", f"turn {i}", 1764547200 + i)
+                        for i in range(201)])
+    original = hashlib.sha256((source / "state.db").read_bytes()).hexdigest()
+    old = hashlib.sha256((str(destination) + "\0" + original + "\0page:1").encode()).hexdigest()
+    with pytest.raises(ValueError, match="review changed"):
+        transfer.apply(source, destination, ["chat_one"], old)
+    assert not list(destination.iterdir())
+    token = review(source, destination)["review_sha256"]
+    commit = transfer.import_turns
+
+    def interrupt(*args, **kwargs):
+        if kwargs["hermes_part"][1] == 2:
+            raise KeyboardInterrupt
+        return commit(*args, **kwargs)
+
+    monkeypatch.setattr(transfer, "import_turns", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        transfer.apply(source, destination, ["chat_one"], token)
+    first, = transfer.receipts(destination)["sessions"]
+    assert first["part"] == 1 and first["parts"] == 3
+    monkeypatch.setattr(transfer, "import_turns", commit)
+    # A new snapshot needs review, but renaming the source must not duplicate
+    # previously committed messages or overwrite their local titles.
+    with sqlite3.connect(source / "state.db") as db:
+        db.execute("UPDATE sessions SET title='New name' WHERE id='chat_one'")
+    assert hashlib.sha256((source / "state.db").read_bytes()).hexdigest() != original
+    original = hashlib.sha256((source / "state.db").read_bytes()).hexdigest()
+    with pytest.raises(ValueError, match="review changed"):
+        transfer.apply(source, destination, ["chat_one"], token)
+    fresh = review(source, destination)
+    assert fresh["sessions"][1]["imported_parts"] == 1
+    result = transfer.apply(source, destination, ["chat_one"], fresh["review_sha256"])["sessions"]
+    assert [r["turn_count"] for r in result] == [99, 100, 2]
+    assert first["session_id"] == result[0]["session_id"]
+    for row in result:
+        assert transfer.undo(destination, row["session_id"], row["content_sha256"])["undone"]
+    with sqlite3.connect(destination / "checkpoints" / "checkpoints.db") as db:
+        assert not db.execute("SELECT 1 FROM hermes_import_parts").fetchone()
+    assert hashlib.sha256((source / "state.db").read_bytes()).hexdigest() == original
+
+
+def test_pre_split_receipts_can_be_reviewed_without_upgrading_destination(tmp_path):
+    from scripts import hermes_transfer as transfer
+
+    source, destination = fixture(tmp_path)
+    with sqlite3.connect(source / "state.db") as db:
+        db.execute("UPDATE sessions SET title=NULL WHERE id='chat_one'")
+    token = review(source, destination)["review_sha256"]
+    receipt, = transfer.apply(source, destination, ["chat_one"], token)["sessions"]
+    path = destination / "checkpoints" / "checkpoints.db"
+    with sqlite3.connect(path) as db:
+        db.execute("DROP TRIGGER forget_hermes_import_part")
+        db.execute("DROP TABLE hermes_import_parts")
+    db.close()
+    before = path.read_bytes()
+    assert review(source, destination)["sessions"][1]["conflict"] == "already_imported"
+    assert transfer.receipts(destination)["sessions"][0]["session_id"] == receipt["session_id"]
+    assert path.read_bytes() == before

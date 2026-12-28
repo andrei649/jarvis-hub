@@ -197,9 +197,9 @@ async def test_all_executable_capability_cases_pass_hermetically_without_flag_le
     )
     assert {case.capability_id for case in ACTION_CAPABILITY_CASES if
             case.capability_id == "action:plugin.load"} == {"action:plugin.load"}
-    # + hook.exec (G17) + 22 DRA-59 autonomy task kinds.
-    assert result["total"] == 63
-    assert result["passed"] == 63, rh.format_reality_failures(result)
+    assert any(case.capability_id == "action:memory.forget" for case in ACTION_CAPABILITY_CASES)
+    assert result["total"] == 64
+    assert result["passed"] == 64, rh.format_reality_failures(result)
     assert result["skipped"] == 0
     assert result["promoted"] == []
     assert all(item["passed"] for item in result["results"]), rh.format_reality_failures(result)
@@ -337,11 +337,11 @@ def test_every_boot_registry_verification_ref_matches_one_real_case():
     assert ("reality-v1:action-provider-selection-kernel-halt", "action:provider.selection") in verification_pairs
     assert ("reality-v1:action-provider-custom_endpoint-owner-receipt-unavailable",
             "action:provider.custom_endpoint") in verification_pairs
-    assert len(ACTION_CAPABILITY_MANIFESTS) == 64
+    assert len(ACTION_CAPABILITY_MANIFESTS) == 65
     assert len(tool_records) == 2
     # + the three default-off cloud video providers, + channel_sms (G16), + hook.exec (G17),
     # + plugin:room-peers (H658), browser_broker, pets, and 22 DRA-59 task kinds; - osint_enrich (F25)
-    assert len(verification_pairs) == 64 + 2 + 73 == 139
+    assert len(verification_pairs) == 65 + 2 + 73 == 140
     for verification_ref, capability_id in verification_pairs:
         matches = [case for case in combined if case.ref == verification_ref]
         assert len(matches) == 1

@@ -58,7 +58,8 @@ class MCPBridgeError(RuntimeError):
 def _fingerprint(row: dict[str, Any]) -> str:
     return json.dumps(
         [bool(row.get("gated")), row.get("description") or "", row.get("input_schema"),
-         row.get("qualified_name"), row.get("session_scope"), row.get("parallel_safe") is True],
+         row.get("qualified_name"), row.get("session_scope"), row.get("parallel_safe") is True,
+         row.get("definition_digest")],
         sort_keys=True, default=str,
     )
 
@@ -110,9 +111,31 @@ class MCPModelBridge:
         return [
             row for row in manager.model_tools()
             if isinstance(row, dict) and str(row.get("name") or "").startswith(PROVIDER_NAME_PREFIX)
+            and isinstance(row.get("definition_digest"), str)
         ]
 
-    def _handler(self, name: str, server: str = "", session_scope: Any = None):
+    def _current_digest(self, server: str, tool: str) -> str | None:
+        manager = self._manager()
+        srv = getattr(manager, "servers", {}).get(server)
+        if srv is None or (srv.wanted and not srv.is_connected()):
+            return None
+        listed = manager.find_tool(tool, server=server)
+        if (listed is None or not srv.tool_visible(tool) or srv.quarantined(listed)
+                or srv._trust_denial(tool) is not None):
+            return None
+        return listed.definition_digest
+
+    def _classifier(self, server: str, tool: str, expected_digest: str):
+        def classify(_args: dict) -> dict:
+            digest = self._current_digest(server, tool)
+            if digest != expected_digest:
+                raise ValueError("MCP definition changed or unavailable")
+            return {"class": digest}
+
+        return classify
+
+    def _handler(self, name: str, server: str = "", session_scope: Any = None,
+                 expected_digest: str | None = None):
         async def handler(args: dict) -> Any:
             manager = self._manager()
             if manager is None:
@@ -131,7 +154,11 @@ class MCPModelBridge:
                     check(KIND_MCP, server or name)
                 except CredentialNotShared as exc:
                     raise MCPBridgeError(exc.reason) from None
-            result = await manager.call_tool(name, args)
+            if expected_digest is not None:
+                result = await manager.call_tool(name, args,
+                                                 expected_definition_digest=expected_digest)
+            else:
+                result = await manager.call_tool(name, args)
             if result is None or result == {}:
                 # ``{}`` is what a server that is not connected, timed out or closed its
                 # pipe answers — no tool result, so the model reads a tool_error rather
@@ -142,7 +169,9 @@ class MCPModelBridge:
                 # a tool result; the model reads one bounded reason, not the payload.
                 error = result["error"]
                 reason = error if isinstance(error, str) else "mcp_error"
-                if result.get("retry") is False:
+                if reason == "mcp_write_outcome_unknown":
+                    reason += ": the action may have run. Do not retry. Ask the owner to check the destination."
+                elif result.get("retry") is False:
                     # H554: a policy refusal a retry cannot change says so, in the line the
                     # model reads (bounded by the loop at 240 characters).
                     reason = f"{reason[:60]}: refused by the owner's MCP policy; do not retry this call"
@@ -174,8 +203,12 @@ class MCPModelBridge:
                 try:
                     self._rpc.register_tool(
                         name,
-                        self._handler(name, str(row.get("server") or ""), row.get("session_scope")),
+                        self._handler(name, str(row.get("server") or ""), row.get("session_scope"),
+                                      row["definition_digest"]),
                         gated=gated,
+                        **({"classifier": self._classifier(str(row["server"]), str(row["tool"]),
+                                                        str(row["definition_digest"]))}
+                           if gated else {}),
                         description=_description(row),
                         input_schema=row.get("input_schema"),
                         capability_id=CAPABILITY_PREFIX + name,

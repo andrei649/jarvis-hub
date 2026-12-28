@@ -99,11 +99,11 @@ def test_no_connection_answers_empty(tmp_path):
     assert cold.stale_sessions("2030") == [] and cold.session_row("s") is None
     assert cold.session_rows_for_backup("s") == {"session": None, "checkpoints": [], "clock": None,
                                                  "continuation": None, "history_instance": None,
-                                                 "rewind": None, "import": None,
+                                                 "rewind": None, "import": None, "heartbeat": None,
                                                  "continued_by": []}
     assert cold.delete_session_rows("s") == {"checkpoints": 0, "session_clock": 0, "session_continuations": 0,
                                              "session_history_instances": 0, "session_history_rewinds": 0,
-                                             "session_imports": 0, "sessions": 0}
+                                             "session_imports": 0, "session_heartbeats": 0, "sessions": 0}
 
 
 def test_a_store_error_while_archiving_is_not_a_missing_session(cp):
@@ -248,12 +248,19 @@ async def test_a_delete_backs_up_every_trace_first_then_removes_them(cp, stores,
     conv = _conversation("gone", "kept")
     notes = NotesStore(tmp_path / "notes.json")
     notes.set("gone", "call the bank")
+    instruction = {"prompt": "Review the orchard", "status": "paused"}
+    with cp._conn:
+        cp._conn.execute("INSERT INTO session_heartbeats VALUES (?,?,?)",
+                         ("gone", cp.session_row("gone")["instance_id"], json.dumps(instruction)))
     got = await _delete(cp, stores, memory=conv, todos=stores.todos, notes=notes, active="other")
     backup = Path(got["backup"])
     assert got["ok"] is True and got["session"] == "gone" and backup.parent == stores.backup
     assert backup.name.startswith("gone-") and backup.name.endswith(".json.enc")
     assert b"Old chat" not in backup.read_bytes() and b"call the bank" not in backup.read_bytes()
+    assert b"Review the orchard" not in backup.read_bytes()
     record = sa.read_backup(backup)
+    assert json.loads(record["heartbeat"]["state"]) == instruction
+    assert cp.session_rows_for_backup("gone")["heartbeat"] is None
     assert record["session"]["id"] == "gone" and json.loads(record["session"]["metadata"])["title"] == "Old chat"
     assert len(record["checkpoints"]) == 1 and record["history_instance"]["session_id"] == "gone"
     assert record["snapshot"]["turns"] == [{"role": "user", "content": "hi"}]
@@ -265,7 +272,7 @@ async def test_a_delete_backs_up_every_trace_first_then_removes_them(cp, stores,
     assert_private_file(backup)
     assert got["removed"]["rows"] == {"checkpoints": 1, "session_clock": 0, "session_continuations": 0,
                                       "session_history_instances": 1, "session_history_rewinds": 0,
-                                      "session_imports": 0, "sessions": 1}
+                                      "session_imports": 0, "session_heartbeats": 1, "sessions": 1}
     assert got["removed"]["snapshot"] is True and got["removed"]["log"] is True and got["removed"]["compaction_archive"] is True
     assert got["removed"]["todo"] is True and stores.todos.read("gone")["todos"] == []
     assert got["removed"]["note"] is True and notes.get("gone") == ""

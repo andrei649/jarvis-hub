@@ -38,6 +38,14 @@ non-force ``git worktree remove``; a generated branch is then deleted with the s
 copied into ``<data>/worktrees/archive/<tree>-<time>.tar.gz`` first; only the archived
 files are then unlinked (one by one, by the path that was archived), so a file that
 appears after the archive keeps the tree, because the non-force removal then refuses.
+H053: an archive is created exclusively and never replaces an earlier one; an untracked
+folder git does not list file by file (a nested repository) keeps the tree, and so does
+scratch past the archive's limits, already in the classification, so the preview says what
+``--apply`` will do (``nested_repository``, ``scratch_too_many_files``,
+``scratch_too_large``); a file is unlinked only while it is still the very file that was
+archived, so one that changed keeps the tree; and the tree is read once more right before
+git removes it, so a change, an untracked or a git-ignored file that appeared after it was
+classified keeps it too.
 """
 from __future__ import annotations
 
@@ -48,6 +56,7 @@ import logging
 import os
 import re
 import selectors
+import stat
 import subprocess  # nosec B404 - fixed git argv, hardened per the module doc
 import tarfile
 import threading
@@ -73,6 +82,8 @@ KANBAN_PREFIX = "wt/"
 #: The most untracked scratch archived from one tree; past it the tree is kept.
 ARCHIVE_MAX_BYTES = 64 * 1024 * 1024
 ARCHIVE_MAX_FILES = 5000
+#: Numbered names an archive tries when its name is taken; it never replaces a file.
+ARCHIVE_NAME_TRIES = 100
 #: Size walk bound for the classification (files counted, then "at least").
 SIZE_WALK_MAX_FILES = 20_000
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -456,7 +467,15 @@ def classify(repo: Path | str, tree: Tree, *, now: float | None = None, min_age_
         return verdict("keep", "unpushed_commits" if state["unpushed"] > 0 else "push_state_unknown")
     if row["age_seconds"] is not None and row["age_seconds"] < min_age_seconds:
         return verdict("keep", "too_recent")
-    return verdict("removable", "scratch_only" if state["untracked"] else "clean_and_pushed")
+    if not state["untracked"]:
+        return verdict("removable", "clean_and_pushed")
+    # H053: scratch the archive would refuse keeps the tree here already, so the preview
+    # never promises an archive that --apply would not make.
+    try:
+        refused = _scratch_check(path.resolve(), state["untracked"])[0]
+    except OSError:
+        return verdict("keep", "state_unreadable")
+    return verdict("keep", refused) if refused is not None else verdict("removable", "scratch_only")
 
 
 def classify_all(repo: Path | str, *, min_age_seconds: float = 0.0,
@@ -472,51 +491,144 @@ def archive_root() -> Path:
     return data_path("worktrees", "archive")
 
 
+def _identity(info: os.stat_result) -> tuple[int, ...]:
+    """What makes a file the same file: device, inode, type and mode, size, modification time."""
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns)
+
+
+#: H053 — why a tree's untracked scratch cannot be archived, by the reason the tree's row
+#: names (it is then kept, in the preview and by ``--apply`` alike), and the archive's words.
+_SCRATCH_KEPT = {
+    "scratch_too_many_files": "too much untracked scratch to archive; the tree is kept",
+    "scratch_outside_tree": "an untracked path points outside the tree; the tree is kept",
+    "nested_repository": ("an untracked folder holds its own repository (or an entry is not a file); "
+                          "the tree is kept"),
+    "scratch_too_large": "untracked scratch is larger than the archive limit; the tree is kept",
+}
+
+
+def _scratch_check(tree_path: Path,
+                   files: list[str]) -> tuple[str | None, list[Path], dict[str, tuple[int, ...]]]:
+    """Whether the untracked *files* of *tree_path* (resolved; the names as git lists them)
+    can be archived: ``(None, members, identities)``, or the :data:`_SCRATCH_KEPT` reason
+    the archive refuses them for. One rule for :func:`classify` and the archive, so the
+    preview says what ``--apply`` does: more than :data:`ARCHIVE_MAX_FILES` entries or
+    :data:`ARCHIVE_MAX_BYTES`, a path outside the tree, or an entry that is neither a file
+    nor a link (git lists an untracked nested repository as one folder). Only reads
+    (``lstat``); an entry that went meanwhile raises :class:`OSError`."""
+    if len(files) > ARCHIVE_MAX_FILES:
+        return "scratch_too_many_files", [], {}
+    total = 0
+    members: list[Path] = []
+    identities: dict[str, tuple[int, ...]] = {}
+    for name in files:
+        candidate = Path(os.path.normpath(tree_path / name))
+        if tree_path not in candidate.parents:
+            return "scratch_outside_tree", [], {}
+        info = os.lstat(candidate)
+        if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+            return "nested_repository", [], {}
+        total += info.st_size
+        members.append(candidate)
+        identities[name] = _identity(info)
+    if total > ARCHIVE_MAX_BYTES:
+        return "scratch_too_large", [], {}
+    return None, members, identities
+
+
 def archive_scratch(tree_path: Path | str, files: list[str], root: Path | None = None) -> Path | None:
     """Copy the untracked *files* of *tree_path* into a tar.gz under *root*; returns it.
 
     Symlinks are stored as links, never followed. Over :data:`ARCHIVE_MAX_BYTES` or
-    :data:`ARCHIVE_MAX_FILES` it refuses (the tree is then kept)."""
+    :data:`ARCHIVE_MAX_FILES`, or for an entry that is neither a file nor a link (git lists
+    an untracked nested repository as one folder), it refuses (the tree is then kept). The
+    archive is created exclusively, so it never replaces an earlier archive."""
+    return _archive_scratch(tree_path, files, root)[0]
+
+
+def _archive_scratch(tree_path: Path | str, files: list[str],
+                     root: Path | None = None) -> tuple[Path | None, dict[str, tuple[int, ...]]]:
+    """:func:`archive_scratch`, plus each archived file's identity as read before the copy
+    (what :func:`_drop_archived` compares before it unlinks anything)."""
     if not files:
-        return None
+        return None, {}
     tree_path = Path(tree_path).resolve()
-    if len(files) > ARCHIVE_MAX_FILES:
-        raise WorktreeRefused("too much untracked scratch to archive; the tree is kept")
-    total = 0
-    members: list[Path] = []
-    for name in files:
-        candidate = Path(os.path.normpath(tree_path / name))
-        if tree_path not in candidate.parents:
-            raise WorktreeRefused("an untracked path points outside the tree; the tree is kept")
-        info = os.lstat(candidate)
-        total += info.st_size
-        members.append(candidate)
-    if total > ARCHIVE_MAX_BYTES:
-        raise WorktreeRefused("untracked scratch is larger than the archive limit; the tree is kept")
+    refused, members, identities = _scratch_check(tree_path, files)
+    if refused is not None:
+        raise WorktreeRefused(_SCRATCH_KEPT[refused])
     root = Path(root) if root is not None else archive_root()
     root.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    target = root / f"{tree_path.name}-{stamp}-{os.getpid()}.tar.gz"
-    with tarfile.open(target, "w:gz") as archive:
-        for member in members:
-            archive.add(str(member), arcname=str(member.relative_to(tree_path)), recursive=False)
-    return target
+    stem = f"{tree_path.name}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    for attempt in range(ARCHIVE_NAME_TRIES):
+        target = root / (f"{stem}-{attempt}.tar.gz" if attempt else f"{stem}.tar.gz")
+        try:                                             # exclusive: never replaces an archive
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        except FileExistsError:
+            continue
+        break
+    else:
+        raise WorktreeRefused("no unused archive name was found; the tree is kept")
+    try:
+        with os.fdopen(fd, "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as archive:
+            for member in members:
+                archive.add(str(member), arcname=str(member.relative_to(tree_path)), recursive=False)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            target.unlink()                              # this call's own unfinished archive
+        raise
+    return target, identities
 
 
-def _drop_archived(tree_path: Path, files: list[str]) -> None:
-    """Unlink exactly the archived files, then the directories they leave empty."""
+def _drop_archived(tree_path: Path, identities: dict[str, tuple[int, ...]]) -> bool:
+    """Unlink exactly the archived files, then the directories they leave empty.
+
+    A file is unlinked only while it is still the very file that was archived (same device,
+    inode, mode, size and modification time); every file is checked before the first unlink
+    and each again right before its own. When one changed, moved or went, nothing more is
+    unlinked and this returns False: the tree still holds the file and is kept."""
     tree_path = tree_path.resolve()
-    parents: set[Path] = set()
-    for name in files:
+    targets: list[tuple[Path, tuple[int, ...]]] = []
+    for name, identity in identities.items():
         candidate = Path(os.path.normpath(tree_path / name))
         if tree_path not in candidate.parents:
-            continue
-        with contextlib.suppress(FileNotFoundError):
+            return False
+        targets.append((candidate, identity))
+
+    def unchanged(candidate: Path, identity: tuple[int, ...]) -> bool:
+        try:
+            return _identity(os.lstat(candidate)) == identity
+        except OSError:
+            return False
+
+    if not all(unchanged(candidate, identity) for candidate, identity in targets):
+        return False
+    parents: set[Path] = set()
+    for candidate, identity in targets:
+        if not unchanged(candidate, identity):
+            return False
+        try:
             os.unlink(candidate)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return False
         parents.update(p for p in candidate.parents if tree_path in p.parents)
     for directory in sorted(parents, key=lambda p: len(p.parts), reverse=True):
         with contextlib.suppress(OSError):
             directory.rmdir()
+    return True
+
+
+def _still_clean(path: Path, *, base: str | None = None) -> bool:
+    """Read the tree once more right before git removes it. git's own removal deletes
+    git-ignored files and does not look at commits, so anything that appeared after the tree
+    was classified (an edit, an untracked or ignored file, a commit) keeps it."""
+    try:
+        state = tree_state(path, base=base)
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return False
+    return (not state["tracked_changes"] and not state["untracked"] and not state["ignored"]
+            and state["unpushed"] == 0)
 
 
 def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float = 0.0,
@@ -538,14 +650,19 @@ def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float =
         return out
     archived = None
     if row["reason"] == "scratch_only":
-        untracked = tree_state(tree_path, base=base)["untracked"]
         try:
-            archived = archive_scratch(tree_path, untracked, archive_to)
-        except (WorktreeRefused, OSError) as exc:
+            untracked = tree_state(tree_path, base=base)["untracked"]
+            archived, identities = _archive_scratch(tree_path, untracked, archive_to)
+        except (WorktreeRefused, OSError, RuntimeError, subprocess.SubprocessError) as exc:
             out["reason"] = f"scratch_kept: {exc}"[:200]
             return out
         out["archive"] = str(archived) if archived else None
-        _drop_archived(tree_path, untracked)
+        if not _drop_archived(tree_path, identities):
+            out["reason"] = "scratch_kept: an untracked file changed after it was archived"
+            return out
+    if not _still_clean(tree_path, base=base):
+        out["reason"] = "changed_since_classified"
+        return out
     removed = run_git(repo, "worktree", "remove", str(tree_path), mutate=True)
     if removed.returncode:
         out["reason"] = "git_remove_refused"

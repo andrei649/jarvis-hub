@@ -1,9 +1,9 @@
 /* CONSOLIDATE — the sixth memory-hygiene leg (DRA-27), the one deliberately left unwired
-   until two questions were answered in the backend. Three user-tier routes, all called here:
+   until two questions were answered in the backend. Three routes, all called here:
 
      · GET  /api/memory/consolidate/preview   the `existing` memories a plan runs against
      · POST /api/memory/consolidate           the reversible plan (ADD/UPDATE/DELETE/NOOP)
-     · POST /api/memory/consolidate/apply     apply — or dry-run — that plan
+     · POST /api/memory/consolidate/apply     apply — or dry-run — that plan (SQLite writes need admin)
 
    (1) WHERE `existing` COMES FROM. The planner takes {candidates, existing} and a plan against
        `existing: []` is degenerate by construction: every candidate reads as "novel" and the
@@ -26,7 +26,9 @@
    (that is what escalates a later action to the approval queue, SEC-B5); every mutation
    passes onErr so a refusal is never a silent success (panel-kit.tsx:93-97). */
 import React, { useState } from 'react';
-import { useApi, arr, mono, asLive, Card, State, Row, Tag, act, inpS, taS } from '../panel-kit';
+import { useApi, arr, mono, asLive, Card, State, Row, Tag, act, actA, inpS, taS } from '../panel-kit';
+import { apiPost } from '../api/client';
+import { ConfirmAction, RISK_TIER } from '../confirm';
 
 const OP_COLOUR = {
   ADD: 'var(--green)',
@@ -57,19 +59,28 @@ export function MemoryConsolidatePanel() {
   const [query, setQuery] = useState('');
   const path = '/api/memory/consolidate/preview?q=' + encodeURIComponent(query) + '&top_k=20';
   const { d, e, loading, reload } = useApi(path);
-  const existing = arr(d, 'existing');
-  const available = !!(d && d.available);
   const raw: any = d;
+  const previewError = e || raw?.error;
+  const existing = previewError ? [] : arr(d, 'existing');
+  const available = !!(d && d.available && !previewError);
 
   const [cands, setCands] = useState('');
   const [plan, setPlan] = useState(null);
   const [summary, setSummary] = useState(null);
   const [result, setResult] = useState(null);
   const [err, setErr] = useState(null);
+  const [active, setActive] = useState(null);
+  const [notice, setNotice] = useState(null);
 
   const candidates = parseCandidates(cands);
-  const canPlan = available && existing.length > 0 && candidates.length > 0;
-  const canApply = !!plan && Array.isArray(plan) && plan.length > 0 && existing.length > 0;
+  const canPlan = !active && available && existing.length > 0 && candidates.length > 0;
+  const canApply = !active && !!plan && Array.isArray(plan) && plan.length > 0 && existing.length > 0;
+
+  const search = () => {
+    if (active || plan) { setErr('Cancel the current edit or delete, or discard the plan before changing the recall query.'); return; }
+    setErr(null); setResult(null); setNotice(null); setPlan(null); setSummary(null);
+    if (draft === query) reload(); else setQuery(draft);
+  };
 
   const makePlan = () => {
     setErr(null); setResult(null);
@@ -80,19 +91,55 @@ export function MemoryConsolidatePanel() {
 
   const apply = (dryRun: boolean) => {
     setErr(null); setResult(null);
-    act('/api/memory/consolidate/apply', { plan, existing, dry_run: dryRun },
-      (r: any) => { setResult(r); if (!dryRun) reload(); },
+    const request = !dryRun && raw?.vector_backend === 'sqlite' ? actA : act;
+    request('/api/memory/consolidate/apply', { plan, existing, dry_run: dryRun },
+      (r: any) => {
+        setResult(r);
+        if (!dryRun && r?.ok && !arr(r, 'skipped').length && !arr(r, 'errors').length) {
+          setPlan(null); setSummary(null); reload();
+        }
+      },
       (ex) => setErr(refusalText(ex, dryRun ? 'dry run' : 'apply')));
+  };
+
+  const applyRow = async () => {
+    if (!active) return false;
+    const { row, op, text } = active;
+    setErr(null);
+    setActive({ ...active, busy: true });
+    try {
+      const step = op === 'UPDATE' ? { op, target_id: row.id, text } : { op, target_id: row.id };
+      const r: any = await apiPost('/api/memory/consolidate/apply',
+        { plan: [step], existing: [row], dry_run: false }, { admin: true });
+      if (r?.ok !== true || Number(r?.persisted?.[op]) !== 1 || arr(r, 'skipped').length || arr(r, 'errors').length) {
+        const reasons = [...arr(r, 'skipped'), ...arr(r, 'errors')].map((s) => s.reason || 'unknown');
+        setErr(`${op.toLowerCase()} not persisted · ${reasons.join(', ') || 'store did not confirm the change'}`);
+        setActive({ ...active, busy: false });
+        return false;
+      }
+      setActive(null); setPlan(null); setSummary(null); setResult(null);
+      setNotice(`${op === 'UPDATE' ? 'edit' : 'delete'} persisted · refreshed recall results`);
+      reload();
+      return true;
+    } catch (ex) {
+      setErr(refusalText(ex, op.toLowerCase()));
+      setActive({ ...active, busy: false });
+      return false;
+    }
   };
 
   const counts = (c: any) => (c ? ['ADD', 'UPDATE', 'DELETE', 'NOOP'].map((k) => `${k} ${Number(c[k] || 0)}`).join(' · ') : '');
 
   return (
-    <Card title="CONSOLIDATE" live={asLive(d, available)}
-      sub={d ? (available ? `${existing.length} existing` : 'unavailable') : null} onReload={reload}>
-      <State e={e} loading={loading} n={d ? 1 : 0} />
+    <Card title="CONSOLIDATE" live={asLive(previewError ? null : d, available)}
+      sub={previewError ? 'preview failed' : d ? (available ? `${existing.length} existing` : 'unavailable') : null}
+      onReload={() => { if (active || plan) setErr('Cancel the current edit or delete, or discard the plan before refreshing.'); else reload(); }}>
+      <State e={null} loading={loading && !previewError} n={d || previewError ? 1 : 0} />
+      {previewError && <div role="alert" style={{ color: 'var(--red)', marginTop: 6 }}>
+        preview failed · {String(previewError)}
+      </div>}
 
-      {d && !available && (
+      {d && !available && !previewError && (
         <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6 }}>
           {'no memory manager' + (raw.reason ? ` · ${String(raw.reason)}` : '')} — no existing memories to plan against
         </div>
@@ -101,9 +148,12 @@ export function MemoryConsolidatePanel() {
       <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
         <input value={draft} placeholder="recall query for existing memories" aria-label="recall query"
           onChange={(ev) => setDraft(ev.target.value)}
-          onKeyDown={(ev) => { if (ev.key === 'Enter') setQuery(draft); }}
+          onKeyDown={(ev) => { if (ev.key === 'Enter') search(); }}
           style={{ ...inpS, flex: 1 }} />
-        <button className="tool-btn" onClick={() => setQuery(draft)}>recall</button>
+        <button className="tool-btn" onClick={search}>recall</button>
+      </div>
+      <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
+        Blank query shows up to 20 recent entries without contacting the embedding model. Search terms are sent in the URL and may be embedded; use neutral search terms.
       </div>
 
       {d && available && existing.length === 0 && (
@@ -117,15 +167,42 @@ export function MemoryConsolidatePanel() {
         </div>
       )}
 
-      {existing.slice(0, 12).map((m, i) => (
-        <Row key={m.id ?? i}>
+      {existing.map((m, i) => {
+        const editable = raw?.vector_backend === 'sqlite' && m.persistable === true
+          && typeof m.id === 'string' && /^[a-f0-9]{64}$/i.test(m.vector_revision || '');
+        return <React.Fragment key={m.id ?? i}><Row>
           <span style={{ ...mono, color: 'var(--ink-2)', minWidth: 60, overflow: 'hidden', textOverflow: 'ellipsis' }}>{m.key || m.id}</span>
           <span style={{ color: m.injection_flagged ? 'var(--amber)' : 'var(--ink)', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.text}</span>
           <Tag>{m.source || 'memory'}</Tag>
           {!m.persistable && <Tag c="var(--amber)">graph-only</Tag>}
           {m.tainted && <Tag c="var(--amber)">tainted</Tag>}
+          {editable && !m.injection_flagged && <button className="tool-btn" aria-label={`edit ${m.id}`}
+            disabled={!!active || !!plan}
+            onClick={() => { setErr(null); setActive({ row: m, op: 'UPDATE', text: m.text }); }}>edit</button>}
+          {editable && <button className="tool-btn" aria-label={`delete ${m.id}`}
+            disabled={!!active || !!plan}
+            onClick={() => { setErr(null); setActive({ row: m, op: 'DELETE' }); }}>delete</button>}
         </Row>
-      ))}
+        {active?.row === m && <div style={{ margin: '6px 0 10px', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+          <div>{m.text}</div>
+          {active.op === 'UPDATE' && <textarea aria-label="replacement text" value={active.text}
+            onChange={(ev) => setActive({ ...active, text: ev.target.value })} style={taS} />}
+          <div style={{ marginTop: 6 }}>
+            {active.op === 'UPDATE'
+              ? <ConfirmAction tier={RISK_TIER.REVERSIBLE} label={`save edit ${m.id}`}
+                  disabled={!active.text?.trim() || active.text === m.text}
+                  prompt="Replace only this indexed SQLite memory. Other memories stay as they are."
+                  onConfirm={applyRow} />
+              : <ConfirmAction tier={RISK_TIER.IRREVERSIBLE_OR_MONEY} label={`delete ${m.id}`} open
+                  armedLabel={`confirm delete ${m.id}`} phrase="DELETE" repeatConfirms={false}
+                  prompt="This permanently deletes this indexed SQLite memory. The original text cannot be recovered here."
+                  onConfirm={applyRow} />}
+            <button className="tool-btn" disabled={!!active.busy}
+              onClick={() => { setActive(null); setErr(null); }}>cancel</button>
+          </div>
+        </div>}
+        </React.Fragment>;
+      })}
 
       <div style={{ marginTop: 8 }}>
         <textarea value={cands} placeholder={'candidate memories, one per line · optional "key: text"'}
@@ -136,6 +213,7 @@ export function MemoryConsolidatePanel() {
         <button className="tool-btn" disabled={!canPlan} onClick={makePlan}>plan</button>
         <button className="tool-btn" disabled={!canApply} onClick={() => apply(true)}>dry run</button>
         <button className="tool-btn" disabled={!canApply} onClick={() => apply(false)}>apply</button>
+        {plan && <button className="tool-btn" onClick={() => { setPlan(null); setSummary(null); setResult(null); setErr(null); }}>discard plan</button>}
         {summary && <span style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{counts(summary)}</span>}
       </div>
 
@@ -152,7 +230,7 @@ export function MemoryConsolidatePanel() {
       {result && (
         <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }} data-testid="apply-result">
           <div style={{ color: result.dry_run ? 'var(--amber)' : 'var(--green)' }}>
-            {result.dry_run ? 'dry run · nothing written' : 'applied'} · snapshot {counts(result.counts)}
+            {result.dry_run ? 'dry run · nothing written' : arr(result, 'skipped').length || arr(result, 'errors').length ? 'partial apply' : 'applied'} · snapshot {counts(result.counts)}
           </div>
           {!result.dry_run && (
             <div>
@@ -170,6 +248,7 @@ export function MemoryConsolidatePanel() {
       )}
 
       {err && <div role="alert" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--red)', marginTop: 6 }}>{err}</div>}
+      {notice && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 6 }}>{notice}</div>}
 
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
         Mem0-style plan over what the store really holds: a dry run never writes; apply merges the snapshot and persists vector-backed rows only — graph-only rows are skipped and named.

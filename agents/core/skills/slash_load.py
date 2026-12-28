@@ -89,6 +89,18 @@ def resolve(text: Any, loader: Any, *, taken: Callable[[str], bool] | None = Non
     return Invocation(tuple(names), rest[:bundles._MAX_INSTRUCTION_TYPED])
 
 
+def resolve_preload(names: tuple[str, ...], loader: Any, *, taken: Callable[[str], bool]) -> Invocation:
+    """Resolve the same namespace as typed commands without changing the saved message."""
+    invalid = Invocation((), "", problem="preload")
+    if not 1 <= len(names) <= MAX_STACK or bundles.get(names[0]) is not None:
+        return invalid
+    inv = resolve(" ".join("/" + name for name in names), loader, taken=taken)
+    if (inv is None or inv.problem or inv.instruction or len(set(inv.skill_names)) != len(names)
+            or tuple(map(bundles.slugify, inv.skill_names)) != tuple(map(bundles.slugify, names))):
+        return invalid
+    return inv
+
+
 def begin_load(inv: Invocation, loader: Any, *, owner: bool, session: str,
                template_vars: Any = None, agent: str = "") -> str | None:
     """Bind one owner-requested skill, or return a no-model refusal."""

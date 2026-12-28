@@ -28,7 +28,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-from .observability.egress_monitor import EGRESS_MONITOR
+from .observability.egress_monitor import EGRESS_MONITOR, request_port
 from .resilience import CircuitBreaker, get_circuit_breaker
 
 logger = logging.getLogger("jarvis.http_client")
@@ -162,10 +162,17 @@ def _host_of(url: str) -> str:
         return ""
 
 
-def _record_egress(plugin: str, host: str, method: str, *, allowed: bool, local: bool, reason: str = "") -> None:
+def _record_egress(plugin: str, host: str, method: str, *, allowed: bool, local: bool,
+                   reason: str = "", url: str | None = None) -> None:
     """Feed the H23.16 network monitor. Never raises — observability must not break egress."""
     try:
-        EGRESS_MONITOR.record(plugin, host, method, allowed=allowed, local=local, reason=reason)
+        parsed = urlparse(url) if url else None
+        port = request_port(parsed.scheme, parsed.port) if parsed else None
+    except ValueError:
+        port = None  # A blocked malformed URL still gets its host-only row.
+    try:
+        EGRESS_MONITOR.record(plugin, host, method, allowed=allowed, local=local,
+                              port=port, reason=reason)
     except Exception as exc:  # pragma: no cover - defensive: monitoring is never load-bearing
         logger.debug(
             "egress monitor record failed (type=%s)",
@@ -409,9 +416,10 @@ class PluginHTTPClient:
             self._enforce_egress(url)
             self._enforce_kernel(method, url, host)   # wave-2: kernel mediation (default-off)
         except PluginEgressError as e:
-            _record_egress(self.plugin_name, host, method, allowed=False, local=local, reason=str(e))
+            _record_egress(self.plugin_name, host, method, allowed=False, local=local,
+                           reason=str(e), url=url)
             raise
-        _record_egress(self.plugin_name, host, method, allowed=True, local=local)
+        _record_egress(self.plugin_name, host, method, allowed=True, local=local, url=url)
 
     async def _prepare_target(self, method: str, url: str) -> PinnedTarget:
         """Resolve and validate off-loop, then construct the only allowed dial target."""
@@ -466,9 +474,11 @@ class PluginHTTPClient:
             )
             self._enforce_kernel(method, url, host)
         except PluginEgressError as exc:
-            _record_egress(self.plugin_name, host, method, allowed=False, local=mode == "lan" if 'mode' in locals() else False, reason=str(exc))
+            _record_egress(self.plugin_name, host, method, allowed=False,
+                           local=mode == "lan" if 'mode' in locals() else False,
+                           reason=str(exc), url=url)
             raise
-        _record_egress(self.plugin_name, host, method, allowed=True, local=mode == "lan")
+        _record_egress(self.plugin_name, host, method, allowed=True, local=mode == "lan", url=url)
         return target
 
     def _pinned_client(self, target: PinnedTarget) -> httpx.AsyncClient:

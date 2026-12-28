@@ -9,10 +9,11 @@ import math
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import Callable
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from typing import Any
 
 from agents.core import settings_interpolation as _interp
@@ -240,6 +241,7 @@ DEFAULTS: list[dict[str, Any]] = [
     # general
     dict(category="general", key="timezone",         value="Europe/Bucharest",    label="Timezone",           kind="select",  opts=["Europe/Bucharest","UTC","US/Eastern"]),
     dict(category="general", key="wake_words",       value=["nerva","jarvis","hub"], label="Wake words",      kind="tags"),
+    dict(category="general", key="dashboard_weather", value=False, label="Automatic dashboard weather from wttr.in (sees your public IP and can infer approximate location)", kind="toggle"),
     dict(category="commands", key="quick_commands", value={}, label="Owner quick commands — JSON aliases or fixed shell commands (execution always needs approval)", kind="json"),
     # H058 — which user-tier slash commands a non-owner may run, per channel ("*" = any)
     # and per scope. Fails closed: {} (and any channel/scope left out) leaves /help and /whoami.
@@ -263,6 +265,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="lm_studio_url",    value="http://localhost:1234",  label="LM Studio URL",    kind="text"),
     dict(category="llm",     key="ollama_url",       value="http://localhost:11434", label="Ollama URL",       kind="text"),
     dict(category="llm",     key="default_model",    value="google/gemma-4-12b",  label="Default local model", kind="model-select"),
+    dict(category="llm", key="auxiliary_models", value={}, label="Local auxiliary task models", kind="json"),
+    dict(category="llm", key="local_fallbacks", value=[], label="Ordered local model fallbacks (opt-in; at most 4)", kind="json"),
     dict(category="llm",     key="temperature",      value=0.7,                   label="Temperature",        kind="slider"),
     dict(category="llm",     key="max_tokens",       value=0,                     label="Max tokens (0 = auto: use the model's loaded context)", kind="number"),
     dict(category="llm",     key="deep_max_tokens",  value=0,                     label="Deep-slot max tokens (0 = auto)", kind="number"),
@@ -339,6 +343,10 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="guest_tools", value=["echo", "time", "todo"],      label="Tools offered to a guest on an inbound channel (never a gated one)", kind="tags"),
     dict(category="llm",     key="inbound_actuation", value=False,                  label="Offer gated (approval-bound) tools to the owner on inbound channels", kind="toggle"),
     dict(category="llm",     key="internal_actuation", value=False,                 label="Offer gated (approval-bound) tools to unattended turns (heartbeats, jobs)", kind="toggle"),
+    # H301 — the owner's toolsets (includes followed recursively, a cycle refused) and the
+    # tools a turn on each channel may be offered: a channel's list narrows, never widens.
+    dict(category="llm",     key="custom_toolsets", value={},                       label='Custom toolsets: JSON {"name": {"tools": [...], "includes": [...]}}', kind="json"),
+    dict(category="llm",     key="channel_tools", value={},                         label='Tools each channel may be offered: JSON {"telegram": ["web_*", "@toolset"]} (narrows, never widens)', kind="json"),
     dict(category="llm",     key="model_pull_max_gb", value=20,                    label="Local model pull size cap (GB) — a governed Ollama pull whose layers exceed it is refused", kind="number"),
     # agents — per-agent model-call ceilings (Hermes absorption 5c). The flat ceiling
     # was read by the orchestrator but never seeded, so the HUD could not see it; the
@@ -425,6 +433,9 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="memory",  key="compression_max_turn_hold_seconds", value=10,   label="Wait at most this many seconds for a conversation summary before answering (0 = never wait)", kind="number"),
     dict(category="memory",  key="compression_summary_idle_seconds", value=60,    label="Stop a conversation summary that sends nothing for this many seconds", kind="number"),
     dict(category="memory",  key="persist",          value=True,                  label="Persist to disk",    kind="toggle"),
+    dict(category="memory", key="vector_backend", value="environment",
+         label="Vector recall backend (environment uses VECTOR_BACKEND; SQLite stores indexed text locally; no automatic migration when switching; restart to apply)",
+         kind="select", opts=["environment", "memory", "sqlite", "off"]),
     # O26-P0.3 (F2): long-term recall was read via get_setting but never seeded,
     # so it could not be enabled from the admin UI at all (put_category refuses
     # unknown keys). Default stays OFF — the Product Posture / onboarding
@@ -442,10 +453,8 @@ DEFAULTS: list[dict[str, Any]] = [
     # disk. Its own row, so no product posture overrides it (the wave-1 postures force
     # cognition.memory_enabled on); only POST /api/memory/switch writes it (ROUTE_ONLY).
     dict(category="memory",  key="core_enabled",     value=True,                  label="Curated memory in prompts: the agent notes and the user profile (nerva memory off|on)", kind="toggle"),
-    # H443 (Hermes memory.write_approval, default false): the post-turn review's and
-    # /refine's memory writes wait for the owner. The model's memory tool and
-    # POST /api/memory/remember are not held by it (H424).
-    dict(category="memory",  key="write_approval",   value=False,                 label="Hold the post-turn review's and /refine's memory writes for my approval (the memory tool and /api/memory/remember still write at once)", kind="toggle"),
+    dict(category="memory", key="write_approval", value=False,
+         label="Review writes from post-turn learning, /refine, the memory tool and /api/memory/remember (including MCP) before saving", kind="toggle"),
     # O26-P0.3 (F2): the H21 cognition subsystem read cognition.* flags that were
     # never seeded — un-toggleable from the product. Master OFF (default-off
     # discipline); sub-flags ON so flipping the single master wakes the layer
@@ -819,52 +828,61 @@ def _init_db_fenced(force: bool = False):
     _require_readable_store()
     fresh = force or not DB_PATH.exists()
     conn = get_conn()
-    # Replacing the old pair triggers and creating the shared choice epoch is a
-    # single schema migration. A crash must never expose a store without the
-    # invalidation triggers that fence later generic writes.
-    conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nCOMMIT;")
-    if force:
-        conn.execute("DELETE FROM settings")
-    # Once H329 has observed a store, missing switch rows are damage. An
-    # unrelated settings read during boot must not silently re-enable skills
-    # before the strict switch reader can report that damage. Explicit resets
-    # and legacy stores still receive the declared defaults.
-    preserve_skill_switches = not force and conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_switch_revision'"
-    ).fetchone() is not None
+    try:
+        # Replacing the old pair triggers and creating the shared choice epoch is a
+        # single schema migration. A crash must never expose a store without the
+        # invalidation triggers that fence later generic writes.
+        conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nCOMMIT;")
+        if force:
+            conn.execute("DELETE FROM settings")
+        # Once H329 has observed a store, missing switch rows are damage. An
+        # unrelated settings read during boot must not silently re-enable skills
+        # before the strict switch reader can report that damage. Explicit resets
+        # and legacy stores still receive the declared defaults.
+        preserve_skill_switches = not force and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_switch_revision'"
+        ).fetchone() is not None
     
-    # Run INSERT OR IGNORE for all default settings to guarantee new updates are seeded dynamically
-    inserted = 0
-    seeded: list[str] = []
-    for row in DEFAULTS:
-        if (preserve_skill_switches and row["category"] == "skills"
-                and row["key"] in {"disabled", "channel_disabled"}):
-            continue
-        cursor = conn.execute(
-            "INSERT OR IGNORE INTO settings (category, key, value, label, kind, opts) VALUES (?,?,?,?,?,?)",
-            (row["category"], row["key"], json.dumps(row["value"]), row["label"], row["kind"], json.dumps(row.get("opts", []))),
-        )
-        if cursor.rowcount > 0:
-            inserted += 1
-            seeded.append(f"{row['category']}.{row['key']}")
+        # Run INSERT OR IGNORE for all default settings to guarantee new updates are seeded dynamically
+        inserted = 0
+        seeded: list[str] = []
+        for row in DEFAULTS:
+            if (preserve_skill_switches and row["category"] == "skills"
+                    and row["key"] in {"disabled", "channel_disabled"}):
+                continue
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO settings (category, key, value, label, kind, opts) VALUES (?,?,?,?,?,?)",
+                (row["category"], row["key"], json.dumps(row["value"]), row["label"], row["kind"], json.dumps(row.get("opts", []))),
+            )
+            if cursor.rowcount > 0:
+                inserted += 1
+                seeded.append(f"{row['category']}.{row['key']}")
             
-    if inserted > 0:
-        logger.info(f"Seeded {inserted} new default settings (total {len(DEFAULTS)})")
+        if inserted > 0:
+            logger.info(f"Seeded {inserted} new default settings (total {len(DEFAULTS)})")
 
-    # H258 — the version stamp, the rename/reshape/retire ladder and the post-migration
-    # report (new settings, new environment variables), in the same transaction. Review
-    # M5: the verdict comes first — a store the ladder refuses (too old, or stamped by a
-    # newer build) gets no value migration at all, only the declared rows it lacks.
-    from agents.core import settings_ladder
+        # H258 — the version stamp, the rename/reshape/retire ladder and the post-migration
+        # report (new settings, new environment variables), in the same transaction. Review
+        # M5: the verdict comes first — a store the ladder refuses (too old, or stamped by a
+        # newer build) gets no value migration at all, only the declared rows it lacks.
+        from agents.core import settings_ladder
 
-    if settings_ladder.store_verdict(conn)[1] is None:
-        _migrate_retired_claude_default(conn)
-        _migrate_changed_defaults(conn)
+        if settings_ladder.store_verdict(conn)[1] is None:
+            _migrate_retired_claude_default(conn)
+            _migrate_changed_defaults(conn)
 
-    settings_ladder.run(conn, spec=_SPEC, validate=_ladder_validate, seeded=seeded, fresh=fresh)
-    _refresh_labels(conn)
-    conn.commit()
-    conn.close()
+        settings_ladder.run(conn, spec=_SPEC, validate=_ladder_validate, seeded=seeded, fresh=fresh)
+        _refresh_labels(conn)
+        conn.commit()
+    except BaseException:
+        # H258 — a migration that fails before its commit is rolled back and its
+        # connection closed, so the store is left exactly as it was and is not held
+        # write-locked until the failed frame is collected: the next start runs it again.
+        with suppress(sqlite3.Error):
+            conn.rollback()
+        raise
+    finally:
+        conn.close()
     _require_readable_store()
     if force:
         _changed(None, None)
@@ -1111,10 +1129,9 @@ def get_value(category: str, key: str, default=None):
         return _pinned(category, key, _recover_value(category, key, exc))
 
 
-def read_setting(category: str, key: str, *, readonly: bool = False) -> tuple[bool, Any]:
-    """``(found, value)`` for one setting, raising :class:`SettingsUnreadable` when the
-    store cannot be read. For a guard that must fail closed: ``get_value`` turns every
-    error into the default, which for an "on by default" switch means on.
+def read_raw_setting(category: str, key: str, *, readonly: bool = False) -> tuple[bool, Any]:
+    """Read one decoded store value without environment expansion or managed pins.
+
     ``readonly`` skips database creation, schema initialization and migration.
     SQLite may still need WAL sidecars when reading an existing store.
     """
@@ -1136,13 +1153,24 @@ def read_setting(category: str, key: str, *, readonly: bool = False) -> tuple[bo
         report_unreadable(DB_PATH, exc)
         raise SettingsUnreadable(f"{type(exc).__name__}: {exc}") from exc
     if row is None:
-        pin = _pin_for(category, key)                    # G1: a pinned setting is found
-        return (False, None) if pin is None else (True, _pinned(category, key, None))
+        return False, None
     try:
         value = _decrypt_if_secret(json.loads(row["value"]))
     except Exception as exc:
         report_unreadable(DB_PATH, exc)
         raise SettingsUnreadable(f"{type(exc).__name__}: {exc}") from exc
+    return True, value
+
+
+def read_setting(category: str, key: str, *, readonly: bool = False) -> tuple[bool, Any]:
+    """``(found, value)`` for one setting, raising :class:`SettingsUnreadable` when the
+    store cannot be read. For a guard that must fail closed: ``get_value`` turns every
+    error into the default, which for an "on by default" switch means on.
+    """
+    found, value = read_raw_setting(category, key, readonly=readonly)
+    if not found:
+        pin = _pin_for(category, key)                    # G1: a pinned setting is found
+        return (False, None) if pin is None else (True, _pinned(category, key, None))
     # H255: read for use, references expanded; G1: an administrator's pin applied last
     return True, _pinned(category, key, _interpolated(category, key, value))
 
@@ -1411,6 +1439,8 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
         # a NaN recall timeout silently switched recall off).
         if isinstance(value, float) and not math.isfinite(value):
             return f"{key}: expected a finite number"
+        if key == "daily_cost_cap_usd" and (value < 0 or value > sys.float_info.max):
+            return f"{key}: expected a non-negative USD amount"
     elif kind == "select":
         if value not in opts:
             return f"{key}: {value!r} is not one of {opts}"
@@ -1506,6 +1536,8 @@ LITERAL: dict[tuple[str, str], str] = {
     ("autonomy", "owner_chat_id"): _OWNER_BINDING,
     ("autonomy", "owner_user_ids"): _OWNER_BINDING,
     ("llm", "default_model"): _MODEL_CHOICE,
+    ("llm", "auxiliary_models"): _MODEL_CHOICE,
+    ("llm", "local_fallbacks"): _MODEL_CHOICE,
     ("llm", "claude_model"): _MODEL_CHOICE,
     ("llm", "gemini_model"): _MODEL_CHOICE,
     ("llm", "compatible_provider"): _MODEL_CHOICE,
@@ -1625,6 +1657,14 @@ def _keep_reference(cat: str, key: str, value: Any, stored_json: Any) -> Any:
     """H255 — what a write of *value* stores over the row now holding *stored_json*: the
     stored ``${…}`` reference wherever *value* is what it expands to, so a save never
     writes the expanded secret (Hermes ``_preserve_env_ref_templates``)."""
+    if (cat, key) == ("llm", "auxiliary_models"):
+        # A form can echo the effective map. Keep each managed task's underlying
+        # profile choice so removing the pin restores it, even on a sibling edit.
+        pin = _managed().setting_pin(cat, key)
+        if pin and isinstance(pin[0], dict) and isinstance(value, dict):
+            old = json.loads(stored_json) if stored_json is not None else {}
+            return {**{k: v for k, v in value.items() if k not in pin[0]},
+                    **{k: v for k, v in old.items() if k in pin[0]}}
     if is_literal(cat, key) or stored_json is None:
         return value
     try:
@@ -1691,6 +1731,15 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) == ("llm", "vision_model_capabilities"):
             from .llm.vision_capability import vision_capability_declarations_problem
             err = vision_capability_declarations_problem(value)
+        if err is None and (cat, key) == ("llm", "auxiliary_models"):
+            from .llm.auxiliary_text import auxiliary_models_problem
+            err = auxiliary_models_problem(value)
+        if err is None and (cat, key) == ("llm", "local_fallbacks"):
+            from .llm.fallback_settings import fallback_problem
+            err = fallback_problem(value)
+        if err is None and (cat, key) in (("llm", "custom_toolsets"), ("llm", "channel_tools")):
+            from .tool_profiles import settings_problem as _toolset_problem
+            err = _toolset_problem(key, value)          # H301: shape, bounds, include cycles
         if err is None and (cat, key) in _LIFECYCLE_INT_BOUNDS:
             low, high = _LIFECYCLE_INT_BOUNDS[(cat, key)]
             if type(value) is not int or not low <= value <= high:
@@ -1859,6 +1908,7 @@ def _put_category_fenced(cat: str, data: dict[str, Any], *,
         # spec stay rejected (no arbitrary-row injection through the admin API).
         spec = next((r for r in DEFAULTS if r["category"] == cat and r["key"] == key), None)
         if spec is not None:
+            value = _keep_reference(cat, key, value, None)
             stored = _encrypt_if_secret(key, value)
             conn.execute(
                 "INSERT INTO settings (category, key, value, label, kind, opts) VALUES (?,?,?,?,?,?)",
@@ -1992,6 +2042,64 @@ def masked_leaves(value: Any) -> Any:
     return walk(value, False)
 
 
+def _references_only(value: Any) -> bool:
+    """A text that is nothing but ``${…}`` references (H255): it names variables and holds
+    no credential, so a view shows it as written."""
+    return isinstance(value, str) and _interp.has_refs(value) and not _interp.without_refs(value).strip()
+
+
+def view_value(category: str, key: str, kind: str, value: Any) -> Any:
+    """H253 — *value* as the admin settings views show it: a credential setting (the view
+    rule, :func:`secret_for_view`, that ``nerva config`` masks by) reads :data:`MASK` when
+    it is set, never its value. An unset one reads as unset, and one holding only
+    ``${…}`` references reads as written. Any other setting is unchanged."""
+    if (not secret_for_view(category, key, kind) or value in (None, "", [], {})
+            or _references_only(value)):
+        return value
+    return MASK
+
+
+def view_rows(category: str, rows: list[dict]) -> list[dict]:
+    """``get_category``'s rows as the admin settings views show them (copies): a credential
+    setting's ``value`` and ``in_effect`` through :func:`view_value`. The readers that use a
+    setting (``get_value``, ``get_category``, ``get_all``) still get the value itself."""
+    shown = []
+    for row in rows:
+        row = dict(row)
+        for field in ("value", "in_effect"):
+            if field in row:
+                row[field] = view_value(category, str(row.get("key", "")), str(row.get("kind") or ""), row[field])
+        shown.append(row)
+    return shown
+
+
+def view_groups(groups: dict[str, list[dict]]) -> dict[str, list[dict]]:
+    """``get_all()`` as the admin settings views show it (:func:`view_rows` per category)."""
+    return {category: view_rows(category, rows) for category, rows in groups.items()}
+
+
+def masked_echo(category: str, values: dict[str, Any]) -> list[str]:
+    """H253 — the keys of a settings write that send a credential setting's :data:`MASK`
+    back: the views show a set credential as the mask, so a save that returns it means
+    "unchanged". Those keys are left out of the write; storing the mask would replace the
+    credential with it."""
+    return [key for key, value in values.items()
+            if value == MASK and (category, key) in _SPEC
+            and secret_for_view(category, key, str(_SPEC[(category, key)].get("kind") or ""))]
+
+
+def import_masked_echo(doc: Any) -> list[str]:
+    """H253 review — the ``category.key`` names of an import document that carry a
+    credential setting's :data:`MASK` (:func:`masked_echo`, per category). A document built
+    from what the views show carries the mask, so :func:`plan_import` leaves these out and
+    the stored credential stays as it is, as it does for a single write."""
+    settings = doc.get("settings") if isinstance(doc, dict) else None
+    if not isinstance(settings, dict):
+        return []
+    return sorted(f"{cat}.{key}" for cat, values in settings.items() if isinstance(values, dict)
+                  for key in masked_echo(cat, values))
+
+
 def _stored_values(conn: sqlite3.Connection) -> dict[tuple[str, str], Any]:
     rows = conn.execute("SELECT category, key, value FROM settings").fetchall()
     return {(r["category"], r["key"]): _decrypt_if_secret(json.loads(r["value"])) for r in rows}
@@ -2032,7 +2140,8 @@ def export_settings() -> dict:
 def plan_import(doc: Any) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """``(changes, errors)`` for an import document: every key declared and validated
     exactly as a single write would be, and only the keys whose value differs. Any error
-    means nothing may be written."""
+    means nothing may be written. H253 review: a credential setting sent as :data:`MASK`
+    is left out, never written (:func:`import_masked_echo` names them)."""
     errors: list[str] = []
     if not isinstance(doc, dict):
         return {}, ["the document: expected an object with a 'settings' object"]
@@ -2049,9 +2158,12 @@ def plan_import(doc: Any) -> tuple[dict[str, dict[str, Any]], list[str]]:
         if not isinstance(values, dict):
             errors.append(f"{cat}: expected an object of settings")
             continue
+        echoed = set(masked_echo(cat, values))   # the views' mask: the credential stays as stored
         for key, value in values.items():
             if (cat, key) not in _SPEC:
                 errors.append(f"{cat}.{key}: unknown setting")
+                continue
+            if key in echoed:
                 continue
             try:                                 # NaN, Infinity or a nesting too deep to store
                 json.dumps(value, allow_nan=False)

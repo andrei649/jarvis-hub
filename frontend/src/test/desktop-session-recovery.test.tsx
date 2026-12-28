@@ -5,7 +5,7 @@ import { useDesktopConversation } from '../desktop';
 import { apiGet } from '../api/client';
 import { SessionRecovery } from '../session-recovery';
 
-const missing = (id: string) => new Response(JSON.stringify({ error: `session '${id}' not found` }), { status: 404 });
+const missing = () => new Response(JSON.stringify({ error: 'session_not_found' }), { status: 404 });
 const response = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
 
 beforeEach(() => {
@@ -19,10 +19,10 @@ it('recovers exact terminal 404 once and persists the current authorized session
   localStorage.setItem('hud.user_token', 'current-principal');
   let selected = 'old';
   let selectionGeneration = 0;
-  const fetch = vi.fn(async (path: string, init?: { body?: string; headers?: Record<string, string> }) => {
-    if (path === '/sessions/resume') {
-      const id = JSON.parse(init?.body || '{}').session_id;
-      return id === 'old' ? missing('old') : response(200, { session: 'current', turns: [] });
+  const fetch = vi.fn(async (path: string, _init?: RequestInit) => {
+    if (path === '/sessions/old/view') return missing();
+    if (path === '/sessions/current/view') {
+      return response(200, { session: 'current', session_instance: 'current-instance', turns: [] });
     }
     return response(200, { session: 'current', turns: [{ role: 'assistant', content: 'current transcript' }] });
   });
@@ -41,22 +41,23 @@ it('recovers exact terminal 404 once and persists the current authorized session
   render(<Window />);
   act(() => { window.dispatchEvent(new Event('focus')); });
   await waitFor(() => expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('current'));
-  expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/sessions/resume', '/memory']);
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual(['/sessions/old/view', '/memory']);
   expect(fetch.mock.calls[1][1].headers['X-User-Token']).toBe('current-principal');
   expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('current');
   expect(setMessages).toHaveBeenCalledWith([{ text: 'current transcript' }]);
 
   await act(async () => { window.dispatchEvent(new Event('focus')); });
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
-  expect(fetch.mock.calls[2][0]).toBe('/sessions/resume');
-  expect(JSON.parse(fetch.mock.calls[2][1].body).session_id).toBe('current');
+  expect(fetch.mock.calls[2][0]).toBe('/sessions/current/view');
+  expect(fetch.mock.calls[2][1].method).toBe('GET');
+  expect(fetch.mock.calls[2][1].body).toBeUndefined();
 });
 
 it.each([
-  ['protected 403', 403, { error: "session 'old' not found" }],
-  ['transient 503', 503, { error: "session 'old' not found" }],
-  ['bare proxy 404', 404, { detail: "session 'old' not found" }],
-  ['mismatched 404', 404, { error: "session 'other' not found" }],
+  ['protected 403', 403, { error: 'session_not_found' }],
+  ['transient 503', 503, { error: 'session_not_found' }],
+  ['bare proxy 404', 404, { detail: 'session_not_found' }],
+  ['replacement 409', 409, { error: 'session_replaced' }],
 ])('%s preserves the stored session and displayed messages', async (_name, status, body) => {
   sessionStorage.setItem('nerva.chat.session_id', 'old');
   const fetch = vi.fn(async (_path: string) => response(status, body));
@@ -68,7 +69,7 @@ it.each([
   act(() => { window.dispatchEvent(new Event('focus')); });
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
-  expect(fetch.mock.calls[0][0]).toBe('/sessions/resume');
+  expect(fetch.mock.calls[0][0]).toBe('/sessions/old/view');
   expect(sessionStorage.getItem('nerva.chat.session_id')).toBe('old');
   expect(setMessages).not.toHaveBeenCalled();
 });
@@ -92,8 +93,8 @@ it.each(['selection-change', 'busy'])('%s while fallback is pending cannot repla
   let selected = 'old';
   let selectedGeneration = 0;
   let release!: (value: Response) => void;
-  const fetch = vi.fn(async (path: string) => path === '/sessions/resume'
-    ? missing('old')
+  const fetch = vi.fn(async (path: string) => path === '/sessions/old/view'
+    ? missing()
     : new Promise<Response>(resolve => { release = resolve; }));
   vi.stubGlobal('fetch', fetch);
   const setMessages = vi.fn();

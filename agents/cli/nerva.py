@@ -24,12 +24,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from agents.core import profile_endpoint
 from agents.core.extensions.manifest import MAX_DECLARATIONS
 
 from . import service_install, skill_sources
 from .client import HubClient, HubError, HubUnavailable, hub_url, is_loopback_url
 from .custom_endpoints import run as cmd_custom_provider
 from .mcp_catalog import run as cmd_mcp
+from .model_picker import run as cmd_model
 from .rooms import run as cmd_rooms
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -131,6 +133,8 @@ def _profile_arg(value: str) -> str:
     """A profile name ``agents.core.paths`` accepts, else a usage error (exit 2)."""
     from agents.core.paths import PROFILE_ENV, profile_error
 
+    if value != value.strip():
+        raise argparse.ArgumentTypeError("profile name must not have surrounding spaces")
     refused = profile_error({PROFILE_ENV: value})
     if refused:
         raise argparse.ArgumentTypeError(refused)
@@ -176,7 +180,7 @@ def _apply_profile_early(raw: list[str]) -> None:
     from agents.core.paths import PROFILE_ENV, profile_error
 
     name = _leading_profile(raw)
-    if name is not None and not profile_error({PROFILE_ENV: name}):
+    if name is not None and name == name.strip() and not profile_error({PROFILE_ENV: name}):
         os.environ.update({PROFILE_ENV: name})
 
 
@@ -193,8 +197,23 @@ def build_parser() -> argparse.ArgumentParser:
     # H574 — the H689 profile for this invocation, before the verb (`nerva -p work doctor`).
     parser.add_argument("-p", "--profile", metavar="NAME", type=_profile_arg,
                         help="use this profile's data root, as JARVIS_PROFILE=NAME would "
-                             "('default' is the main one); online verbs still reach NERVA_HUB_URL")
+                             "('default' is the main one); online verbs discover and verify its local hub "
+                             "(an explicit NERVA_HUB_URL must match)")
     verbs = parser.add_subparsers(dest="verb", required=True, metavar="verb")
+
+    profile_cmd = verbs.add_parser("profile", help="create, inspect, and start isolated local profiles")
+    profile_verbs = profile_cmd.add_subparsers(dest="action", required=True, metavar="action")
+    profile_verbs.add_parser("list", help="list local named profiles").add_argument("--json", action="store_true")
+    profile_verbs.add_parser("status", help="show the profile selected for this command").add_argument("--json", action="store_true")
+    profile_create = profile_verbs.add_parser("create", help="create an empty named profile")
+    profile_create.add_argument("name", type=_profile_arg)
+    profile_create.add_argument("--json", action="store_true")
+    from .profiles import valid_port
+    profile_start = profile_verbs.add_parser("start", help="run an existing named profile on loopback")
+    profile_start.add_argument("name", type=_profile_arg)
+    profile_start.add_argument("--port", type=valid_port, required=True)
+    profile_start.add_argument("--safe-mode", action="store_true")
+    profile_start.add_argument("--check", action="store_true", help="show the launch target without starting it")
 
     from .nous_auth import configure_parser as configure_nous_auth
     configure_nous_auth(verbs)
@@ -202,6 +221,10 @@ def build_parser() -> argparse.ArgumentParser:
     configure_secrets(verbs)
     from .custom_endpoints import register_parser as configure_custom_endpoints
     configure_custom_endpoints(verbs)
+    model = verbs.add_parser("model", help="list local, custom and installed signed choices on the running hub")
+    mode = model.add_mutually_exclusive_group()
+    mode.add_argument("--pick", action="store_true", help="review and select one model interactively")
+    mode.add_argument("--json", action="store_true", help="list choices as JSON without changing anything")
     from .mcp_catalog import register_parser as configure_mcp_catalog
     configure_mcp_catalog(verbs)
     from .rooms import register_parser as configure_rooms
@@ -230,6 +253,9 @@ def build_parser() -> argparse.ArgumentParser:
                              help="read-only local model and MCP memory prerequisite check")
     doctor_mode.add_argument("--fix-acl", action="store_true",
                              help="restrict the runtime-data root DACL on Windows (directory only)")
+    doctor_mode.add_argument("--ack", metavar="ADVISORY_ID",
+                             help="stop the start-up warning for a known-compromised release still "
+                                  "installed here (the doctor keeps listing it)")
 
     support = verbs.add_parser("support", help="a pasteable, non-sensitive diagnostic report")
     support_verbs = support.add_subparsers(dest="action", required=True, metavar="action")
@@ -268,6 +294,8 @@ def build_parser() -> argparse.ArgumentParser:
                                    help="show the consent screen (risks and what changed) and record nothing")
     extension_consent.add_argument("--yes", action="store_true",
                                    help="agree after the screen without the interactive question")
+    extension_consent.add_argument("--decline", action="append", default=[], metavar="CAPABILITY",
+                                   help="leave this declared capability off and grant the rest (repeatable)")
     extension_consent.add_argument("--json", action="store_true")
     extension_activate = extension_verbs.add_parser("activate", help="prove a consented descriptor in the sandbox and expose its tools and commands (owner)")
     extension_activate.add_argument("path", metavar="MANIFEST")
@@ -320,6 +348,26 @@ def build_parser() -> argparse.ArgumentParser:
     config_unset.add_argument("name", help=path_help)
     _selection_flags(config_unset)
     config_verbs.add_parser("check", help="validate every stored value against its declared schema")
+    task_models = config_verbs.add_parser(
+        "task-models", help="show local task model choices and overrides for this profile (offline)")
+    task_mode = task_models.add_mutually_exclusive_group()
+    task_mode.add_argument("--json", action="store_true")
+    task_mode.add_argument("--edit", action="store_true", help="choose a task and enter or clear its local model ID")
+    fallbacks = config_verbs.add_parser("fallbacks", help="ordered, opt-in local model fallbacks for this profile")
+    fallback_verbs = fallbacks.add_subparsers(dest="fallback_action", required=True, metavar="action")
+    fallback_list = fallback_verbs.add_parser("list", help="show fallback order and eligibility limits")
+    fallback_list.add_argument("--json", action="store_true")
+    fallback_add = fallback_verbs.add_parser("add", help="append one local fallback (maximum 4)")
+    fallback_add.add_argument("provider", choices=["lm-studio", "ollama"])
+    fallback_add.add_argument("origin", help="canonical loopback HTTP(S) origin")
+    fallback_add.add_argument("model", help="local model ID")
+    fallback_remove = fallback_verbs.add_parser("remove", help="remove a fallback by its 1-based position")
+    fallback_remove.add_argument("position", type=int)
+    fallback_move = fallback_verbs.add_parser("move", help="move a fallback to a 1-based final position")
+    fallback_move.add_argument("from_position", type=int, metavar="FROM")
+    fallback_move.add_argument("to_position", type=int, metavar="TO")
+    fallback_move.add_argument("--dry-run", action="store_true", help="preview the new order without saving")
+    fallback_verbs.add_parser("clear", help="disable all configured local fallbacks")
     # H006 — the rest of `hermes config`: an editor over the declared settings, the files,
     # and a migration an operator can read before a boot applies it.
     config_edit = config_verbs.add_parser(
@@ -340,11 +388,15 @@ def build_parser() -> argparse.ArgumentParser:
     config_env = config_verbs.add_parser(
         "env", help="every environment variable the hub reads: set or unset, where from, what it is for")
     config_env.add_argument("--set", action="store_true", help="only the variables that are set")
+    config_env.add_argument("--credentials", action="store_true",
+                            help="offline credential sources and affected integrations, names only")
     config_env.add_argument("--json", action="store_true")
     # H258 review m6 — the values a migration step could not carry, kept aside (masked).
     config_retired = config_verbs.add_parser(
         "retired", help="values a settings migration kept aside (masked); --purge deletes them")
     config_retired.add_argument("ids", nargs="*", type=int, help="with --purge: only these ids")
+    config_retired.add_argument("--restore", type=int, metavar="ID",
+                                help="put a kept-aside MCP server entry back into mcp.servers (the copy stays)")
     config_retired.add_argument("--purge", action="store_true", help="delete the kept-aside values")
     config_retired.add_argument("--yes", action="store_true", help="confirm --purge")
     config_retired.add_argument("--json", action="store_true")
@@ -484,6 +536,9 @@ def build_parser() -> argparse.ArgumentParser:
     explain.add_argument("--title", default="")
     explain.add_argument("--payload", help="JSON object: target, amount, url, …")
     explain.add_argument("--tier", type=int, help="explicit risk tier 0-3 (else classified)")
+    explain.add_argument("--command", metavar="TEXT",
+                         help="terminal.exec: the shell command to screen, as in "
+                              "--payload '{\"command\": TEXT}' (never run)")
     explain.add_argument("--json", action="store_true")
 
     tools = verbs.add_parser("tools", help="what the tool loop just did (admin)")
@@ -501,6 +556,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="whose turn: the owner or a guest on the HUD, the owner or a "
                               "stranger on an external channel, or no human (internal)")
     inspect.add_argument("--section", choices=tuple(INSPECT_SECTIONS), help="only this section")
+    # H030 — any named channel, not only the one a view stands for (Telegram, the HUD).
+    inspect.add_argument("--channel", help="look at this channel (whatsapp, email, voice, ...): "
+                         "its own llm.channel_tools list and why each withheld tool is withheld")
     inspect.add_argument("--json", action="store_true")
 
     logs = verbs.add_parser("logs", help="the newest records of the hub log, read from the end "
@@ -930,6 +988,23 @@ def build_parser() -> argparse.ArgumentParser:
     incidents.add_argument("--job-id")
     incidents.add_argument("--limit", type=int)
     incidents.add_argument("--json", action="store_true")
+    deliveries = jobs_verbs.add_parser("deliveries", help="review scheduled output deliveries or recover one")
+    delivery_verbs = deliveries.add_subparsers(dest="delivery_action", required=True)
+    delivery_list = delivery_verbs.add_parser("list", help="unresolved deliveries including held, newest first")
+    delivery_list.add_argument("--all", action="store_true", help="also include sent and acknowledged deliveries")
+    delivery_list.add_argument("--job-id")
+    delivery_list.add_argument("--before", type=int, help="older than this delivery ID")
+    delivery_list.add_argument("--limit", type=int, default=50)
+    delivery_list.add_argument("--json", action="store_true")
+    delivery_show = delivery_verbs.add_parser("show", help="show saved output for one unsent, held or unknown delivery")
+    delivery_show.add_argument("delivery_id", type=int)
+    delivery_show.add_argument("--json", action="store_true")
+    for action, description in (("retry", "send the original run output to this destination once"),
+                                ("acknowledge", "close without sending or proving arrival")):
+        delivery_action = delivery_verbs.add_parser(action, help=description)
+        delivery_action.add_argument("delivery_id", type=int)
+        delivery_action.add_argument("--revision", required=True, help="revision from deliveries list")
+        delivery_action.add_argument("--json", action="store_true")
     notepad = jobs_verbs.add_parser("notepad", help="read legacy note or manage named job notes")
     notepad.add_argument("job_id")
     notepad.add_argument("operation", nargs="?", choices=("list", "get", "set", "delete"), default="list")
@@ -955,6 +1030,7 @@ def build_parser() -> argparse.ArgumentParser:
     runs = jobs_verbs.add_parser("runs", help="recent attempts, including deleted jobs")
     runs.add_argument("job_id", nargs="?")
     runs.add_argument("--limit", type=int)
+    runs.add_argument("--before", type=int, help="show retained runs older than this run ID")
     runs.add_argument("--json", action="store_true")
 
     todo = verbs.add_parser("todo", help="the checklists the agent keeps while it works")
@@ -968,6 +1044,8 @@ def build_parser() -> argparse.ArgumentParser:
     sessions.add_argument("--json", action="store_true")
     sessions.add_argument("--archived", action="store_true", help="list archived conversations only")
     session_verbs = sessions.add_subparsers(dest="session_action")
+    from .session_branch import register as register_session_branch
+    register_session_branch(session_verbs)
     history = session_verbs.add_parser(
         "history", help="scan paginated owner history with client-side metadata filters",
         description="Read a bounded scan of owner session metadata, filtered client-side. "
@@ -984,6 +1062,11 @@ def build_parser() -> argparse.ArgumentParser:
     history_agent.add_argument("--unassigned", action="store_true", help="missing, null or empty agent")
     history.add_argument("--older-than", dest="older_than_days", type=int, help="started at least DAYS ago, 0..36500")
     history.add_argument("--query", help="literal case-insensitive metadata text, 1..256 characters")
+    history.add_argument("--source", choices=("native", "hermes", "claude", "codex", "nerva", "unknown"),
+                         help="exact recorded session source")
+    history.add_argument("--min-tool-calls", type=int, help="minimum retained assistant tool calls (inclusive)")
+    history.add_argument("--max-tool-calls", type=int, help="maximum retained assistant tool calls (inclusive)")
+    history.add_argument("--interactive", action="store_true", help="browse pages and inspect a selected recap")
     history.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     renamed = session_verbs.add_parser("rename", help="set a human conversation title")
     renamed.add_argument("session_id")
@@ -1070,6 +1153,9 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--usage-file", metavar="PATH",
                       help="write a JSON report of this run (written even when it fails)")
     chat.add_argument("--agent", help="address one agent instead of the router")
+    chat.add_argument("-s", "--skills", action="append", metavar="NAMES",
+                      help="preload 1–5 skills for ordinary text turns; comma-separated or repeated; "
+                           "slash commands and image turns run separately")
     # Keep CLI help/completion stdlib-only; test parity with the runtime ladder.
     chat.add_argument("--reasoning", choices=("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
                       help="reasoning effort for this invocation only")
@@ -1355,6 +1441,8 @@ def cmd_doctor(ns: argparse.Namespace, ctx: Context) -> int:
         argv.append("--local-pilot")
     if getattr(ns, "fix_acl", False):
         argv.append("--fix-acl")
+    if getattr(ns, "ack", None) is not None:
+        argv += ["--ack", ns.ack]
     return int(doctor.main(argv, env=ctx.environ))
 
 
@@ -1385,13 +1473,15 @@ def _extension_descriptor(path, ctx):
 _CONSENT_DIFF_ITEM = re.compile(r"(?:capability|tool|command|command_requires_args|event):[a-z][a-z0-9_.]{0,160}")
 
 
-def _extension_consent_screen(ns: argparse.Namespace, ctx: Context, body: dict):
+def _extension_consent_screen(ns: argparse.Namespace, ctx: Context, body: dict, declined=()):
     """H570 — show what the owner is agreeing to before anything is recorded.
 
     The risk sentences come from this checkout's registry and the declarations from
     the descriptor validated here; only the state and the diff come from the hub, and
     each diff item is shape-checked before it is printed. Returns True to go on, or an
     exit code. Without a terminal the owner must say ``--yes``: a pipe never agrees.
+    ``declined`` capabilities are marked as staying off; an earlier partial grant the
+    hub reports is shown too, so agreeing again cannot widen it unseen.
     """
     from agents.core.extensions.capabilities import consent_screen, render_screen
     from agents.core.extensions.manifest import parse_manifest
@@ -1414,7 +1504,18 @@ def _extension_consent_screen(ns: argparse.Namespace, ctx: Context, body: dict):
                           for item in value) for value in diff.values())):
         ctx.err.write("consent preview returned a malformed response\n")
         return EXIT_FAILED
-    screen = consent_screen(parse_manifest(body), {"consent": state, "declared_digest": digest, **diff})
+    manifest = parse_manifest(body)
+    granted = report.get("granted_capabilities")
+    if granted is not None and (
+            state != "granted" or not isinstance(granted, list) or not granted
+            or any(not isinstance(name, str) or name not in manifest.capabilities for name in granted)
+            or len(set(granted)) != len(granted)):
+        ctx.err.write("consent preview returned a malformed response\n")
+        return EXIT_FAILED
+    decision = {"consent": state, "declared_digest": digest, **diff}
+    if granted is not None:
+        decision["granted_capabilities"] = granted
+    screen = consent_screen(manifest, decision, declined=declined)
     if ns.preview:
         if ns.json:
             ctx.dump({"ok": True, "preview": True, "screen": screen})
@@ -1596,13 +1697,29 @@ def cmd_extensions(ns: argparse.Namespace, ctx: Context) -> int:
         body = _extension_descriptor(ns.path, ctx)
         if body is None:
             return EXIT_FAILED
+        declined = list(dict.fromkeys(getattr(ns, "decline", None) or ()))
+        if declined:
+            # H570: review by capability. Checked here, before anything reaches the hub.
+            from agents.core.extensions.manifest import parse_manifest
+
+            declared = parse_manifest(body).capabilities
+            problem = ("--decline cannot be combined with --revoke" if ns.revoke
+                       else "--decline names a capability this descriptor does not declare"
+                       if any(name not in declared for name in declined)
+                       else "--decline leaves nothing to grant; to refuse, do not consent"
+                       if set(declared) <= set(declined) else None)
+            if problem:
+                ctx.err.write(problem + "\n")
+                return EXIT_FAILED
         if ns.action == "consent" and not ns.revoke:
-            agreed = _extension_consent_screen(ns, ctx, body)
+            agreed = _extension_consent_screen(ns, ctx, body, declined)
             if agreed is not True:
                 return agreed
         if ns.action == "consent":
-            report = ctx.client().post("/api/plugins/extensions/consent",
-                                       {"manifest": body, "revoke": bool(ns.revoke)})
+            request = {"manifest": body, "revoke": bool(ns.revoke)}
+            if declined:
+                request["capabilities"] = [name for name in declared if name not in declined]
+            report = ctx.client().post("/api/plugins/extensions/consent", request)
         else:
             report = ctx.client().post("/api/plugins/extensions/activate", {"manifest": body})
         if not isinstance(report, dict):
@@ -1616,8 +1733,9 @@ def cmd_extensions(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say(f"Refused: {report.get('reason', 'unknown')}")
         elif ns.action == "consent":
             revoked = bool(ns.revoke or report.get("revoked") is True)
+            left_off = f"; left off: {', '.join(declined)}" if declined and not revoked else ""
             ctx.say("Consent withdrawn." if revoked else
-                    f"Consent recorded for {body['id']} ({report.get('declared_digest', '')[:12]}).")
+                    f"Consent recorded for {body['id']} ({report.get('declared_digest', '')[:12]}){left_off}.")
             warning = _restart_restore_warning("revoke" if revoked else "consent",
                                                restore_present, restore_state)
             if warning:
@@ -1722,7 +1840,7 @@ def _named(value: Any) -> str | None:
 
 
 #: Settings read once, at start: a running hub does not pick them up (review-H667 nit 6).
-_RESTART_SETTINGS = frozenset({("security", "sandbox_temp_dir")})
+_RESTART_SETTINGS = frozenset({("security", "sandbox_temp_dir"), ("memory", "vector_backend")})
 
 
 def _applies_at_restart(category: str, key: str, kind: str) -> bool:
@@ -2130,7 +2248,52 @@ def _coerce_inner(value: str) -> Any:
 
 
 def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
+    if ns.action == "env" and ns.credentials:
+        from .credential_readiness import run
+
+        return run(ns, ctx)
     settings = _settings()
+    if ns.action == "fallbacks":
+        return _config_fallbacks(ns, ctx, settings)
+    if ns.action == "task-models":
+        from agents.core.env_provenance import hub_value
+        from agents.core.llm.auxiliary_text import AuxiliaryConfigError, auxiliary_choices
+
+        try:
+            choices = auxiliary_choices(lookup=lambda name: hub_value(name, ctx.environ) or "")
+        except (AuxiliaryConfigError, RuntimeError, OSError):
+            ctx.err.write("Cannot resolve local task models. Check this profile's settings and model overrides.\n")
+            return EXIT_FAILED
+        if ns.json:
+            ctx.dump(choices)
+        else:
+            ctx.say("Local task models for the next hub launch. Model availability is unchecked.")
+            for number, item in enumerate(choices, 1):
+                choice = (f"{item['model']} ({item['source']})" if item["model"] is not None
+                          else f"active model (fallback {item['fallback']})")
+                ctx.say(f"{number}. {item['task']:<24} {choice}  [{item['env_name']}]")
+            if ns.edit:
+                if ctx.inp is None:
+                    ctx.err.write("Task selection needs an input stream. Use config set instead.\n")
+                    return EXIT_USAGE
+                ctx.say("Enter a task number, or press Enter to cancel.")
+                answer = ctx.inp.readline().strip()
+                if not answer:
+                    return EXIT_OK
+                if answer not in {str(n) for n in range(1, len(choices) + 1)}:
+                    ctx.err.write("Choose a listed task number.\n")
+                    return EXIT_USAGE
+                task = choices[int(answer) - 1]["task"]
+                ctx.say(f"Enter a local model ID for {task}, - to clear, or press Enter to cancel.")
+                model = ctx.inp.readline().strip()
+                if not model:
+                    return EXIT_OK
+                return cmd_config(argparse.Namespace(action="unset" if model == "-" else "set",
+                                                     name=f"llm.auxiliary_models.{task}", value=model), ctx)
+            ctx.say("Open the menu with nerva config task-models --edit")
+            ctx.say("Choose with nerva config set llm.auxiliary_models.TASK MODEL")
+            ctx.say("Remove with nerva config unset llm.auxiliary_models.TASK")
+        return EXIT_OK
     if ns.action == "list":
         groups = settings.get_all()
         if ns.category:
@@ -2204,7 +2367,9 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
                 if ns.action == "unset":
                     value = settings_path.unset_in(current, path)
                 else:
-                    value = settings_path.set_in(current, path, _coerce_inner(ns.value))
+                    # A numeric model ID is still text.
+                    inner = ns.value if (category, key) == ("llm", "auxiliary_models") else _coerce_inner(ns.value)
+                    value = settings_path.set_in(current, path, inner)
             elif ns.action == "unset":
                 value = copy.deepcopy(spec.get("value"))
             else:
@@ -2273,6 +2438,70 @@ def cmd_config(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_USAGE
 
 
+def _config_fallbacks(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
+    from agents.core.autonomy import mode
+    from agents.core.llm.fallback_settings import fallback_problem, read_local_fallbacks
+    from agents.core.settings_lock import SettingsLockBusy
+
+    name = "llm.local_fallbacks"
+    limits = ("Text and eligible tool rounds on the active local provider and loopback origin. "
+              "Alternatives can see earlier tool results. Pinned requests keep their original route.")
+    if ns.fallback_action == "list":
+        try:
+            rows = read_local_fallbacks()
+        except (OSError, ValueError, RuntimeError) as exc:
+            ctx.err.write(f"{name}: {exc}\n")
+            return EXIT_FAILED
+        if ns.json:
+            ctx.dump({"enabled": bool(rows), "fallbacks": rows, "max_entries": 4, "eligibility": limits})
+        else:
+            ctx.say(f"Local fallback {'enabled' if rows else 'disabled'} ({len(rows)}/4 entries)")
+            for number, item in enumerate(rows, 1):
+                ctx.say(f"{number}. {item['provider']} {item['origin']} {item['model']}")
+            ctx.say(limits)
+        return EXIT_OK
+    try:
+        with mode._write_lock:
+            refusal = _managed_refusal(name, "llm", "local_fallbacks")
+            if refusal:
+                ctx.err.write(refusal + "\n")
+                return EXIT_FAILED
+            rows = [] if ns.fallback_action == "clear" else read_local_fallbacks()
+            if ns.fallback_action == "add":
+                rows.append({"provider": ns.provider, "origin": ns.origin, "model": ns.model})
+            elif ns.fallback_action == "remove":
+                if not 1 <= ns.position <= len(rows):
+                    ctx.err.write(f"{name}: choose a position from 1 to {len(rows)}\n")
+                    return EXIT_FAILED
+                rows.pop(ns.position - 1)
+            elif ns.fallback_action == "move":
+                if not 1 <= ns.from_position <= len(rows) or not 1 <= ns.to_position <= len(rows):
+                    ctx.err.write(f"{name}: choose a position from 1 to {len(rows)}\n")
+                    return EXIT_FAILED
+                if ns.from_position == ns.to_position:
+                    ctx.say(f"{name}: unchanged")
+                    return EXIT_OK
+                rows.insert(ns.to_position - 1, rows.pop(ns.from_position - 1))
+            problem = fallback_problem(rows)
+            if problem:
+                ctx.err.write(problem + "\n")
+                return EXIT_FAILED
+            if ns.fallback_action == "move" and ns.dry_run:
+                ctx.say(f"{name}: would move {ns.from_position} to {ns.to_position}; no changes saved")
+                for number, item in enumerate(rows, 1):
+                    ctx.say(f"{number}. {item['provider']} {item['origin']} {item['model']}")
+                return EXIT_OK
+            refusal = _write_setting(settings, name, "llm", "local_fallbacks", rows, ns)
+            if refusal:
+                ctx.err.write("".join(line + "\n" for line in refusal))
+                return EXIT_FAILED
+    except (OSError, ValueError, RuntimeError, SettingsLockBusy) as exc:
+        ctx.err.write(f"{name}: not changed — {exc}\n")
+        return EXIT_FAILED
+    ctx.say(f"{name}: {'disabled' if not rows else f'{len(rows)} ordered entries saved'}")
+    return EXIT_OK
+
+
 def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
     """H248 — ``nerva config get NAME --explain``: the value in effect and the plane that
     supplied it, then every plane that has a say. Secrets stay masked (``--reveal`` does not
@@ -2319,8 +2548,10 @@ def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
         if layer.get("leaves"):
             bits.append("pinned at " + ", ".join(str(leaf) for leaf in layer["leaves"]))
         if layer.get("invalid"):
-            bits.append("(invalid, not applied)")
+            bits.append("(invalid; the last valid pin applies)" if layer.get("applies") else "(invalid, not applied)")
         ctx.say("  ".join(bits))
+        if layer.get("note"):
+            ctx.say(f"      {layer['note']}")
     if view.get("expands"):
         ctx.say("  readers get its environment references expanded (the value is not shown here)")
     if view.get("runtime"):
@@ -2565,6 +2796,11 @@ def _config_retired(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
     if not store.exists():
         ctx.say("nothing kept aside: there is no settings store yet")
         return EXIT_OK
+    if ns.restore is not None:
+        if ns.purge or ns.ids:
+            ctx.err.write("config retired: --restore takes one id, without --purge or other ids\n")
+            return EXIT_USAGE
+        return _config_retired_restore(ns, ctx, settings, store)
     if ns.purge:
         if not ns.yes:
             ctx.err.write("config retired --purge deletes kept-aside values for good; add --yes to confirm\n")
@@ -2607,6 +2843,66 @@ def _config_retired(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
         ctx.say(f"  #{row['id']} {_plain(row['setting'], 80)} = {_plain(json.dumps(row['value'], ensure_ascii=False), 120)}"
                 f"  ({_plain(row['step'], 60)}: {_plain(row['why'], 160)})")
     return EXIT_OK
+
+
+def _config_retired_restore(ns: argparse.Namespace, ctx: Context, settings: Any, store: Path) -> int:
+    """H258 — ``nerva config retired --restore ID`` puts an MCP server entry the entry check
+    kept aside back at the end of ``mcp.servers``, as it was saved (a kept credential
+    decrypted into the list it came from), through ``config set``'s guarded write: the
+    managed layer, the schema, the settings-write lock held over the read-check-write, and
+    the audit log. Refused with nothing written when the row is not one kept-aside entry,
+    the list already holds a server of its name (it would replace that server at load), or
+    a write of the list refuses it. The kept copy stays until ``--purge ID --yes``."""
+    from agents.core import managed_scope, settings_audit
+    from agents.core.autonomy import mode
+    from agents.core.settings_lock import SettingsLockBusy
+
+    try:
+        managed_scope.check_writable()
+    except managed_scope.ManagedRefused as exc:
+        ctx.err.write(f"config retired: {exc}\n")
+        return EXIT_FAILED
+    try:
+        with mode._write_lock:
+            label, problem = _restore_kept_entry(ns, settings, store)
+    except SettingsLockBusy as exc:
+        label, problem = "", f"not changed — {exc}"
+    except (sqlite3.Error, ValueError, settings.SettingsUnreadable) as exc:
+        label, problem = "", f"{store}: {_busy(exc) if isinstance(exc, sqlite3.Error) else type(exc).__name__}"
+    if problem:
+        ctx.err.write(f"config retired: {problem}\n")
+        return EXIT_FAILED
+    settings_audit.record(_audit_log(), f"settings: kept-aside entry #{ns.restore} put back into mcp.servers (via cli)",
+                          "settings_retired_restore")
+    ctx.say(f"{label} (#{ns.restore}) put back into mcp.servers — restart the hub to load it; the kept copy "
+            f"stays until `nerva config retired --purge {ns.restore} --yes`")
+    return EXIT_OK
+
+
+def _restore_kept_entry(ns: argparse.Namespace, settings: Any, store: Path) -> tuple[str, str]:
+    """``(label, the refusal or "")`` — called with the settings-write lock held."""
+    from agents.core import settings_ladder
+
+    conn = sqlite3.connect(store.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+    try:
+        label, entry = settings_ladder.kept_entry(conn, ns.restore)
+    except LookupError as exc:
+        return "", str(exc)
+    finally:
+        conn.close()
+    found, servers = settings.read_raw_setting("mcp", "servers")
+    if not found or not isinstance(servers, list):
+        return label, "mcp.servers is not a list of servers: fix it first (`nerva config get mcp.servers`)"
+    name = entry.get("name") if isinstance(entry, dict) else None
+    if isinstance(name, str) and any(isinstance(s, dict) and s.get("name") == name for s in servers):
+        return label, (f"{label} is already in mcp.servers under that name; putting it back would replace "
+                       "that server when the list is loaded — not changed")
+    servers = [*servers, entry]
+    errors = settings.validate_category("mcp", {"servers": servers})
+    if errors:
+        return label, f"{label} not put back: " + "; ".join(errors)
+    refused = _write_setting(settings, "mcp.servers", "mcp", "servers", servers, ns)
+    return label, "; ".join(refused)
 
 
 def _audit_migration(done: list[Any]) -> None:
@@ -2671,6 +2967,9 @@ def _migration_report_lines(settings: Any) -> list[str]:
         try:
             if not isinstance(step, dict):
                 raise TypeError
+            if step.get("kind") == "entries":
+                lines.extend(_entry_check_lines(step))
+                continue
             to = step.get("to")
             arrow = f" → {_report_text(to, 80)}" if isinstance(to, str) and to else ""
             carried = ("" if step.get("carried", True) is not False else
@@ -2696,6 +2995,25 @@ def _migration_report_lines(settings: Any) -> list[str]:
         lines.append(f"  ✗ {_report_text(report.get('detail') or report['refused'], 300)}")
     if damaged:
         lines.append(f"  ⚠ {damaged} entr{'y' if damaged == 1 else 'ies'} of the stored report could not be read")
+    return lines
+
+
+def _entry_check_lines(step: dict[str, Any]) -> list[str]:
+    """H258 — an entry check's report line: what it rewrote and what it kept aside (labels
+    and reasons only, never a value), and how to put an entry back."""
+    lines = [f"  entries {_report_text(step.get('setting'), 80)} — {_report_text(step.get('why'), 160)}"
+             + (f" — {_report_text(step.get('problem', ''))}" if step.get("carried") is False else "")]
+    rewritten = step.get("rewritten")
+    for label in (rewritten if isinstance(rewritten, list) else [])[:50]:
+        lines.append(f"    rewritten in this build's spelling: {_report_text(label, 80)}")
+    aside = step.get("kept_aside")
+    aside = [row for row in aside if isinstance(row, dict)][:50] if isinstance(aside, list) else []
+    for row in aside:
+        lines.append(f"    kept aside, not loaded: {_report_text(row.get('entry'), 80)} — "
+                     f"{_report_text(row.get('why'), 160)}")
+    if aside:
+        lines.append("    `nerva config retired` lists them (masked); `nerva config retired --restore ID` "
+                     "puts one back")
     return lines
 
 
@@ -2779,6 +3097,8 @@ def _busy(exc: sqlite3.Error) -> str:
 
 
 def _when_applied(category: str, key: str, spec: Mapping[str, Any]) -> str:
+    if (category, key) == ("llm", "auxiliary_models"):
+        return "next local task unless overridden. Check nerva config task-models"
     if _applies_at_restart(category, key, str(spec.get("kind", ""))):
         return "restart the hub to apply it"
     if category == "autonomy" and key in ("mode", "agent_modes"):     # H484: synced per tick
@@ -3075,7 +3395,7 @@ def _describe_change(change: Any, settings: Any) -> str:
         return f"seed     {change.setting} = {after}   ({change.why})"
     if change.kind == "kept":
         return f"kept     {change.setting}   ({change.why})"
-    if change.kind in ("rename", "reshape", "retire"):     # H258: names only, never a value
+    if change.kind in ("rename", "reshape", "retire", "entries"):     # H258: names only, never a value
         return f"{change.kind:<8} {change.setting}   ({change.why})"
     if change.kind == "refused":
         return f"refused  {change.why}"
@@ -3223,7 +3543,20 @@ def cmd_inspect(ns: argparse.Namespace, ctx: Context) -> int:
     """
     from urllib.parse import urlencode
 
-    query = [("agent", ns.agent), ("view", ns.view)]
+    view = ns.view
+    if ns.channel is not None:
+        # H030 — the look binds the named channel: `<view>@<channel>`, checked here first.
+        from agents.core.inspector import CHANNEL_SEPARATOR, CHANNEL_VIEWS, known_view
+
+        view = f"{ns.view}{CHANNEL_SEPARATOR}{ns.channel}"
+        if ns.view not in CHANNEL_VIEWS:
+            ctx.err.write(f"--channel needs a human in the turn: --as {' | '.join(CHANNEL_VIEWS)}\n")
+            return EXIT_USAGE
+        if not known_view(view):
+            ctx.err.write(f"--channel {_plain(ns.channel, 40)!r}: no turn is bound with that channel "
+                          "name (lower case, at most 32 characters, not 'unknown')\n")
+            return EXIT_USAGE
+    query = [("agent", ns.agent), ("view", view)]
     if ns.section:
         query.append(("section", INSPECT_SECTIONS[ns.section]))
     reply = ctx.client().get(f"/api/admin/inspector?{urlencode(query)}") or {}
@@ -3263,6 +3596,7 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
         elif not tools.get("loop_enabled"):
             head += " — the tool loop is off: none of these reach the model until llm.tool_loop_enabled is on"
         lines.append(head)
+        lines.extend(_inspector_channel_lines(tools))
         for row in offered:
             marks = [m for m, on in (("gated", row.get("gated")),
                                      ("untrusted output", row.get("untrusted_output"))) if on]
@@ -3272,6 +3606,8 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
             lines.append(f"  {row.get('name', '?'):22s} {', '.join(marks):24s} {description}".rstrip())
         if withheld:
             lines.append(f"  withheld ({len(withheld)}): {', '.join(withheld)}")
+            lines.extend(_inspector_reason_lines(tools, withheld))
+        lines.extend(_inspector_setup_lines(tools))
     skills = payload.get("skills")
     if isinstance(skills, Mapping):
         if not skills.get("in_prompt", True):
@@ -3312,6 +3648,54 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
             lines += [size, "--- system ---", str(prompt.get("system") or ""),
                       "--- turn (an empty user message) ---", str(prompt.get("turn") or "")]
     return lines
+
+
+def _inspector_channel_lines(tools: Mapping[str, Any]) -> list[str]:
+    """H030 — the channel the look bound and the list it has of its own, if any."""
+    channel = tools.get("channel")
+    if not isinstance(channel, str) or not channel:
+        return []
+    if tools.get("channel_list_error"):
+        return [f"  channel {channel}: llm.channel_tools cannot be read, so nothing is offered"]
+    entries = tools.get("channel_list")
+    if isinstance(entries, list):
+        listed = ", ".join(str(item) for item in entries) or "(empty: nothing is offered)"
+        lines = [f"  channel {channel}: its own list in llm.channel_tools: {listed}"]
+        unmatched = tools.get("channel_unmatched")
+        if isinstance(unmatched, list) and unmatched:
+            lines.append(f"  channel {channel}: no tool registered on this hub matches "
+                         f"{', '.join(str(item) for item in unmatched)} (a switch or a backend "
+                         "it needs is off, or the toolset does not exist)")
+        return lines
+    return [f"  channel {channel}: no list of its own in llm.channel_tools, so the posture's offer stands"]
+
+
+def _inspector_reason_lines(tools: Mapping[str, Any], withheld: list) -> list[str]:
+    """H030 — one line per reason: what kept the tools out, and which tools."""
+    from agents.core.tool_profiles import withheld_feedback
+
+    reasons = tools.get("reasons")
+    if not isinstance(reasons, Mapping) or not reasons:
+        if tools.get("reasons_error"):
+            return ["    why: the reasons could not be read; the offer above stands"]
+        return []
+    groups: dict[str, list[str]] = {}
+    for name in withheld:
+        code = reasons.get(name)
+        if isinstance(code, str) and code:
+            groups.setdefault(code, []).append(str(name))
+    return [f"    {withheld_feedback(code)}: {', '.join(names)}" for code, names in groups.items()]
+
+
+def _inspector_setup_lines(tools: Mapping[str, Any]) -> list[str]:
+    """H030 — offered tools whose backend still needs setting up, one line per note."""
+    setup = tools.get("setup")
+    if not isinstance(setup, Mapping) or not setup:
+        return []
+    groups: dict[str, list[str]] = {}
+    for name, note in setup.items():
+        groups.setdefault(str(note), []).append(str(name))
+    return [f"  setup: {', '.join(names)} — {note}" for note, names in groups.items()]
 
 
 def _valid_consent_offer(offer: Any) -> bool:
@@ -4036,6 +4420,45 @@ def _backup_restore(ns: argparse.Namespace, ctx: Context, bk: Any, root: Path) -
     return EXIT_OK if result.get("status") in ("restored", "deferred") and result.get("ok", True) else EXIT_FAILED
 
 
+def _terminal_floor(payload: Mapping[str, Any]) -> tuple[bool, str | None]:
+    """H483 — what the terminal floor does to the command a ``terminal.exec`` payload names.
+
+    ``(screened, refusal)``: whether the payload names a ``command`` or an ``argv``, and the
+    reason the enforcement path itself returns before any target policy or approval is
+    consulted — from the same calls. A command line is screened as
+    ``GovernedTargetRunner.run`` screens it for every backend (empty, longer than it
+    accepts, then ``hardline_match``); an argv as the ``terminal.exec`` contract and the
+    local transport screen it (its shape, then ``hardline_match``). So every spelling the
+    floor reads through — a path, a wrapper and its options, an assignment, a ``sh -c``
+    payload, intra-word quoting — previews the refusal of the plain command, and a
+    spelling the floor does not read previews no refusal, because none is made. Nothing
+    here runs the command.
+    """
+    from agents.core.environments.execution import _MAX_COMMAND_CHARS
+    from agents.core.environments.local_transport import LocalHostTransport
+    from agents.core.environments.terminal_contract import hardline_match
+
+    screened = "command" in payload or "argv" in payload
+    if "command" in payload:
+        command = payload["command"]
+        if not isinstance(command, str) or not command.strip():
+            return screened, "empty_command"
+        if len(command) > _MAX_COMMAND_CHARS:
+            return screened, "command_too_long"
+        rule = hardline_match(command)
+        if rule is not None:
+            return screened, f"hardline_denied:{rule}"
+    if "argv" in payload:
+        argv = payload["argv"]
+        invalid = LocalHostTransport.validate_argv(argv)
+        if invalid is not None:
+            return screened, invalid
+        rule = hardline_match([str(word) for word in argv])
+        if rule is not None:
+            return screened, f"hardline_denied:{rule}"
+    return screened, None
+
+
 def explain_action(
     kind: str,
     *,
@@ -4050,13 +4473,22 @@ def explain_action(
     classification, the mediation registry, the e-stop sentinel), without executing
     anything. What it cannot see: the running hub's live state — per-agent modes, money
     spent today, capability tokens — so the verdict is the *floor*, never a promise.
+
+    For ``terminal.exec`` the command in the payload (``command`` text or an ``argv``
+    list) crosses the terminal floor first, as it does in the runner, ahead of its target
+    policy and approval (H483), so a command refused whoever approves it previews DENY in
+    every spelling the floor reads. That refusal is reported ahead of an engaged e-stop:
+    both are DENY, and the floor's outlasts the e-stop's.
     """
     from agents.core import estop
     from agents.core.autonomy.dry_run import preview_task
     from agents.core.autonomy.policy import AutonomyPolicy
+    from agents.core.environments.terminal_contract import TERMINAL_EXEC_KIND
     from agents.core.kernel.registry import classify
 
     task: dict[str, Any] = {"kind": kind, "title": title, "payload": dict(payload or {})}
+    terminal = kind == TERMINAL_EXEC_KIND
+    screened, floor_refusal = _terminal_floor(task["payload"]) if terminal else (False, None)
     if tier is not None:
         task["risk_tier"] = tier
     policy = AutonomyPolicy()
@@ -4076,7 +4508,16 @@ def explain_action(
         approval_required = bool(preview["requires_approval"]) or classified >= 1
     else:
         approval_required = bool(preview["requires_approval"])
-    if estop_state is not None:
+    # A floor refusal is reported ahead of an engaged kill-switch. Both are DENY, but the
+    # floor's is the permanent one: no approval, and no release of the e-stop, runs the
+    # command, while the e-stop only pauses dispatch until it is released. (The runner
+    # never reads the e-stop itself; dispatch stops before the runner is reached.)
+    if floor_refusal is not None and floor_refusal.startswith("hardline_denied:"):
+        verdict = (f"DENY — the hardline floor refuses it ({floor_refusal.partition(':')[2]}); "
+                   "no approval can run it")
+    elif floor_refusal is not None:
+        verdict = f"DENY — the terminal refuses it before approval ({floor_refusal}); no approval can run it"
+    elif estop_state is not None:
         verdict = "DENY — emergency stop engaged"
     elif mediation is None:
         verdict = (
@@ -4097,7 +4538,11 @@ def explain_action(
         {"gate": "autonomy mode", "result": str(mode)},
         {"gate": "approval", "result": "required" if approval_required else "not required"},
     ]
-    return {
+    if terminal:
+        path.insert(0, {"gate": "terminal floor", "result": (
+            f"refused: {floor_refusal}" if floor_refusal is not None else "clear" if screened
+            else "not screened: no command or argv in the payload")})
+    result = {
         "kind": kind,
         "title": title,
         "effects": preview["effects"],
@@ -4111,6 +4556,9 @@ def explain_action(
         "path": path,
         "note": "static replay from this data root; the running hub's live policy, spend and tokens may tighten this, never loosen it",
     }
+    if terminal:
+        result["floor_refusal"] = floor_refusal
+    return result
 
 
 def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
@@ -4119,6 +4567,12 @@ def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
     except ValueError as exc:
         ctx.err.write(f"{exc}\n")
         return EXIT_USAGE
+    if ns.command is not None:
+        # One command per preview: two different ones would answer a question nobody asked.
+        if "command" in payload and payload["command"] != ns.command:
+            ctx.err.write("--command and the payload's \"command\" differ; give the command once\n")
+            return EXIT_USAGE
+        payload["command"] = ns.command
     result = explain_action(ns.kind, title=ns.title, payload=payload, tier=ns.tier, environ=ctx.environ)
     if ns.json:
         ctx.dump(result)
@@ -4127,7 +4581,14 @@ def cmd_kernel(ns: argparse.Namespace, ctx: Context) -> int:
     for step in result["path"]:
         ctx.say(f"  {step['gate']:14s} {step['result']}")
     if result["effects"]:
-        ctx.say("  effects:       " + ", ".join(f"{e['field']}={e['value']}" for e in result["effects"]))
+        # A previewed command is often one a model proposed: no control character of it
+        # reaches the terminal, where it could repaint the verdict below, and none of it is
+        # cut off — the tail of a long command is where it would hide what it does.
+        shown = []
+        for effect in result["effects"]:
+            value = str(effect["value"])
+            shown.append(f"{effect['field']}={_plain(value, width=len(value))}")
+        ctx.say("  effects:       " + ", ".join(shown))
     ctx.say(f"  → {result['verdict']}")
     ctx.say(f"  ({result['note']})")
     return EXIT_OK
@@ -5103,6 +5564,13 @@ def cmd_pairing(ns: argparse.Namespace, ctx: Context) -> int:
             state = "on" if summary.get("enabled") else "off (every sender passes)"
             ctx.say(f"pairing {state} · " + " · ".join(
                 f"{int(summary.get(name) or 0)} {name}" for name in _PAIRING_STATUSES))
+            locked_s = summary.get("code_locked_for_s")
+            if type(locked_s) is int and locked_s > 0:      # whole seconds, from the hub
+                # H497: a locked-out sender is answered like one with a wrong code, on
+                # purpose, so this is where the owner reads that the lock is on.
+                ctx.say(f"pairing code locked for {(locked_s + 59) // 60} more min after too "
+                        "many wrong codes: every code is ignored until then; approve a sender "
+                        "by hand, or set a new code to end the lock")
         if not senders:
             ctx.say("no senders" + (f" with status {ns.status}" if ns.status else ""))
         for sender in senders:
@@ -5245,6 +5713,23 @@ def cmd_memory(ns: argparse.Namespace, ctx: Context) -> int:
         if as_json:
             ctx.dump(status)
             return EXIT_OK
+        if "vector_backend" in status:
+            backend = status["vector_backend"]
+            destination = status.get("vector_destination")
+            if backend == "off":
+                ctx.say("vector recall: off")
+            elif backend in ("memory", "sqlite", "qdrant"):
+                line = f"vector recall: {backend}"
+                if isinstance(destination, Mapping):
+                    if isinstance(destination.get("store"), str):
+                        line += f" · {destination['store']}"
+                    if isinstance(destination.get("embedding"), str):
+                        line += f" · embedding: {destination['embedding']}"
+                else:
+                    line += " · configured store/embedding unavailable"
+                ctx.say(line)
+            else:
+                ctx.say("vector recall: unavailable")
         if not status.get("available"):
             ctx.say("memory: not available on this hub (no cognition module)")
             return EXIT_OK
@@ -5919,6 +6404,68 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
     def machine(payload: Any) -> None:
         ctx.out.write(json.dumps(payload, indent=2, ensure_ascii=True, default=str) + "\n")
 
+    if ns.action == "deliveries":
+        if ns.delivery_action == "list":
+            if not 1 <= ns.limit <= 100 or ns.before is not None and ns.before <= 0:
+                ctx.err.write("delivery limit must be 1-100 and --before must be a positive ID\n")
+                return EXIT_USAGE
+            params = {"limit": ns.limit, "open_only": str(not ns.all).lower()}
+            if ns.before is not None:
+                params["before"] = ns.before
+            if ns.job_id:
+                params["job_id"] = ns.job_id
+            reply = client.get("/api/jobs/deliveries?" + urlencode(params)) or {}
+            if ns.json:
+                machine(reply)
+            else:
+                for row in reply.get("deliveries") or []:
+                    available = ", ".join(action for action, allowed in (("retry", row.get("can_retry")),
+                                                                           ("acknowledge", row.get("can_acknowledge"))) if allowed)
+                    run = ("legacy hold" if isinstance(row.get("run_id"), int) and row["run_id"] < 0
+                           else f"run #{row.get('run_id')}")
+                    ctx.say(f"#{row.get('id')}  job {_log_display(row.get('job_id'), 80)}  "
+                            f"{run}  {_log_display(row.get('target'), 100)}  "
+                            f"{_log_display(row.get('status'), 20)}  attempts {row.get('attempts')}  "
+                            f"revision {_log_display(row.get('revision'), 100)}  {available or 'no action'}")
+                if not reply.get("deliveries"):
+                    ctx.say("no deliveries in this view")
+                if reply.get("next_before") is not None:
+                    ctx.say(f"older deliveries: --before {reply['next_before']}")
+            return EXIT_OK
+        if ns.delivery_action == "show":
+            if ns.delivery_id <= 0:
+                ctx.err.write("show requires a positive delivery ID\n")
+                return EXIT_USAGE
+            reply = client.get(f"/api/jobs/deliveries/{ns.delivery_id}") or {}
+            if not isinstance(reply.get("text"), str):
+                ctx.err.write("unexpected delivery output reply from hub\n")
+                return EXIT_FAILED
+            if ns.json:
+                machine(reply)
+            else:
+                shown = _job_note_display(reply["text"])
+                ctx.out.write(shown + ("" if shown.endswith("\n") else "\n"))
+            return EXIT_OK
+        if ns.delivery_id <= 0 or not ns.revision.strip():
+            ctx.err.write("delivery action requires a positive ID and non-empty --revision\n")
+            return EXIT_USAGE
+        try:
+            reply = client.post(f"/api/jobs/deliveries/{ns.delivery_id}",
+                                {"action": ns.delivery_action, "revision": ns.revision}) or {}
+        except HubError as exc:
+            if exc.status != 409:
+                raise
+            ctx.err.write(f"delivery changed or action refused: {exc.reason}; list again before acting\n")
+            return EXIT_FAILED
+        row = reply.get("delivery") or {}
+        if ns.json:
+            machine(reply)
+        else:
+            ctx.say(f"delivery #{ns.delivery_id}: {_log_display(row.get('status', 'status unavailable'), 30)}; "
+                    + ("check the record before assuming arrival" if ns.delivery_action == "retry"
+                       else ("closed without sending or proving arrival; saved copy discarded" if row.get("status") == "acknowledged"
+                             else "check the record before assuming it is closed")))
+        return EXIT_OK if row.get("status") == ("sent" if ns.delivery_action == "retry" else "acknowledged") else EXIT_FAILED
     if ns.action == "incidents":
         if ns.operation == "ack":
             if ns.incident_id is None or ns.incident_id <= 0 or ns.state or ns.job_id or ns.limit is not None:
@@ -6016,18 +6563,37 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.dump(reply)
             return EXIT_OK
         scheduler = reply.get("scheduler") or {}
+        pulse = scheduler.get("pulse") or {}
+        state = pulse.get("state") or ("alive" if scheduler.get("alive") else "NOT RUNNING")
         ctx.say(
-            f"scheduler {'alive' if scheduler.get('alive') else 'NOT RUNNING'} — "
+            f"scheduler {state} — "
             f"{scheduler.get('runnable', 0)} runnable, {scheduler.get('paused', 0)} paused"
             + (f", {scheduler['held']} held for quiet hours" if scheduler.get("held") else "")
             + (" — quiet hours now" if scheduler.get("quiet_hours") else "")
         )
+        if pulse:
+            proof = (f"PID {pulse['pid']} at {pulse['last_at']} ({pulse['age_s']}s ago)"
+                     if pulse.get("pid") is not None else "no callback confirmed in this process")
+            ctx.say(f"  checked {pulse['observed_at']} · {proof}")
+        recovery = scheduler.get("recovery") or {}
+        if recovery:
+            ctx.say(f"  missed-slot scan {recovery['scan']} · {recovery.get('checked_at') or 'no timestamp'}"
+                    f" · {recovery.get('failures', 0)} known failures")
+            for item in recovery.get("recent", []):
+                detail = item.get("reason") or ""
+                if item.get("request_id"):
+                    detail = f"request {item['request_id']} · {item.get('status') or 'status unavailable'}"
+                if item.get("run_id") is not None:
+                    detail += f" · run {item['run_id']} · {item.get('run_status') or 'outcome unavailable'}"
+                ctx.say(f"    {item['slot']} {item['job_id']} {item['action']} {detail}".rstrip())
+            if recovery.get("more"):
+                ctx.say("    Older slots omitted. Check individual job histories.")
         for job in reply.get("jobs") or []:
             state = "paused" if job.get("paused_reason") else ("on" if job.get("enabled") else "off")
             last = f"{job.get('last_status')} {job.get('last_run_at') or ''}".strip() if job.get("last_status") else "never ran"
             ctx.say(f"{job.get('id')}  {state:6s} {job.get('schedule_text', ''):28s} {job.get('name', '')}  [{last}]")
             due = (scheduler.get("next_runs") or {}).get(job.get("id"))
-            if due and scheduler.get("alive") and state == "on":
+            if due and scheduler.get("alive") and pulse.get("state", "fresh") == "fresh" and state == "on":
                 ctx.say(f"  Next scheduled {due}  {scheduler.get('timezone', '')}")
         if not reply.get("jobs"):
             ctx.say("no jobs — `nerva jobs blueprints` shows what you can arm in one line")
@@ -6132,17 +6698,28 @@ def cmd_jobs(ns: argparse.Namespace, ctx: Context) -> int:
         if ns.limit is not None and not 1 <= ns.limit <= 100:
             ctx.err.write("run limit must be 1-100\n")
             return EXIT_USAGE
+        if ns.before is not None and not 1 <= ns.before < 2**63:
+            ctx.err.write("--before must be a positive run ID within the signed 64-bit range\n")
+            return EXIT_USAGE
         path = (f"/api/jobs/{quote(ns.job_id, safe='')}/runs" if ns.job_id else "/api/jobs/runs")
-        reply = client.get(path + ("?" + urlencode({"limit": ns.limit}) if ns.limit is not None else "")) or {}
+        params = {k: v for k, v in (("limit", ns.limit), ("before", ns.before)) if v is not None}
+        reply = client.get(path + ("?" + urlencode(params) if params else "")) or {}
         if ns.json:
             machine(reply)
             return EXIT_OK
         runs = reply.get("runs") or []
         if not runs:
-            ctx.say("no runs yet")
+            ctx.say("no older runs retained" if ns.before is not None else "no runs retained")
         for run in runs:
-            ctx.say(f"{_log_display(run.get('job_id'), 80)}  {_log_display(run.get('started_at'), 40)}  "
+            number = f"#{run['id']}  " if type(run.get("id")) is int else ""
+            end = f" → {_log_display(run['finished_at'], 40)}" if run.get("finished_at") else ""
+            ctx.say(f"{number}{_log_display(run.get('job_id'), 80)}  {_log_display(run.get('started_at'), 40)}{end}  "
                     f"{_log_display(run.get('status'), 20):7s} {_log_display(run.get('summary'), 100)}")
+            if run.get("error") and run["error"] != run.get("summary"):
+                ctx.say(f"  {_log_display(run['error'])}")
+        before = reply.get("next_before")
+        if type(before) is int and before > 0:
+            ctx.say(f"Use --before {before} with the same filters for older runs.")
         return EXIT_OK
     if ns.action in ("delete", "remove"):
         reply = client.request("DELETE", f"/api/jobs/{ns.job_id}") or {}
@@ -6174,6 +6751,9 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_USAGE
     if getattr(ns, "session_action", None) == "history":
         return _session_history(ns, ctx)
+    if getattr(ns, "session_action", None) in {"branch", "move"}:
+        from .session_branch import run as run_session_branch
+        return run_session_branch(ns, ctx)
     if getattr(ns, "session_action", None) in {"rename", "pin", "unpin", "archive", "unarchive"}:
         return _organize_session(ns, ctx)
     if getattr(ns, "session_action", None) == "transcript":
@@ -6237,12 +6817,19 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
 
     options = {"archived": ns.history_archived, "limit": ns.limit, "max_pages": ns.max_pages,
                "cursor": ns.cursor, "agent": ns.agent, "unassigned": ns.unassigned,
-               "older_than_days": ns.older_than_days, "query": ns.query}
+               "older_than_days": ns.older_than_days, "query": ns.query,
+               "source": ns.source, "min_tool_calls": ns.min_tool_calls,
+               "max_tool_calls": ns.max_tool_calls}
+    if ns.interactive and (ns.json or not (_is_tty(ctx.inp) and _is_tty(ctx.out))):
+        ctx.err.write("Interactive history needs a terminal on stdin and stdout and cannot use --json.\n")
+        return EXIT_USAGE
     try:
         validate_options(**options)
     except ValueError:
         ctx.err.write("Invalid session history options; see sessions history --help.\n")
         return EXIT_USAGE
+    if ns.interactive:
+        return _browse_session_history(ctx, options)
     try:
         document = collect_history(ctx.client(), **options)
         encoded = encode_history(document)
@@ -6261,8 +6848,12 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
         lines = []
         for row in document["sessions"]:
             sid = row.get("resume_id") or row.get("session_id") or row.get("id")
-            lines.append("  ".join(display_text(value) for value in (
-                sid, row.get("started_at"), row.get("agent_id"), row.get("title") or row.get("summary"))).rstrip())
+            fields = (sid, row.get("started_at"), row.get("agent_id"),
+                      row.get("title") or row.get("summary"))
+            if "source" in row:
+                fields += (row["source"],
+                           row["tool_calls"] if row["tool_calls"] is not None else "unknown")
+            lines.append("  ".join(display_text(value) for value in fields).rstrip())
         ctx.say("\n".join(lines) if lines else "No matching sessions in this scan.")
         ctx.err.write(f"Bounded client-side metadata scan: {document['scanned_pages']} pages, "
                       f"{document['scanned_rows']} rows; stop_reason={document['stop_reason']}.\n")
@@ -6270,6 +6861,79 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write(f"Resume with --cursor {document['next_cursor']} and the same filters; "
                           "this is not a fixed snapshot.\n")
     return EXIT_OK
+
+
+def _browse_session_history(ctx: Context, options: dict) -> int:
+    from .session_history import collect_history, display_text
+
+    try:
+        client = ctx.client()
+    except HubUnavailable:
+        ctx.err.write("Session history hub unavailable.\n")
+        return EXIT_NO_HUB
+    options["include_activity"] = True
+    seen_cursors = {options["cursor"]} if options["cursor"] is not None else set()
+    while True:
+        try:
+            document = collect_history(client, **options)
+        except HubUnavailable:
+            ctx.err.write("Session history hub unavailable.\n")
+            return EXIT_NO_HUB
+        except HubError as exc:
+            ctx.err.write("Session history request refused.\n")
+            return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+        except (ValueError, TypeError, RecursionError, UnicodeError, OverflowError):
+            ctx.err.write("Could not read session history.\n")
+            return EXIT_FAILED
+        rows = document["sessions"]
+        for number, row in enumerate(rows, 1):
+            sid = row.get("id") or row["session_id"]
+            title = display_text(row.get("title") or row.get("summary"))[:120]
+            calls = row["tool_calls"] if row["tool_calls"] is not None else "unknown"
+            ctx.say(f"{number}. {sid}  {display_text(row.get('started_at'))[:32]}  "
+                    f"{title}  [{row['source']} · {calls} retained tool call{'s' if calls != 1 else ''}]")
+        if not rows:
+            ctx.say("No matching sessions in this scan.")
+        pages = document["scanned_pages"]
+        more = "More history available." if document["next_cursor"] else "End of history."
+        ctx.say(f"Scanned {pages} page{'s' if pages != 1 else ''}. {more}")
+        while True:
+            ctx.out.write("Select a number, n for next page, or q to quit > ")
+            ctx.out.flush()
+            answer = ctx.inp.readline()
+            if not answer or answer.strip().lower() in ("q", "quit", ""):
+                return EXIT_OK
+            answer = answer.strip().lower()
+            if answer == "n":
+                if document["next_cursor"] is None:
+                    ctx.say("No more pages.")
+                    continue
+                if document["next_cursor"] in seen_cursors:
+                    ctx.err.write("Session history cursor repeated.\n")
+                    return EXIT_FAILED
+                seen_cursors.add(document["next_cursor"])
+                options["cursor"] = document["next_cursor"]
+                break
+            if (len(answer) > 4 or not answer.isascii() or not answer.isdecimal()
+                    or not 1 <= int(answer) <= len(rows)):
+                ctx.say("Choose a shown number, n, or q.")
+                continue
+            sid = rows[int(answer) - 1].get("id") or rows[int(answer) - 1]["session_id"]
+            try:
+                resolved = client.post("/sessions/resolve", {"selector": sid, "latest_mode": False})
+            except HubUnavailable:
+                ctx.err.write("Session recap hub unavailable.\n")
+                return EXIT_NO_HUB
+            except HubError as exc:
+                ctx.err.write("Session recap request refused.\n")
+                return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+            recap = resolved.get("recap") if isinstance(resolved, dict) else None
+            if (not isinstance(resolved, dict) or resolved.get("session_id") != sid
+                    or not isinstance(recap, dict) or not isinstance(recap.get("text"), str)):
+                ctx.err.write("Could not confirm selected session recap.\n")
+                return EXIT_FAILED
+            rendered = "\n".join(display_text(line) for line in recap["text"][:16000].splitlines())
+            ctx.say(rendered + ("\n[recap truncated]" if len(recap["text"]) > 16000 else ""))
 
 
 def _organize_session(ns: argparse.Namespace, ctx: Context) -> int:
@@ -6968,9 +7632,33 @@ def cmd_acp(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def _preload_skills(raw: list[str] | None) -> list[str]:
+    """Canonical names for the hub's structured skill preload field."""
+    names: list[str] = []
+    for group in raw or []:
+        for value in group.split(","):
+            name = value.strip().removeprefix("/").lower()
+            if not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name):
+                raise ValueError(f"invalid skill name {value.strip()!r}; use lowercase letters, digits, _ or -")
+            if name in names:
+                raise ValueError(f"duplicate skill {name!r}")
+            names.append(name)
+            if len(names) > 5:
+                raise ValueError("choose at most five distinct skills")
+    return names
+
+
 def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
     """H224 — `nerva chat -i`: the interactive terminal chat (agents/cli/repl.py)."""
     # H223: MESSAGE, --image and --clipboard-image are the chat's first message.
+    try:
+        skills = _preload_skills(getattr(ns, "skills", None))
+    except ValueError as exc:
+        ctx.err.write(f"--skills: {exc}\n")
+        return EXIT_USAGE
+    if skills and (getattr(ns, "image", None) or getattr(ns, "clipboard_image", False)):
+        ctx.err.write("--skills cannot be used with an image turn; start without an image, then use /image\n")
+        return EXIT_USAGE
     conflicts = [flag for flag, given in (
         ("--file", ns.file), ("-z", getattr(ns, "oneshot", False)),
         ("--json", ns.json), ("--usage-file", getattr(ns, "usage_file", None)),
@@ -7003,7 +7691,8 @@ def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
 
     repl = Repl(ctx, session_id=session if isinstance(session, str) and session else None,
                 agent=ns.agent or None, reasoning=getattr(ns, "reasoning", None),
-                history=not getattr(ns, "no_history", False), readline_module=load_readline())
+                history=not getattr(ns, "no_history", False), readline_module=load_readline(),
+                skills=skills)
     if not repl.start_with(first, getattr(ns, "image", None) or (),
                            bool(getattr(ns, "clipboard_image", False))):
         return EXIT_USAGE
@@ -7086,6 +7775,19 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write(f"{why}\n")
             return finish(EXIT_USAGE, status="usage", reason=why)
 
+        try:
+            skills = _preload_skills(getattr(ns, "skills", None))
+        except ValueError as exc:
+            why = f"--skills: {exc}"
+            ctx.err.write(f"{why}\n")
+            return finish(EXIT_USAGE, status="usage", reason=why)
+        if skills and (message.lstrip().startswith("/") or getattr(ns, "image", None)
+                       or getattr(ns, "clipboard_image", False)):
+            why = ("--skills applies only to ordinary text; run a slash command or image turn "
+                   "on its own")
+            ctx.err.write(f"{why}\n")
+            return finish(EXIT_USAGE, status="usage", reason=why)
+
         selected_session = getattr(ns, "session", None)
         selector = getattr(ns, "resume", None)
         latest_mode = bool(getattr(ns, "continue_latest", False))
@@ -7133,6 +7835,8 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
             return finish(EXIT_USAGE, status="usage", reason=why)
 
         body: dict[str, Any] = {"message": message}
+        if skills:
+            body["preload_skills"] = skills
         if ns.agent:
             body["agent"] = ns.agent
         if getattr(ns, "reasoning", None) is not None:
@@ -8069,6 +8773,51 @@ def cmd_security(ns: argparse.Namespace, ctx: Context) -> int:
         return EXIT_UNAVAILABLE
 
 
+def cmd_profile(ns: argparse.Namespace, ctx: Context) -> int:
+    from . import profiles
+
+    try:
+        if ns.action == "start":
+            if (ns.name == "default" or (ns.profile is not None and ns.profile != ns.name)
+                    or any(name != ns.name for name in ns._ambient_profiles)):
+                raise profiles.ProfileError("select the same existing named profile for start and -p/JARVIS_PROFILE/NERVA_PROFILE")
+            result = profiles.status({**ctx.environ, "JARVIS_PROFILE": ns.name})
+            if not result["exists"]:
+                raise profiles.ProfileError(f"named profile does not exist: {ns.name}")
+            if not (REPO_ROOT / "scripts" / "start_profile.py").is_file():
+                ctx.err.write("profile start requires this checkout's scripts/start_profile.py launcher\n")
+                return EXIT_UNAVAILABLE
+            from scripts import start_profile
+
+            return start_profile.launch(Path(result["data_root"]), port=ns.port,
+                                        safe_mode=ns.safe_mode, check=ns.check, out=ctx.out)
+        if ns.action == "create":
+            result = profiles.create(ctx.environ, ns.name)
+        elif ns.action == "list":
+            result = profiles.list_profiles(ctx.environ)
+        else:
+            result = profiles.status(ctx.environ)
+    except (profiles.ProfileError, ValueError) as exc:
+        ctx.err.write(f"{exc}\n")
+        return EXIT_USAGE
+    except (OSError, RuntimeError) as exc:
+        ctx.err.write(f"profile {ns.action} failed: {exc}\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump(result)
+    elif ns.action == "list":
+        for row in result["profiles"]:
+            ctx.say(f"{'*' if row['active'] else ' '} {row['name']}  {row['data_root']}")
+    elif ns.action == "status":
+        ctx.say(f"active profile: {result['active']}")
+        ctx.say(f"data root: {result['data_root']}")
+        if not result["exists"]:
+            ctx.say("not created yet")
+    else:
+        ctx.say(f"created profile {result['name']}: {result['data_root']}")
+    return EXIT_OK
+
+
 def cmd_auth(ns: argparse.Namespace, ctx: Context) -> int:
     from .nous_auth import run
     return run(ns, ctx)
@@ -8218,6 +8967,7 @@ def cmd_import(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
+    "profile": cmd_profile,
     "secrets": cmd_secrets,
     "kanban": cmd_kanban,
     "project": cmd_project,
@@ -8248,6 +8998,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     # argparse names the verb as typed, so each alias dispatches too.
     **dict.fromkeys(("journey", *_JOURNEY_ALIASES), cmd_journey),
     "provider": cmd_custom_provider,
+    "model": cmd_model,
     "moa": cmd_moa,
     "sync": cmd_sync,
     "pets": cmd_pets,
@@ -8273,6 +9024,8 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
 
 def main(argv: list[str] | None = None, *, context: Context | None = None) -> int:
     raw = list(argv) if argv is not None else sys.argv[1:]
+    ambient = context.environ if context is not None else os.environ
+    ambient_profiles = profile_endpoint.selections(ambient)
     if context is None:
         _apply_profile_early(raw)
     parser = build_parser()
@@ -8281,6 +9034,8 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else EXIT_USAGE
     profile = getattr(ns, "profile", None)
+    if ns.verb == "profile" and ns.action == "start":
+        ns._ambient_profiles = ambient_profiles
     if profile is not None and context is None:
         # Offline verbs resolve the data root from this process's environment.
         os.environ.update({"JARVIS_PROFILE": profile})
@@ -8297,7 +9052,7 @@ def main(argv: list[str] | None = None, *, context: Context | None = None) -> in
     except HubUnavailable as exc:
         ctx.err.write(
             f"{exc.reason}. Start the hub (python serve.py) or point NERVA_HUB_URL at it "
-            f"(now {hub_url(ctx.environ)}).\n"
+            f"(now {exc.url}).\n"
         )
         return EXIT_NO_HUB
     except HubError as exc:

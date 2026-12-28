@@ -50,6 +50,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from agents.core.automation_contracts import ContractTemplate, predicate
+
 logger = logging.getLogger("jarvis.hooks.store")
 
 APPROVAL_KIND = "hooks.define"
@@ -254,11 +256,15 @@ def is_store_path(path: object) -> bool:
     return target.name.lower() == "hooks.json" and (target == root or root in target.parents)
 
 
-def run_dir() -> Path:
-    """The private working directory every hook starts in (created 0700)."""
+def _run_dir_path() -> Path:
     from agents.core.paths import data_path
 
-    path = Path(data_path("hooks", "run"))
+    return Path(data_path("hooks", "run"))
+
+
+def run_dir() -> Path:
+    """The private working directory every hook starts in (created 0700)."""
+    path = _run_dir_path()
     path.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         # Owner-only private dir: 0o700 is stricter than the rule's suggested 0o644.
@@ -758,13 +764,107 @@ def remove(orch: Any, ident: str, *, actor: str = "owner") -> dict:
     return {"removed": ident}
 
 
-def receipt_matches(action: Any) -> bool:
+# ── the ``hook.exec`` action contract ───────────────────────────────────────────
+
+HOOK_EXEC_KIND = "hook.exec"
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _argv_bound(view: Any) -> bool:
+    from agents.core.environments.terminal_contract import argv_fingerprint
+
+    argv, digest = view.get("argv"), view.get("argv_sha256")
+    return (isinstance(argv, list) and bool(argv) and all(type(item) is str for item in argv)
+            and isinstance(digest, str) and _SHA256_RE.fullmatch(digest) is not None
+            and digest == argv_fingerprint(argv))
+
+
+def _no_hardline(view: Any) -> bool:
+    from agents.core.environments.terminal_contract import hardline_match
+
+    return hardline_match(list(view["argv"])) is None
+
+
+def _in_run_dir(view: Any) -> bool:
+    from agents.core.environments.terminal_contract import cwd_inside_roots
+
+    return cwd_inside_roots(view.get("cwd"), [str(_run_dir_path())])
+
+
+def _timeout_bounded(view: Any) -> bool:
+    timeout, approved = view.get("timeout"), view.get("max_timeout")
+    return (type(timeout) is int and type(approved) is int
+            and 1 <= timeout <= min(approved, TIMEOUT_CEILING_S))
+
+
+#: What one run of an owner hook must be, whether or not the Action Kernel is on: the
+#: ``ContractTemplate`` of the kernel kind ``hook.exec`` (the capability manifest names it).
+#: It is judged on :func:`hook_exec_view` before a process exists, first violation wins:
+#: the run is of a well-formed hook id, **on the event the owner approved** (a hook
+#: approved as an observer never runs as ``tool.before``), with the argv its fingerprint
+#: names, clear of the hardline denylist, in the private run directory, for no longer than
+#: the approved timeout, and it carries the binding digest and the id of the task that
+#: activated it. Pure: it starts nothing and reads no store. Whether that task is a
+#: person's acceptance of this exact hook is :func:`approval_verified` and
+#: :func:`receipt_matches`, which the runner checks around it.
+HOOK_EXEC_CONTRACT = ContractTemplate(
+    kind=HOOK_EXEC_KIND,
+    description=("One run of an owner-approved hook: the approved event, the fingerprinted argv, "
+                 "hardline-screened, in the private run directory, within the approved timeout, "
+                 "carrying the binding and the task that activated it."),
+    constraints=(
+        predicate("hook-kind", lambda view, _now: view.get("kind") == HOOK_EXEC_KIND,
+                  reason="invalid_kind"),
+        predicate("hook-id",
+                  lambda view, _now: (isinstance(view.get("hook_id"), str)
+                                      and HOOK_ID_RE.fullmatch(view["hook_id"]) is not None),
+                  reason="invalid_hook"),
+        predicate("approved-event",
+                  lambda view, _now: (isinstance(view.get("event"), str) and view["event"] in EVENTS
+                                      and view["event"] == view.get("approved_event")),
+                  reason="event_mismatch"),
+        predicate("argv-fingerprint", lambda view, _now: _argv_bound(view),
+                  reason="argv_fingerprint_mismatch"),
+        predicate("hardline", lambda view, _now: _no_hardline(view), reason="hardline_denied"),
+        predicate("cwd-inside-run-dir", lambda view, _now: _in_run_dir(view),
+                  reason="cwd_outside_run_dir"),
+        predicate("timeout-bounded", lambda view, _now: _timeout_bounded(view),
+                  reason="invalid_timeout"),
+        predicate("binding-digest",
+                  lambda view, _now: (isinstance(view.get("binding_sha256"), str)
+                                      and _SHA256_RE.fullmatch(view["binding_sha256"]) is not None),
+                  reason="invalid_binding"),
+        predicate("durable-approval",
+                  lambda view, _now: (type(view.get("approved_task_id")) is int
+                                      and view["approved_task_id"] > 0),
+                  reason="approval_missing"),
+    ),
+    requires_approval=True,
+)
+
+
+def hook_exec_view(row: dict, *, event: Any, timeout: Any) -> dict:
+    """The canonical ``hook.exec`` view of one run of *row* on *event* for *timeout*
+    seconds: what :data:`HOOK_EXEC_CONTRACT` judges and what the run's receipt is cut from."""
+    from agents.core.environments.terminal_contract import argv_fingerprint
+
+    argv = row["argv"]
+    return {"kind": HOOK_EXEC_KIND, "hook_id": row["id"], "event": event, "approved_event": row["event"],
+            "argv": list(argv) if isinstance(argv, list) else argv, "argv_sha256": argv_fingerprint(argv),
+            "cwd": str(run_dir()), "timeout": timeout, "max_timeout": row["timeout_s"],
+            "binding_sha256": binding_digest(row), "approved_task_id": row.get("approved_task_id")}
+
+
+def receipt_matches(action: Any, orch: Any = None) -> bool:
     """The kernel's ``approval_check`` for ``hook.exec``: the receipt names an active hook,
     the task that activated it and the binding it was approved with, **and the durable
     approval queue holds a person's acceptance of exactly that binding**
-    (:func:`approval_verified`) — the row in ``hooks.json`` is never its own proof."""
+    (:func:`approval_verified`) — the row in ``hooks.json`` is never its own proof. The
+    hook is read from the store as it is now, so a receipt cut from a row that has since
+    been switched off, removed or changed does not match. With the kernel off the runner
+    makes the same check itself and passes its *orch*."""
     payload = getattr(action, "payload", None)
-    if getattr(action, "kind", None) != "hook.exec" or not isinstance(payload, dict):
+    if getattr(action, "kind", None) != HOOK_EXEC_KIND or not isinstance(payload, dict):
         return False
     try:
         row = get(str(payload.get("hook_id") or ""))
@@ -774,7 +874,7 @@ def receipt_matches(action: Any) -> bool:
             and type(payload.get("approved_task_id")) is int
             and payload["approved_task_id"] == row.get("approved_task_id")
             and payload.get("binding_sha256") == binding_digest(row)
-            and approval_verified(row))
+            and approval_verified(row, orch))
 
 
 def _audit(orch: Any, actor: str, action: str, why: str, metadata: dict) -> None:
@@ -795,4 +895,5 @@ __all__ = [
     "apply_approved", "approval_verified", "binding_digest", "catalogue", "disable", "get", "inspect_argv",
     "is_store_path", "public", "StoreUnreadable",
     "receipt_matches", "remove", "request_define", "request_enable", "run_dir",
+    "HOOK_EXEC_CONTRACT", "HOOK_EXEC_KIND", "hook_exec_view",
 ]

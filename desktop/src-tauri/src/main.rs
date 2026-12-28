@@ -8,6 +8,7 @@ mod hub_policy;
 mod indicator;
 mod notify;
 mod policy;
+mod startup;
 mod throttling;
 use geometry::{recover_scaled, Rect};
 use policy::Action;
@@ -20,7 +21,7 @@ use tauri::{
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-/// The HUD's origin; every window and every page the shell opens is on it.
+/// Both HUD windows stay on this origin. The startup window is packaged separately.
 const HUD_ORIGIN: &str = "http://127.0.0.1:8080";
 
 #[derive(Clone, serde::Serialize)]
@@ -137,9 +138,12 @@ fn open_hud(app: &tauri::AppHandle, path: &str) -> Result<(), String> {
         return Err("not a HUD page".into());
     }
     let shell = app.state::<Shell>();
-    if !shell.windows_open.load(Ordering::SeqCst) {
-        *shell.pending.lock().unwrap() = Some(path.to_string());
-        return Ok(());
+    {
+        let mut pending = shell.pending.lock().unwrap();
+        if !shell.windows_open.load(Ordering::SeqCst) {
+            *pending = Some(path.to_string());
+            return Ok(());
+        }
     }
     let main = app
         .get_webview_window("main")
@@ -443,7 +447,8 @@ fn desktop_listening(
         .ok_or_else(|| "tray icon unavailable".to_string())?;
     tray.set_tooltip(Some(shown.tooltip_for(ro)))
         .map_err(|e| e.to_string())?;
-    tray.set_title(shown.title_for(ro)).map_err(|e| e.to_string())
+    tray.set_title(shown.title_for(ro))
+        .map_err(|e| e.to_string())
 }
 fn action_impl(window: &WebviewWindow, requested: Action) -> Result<(), String> {
     if window.label() != "floating"
@@ -456,24 +461,22 @@ fn action_impl(window: &WebviewWindow, requested: Action) -> Result<(), String> 
     }
     action(window.app_handle(), requested)
 }
-/// Open the two HUD windows. Called once, after the hub answers `/readyz` (H171), so
+/// Open the two HUD windows after the hub answers `/readyz` (H171), so
 /// the HUD never opens on a connection error while the hub is still starting.
 fn open_windows(app: &tauri::AppHandle) -> tauri::Result<()> {
-    if app.get_webview_window("main").is_some() {
-        return Ok(());
-    }
     // H182: a HUD in the background keeps reading a streaming reply.
     let throttle = match throttling::from_env() {
         throttling::Throttling::Disabled => BackgroundThrottlingPolicy::Disabled,
         throttling::Throttling::Throttle => BackgroundThrottlingPolicy::Throttle,
         throttling::Throttling::Suspend => BackgroundThrottlingPolicy::Suspend,
     };
-    WebviewWindowBuilder::new(
+    let main = WebviewWindowBuilder::new(
         app,
         "main",
         WebviewUrl::External(format!("{HUD_ORIGIN}/v2/").parse().expect("HUD URL")),
     )
     .title("Nerva")
+    .visible(false)
     .inner_size(1280., 820.)
     .background_throttling(throttle.clone())
     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
@@ -497,7 +500,20 @@ fn open_windows(app: &tauri::AppHandle) -> tauri::Result<()> {
     .background_throttling(throttle)
     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .on_navigation(|url| policy::allowed("floating", url))
-    .build()?;
+    .build();
+    let floating = match floating {
+        Ok(window) => window,
+        Err(e) => {
+            let _ = main.destroy();
+            return Err(e);
+        }
+    };
+    if let Err(e) = main.show() {
+        let _ = floating.destroy();
+        let _ = main.destroy();
+        return Err(e);
+    }
+    let _ = main.set_focus();
     let handle = app.clone();
     floating.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -535,35 +551,34 @@ fn open_windows(app: &tauri::AppHandle) -> tauri::Result<()> {
 }
 
 /// H171: find or start the hub off the main thread, then open the HUD.
-fn start_hub_then_hud(app: &tauri::AppHandle) {
+fn start_hub_then_hud(app: &tauri::AppHandle, retry: bool) {
     let handle = app.clone();
     std::thread::spawn(move || {
+        if retry {
+            startup::refresh(&handle, startup::Phase::Checking);
+        }
         let owner = handle.state::<hub::Owner>();
         match owner.ensure() {
             Ok(hub::Outcome::Owned) => eprintln!("Nerva hub ready (started by this app)"),
             Ok(hub::Outcome::External) => eprintln!("Nerva hub ready (already running)"),
             Err(why) => {
                 eprintln!("Nerva hub not ready: {why}");
-                let summary = if handle.state::<Shell>().ro.load(Ordering::SeqCst) {
-                    "Nerva nu a putut contacta hubul"
-                } else {
-                    "Nerva could not reach its hub"
-                };
-                let _ = notify_rust::Notification::new()
-                    .appname("Nerva")
-                    .summary(summary)
-                    .body(&notify::clean(&why, 200))
-                    .show();
+                startup::refresh(&handle, startup::Phase::Unavailable);
+                return;
             }
         }
-        // Open the HUD either way: once the hub answers, a reload brings it back, and
-        // the tray stays the way to quit.
         let opener = handle.clone();
         let _ = handle.run_on_main_thread(move || {
+            if opener.get_webview_window(startup::LABEL).is_none() {
+                return;
+            }
             if let Err(e) = open_windows(&opener) {
                 eprintln!("HUD windows not opened: {e}");
+                startup::refresh(&opener, startup::Phase::WindowFailed);
+                return;
             }
             register_quick_entry(&opener);
+            startup::refresh(&opener, startup::Phase::Ready);
         });
     });
 }
@@ -572,7 +587,10 @@ fn main() {
     tauri::Builder::default()
         // First, so a second launch (and the link it carries) goes to this instance.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(main) = app.get_webview_window("main") {
+            if let Some(main) = app
+                .get_webview_window("main")
+                .or_else(|| app.get_webview_window(startup::LABEL))
+            {
                 let _ = main.show();
                 let _ = main.unminimize();
                 let _ = main.set_focus();
@@ -583,6 +601,8 @@ fn main() {
         .manage(Capabilities::detect())
         .manage(indicator::Board::default())
         .manage(Shell::from_env())
+        .manage(Mutex::new(startup::Phase::default()))
+        .register_uri_scheme_protocol(startup::SCHEME, startup::serve)
         .invoke_handler(tauri::generate_handler![
             desktop_action,
             desktop_capabilities,
@@ -648,7 +668,8 @@ fn main() {
                     }
                 })
                 .build(app)?;
-            start_hub_then_hud(app.handle());
+            startup::open(app.handle())?;
+            start_hub_then_hud(app.handle(), false);
             Ok(())
         })
         .on_window_event(|window, event| {

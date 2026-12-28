@@ -692,6 +692,9 @@ def run_server(server) -> None:
     keep = successor_environ(os.environ)
     for name in [name for name in os.environ if name not in keep]:
         os.environ.pop(name, None)
+    # H266 — with keep's values too: a name a managed pin overwrote goes back to the value
+    # the process environment gave it, so the new image resolves it as a cold start does
+    os.environ.update(keep)
     os.environ.update({RESTART_ENV: "1"})
     _hand_over_spellings(os.environ)
     _close_on_exec_all()

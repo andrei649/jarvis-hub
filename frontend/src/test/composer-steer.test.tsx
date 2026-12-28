@@ -25,6 +25,24 @@ afterEach(() => {
 });
 
 describe('Mid-turn composer Steer button (H395)', () => {
+  it('keeps a correction readable but cannot move it to a replacement chat or another agent', () => {
+    const discard = vi.fn();
+    const held = [{id:1, text:'keep this private', agent:'jarvis', session:'chat', instance:'old',
+      originTurn:1, samePrincipal:() => true, guidance:{}}];
+    const bar = (agent: string, instance: string) => <InputBar onSubmit={vi.fn()} selectedTurn
+      agent={agent} agents={AGENTS as any} recipientStatus="ready" sessionId="chat" draftInstance={instance}
+      heldFollowups={held} onDiscardHeld={discard} t={{placeholder:'Message'}} lang="en"/>;
+    const {rerender} = render(bar('jarvis','replacement'));
+    const edit = () => document.querySelector('[data-edit-guidance]') as HTMLButtonElement;
+    expect(screen.getByText('keep this private')).toBeTruthy();
+    expect(edit().disabled).toBe(true);
+    rerender(bar('frigga','old'));
+    expect(edit().disabled).toBe(true);
+    expect(discard).not.toHaveBeenCalled();
+    rerender(bar('jarvis','old'));
+    expect(edit().disabled).toBe(false);
+  });
+
   it('shows Steer while a turn is active, calls onSteer, and clears the draft on success', async () => {
     const onSteer = vi.fn().mockResolvedValue(true);
     const onSubmit = vi.fn().mockReturnValue(true);
@@ -52,7 +70,7 @@ describe('Mid-turn composer Steer button (H395)', () => {
     expect(steerBtn).toBeTruthy();
 
     fireEvent.click(steerBtn);
-    await waitFor(() => expect(onSteer).toHaveBeenCalledWith('check src/core instead'));
+    await waitFor(() => expect(onSteer).toHaveBeenCalledWith('check src/core instead', expect.any(Function)));
     await waitFor(() => expect((textarea as HTMLTextAreaElement).value).toBe(''));
     expect(onSubmit).not.toHaveBeenCalled();
 
@@ -79,7 +97,18 @@ describe('Mid-turn composer Steer button (H395)', () => {
     expect(screen.queryByRole('button', { name: 'Steer' })).toBeNull();
   });
 
-  it('targets the first live turn via X-Nerva-Turn-Id before session_id hydration completes', async () => {
+  it.each([
+    ['unclaimed', { queue: 'one', consumed: 0 }, false, true],
+    ['different turn', { queue: 'other', consumed: 2 }, false, true],
+    ['invalid count', { queue: 'one', consumed: '1' }, false, true],
+    ['older hub', undefined, false, true],
+    ['confirmed', { queue: 'one', consumed: 1 }, false, false],
+    ['end before receipt', { queue: 'one', consumed: 1 }, true, false],
+    ['unconfirmed end before receipt', { queue: 'one', consumed: 0 }, true, true],
+    ['lost receipt', { queue: 'one', consumed: 1 }, true, true],
+    ['refused with draft intact', undefined, true, false],
+    ['refused after editing', undefined, true, true],
+  ] as const)('targets the live turn before session hydration and reconciles %s guidance', async (scenario, steering, late, keep) => {
     vi.stubGlobal('crypto', webcrypto);
     localStorage.clear();
     sessionStorage.clear();
@@ -88,6 +117,8 @@ describe('Mid-turn composer Steer button (H395)', () => {
     const requests: Array<{ path: string; headers?: any; body?: any }> = [];
     let releaseStream: ((r: Response) => void) | null = null;
     let releaseMemory: ((r: Response) => void) | null = null;
+    let acknowledge!: () => void;
+    const gate = new Promise<void>(resolve => { acknowledge = resolve; });
 
     vi.stubGlobal(
       'fetch',
@@ -105,7 +136,10 @@ describe('Mid-turn composer Steer button (H395)', () => {
           });
         }
         if (path === '/chat/steer') {
-          return new Response(JSON.stringify({ ok: true, status: 'queued', pending: 1 }), { status: 200 });
+          await gate;
+          if (scenario === 'lost receipt') throw new TypeError('connection lost');
+          if (scenario.startsWith('refused')) return Response.json({ok:false, status:'no_active_turn'}, {status:404});
+          return Response.json({ ok: true, status: 'queued', pending: 1, steering: { queue: 'one', position: 1 } });
         }
         return new Response(JSON.stringify({ configured: false, revision: '0', preferences: {} }), { status: 200 });
       }),
@@ -134,13 +168,33 @@ describe('Mid-turn composer Steer button (H395)', () => {
       message: 'preserve budget cap',
       turn_id: turnIdHeader,
     });
-    await screen.findByText('[Steer] preserve budget cap');
-
+    const draft = scenario === 'refused with draft intact' ? 'preserve budget cap' : 'another private draft';
+    fireEvent.change(composer, { target: { value: draft } });
+    if (!late) {
+      await act(async () => acknowledge());
+      await screen.findByText('[Steer] preserve budget cap');
+    }
     await act(async () => {
-      releaseStream?.(
-        new Response('data: {"type":"end","text":"Done","agent":"jarvis","session_id":"sess_real"}\n\n'),
-      );
-      releaseMemory?.(new Response(JSON.stringify({ session: 'sess_real', turns: [] })));
+      const end = {type:'end', text:'Done', agent:'jarvis', session_id:'sess_real', session_instance:'instance-a', steering};
+      releaseStream?.(new Response('data: ' + JSON.stringify(end) + '\n\n'));
     });
+    if (late) await act(async () => acknowledge());
+    await waitFor(() => expect(document.querySelector('[data-composer-steer]')).toBeNull());
+    expect(composer.value).toBe(draft);
+    const copy = document.querySelector('[data-held-guidance]');
+    expect(!!copy).toBe(keep);
+    if (copy) {
+      expect(copy.textContent).toContain('preserve budget cap');
+      expect(copy.textContent).toContain('sess_real');
+      const edit = copy.querySelector('[data-edit-guidance]') as HTMLButtonElement;
+      expect(edit.disabled).toBe(true);
+      fireEvent.change(composer, {target: {value: ''}});
+      expect(edit.disabled).toBe(false);
+      fireEvent.click(edit);
+      expect(composer.value).toBe('preserve budget cap');
+      expect(document.querySelector('[data-held-guidance]')).toBeNull();
+    }
+    expect(requests.filter(r => r.path === '/chat/stream')).toHaveLength(1);
+    await act(async () => releaseMemory?.(Response.json({ session: 'sess_real', turns: [] })));
   });
 });

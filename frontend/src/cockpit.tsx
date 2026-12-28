@@ -1,6 +1,8 @@
+import {windowCommand} from './chat-window';
+import { UnsentCopies, recoveryTitle } from './home/talk/UnsentCopies';
 import {ComposerImages,useComposerImages} from './composer-images';
 import { useVaultNotes, VaultNoteReview } from './composer-vault';
-import { ComposerSkills, skillDraftWarning } from './composer-skills';
+import { ComposerSkills, selectedSkillInstruction, skillDraftWarning } from './composer-skills';
 import { OfficeAttached, OfficeButton, OfficeReview, useOfficeDocument } from './composer-office';
 import { openWorkshopImport } from './workshop-import';
 import { useWorkshopCard, WorkshopReturn } from './composer-workshop-card';
@@ -26,6 +28,8 @@ import { StatusStrip, type TurnOutcome } from './turn-outcome';
 import type { PowerState } from './power-chip';
 import { RememberMessageDialog } from './remember-message';
 import { ChatTaskDialog } from './chat-task-dialog';
+import { ChatJobsDialog } from './chat-jobs-dialog';
+import { ChatBackground } from './chat-background';
 import { CompareAgentsDialog } from './compare-agents';
 import { ChatHistorySearch, historyOwnerKey, historySourceLabel, type HistoryReference } from './chat-history-search';
 import { selectableChatAgents, type ChatAgent } from './chat-routing-policy';
@@ -35,7 +39,7 @@ import { onOwnerSession } from './api/owner-session';
 import { obsidianOpenUri } from '../../apps/jarvis-os/public/js/obsidian-source.js';
 import { LABEL } from './theme/type';
 import { isLocalOnlyAgent } from './signals/agents-policy';
-import { apiPost } from './api/client';
+import { apiGet, apiPost } from './api/client';
 import { cloudHistoryPreview, type CloudHistoryPreview } from './cloud-history';
 import type { TabTurn } from './signals/types';
 import { fmt, plural } from './frame/strings';
@@ -198,6 +202,22 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
               <span className="n-turn__who">{s.you}</span>
               <div className="n-turn__body">
                 <p className="n-turn__said" data-turn-body="">{text}</p>
+                {m.interruptedReply && <aside className="n-turn__saved-fragment" data-saved-fragment="">
+                  <strong>{s.savedFragment}</strong>
+                  <p>{s.savedFragmentHelp}{m.interruptedReply.truncated ? ` ${s.savedFragmentTruncated}` : ''}</p>
+                  <pre>{m.interruptedReply.text}</pre>
+                </aside>}
+                {!!m.toolOutcomes?.length && <aside className="n-turn__tool-outcomes" data-tool-outcomes="">
+                  <strong>{s.toolOutcomesTitle}</strong>
+                  <p>{s.toolOutcomesHelp}</p>
+                  <ul>{m.toolOutcomes.map((item, index) => <li key={index}>
+                    <span>{item.tool}</span>{item.taskId ? ` (${fmt(s.toolOutcomeTask, { id: item.taskId })})` : ''}
+                    {' — '}{item.outcome === 'read_only' ? s.toolOutcomeReadOnly
+                      : item.outcome === 'applied' ? s.toolOutcomeApplied
+                      : item.outcome === 'refused' ? s.toolOutcomeRefused
+                      : item.outcome === 'pending' ? s.toolOutcomePending : s.toolOutcomeUnknown}
+                  </li>)}</ul>
+                </aside>}
                 {Array.isArray(m.imageNames) && m.imageNames.length > 0 && <p className="n-turn__attach">{fmt(s.imagesSent, { names: m.imageNames.join(', ') })}</p>}
                 {Array.isArray(sources) && sources.length > 0 && <ul className="n-turn__sources" aria-label={lang === 'ro' ? 'Surse atașate' : 'Attached sources'}>
                   {sources.map(name => <li key={name}>{name}</li>)}</ul>}
@@ -404,7 +424,7 @@ function Seg({ cur, opts, on }) {
                     Dismiss; without them the composer says it of the To's own question
    `outcome` and `power` stay in the props (InputBarProps) and are not drawn here: the turn's
    outcome lines are its reply's "Turn details" (Conversation). */
-function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, t, lang='en', demo=false, agent='jarvis', agents=[], recipientStatus='ready', sessionId='', selectedTurn=false, projectForChat, onProjectReviewed, workshopCard, onDismissWorkshopCard, boardResultForChat, onBoardResultReviewed, inspectBlend, turnActive=false, canContinue, onSteer, onSelectAgent, approvalMode, variant='home', openHistory, recipientSwitch, onRecipientSwitch, recipientRefusal = null, recipientHold = null, recipientSwitchDropped, onRecipientSwitchDropped }: { missingChat?: import('./home/talk/types').InputBarProps['missingChat']; onSubmit?: any; mic?: any; setMic?: any; voice?: any; cfg?: any; onCfg?: any; micMuted?: any; motion?: any; t?: any; lang?: string; demo?: boolean; agent?: string; agents?: ChatAgent[]; recipientStatus?: 'ready' | 'checking' | 'choose'; sessionId?: string; selectedTurn?: boolean; outcome?: TurnOutcome | null; power?: PowerState; projectForChat?: WorkshopRef | null; onProjectReviewed?: () => void; workshopCard?: WorkshopCardRef | null; onDismissWorkshopCard?: () => void; boardResultForChat?: BoardResultRef | null; onBoardResultReviewed?: () => void; inspectBlend?: React.RefObject<((file: File) => boolean) | null>; turnActive?: boolean; canContinue?: () => boolean; onSteer?: (text: string) => Promise<boolean>; onSelectAgent?: (id: string) => void; approvalMode?: ApprovalModeInput | null; variant?: TalkVariant; openHistory?: React.MutableRefObject<((opener: HTMLElement) => boolean) | null>; recipientSwitch?: RecipientSwitch | null; onRecipientSwitch?: (id: string | null) => void; recipientRefusal?: RecipientRefusal | null; recipientHold?: RecipientHold | null; recipientSwitchDropped?: RecipientSwitchDropped | null; onRecipientSwitchDropped?: () => void }) {
+function InputBar({ chatWindow, missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMuted, motion, t, lang='en', demo=false, agent='jarvis', agents=[], recipientStatus='ready', sessionId='', selectedTurn=false, projectForChat, onProjectReviewed, workshopCard, onDismissWorkshopCard, boardResultForChat, onBoardResultReviewed, inspectBlend, turnActive=false, canContinue, onSteer, onSelectAgent, approvalMode, variant='home', openHistory, recipientSwitch, onRecipientSwitch, recipientRefusal = null, recipientHold = null, recipientSwitchDropped, onRecipientSwitchDropped, reconnectChat, reconnectingChat, onReconnectChatChange, draftInstance, saveInterruptedText=false, onSaveInterruptedTextChange, holdFollowups=false, heldFollowups=[], heldBusy=false, holdAfterStop=false, heldProblem=null, onHoldFollowupsChange, onReleaseHeld, onDiscardHeld }: { chatWindow?: import('./home/talk/types').InputBarProps['chatWindow']; missingChat?: import('./home/talk/types').InputBarProps['missingChat']; onSubmit?: any; mic?: any; setMic?: any; voice?: any; cfg?: any; onCfg?: any; micMuted?: any; motion?: any; t?: any; lang?: string; demo?: boolean; agent?: string; agents?: ChatAgent[]; recipientStatus?: 'ready' | 'checking' | 'choose'; sessionId?: string; selectedTurn?: boolean; outcome?: TurnOutcome | null; power?: PowerState; projectForChat?: WorkshopRef | null; onProjectReviewed?: () => void; workshopCard?: WorkshopCardRef | null; onDismissWorkshopCard?: () => void; boardResultForChat?: BoardResultRef | null; onBoardResultReviewed?: () => void; inspectBlend?: React.RefObject<((file: File) => boolean) | null>; turnActive?: boolean; canContinue?: () => boolean; onSteer?: (text: string, stillInComposer: () => boolean) => Promise<boolean>; onSelectAgent?: (id: string) => void; approvalMode?: ApprovalModeInput | null; variant?: TalkVariant; openHistory?: React.MutableRefObject<((opener: HTMLElement) => boolean) | null>; recipientSwitch?: RecipientSwitch | null; onRecipientSwitch?: (id: string | null) => void; recipientRefusal?: RecipientRefusal | null; recipientHold?: RecipientHold | null; recipientSwitchDropped?: RecipientSwitchDropped | null; onRecipientSwitchDropped?: () => void; reconnectChat?: boolean; reconnectingChat?: boolean; onReconnectChatChange?: (enabled: boolean) => void; draftInstance?: string | null; saveInterruptedText?: boolean; onSaveInterruptedTextChange?: (enabled: boolean) => void; holdFollowups?: boolean; heldFollowups?: import('./home/talk/types').InputBarProps['heldFollowups']; heldBusy?: boolean; holdAfterStop?: boolean; heldProblem?: import('./home/talk/types').InputBarProps['heldProblem']; onHoldFollowupsChange?: (enabled: boolean) => void; onReleaseHeld?: (id: number) => Promise<boolean>; onDiscardHeld?: (id: number) => void }) {
   const [val,setVal]=useState('');
   const draftEdit=useRef(0);
   const [blenderMode, setBlenderMode] = useState(false);
@@ -414,21 +434,36 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
   // The Blender option is offered only on a live, selected turn; leaving one turns the mode off,
   // so Send is never held by a mode whose switch is not on screen.
   useLayoutEffect(() => { if (!selectedTurn || demo) setBlenderMode(false); }, [selectedTurn, demo]);
-  const pickedSkill = useRef<{ command: string; agent: string; sessionId: string } | null>(null);
-  const picked = pickedSkill.current;
-  const typed = val.trimStart();
-  const skillArgs = picked && (typed === picked.command || (typed.startsWith(picked.command) && /\s/.test(typed.charAt(picked.command.length))))
-    ? typed.slice(picked.command.length) : null;
-  const skillWarning = picked && skillArgs !== null ? skillDraftWarning(picked.command, skillArgs, lang) : '';
+  const [pickedSkill, setPickedSkill] = useState<{ commands: string[]; agent: string; sessionId: string; owner: string } | null>(null);
+  const [skillOwner, setSkillOwner] = useState(historyOwnerKey);
+  useEffect(() => {
+    const check = () => setSkillOwner(historyOwnerKey());
+    const unsubscribe = onOwnerSession(check);
+    window.addEventListener('storage', check);
+    return () => { unsubscribe(); window.removeEventListener('storage', check); };
+  }, []);
+  const skillArgs = pickedSkill ? selectedSkillInstruction(val, pickedSkill.commands) : null;
+  const skillScopeMatches = pickedSkill && pickedSkill.agent === agent && pickedSkill.sessionId === sessionId
+    && pickedSkill.owner === skillOwner && selectedTurn;
+  const selectedSkills = skillScopeMatches && skillArgs !== null ? pickedSkill.commands : [];
+  const skillWarning = selectedSkills.length ? skillDraftWarning(selectedSkills.join(' '), ' ' + skillArgs, lang) : '';
   useLayoutEffect(() => {
-    if (!picked) return;
-    if (skillArgs === null) { pickedSkill.current = null; return; }
-    if (picked.agent !== agent || picked.sessionId !== sessionId || !selectedTurn) {
-      pickedSkill.current = null;
-      setVal(val.slice(0, val.length - typed.length) + skillArgs.replace(/^\s/, ''));
+    if (!pickedSkill) return;
+    if (skillArgs === null) { setPickedSkill(null); return; }
+    if (!skillScopeMatches) {
+      setPickedSkill(null);
+      setVal(skillArgs);
     }
-  }, [picked, skillArgs, val, agent, sessionId, selectedTurn, typed]);
+  }, [pickedSkill, skillArgs, skillScopeMatches]);
+  function changeSkillStack(commands: string[]) {
+    if (skillArgs === null || !pickedSkill) return;
+    setVal(commands.length ? commands.join(' ') + ' ' + skillArgs : skillArgs);
+    setPickedSkill(commands.length ? { ...pickedSkill, commands } : null);
+    composerInput.current?.focus();
+  }
   const [sentCount,setSentCount]=useState(0);
+  const [releasingFollowup, setReleasingFollowup] = useState<number | null>(null);
+  const [heldReviewEpoch, setHeldReviewEpoch] = useState(0);
   const [cfgOpen,setCfgOpen]=useState(false);
   const [directReplyScope,setDirectReplyScope]=useState('');
   const directReplyHelpId = useId();
@@ -595,7 +630,14 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
   const cardReady = cardCompatible && !turnActive && recipientStatus === 'ready' && !switchPending && !skillWarning;
   const cardReadyNow = useRef(false);
   cardReadyNow.current = cardReady;
+  const plainChat = selectedTurn && !demo && !turnActive && !draft.enabled && !officeActive &&
+    !boardInUse && !currentHistory && !vault.selected.length && !blenderMode && !visibleCloudReview && !cloudSending;
+  const localCommand = plainChat && !!windowCommand(val);
   const submit=()=>{
+    if (localCommand) {
+      if (!tooLong && onSubmit(val.trim()) !== false) { setVal(''); setDirectReplyScope(''); }
+      return;
+    }
     if (visibleCloudReview || cloudSending) return;
     if (recipientStatus !== 'ready' || switchPending) return;
     if (officeSending || vault.busy || boardResult.busy || boardResult.reviewing || skillWarning) return;
@@ -713,10 +755,24 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
   /* ---- the re-laid composer (§5.3) ---- */
   const s = talkStrings(lang);
   const [attachOpen, setAttachOpen] = useState(false);
+  const [copiesOpen, setCopiesOpen] = useState(false);
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const [jobsOpen, setJobsOpen] = useState(false);
+  const [heartbeatExists, setHeartbeatExists] = useState(false);
+  const heartbeatVersion = useRef(0);
+  useEffect(() => { setHeartbeatExists(false); }, [sessionId, draftInstance]);
+  // A chat command can start or clear an instruction without opening Jobs.
+  useEffect(() => {
+    let current = true;
+    const version = ++heartbeatVersion.current;
+    if (selectedTurn && !demo && (variant === 'chat' || variant === 'floating') && sessionId && draftInstance)
+      void apiGet<{ heartbeat: unknown }>(`/sessions/${encodeURIComponent(sessionId)}/heartbeat?expected_session_instance=${encodeURIComponent(draftInstance)}`,
+        { admin: true }).then(result => { if (current && version === heartbeatVersion.current) setHeartbeatExists(!!result.heartbeat); }).catch(() => {});
+    return () => { current = false; };
+  }, [sessionId, draftInstance, selectedTurn, demo, variant, turnActive]);
   const attachButton = useRef<HTMLButtonElement | null>(null);
   const optionsButton = useRef<HTMLButtonElement | null>(null);
-  const whyId = useId(), skillWarningId = useId(), officeSendingId = useId(), blenderAlertId = useId(), countId = useId(), inputId = useId();
+  const whyId = useId(), skillWarningId = useId(), officeSendingId = useId(), blenderAlertId = useId(), countId = useId(), inputId = useId(), reconnectHelpId = useId(), partialHelpId = useId(), holdHelpId = useId();
   // A document or task-result review returns focus to its trigger inside the Attach menu, so the
   // menu opens with the review (behind its dialog) and is there when the review closes.
   useEffect(() => { if (office.expanded || boardResult.reviewing) setAttachOpen(true); }, [office.expanded, boardResult.reviewing]);
@@ -748,7 +804,9 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
   })() : null;
   const placeholder = voice && voice.active ? (cfg && cfg.mode==='ptt' ? 'listening — speak now' : 'listening — just speak (or type)')
     : recipientName ? fmt(template, { agent: recipientName }) : s.toChoose;
-  const sendLabel = typeof t?.transmit === 'string' && t.transmit ? t.transmit : s.send;
+  const heldCount = heldFollowups?.filter(item => !item.guidance).length || 0;
+  const willHold = holdFollowups && (heldBusy || holdAfterStop || !!heldCount);
+  const sendLabel = willHold ? s.holdSend : typeof t?.transmit === 'string' && t.transmit ? t.transmit : s.send;
   const locale = lang === 'ro' ? 'ro-RO' : 'en-US';
   /* Send's existing twelve conditions, in their order, with the To's open question after the
      recipient's, then the length limit. The first that holds says why Send is off: either a
@@ -781,7 +839,7 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
     [tooLong, plural(lang, s.whyTooLong, typedLength - limit,
       { n: (typedLength - limit).toLocaleString(locale), max: limit.toLocaleString(locale) }), null],
   ];
-  const blocker = blockers.find(([on]) => on) || null;
+  const blocker = localCommand && !tooLong ? null : blockers.find(([on]) => on) || null;
   const sendDisabled = !!blocker;
   const why = blocker ? blocker[1] : null;
   const describedBy = blocker ? (blocker[2] || (why ? whyId : undefined)) : undefined;
@@ -798,17 +856,20 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
     submit();
   };
   const [steeringBusy, setSteeringBusy] = useState(false);
+  const [unconfirmedEdit, setUnconfirmedEdit] = useState<number | null>(null);
   const canSteer = !!onSteer && turnActive && !demo && recipientStatus === 'ready' && !switchPending
     && !!val.trim() && !command && !tooLong && !blenderMode && !draft.enabled && !officeActive
     && !boardInUse && !vault.selected.length && !currentHistory && !visibleCloudReview;
   const steerActiveTurn = async () => {
     if (!canSteer || steeringBusy || !onSteer) return;
     const text = val.trim();
+    const edit = draftEdit.current;
     setSteeringBusy(true);
     try {
-      const ok = await onSteer(text);
-      if (ok) {
-        setVal('');
+      const ok = await onSteer(text, () => composerInput.current?.value === val);
+      setUnconfirmedEdit(ok ? null : edit);
+      if (ok && draftEdit.current === edit) {
+        setVal(current => current === val ? '' : current);
         setSentCount(n => n + 1);
       }
     } finally {
@@ -821,9 +882,55 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
   return (
     <div className={`n-composer-wrap n-composer-wrap--${variant}`} data-composer-root="" data-composer-variant={variant}
       style={{position:'relative',display:'flex',flexDirection:'column',minHeight:0,flexShrink:1}} onPaste={boardInUse || currentHistory || officeActive ? undefined : draft.onPaste} onDrop={boardInUse || currentHistory || officeActive ? event => event.preventDefault() : draft.onDrop} onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files'))event.preventDefault();}}>
+      {selectedTurn && !demo && <UnsentCopies instance={draftInstance} draft={val} agent={agent} session={sessionId || ''} held={heldFollowups || []}
+        lang={lang} open={copiesOpen} onClose={() => { setCopiesOpen(false); if (copiesOpen) optionsButton.current?.focus(); }}/>}
+      {jobsOpen && !demo && (variant === 'chat' || variant === 'floating') && <ChatJobsDialog lang={lang} opener={optionsButton.current} onClose={() => setJobsOpen(false)}
+        sessionId={sessionId} instance={draftInstance || null} agent={agent} agents={agents} onHeartbeatChange={exists => { heartbeatVersion.current++; setHeartbeatExists(exists); }}/>}
+      {selectedTurn && !demo && (variant === 'chat' || variant === 'floating') && <ChatBackground lang={lang} sessionId={sessionId}
+        instance={draftInstance || null} agents={agents} turnActive={turnActive} refreshSaved={chatWindow?.refresh}/>}
+      {heartbeatExists && !jobsOpen && chatWindow && <div className="n-composer__reconnect-status" role="status">
+        {lang === 'ro' ? 'Instrucțiunea recurentă poate adăuga răspunsuri.' : 'The recurring instruction may add replies.'}{' '}
+        <button type="button" disabled={turnActive} onClick={() => chatWindow.refresh()}>{lang === 'ro' ? 'Actualizează mesajele salvate' : 'Refresh saved messages'}</button>
+      </div>}
+      {!!heldFollowups?.length && <section className="n-composer__staged" data-staged="held-followups" aria-label={s.heldTitle}>
+        {!!heldCount && <p role="status">{heldCount === 1 ? s.heldCountOne : fmt(s.heldCount, { n: heldCount })}</p>}
+        {heldFollowups.some(item => item.guidance && !item.guidance.workshop) && <p role="status">{s.guidanceReview}</p>}
+        {heldFollowups.map(item => <div key={item.id} className="n-composer__held-item">
+          <details key={heldReviewEpoch} data-held-guidance={item.guidance ? '' : undefined}>
+            <summary>{item.guidance?.workshop ? s.workshopCorrection : item.guidance ? s.guidanceCopy : s.heldReview} {item.id}</summary><pre>{item.text}</pre><small>{agentDisplayName(item.agent, agents)} · {item.session || s.heldNewSession}</small>
+            {item.guidance && <p>{s.guidanceHint}</p>}
+            <div className="n-composer__held-actions">
+              {item.guidance ? <button type="button" className="tool-btn" data-edit-guidance=""
+                disabled={heldBusy || !!val || recipientStatus !== 'ready' || item.agent !== agent || !item.session ||
+                  item.session !== sessionId || !item.instance || item.instance !== draftInstance || !onDiscardHeld}
+                onClick={() => {
+                  if (!item.samePrincipal()) return;
+                  draftEdit.current++;
+                  setVal(item.text);
+                  onDiscardHeld?.(item.id);
+                  composerInput.current?.focus();
+                }}>{s.guidanceEdit}</button> :
+                <button type="button" className="tool-btn" disabled={heldBusy || releasingFollowup !== null || recipientStatus !== 'ready'}
+                  onClick={() => { if (!onReleaseHeld) return; setReleasingFollowup(item.id); void onReleaseHeld(item.id).then(ok => { if (ok) setHeldReviewEpoch(n => n + 1); }).finally(() => setReleasingFollowup(null)); }}>{s.heldRelease}</button>}
+              <button type="button" className="tool-btn" disabled={releasingFollowup === item.id} onClick={() => onDiscardHeld?.(item.id)}>{item.guidance ? s.guidanceDiscard : s.heldDiscard}</button>
+            </div>
+          </details>
+        </div>)}
+        <p>{s.heldLifetime}</p>
+      </section>}
+      {heldProblem && <p className="n-composer__why" role="alert">{s[`heldProblem_${heldProblem}`]}</p>}
+      {val && unconfirmedEdit === draftEdit.current && <p className="n-composer__why" role="alert">{lang === 'ro'
+        ? 'Nu am confirmarea că îndrumarea a intrat în coadă. Verifică răspunsul înainte să retrimiți.'
+        : 'Queuing this correction could not be confirmed. Check the reply before sending again.'}</p>}
       {missingChat && <div className="n-composer__staged" data-staged="missing-chat">
         <p role="status">{missingChat.failed
           ? lang==='ro' ? 'Nu am putut deschide altă conversație. Poți alege una din istoric.' : 'Could not open another chat. You can choose one from history.'
+          : missingChat.replaced
+            ? missingChat.open
+              ? lang==='ro' ? 'Conversația a fost înlocuită sau identitatea ei nu poate fi confirmată. Deschide conversația curentă și verifică mesajul.' : 'This chat was replaced or its identity could not be confirmed. Open the current chat and review your message.'
+              : lang==='ro' ? 'Ai deschis conversația curentă. Verifică mesajul și destinatarul înainte de trimitere.' : 'Current chat opened. Check your message and recipient before sending.'
+          : missingChat.early
+            ? lang==='ro' ? 'Conversația nu mai este disponibilă. Poți deschide conversația curentă și verifica ciorna înainte să trimiți.' : 'This chat is no longer available. Open the current chat and review your draft before sending.'
           : missingChat.open
             ? lang==='ro' ? 'Conversația selectată nu mai există. Mesajul a fost refuzat. Nimic nu se retrimite automat.' : 'The selected chat is gone. The message was refused. Nothing will be resent automatically.'
             : lang==='ro' ? 'Conversația anterioară nu mai există. Am deschis conversația curentă. Verifică destinatarul și atașamentele înainte să trimiți.' : 'The previous chat is gone. Current chat opened. Check the recipient and attachments before sending.'}</p>
@@ -942,6 +1049,8 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
             <button type="button" className="n-btn n-btn--sm n-btn--bare" onClick={dismissDropped}>{s.dismiss}</button>
           </p>}
         </div>
+        {chatWindow?.notice && <div className="n-composer__reconnect-status" role="status">{chatWindow.notice}</div>}
+        {reconnectingChat && <div className="n-composer__reconnect-status" role="status">{s.reconnecting}</div>}
         <div className="n-composer__field" style={{position:'relative'}}>
           <ContextRefHints items={refs} onPick={ref=>setVal(acceptRef(val,ref))}/>
           <label className="n-composer__label" htmlFor={inputId} data-visually-hidden="">{recipientName ? fmt(s.composerLabel, { agent: recipientName }) : s.toChoose}</label>
@@ -951,6 +1060,21 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
           {typedLength > COUNT_FROM && <span className="n-composer__count" id={countId} data-over={typedLength > limit ? '' : undefined}>
             {fmt(s.count, { n: typedLength.toLocaleString(locale), max: limit.toLocaleString(locale) })}</span>}
         </div>
+        {selectedSkills.length > 0 && <div role="region" aria-label={lang === 'ro' ? 'Abilități selectate' : 'Selected skills'}>
+          <strong>{lang === 'ro' ? 'Abilități selectate' : 'Selected skills'}</strong>
+          <ol>{selectedSkills.map((command, index) => <li key={command}>
+            <code>{command}</code>{' '}
+            <button type="button" className="n-btn n-btn--sm n-btn--bare" disabled={index === 0}
+              aria-label={lang === 'ro' ? `Mută ${command.slice(1)} mai sus` : `Move ${command.slice(1)} up`}
+              onClick={() => { const next = [...selectedSkills]; [next[index - 1], next[index]] = [next[index], next[index - 1]]; changeSkillStack(next); }}>↑</button>
+            <button type="button" className="n-btn n-btn--sm n-btn--bare" disabled={index === selectedSkills.length - 1}
+              aria-label={lang === 'ro' ? `Mută ${command.slice(1)} mai jos` : `Move ${command.slice(1)} down`}
+              onClick={() => { const next = [...selectedSkills]; [next[index], next[index + 1]] = [next[index + 1], next[index]]; changeSkillStack(next); }}>↓</button>
+            <button type="button" className="n-btn n-btn--sm n-btn--bare"
+              aria-label={lang === 'ro' ? `Elimină ${command.slice(1)}` : `Remove ${command.slice(1)}`}
+              onClick={() => changeSkillStack(selectedSkills.filter(value => value !== command))}>×</button>
+          </li>)}</ol>
+        </div>}
         <div className="n-composer__bar" data-composer-bar="">
           <TalkMenu hook="attach" menuLabel={s.attach} open={attachOpen} onOpenChange={setAttachOpen} buttonRef={attachButton}
             hold={office.expanded || boardResult.reviewing} buttonClassName="n-btn n-btn--bare n-composer__tool"
@@ -987,13 +1111,34 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
               : voice && voice.supported === false ? <>{' '}<small className="n-composer__vstate">· {s.voiceUnsupported}</small></>
               : voice && voice.caps && voice.caps.stt === true && <>{' '}<small className="n-composer__stt">· {s.voiceLocalStt}</small></>}
           </button>
-          <TalkMenu hook="options" menuLabel={s.options} open={optionsOpen} onOpenChange={setOptionsOpen} buttonRef={optionsButton}
-            buttonClassName="n-btn n-btn--bare n-composer__tool" label={<>{s.options}{chevron}</>}>
+          <TalkMenu hook="options" menuLabel={s.options} ariaLabel={s.options} open={optionsOpen} onOpenChange={setOptionsOpen} buttonRef={optionsButton}
+            buttonClassName="n-btn n-btn--bare n-composer__tool" label={<>{s.options}{chevron}{reconnectChat && <small className="n-composer__reconnect-on">· {s.reconnectOn}</small>}</>}>
+            {selectedTurn && !demo && <div className="n-tmenu__choice">
+              <button type="button" className="n-tmenu__item" aria-haspopup="dialog" disabled={!plainChat || !!val.trim()}
+                onClick={() => { closeOptions(); onSubmit('/open'); }}>
+                {lang === 'ro' ? 'Deschide o conversație salvată' : 'Open a saved chat'}
+              </button>
+              <span className="n-tmenu__help">{lang === 'ro'
+                ? 'Cu câmpul gol poți deschide alt chat. Comenzi în chat — /sessions pentru listă, /open pentru deschidere, /title pentru titlu și /branch pentru copiere.'
+                : 'Clear the draft to open another chat. Type /sessions to list, /open to switch, /title to name or /branch to copy.'}</span>
+            </div>}
+            {chatWindow?.open && <button type="button" className="n-tmenu__item"
+              onClick={() => { closeOptions(); chatWindow.open?.(); }}>
+              {lang === 'ro' ? 'Deschide conversația în altă fereastră' : 'Open chat in a new window'}
+            </button>}
+            {chatWindow && <button type="button" className="n-tmenu__item" disabled={turnActive}
+              onClick={() => { closeOptions(); chatWindow.refresh(); }}>
+              {lang === 'ro' ? 'Actualizează mesajele salvate' : 'Refresh saved messages'}
+            </button>}
             {selectedTurn && <div className="n-tmenu__choice">
               <button type="button" className="n-tmenu__item" aria-pressed={directReply} disabled={draft.enabled || val.trim().startsWith('/')} aria-describedby={directReplyHelpId}
                 onClick={()=>setDirectReplyScope(directReply ? '' : `${agent}\u0000${sessionId}`)}>{t?.directReply || 'Direct reply'}</button>
               <span className="n-tmenu__help" id={directReplyHelpId}>{t?.directReplyHelp || 'Ask supported models to skip extended thinking for this message'}</span>
             </div>}
+            {selectedTurn && !demo && (variant === 'chat' || variant === 'floating') && <button type="button" className="n-tmenu__item" aria-haspopup="dialog"
+              onClick={() => { setOptionsOpen(false); setJobsOpen(true); }}>
+              {lang === 'ro' ? 'Sarcini programate' : 'Scheduled jobs'}
+            </button>}
             {selectedTurn && !demo && <button type="button" className="n-tmenu__item" aria-haspopup="dialog"
               onClick={event => { const opener = optionsButton.current || event.currentTarget; setOptionsOpen(false); setHistoryOpener({ node: opener, scope: historyScope }); }}>
               {lang === 'ro' ? 'Caută în conversații' : 'Search chat history'}
@@ -1009,11 +1154,33 @@ function InputBar({ missingChat, onSubmit, mic, setMic, voice, cfg, onCfg, micMu
               <span className="n-tmenu__help">{lang === 'ro' ? 'Folosește descrierea ta pentru geometrie editabilă. Răspunsul trebuie să conțină cod OBJ; vei revizui modelul înainte de descărcare.'
                 : 'Use your description for editable geometry. The reply needs OBJ code; you will review the model before download.'}</span>
             </div>}
+            {selectedTurn && !demo && reconnectChat !== undefined && onReconnectChatChange && <div className="n-tmenu__choice">
+              <button type="button" className="n-tmenu__item" aria-pressed={reconnectChat} aria-describedby={reconnectHelpId}
+                onClick={() => onReconnectChatChange(!reconnectChat)}>{s.reconnectLabel}</button>
+              <span className="n-tmenu__help" id={reconnectHelpId}>{s.reconnectHelp}</span>
+            </div>}
+            {selectedTurn && !demo && <button type="button" className="n-tmenu__item" aria-haspopup="dialog"
+              onClick={() => { closeOptions(); setCopiesOpen(true); }}>{recoveryTitle(lang)}</button>}
+            {selectedTurn && !demo && onSaveInterruptedTextChange && <div className="n-tmenu__choice">
+              <button type="button" className="n-tmenu__item" aria-pressed={saveInterruptedText === true} aria-describedby={partialHelpId}
+                onClick={() => onSaveInterruptedTextChange(!saveInterruptedText)}>{s.savePartialLabel}</button>
+              <span className="n-tmenu__help" id={partialHelpId}>{s.savePartialHelp}</span>
+            </div>}
+            {selectedTurn && !demo && onHoldFollowupsChange && <div className="n-tmenu__choice">
+              <button type="button" className="n-tmenu__item" aria-pressed={holdFollowups} aria-describedby={holdHelpId}
+                disabled={holdFollowups && !!heldCount}
+                onClick={() => onHoldFollowupsChange(!holdFollowups)}>{s.holdLabel}</button>
+              <span className="n-tmenu__help" id={holdHelpId}>{s.holdHelp}</span>
+            </div>}
             {selectedTurn && !draft.enabled && !boardInUse && <div className="n-tmenu__item n-tmenu__item--embed" data-embed="skills">
-              <ComposerSkills key={`${agent}:${sessionId}:${sentCount}`} agent={agent} draft={val} lang={lang}
+              <ComposerSkills key={`${agent}:${sessionId}:${skillOwner}:${sentCount}`} agent={agent} draft={val} selected={selectedSkills} lang={lang}
                 onInsert={(command, isSkill) => {
-                  pickedSkill.current = isSkill ? { command, agent, sessionId } : null;
-                  setVal(command + ' ' + val); setOptionsOpen(false); composerInput.current?.focus();
+                  const instruction = selectedSkills.length ? skillArgs : val;
+                  if (instruction === null) return;
+                  const commands = [...selectedSkills, command];
+                  setPickedSkill(isSkill ? { commands, agent, sessionId, owner: skillOwner } : null);
+                  setVal(isSkill ? commands.join(' ') + ' ' + instruction : command + ' ' + val);
+                  setOptionsOpen(false); composerInput.current?.focus();
                 }}/>
             </div>}
             {cfg && onCfg && <div className="n-tmenu__choice">

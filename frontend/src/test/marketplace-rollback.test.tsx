@@ -1,82 +1,153 @@
 // @ts-nocheck
-/* DRA-37 — `POST /api/skills/marketplace/{name}/rollback` (0.58) had no caller: the
-   marketplace could publish and review packages but nothing could revert one, even though
-   the version archive that backs the rollback is present in a default install. The control
-   belongs in MarketplacePanel, not SkillHistoryPanel — the latter renders zero rows when
-   JARVIS_SKILL_HISTORY is unset, so a button hung off it would vanish exactly when rollback
-   is still perfectly usable. The 422 "no prior version archived" branch is the COMMON case,
-   so the refusal assertion is a first-class part of this file: apiPost throws on 4xx, and a
-   caller written without `onErr` would read as success. */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { MarketplacePanel } from '../gap';
 
-beforeEach(() => { try { localStorage.clear(); } catch { /* ignore */ } });
+const current = { revision: 'a'.repeat(64), sha256: 'b'.repeat(64), version: '2.0', published_at: '2026-12-01', review_status: 'approved', signed: true, agents: ['frigga'], requires: ['calendar'], description: 'Current package', author: 'Owner' };
+const previous = { ...current, revision: 'c'.repeat(64), sha256: 'd'.repeat(64), version: '1.0', review_status: 'pending', signed: false, requires: ['weather'], description: 'Earlier package' };
+const versions = { name: 'weather', current, archived: [previous] };
+const preview = { source_revision: 'e'.repeat(64), installed: true, added: ['new.py'], changed: ['main.py'], removed: ['old.py'], unchanged: 1, signature_check: 'integrity_only' };
 
-const LIST = { skills: [{ name: 'weather', version: '2.0.0', signed: true, review_status: 'approved' }] };
+beforeEach(() => { localStorage.clear(); localStorage.setItem('hud.admin_token', 'adm'); });
 
-function mockApi(post) {
-  const fn = vi.fn().mockImplementation((url, init) => {
-    const method = (init && init.method) || 'GET';
-    if (method !== 'POST') return Promise.resolve({ ok: true, status: 200, json: async () => LIST });
-    return post(url, init);
+function mockApi(post = () => Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) }), entries = [{ name: 'weather', version: '2.0', review_status: 'approved' }], previewResult = preview) {
+  const fn = vi.fn((url, init) => {
+    if (init?.method === 'POST') return post(url, init);
+    const body = String(url).includes('/install-preview?') ? previewResult : String(url).endsWith('/versions') ? versions : { skills: entries };
+    return Promise.resolve({ ok: true, status: 200, json: async () => body });
   });
   global.fetch = fn;
   return fn;
 }
 
-describe('MarketplacePanel — package rollback', () => {
-  it('shows each package version and rolls back through the admin route', async () => {
-    try { localStorage.setItem('hud.admin_token', 'adm'); } catch { /* ignore */ }
-    const fn = mockApi(() => Promise.resolve({
-      ok: true, status: 200,
-      json: async () => ({ ok: true, name: 'weather', restored_version: '1.0.0', previous_version: '2.0.0' }),
-    }));
+async function openVersions() {
+  fireEvent.click(await screen.findByRole('button', { name: /review revisions for weather/i }));
+  await screen.findByText(/Earlier package/);
+}
+
+function posts(fn, path) { return fn.mock.calls.filter(([url, init]) => String(url).endsWith(path) && init?.method === 'POST'); }
+
+describe('MarketplacePanel revisions', () => {
+  it('shows all catalog entries, revision proof and the installed preview', async () => {
+    const fn = mockApi(undefined, Array.from({ length: 12 }, (_, i) => ({ name: i === 11 ? 'weather' : `skill-${i}`, version: '2.0' })));
     render(<MarketplacePanel />);
-    await waitFor(() => expect(screen.getByText('weather')).toBeTruthy());
-    expect(screen.getByText('2.0.0')).toBeTruthy();
+    await openVersions();
+    expect(screen.getAllByText(/Current package/).length).toBeGreaterThan(0);
+    const details = screen.getByText(previous.sha256).closest('details');
+    expect(details.open).toBe(false);
+    fireEvent.click(details.querySelector('summary'));
+    expect(details.open).toBe(true);
+    expect(screen.getByText(/signature present/i)).toBeTruthy();
+    expect(screen.getByText(/signature absent/i)).toBeTruthy();
+    await screen.findByText('main.py');
+    expect(screen.getByText('new.py')).toBeTruthy();
+    expect(screen.getByText('old.py')).toBeTruthy();
+    expect(screen.getByText(/checksum verified. Signer not verified/i)).toBeTruthy();
+    expect(screen.getByRole('radio', { name: /1\.0, published 2026-12-01, SHA-256 d+/i })).toBeTruthy();
+    expect(fn.mock.calls.find(([url]) => String(url).endsWith('/weather/versions'))[1].headers['X-Admin-Token']).toBe('adm');
+    expect(fn.mock.calls.find(([url]) => String(url).includes('/install-preview?'))[1].headers['X-Admin-Token']).toBe('adm');
+  });
 
-    fireEvent.click(screen.getByTitle(/roll back/));
+  it('requires an archived selection and confirmation before catalog restore', async () => {
+    const fn = mockApi();
+    render(<MarketplacePanel />);
+    await openVersions();
+    expect(posts(fn, '/weather/rollback')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('radio', { name: /1\.0/ }));
+    fireEvent.click(screen.getByRole('button', { name: /restore catalog revision/i }));
+    expect(posts(fn, '/weather/rollback')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: /confirm restore catalog revision/i }));
+    await waitFor(() => expect(posts(fn, '/weather/rollback')).toHaveLength(1));
+    expect(JSON.parse(posts(fn, '/weather/rollback')[0][1].body)).toEqual({ expected_revision: current.revision, target_revision: previous.revision });
+    const feedback = await screen.findByText(/Catalog revision restored\. Installed files were not changed/i);
+    expect(feedback.getAttribute('role')).toBe('status');
+  });
 
-    await waitFor(() => {
-      const call = fn.mock.calls.find((c) => String(c[0]).includes('/api/skills/marketplace/weather/rollback'));
-      expect(call).toBeTruthy();
-      expect(call[1].method).toBe('POST');
-      expect(call[1].headers['X-Admin-Token']).toBe('adm');
+  it('reviews the current revision and requires install preview plus typed confirmation', async () => {
+    const fn = mockApi();
+    render(<MarketplacePanel />);
+    await openVersions();
+    fireEvent.click(screen.getByRole('button', { name: /reject current revision/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm reject current revision/i }));
+    await waitFor(() => expect(posts(fn, '/review')).toHaveLength(1));
+    expect(JSON.parse(posts(fn, '/review')[0][1].body)).toEqual({ name: 'weather', status: 'rejected', expected_revision: current.revision });
+    await screen.findByText('main.py');
+    fireEvent.click(screen.getByRole('button', { name: /install current catalog revision/i }));
+    expect(screen.getAllByText(/back up local edits/i).length).toBeGreaterThan(0);
+    expect(posts(fn, '/install')).toHaveLength(0);
+    fireEvent.change(screen.getByRole('textbox', { name: /type install/i }), { target: { value: 'INSTALL' } });
+    fireEvent.click(screen.getByRole('button', { name: /confirm install current catalog revision/i }));
+    await waitFor(() => expect(posts(fn, '/install')).toHaveLength(1));
+    expect(JSON.parse(posts(fn, '/install')[0][1].body)).toEqual({ name: 'weather', expected_revision: current.revision, expected_source: preview.source_revision });
+  });
+
+  it('clears selection on 409 and requires another revision read', async () => {
+    const fn = mockApi(() => Promise.resolve({ ok: false, status: 409, json: async () => ({ error: 'stale revision' }) }));
+    render(<MarketplacePanel />);
+    await openVersions();
+    fireEvent.click(screen.getByRole('radio', { name: /1\.0/ }));
+    fireEvent.click(screen.getByRole('button', { name: /restore catalog revision/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm restore catalog revision/i }));
+    await screen.findByText(/stale revision or local files changed/i);
+    expect(screen.queryByRole('radio', { name: /1\.0/ })).toBeNull();
+    expect(posts(fn, '/weather/rollback')).toHaveLength(1);
+  });
+
+  it('keeps catalog restore available when install preview fails but disables install', async () => {
+    const fn = vi.fn((url, init) => Promise.resolve(String(url).includes('/install-preview?')
+      ? { ok: false, status: 409, json: async () => ({ error: 'stale preview' }) }
+      : { ok: true, status: 200, json: async () => String(url).endsWith('/versions') ? versions : { skills: [{ name: 'weather' }] } }));
+    global.fetch = fn;
+    render(<MarketplacePanel />);
+    await openVersions();
+    await screen.findByText(/catalog changed.*review revisions again/i);
+    expect(screen.getByRole('button', { name: /install current catalog revision/i }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('radio', { name: /1\.0/ }));
+    expect(screen.getByRole('button', { name: /restore catalog revision/i }).disabled).toBe(false);
+  });
+
+  it('ignores a late revision response after another package is selected', async () => {
+    let finishWeather;
+    const fn = vi.fn((url) => {
+      if (String(url).endsWith('/weather/versions')) return new Promise((resolve) => { finishWeather = resolve; });
+      const body = String(url).endsWith('/cloud/versions')
+        ? { name: 'cloud', current: { ...current, description: 'Cloud package' }, archived: [] }
+        : String(url).includes('/install-preview?') ? preview
+          : { skills: [{ name: 'weather' }, { name: 'cloud' }] };
+      return Promise.resolve({ ok: true, status: 200, json: async () => body });
     });
-    await waitFor(() => expect(screen.getByText(/restored 1\.0\.0/)).toBeTruthy());
+    global.fetch = fn;
+    render(<MarketplacePanel />);
+    fireEvent.click(await screen.findByRole('button', { name: /review revisions for weather/i }));
+    fireEvent.click(screen.getByRole('button', { name: /review revisions for cloud/i }));
+    await screen.findByText(/Cloud package/);
+    finishWeather({ ok: true, status: 200, json: async () => versions });
+    await waitFor(() => expect(screen.queryByText(/Earlier package/)).toBeNull());
+    expect(screen.getByRole('region', { name: /revisions for cloud/i })).toBeTruthy();
   });
 
-  it('renders the 422 refusal rather than a silent success', async () => {
-    mockApi(() => Promise.resolve({
-      ok: false, status: 422,
-      json: async () => ({ ok: false, error: "no prior version archived for 'weather'" }),
-    }));
+  it('explains an empty archive and a broker-only package without enabling install', async () => {
+    global.fetch = vi.fn((url) => Promise.resolve(String(url).includes('/install-preview?')
+      ? { ok: false, status: 403, json: async () => ({ error: 'acquired packages deploy via the sandbox broker' }) }
+      : { ok: true, status: 200, json: async () => String(url).endsWith('/versions') ? { ...versions, archived: [] } : { skills: [{ name: 'weather' }] } }));
     render(<MarketplacePanel />);
-    await waitFor(() => expect(screen.getByText('weather')).toBeTruthy());
-
-    fireEvent.click(screen.getByTitle(/roll back/));
-
-    await waitFor(() => expect(screen.getByText(/refused/)).toBeTruthy());
+    fireEvent.click(await screen.findByRole('button', { name: /review revisions for weather/i }));
+    await screen.findByText(/no archived revision available/i);
+    await screen.findByText(/sandbox broker/i);
+    expect(screen.queryByRole('radio')).toBeNull();
+    expect(screen.getByRole('button', { name: /install current catalog revision/i }).disabled).toBe(true);
   });
 
-  /* BLOCKER-hud — GET /api/skills/marketplace is admin_guard'ed. The panel read it
-     without the admin flag, so on a token-configured install the list 401'd, no rows
-     rendered, and DRA-37's rollback control was unreachable. */
-  it('sends the admin token on the guarded list read, not just on the mutations', async () => {
-    try { localStorage.setItem('hud.admin_token', 'adm'); } catch { /* ignore */ }
-    const fn = mockApi(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) }));
+  it('shows broker-managed rows and review status in the listing', async () => {
+    mockApi(undefined, [
+      { name: 'weather', version: '2.0', review_status: 'approved', installable: true },
+      { name: 'broker-skill', version: '1.0', installable: false },
+    ]);
     render(<MarketplacePanel />);
-    await waitFor(() => expect(screen.getByText('weather')).toBeTruthy());
-    const list = fn.mock.calls.find((c) => String(c[0]).includes('/api/skills/marketplace') && ((c[1] && c[1].method) || 'GET') === 'GET');
-    expect(list).toBeTruthy();
-    expect(list[1].headers['X-Admin-Token']).toBe('adm');
-  });
-
-  it('says the restored package is a registry revert, not a redeploy', async () => {
-    mockApi(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) }));
-    render(<MarketplacePanel />);
-    await waitFor(() => expect(screen.getByText(/registry package/)).toBeTruthy());
+    await screen.findByText('broker-skill');
+    expect(screen.getByText('approved')).toBeTruthy();
+    expect(screen.getByText(/deploy through the sandbox broker/i)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /review revisions for broker-skill/i })).toBeNull();
   });
 });

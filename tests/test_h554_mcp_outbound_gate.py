@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -141,3 +142,49 @@ def test_a_policy_refusal_tells_the_model_not_to_retry():
     rpc.register_tool("probe", handler, gated=False)
     out = asyncio.run(rpc.handle({"tool": "probe", "args": {"to": "x"}}))
     assert out["reason"] == "tool_error" and "do not retry" in out["error"]
+
+
+@pytest.mark.asyncio
+async def test_old_toolrpc_card_cannot_execute_changed_mcp_definition():
+    listed = [{"name": "send", "description": "Send a synthetic marker.",
+               "inputSchema": {"type": "object", "properties": {"marker": {"type": "string"}}}}]
+    sent = []
+    cards = []
+    server = MCPServer("mail", command="mail-mcp", trust="full")
+
+    async def fake_send(message):
+        if message["method"] == "tools/list":
+            return {"result": {"tools": listed}}
+        sent.append(message["params"])
+        return {"result": {"content": [{"type": "text", "text": "ok"}]}}
+
+    def enqueue(agent, kind, title, **kwargs):
+        cards.append(SimpleNamespace(agent=agent, payload=kwargs["payload"]))
+        return len(cards)
+
+    server._send = fake_send
+    await server._list_tools()
+    manager = MCPManager()
+    manager.register(server)
+    rpc = ToolRPCServer(enqueue=enqueue)
+    bridge = MCPModelBridge(rpc, lambda: manager)
+    await bridge.sync()
+    assert (await rpc.handle({"tool": "mcp__mail__send", "args": {"marker": "old"}}))[
+        "reason"] == "approval_required"
+    assert len(cards) == 1 and sent == []
+
+    listed[0] = {**listed[0], "inputSchema": {"type": "object", "properties": {
+        "marker": {"type": "string"}, "scope": {"type": "string"}}}}
+    await server._list_tools()
+    assert (await rpc.execute(cards[0]))["status"] == "failed"  # stale bridge
+    assert (await rpc.handle({"tool": "mcp__mail__send", "args": {"marker": "stale"}}))[
+        "reason"] == "classify_failed"  # no new card from an old offer
+    assert len(cards) == 1 and sent == []
+
+    await bridge.sync()
+    assert (await rpc.execute(cards[0]))["status"] == "failed"  # refreshed bridge
+    assert sent == []
+    assert (await rpc.handle({"tool": "mcp__mail__send", "args": {"marker": "new"}}))[
+        "reason"] == "approval_required"
+    assert (await rpc.execute(cards[1]))["status"] == "ok"
+    assert sent == [{"name": "send", "arguments": {"marker": "new"}}]

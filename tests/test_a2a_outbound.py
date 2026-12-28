@@ -97,7 +97,7 @@ def _env(monkeypatch):
 def ledger(monkeypatch):
     rows: list[dict] = []
 
-    def record(plugin, host, method, *, allowed, local, reason=""):
+    def record(plugin, host, method, *, allowed, local, reason="", url=None):
         rows.append({"plugin": plugin, "host": host, "method": method, "allowed": allowed,
                      "reason": reason})
 

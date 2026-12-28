@@ -228,7 +228,12 @@ async def test_a_reminder_is_delivered_and_recorded(store, no_estop):
     after = store.get(job.id)
     assert after.last_status == "ok" and after.consecutive_failures == 0 and after.last_run_at
     assert [r.status for r in store.runs(job.id)] == ["ok"]
-    assert runner.snapshot() == {
+    snapshot = runner.snapshot()
+    assert snapshot.pop("pulse")["state"] == "unavailable"
+    assert snapshot.pop("recovery") == {
+        "scan": "not_run", "checked_at": None, "failures": 0, "recent": [], "more": False,
+    }
+    assert snapshot == {
         "alive": True, "registered": [job.id], "jobs": 1, "runnable": 1, "paused": 0,
         "held": 0, "quiet_hours": False, "timezone": "Europe/Bucharest", "next_runs": {},
     }

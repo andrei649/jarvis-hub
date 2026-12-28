@@ -474,7 +474,8 @@ async def test_a_refusal_that_names_the_schema_turns_it_off_for_that_model_only(
     assert backend.json_schema_refused("another-model") is False
     monkeypatch.setenv("JARVIS_AUX_SESSION_TITLE_MODEL", "another-model")     # the owner switches the title model
     assert await _upgrade(cp, orch, "s3")
-    assert sent[-1]["model"] == "another-model" and key in sent[-1]           # asked for the schema again
+    expected = "another-model:latest:local" if kind == "ollama" else "another-model"
+    assert sent[-1]["model"] == expected and key in sent[-1]
 
 
 def test_the_refusal_is_forgotten_when_the_server_address_changes():

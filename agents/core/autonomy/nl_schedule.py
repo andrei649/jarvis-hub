@@ -22,7 +22,7 @@ H450 adds what Hermes accepts beyond that:
 from __future__ import annotations
 
 import re
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Optional
 
 #: How far ahead a one-shot may be armed.
@@ -103,8 +103,26 @@ def _one_shot(at: datetime, now: datetime, zone: tzinfo) -> dict:
         return {"ok": False, "error": f"{at.astimezone(zone):%Y-%m-%d %H:%M} has already passed"}
     if at - now > MAX_ONE_SHOT_AHEAD:
         return {"ok": False, "error": "a one-shot must be within a year"}
+    local = at.astimezone(zone)
+    repeated = local.replace(fold=0).utcoffset() != local.replace(fold=1).utcoffset()
+    display = local.isoformat(" ", timespec="seconds") if repeated else f"{local:%Y-%m-%d %H:%M}"
     return {"ok": True, "at": at.astimezone(UTC).isoformat(),
-            "description": f"once at {at.astimezone(zone):%Y-%m-%d %H:%M} ({zone})"}
+            "description": f"once at {display} ({zone})"}
+
+
+def _wall_time(local: datetime, now: datetime, zone: tzinfo, *, next_day_if_past: bool = False) -> dict:
+    # Attaching a zone alone silently accepts a skipped hour and picks the first repeated hour.
+    first = local.replace(tzinfo=zone)
+    second = first.replace(fold=1)
+    if next_day_if_past and first <= now and second <= now:
+        return _wall_time(local + timedelta(days=1), now, zone)
+    if first.utcoffset() != second.utcoffset():
+        if first.astimezone(UTC).astimezone(zone).replace(tzinfo=None) != local:
+            return {"ok": False, "error": f"{local} does not exist in {zone}. Choose another time."}
+        precision = "seconds" if local.second else "minutes"
+        return {"ok": False, "error": f"{local} occurs twice in {zone}. Choose "
+                f"{first.isoformat(timespec=precision)} or {second.isoformat(timespec=precision)}."}
+    return _one_shot(first, now, zone)
 
 
 def _offset(raw: str) -> tzinfo:
@@ -114,7 +132,10 @@ def _offset(raw: str) -> tzinfo:
         return UTC
     sign = -1 if raw[0] == "-" else 1
     digits = raw[1:].replace(":", "")
-    return fixed(sign * timedelta(hours=int(digits[:2]), minutes=int(digits[2:])))
+    hours, minutes = int(digits[:2]), int(digits[2:])
+    if not _valid(hours, minutes):
+        raise ValueError("invalid UTC offset")
+    return fixed(sign * timedelta(hours=hours, minutes=minutes))
 
 
 def _parse_one_shot(t: str, now: datetime, zone: tzinfo) -> Optional[dict]:
@@ -145,7 +166,13 @@ def _parse_one_shot(t: str, now: datetime, zone: tzinfo) -> Optional[dict]:
             local = datetime(int(year), int(month), int(day), hour, minute, second)
         except ValueError:
             return {"ok": False, "error": f"{year}-{month}-{day} is not a real date"}
-        return _one_shot(local.replace(tzinfo=_offset(offset) if offset else zone), now, zone)
+        if not offset:
+            return _wall_time(local, now, zone)
+        try:
+            fixed_zone = _offset(offset)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        return _one_shot(local.replace(tzinfo=fixed_zone), now, zone)
     days = 1 if _TOMORROW.search(t) else 0 if (_TODAY.search(t) or _ONCE.search(t)) else None
     if days is None:
         return None
@@ -154,15 +181,9 @@ def _parse_one_shot(t: str, now: datetime, zone: tzinfo) -> Optional[dict]:
         return {"ok": False, "error": "could not find a time (e.g. 'tomorrow at 9')"}
     if not _valid(*tm):
         return {"ok": False, "error": f"invalid time {tm[0]}:{tm[1]:02d}"}
-    today = now.astimezone(zone).date()
-
-    def at_on(day: date) -> datetime:
-        return datetime(day.year, day.month, day.day, tm[0], tm[1], tzinfo=zone)
-
-    at = at_on(today + timedelta(days=days))
-    if _ONCE.search(t) and not _TODAY.search(t) and not _TOMORROW.search(t) and at <= now:
-        at = at_on(today + timedelta(days=1))          # "once at 9": the next 9 o'clock
-    return _one_shot(at, now, zone)
+    day = now.astimezone(zone).date() + timedelta(days=days)
+    local = datetime(day.year, day.month, day.day, tm[0], tm[1])
+    return _wall_time(local, now, zone, next_day_if_past=not days and not _TODAY.search(t))
 
 
 def _local_zone() -> tzinfo:

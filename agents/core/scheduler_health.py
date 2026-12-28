@@ -2,6 +2,9 @@
 
 import logging
 import threading
+from datetime import UTC, datetime
+from os import getpid
+from time import monotonic
 
 from apscheduler.events import (
     EVENT_JOB_ERROR,
@@ -13,6 +16,45 @@ from apscheduler.events import (
 from .autonomy.jobs import JobRun
 
 logger = logging.getLogger(__name__)
+
+_INTERVAL = 15
+_STALE = 3 * _INTERVAL
+PULSE_ID = "scheduler-pulse"
+
+
+def install_pulse(scheduler) -> None:
+    """Only a dispatched callback can attest to progress in this hub process."""
+    started = monotonic()
+
+    async def beat():
+        scheduler._nerva_pulse = (started, getpid(), datetime.now(UTC), monotonic())
+
+    scheduler._nerva_pulse = (started, None, None, None)
+    scheduler.add_job(beat, "interval", seconds=_INTERVAL, id=PULSE_ID,
+                      next_run_time=datetime.now(UTC), replace_existing=True, coalesce=True,
+                      max_instances=1, misfire_grace_time=_INTERVAL)
+
+
+def read_pulse(scheduler) -> dict:
+    """A recent beat proves local dispatch, not exclusive ownership of a profile."""
+    sample = getattr(scheduler, "_nerva_pulse", None)
+    now, tick = datetime.now(UTC), monotonic()
+    result = {"state": "unavailable", "observed_at": now.isoformat(), "last_at": None,
+              "age_s": None, "pid": None, "interval_s": _INTERVAL, "stale_s": _STALE}
+    if isinstance(sample, tuple):
+        started, pid, last, at = sample
+        if pid is None:
+            result["state"] = "waiting" if tick - started < _STALE else "stale"
+        elif pid == getpid():
+            # Wall time also catches suspend on clocks that pause during sleep.
+            age = max(tick - at, (now - last).total_seconds())
+            result.update(pid=pid, last_at=last.isoformat(), age_s=int(age),
+                          state="fresh" if 0 <= age < _STALE else "stale")
+    if scheduler is None or not getattr(scheduler, "running", False):
+        result["state"] = "stopped"
+    elif getattr(scheduler, "state", 1) != 1:
+        result["state"] = "paused"
+    return result
 
 
 def _returned_status(value) -> str:
@@ -66,6 +108,9 @@ def install_scheduler_health(scheduler, store) -> None:
             logger.warning("Scheduler health outcome could not be persisted")
 
     def record(event):
+        # A probe describes this process only. Persisting a misfire would outlive recovery.
+        if event.job_id == PULSE_ID:
+            return
         with lock:
             persist(event)
 

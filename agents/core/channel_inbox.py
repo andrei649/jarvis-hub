@@ -60,7 +60,10 @@ class ChannelInboxStore(JsonStore):
 
     def record_outbound(self, channel: str, text: str, *, thread_id: str,
                         reply_to: str = "", metadata: dict | None = None,
-                        now: float | None = None) -> dict | None:
+                        now: float | None = None, message_id: str | None = None) -> dict | None:
+        """Record a reply that was sent. *message_id* names it once (H081: a governed
+        reply keyed to its task): recording the same id again adds nothing and only
+        writes the inbox again, in case the earlier write failed."""
         channel = (channel or "").strip().lower()
         if channel not in SUPPORTED_INBOX_CHANNELS:
             return None
@@ -73,6 +76,7 @@ class ChannelInboxStore(JsonStore):
             now=now,
             thread_id=thread_id,
             reply_to=reply_to,
+            message_id=message_id,
         )
 
     def get_message(self, message_id: str) -> dict | None:
@@ -153,13 +157,15 @@ class ChannelInboxStore(JsonStore):
 
     def _record(self, channel: str, text: str, *, direction: str, sender: str = "",
                 metadata: dict | None = None, now: float | None = None,
-                thread_id: str = "", reply_to: str = "") -> dict:
+                thread_id: str = "", reply_to: str = "", message_id: str | None = None) -> dict:
         ts = time.time() if now is None else float(now)
         clean_text = str(text or "")[:_MAX_TEXT]
         reply = _reply_metadata(channel, metadata or {})
         sender = str(sender or _sender_from_metadata(channel, metadata or ""))
         thread_id = thread_id or _thread_id(channel, sender, reply)
-        message_id = _message_id(channel, thread_id, direction, clean_text, ts)
+        named = isinstance(message_id, str) and bool(message_id)
+        if not named:
+            message_id = _message_id(channel, thread_id, direction, clean_text, ts)
         taint_fields = _taint_metadata(metadata or {})
         if direction == "in" and isinstance(metadata, dict):
             # H120: the provider's id for this message (adapter-supplied), so a
@@ -179,10 +185,13 @@ class ChannelInboxStore(JsonStore):
             **taint_fields,
         })
         with self._lock:
-            self._messages.append(rec)
-            self._messages = self._messages[-self.max_messages:]
+            existing = next((m for m in self._messages if m.get("id") == message_id),
+                            None) if named else None
+            if existing is None:
+                self._messages.append(rec)
+                self._messages = self._messages[-self.max_messages:]
             self._save()
-        return dict(rec)
+        return dict(existing if existing is not None else rec)
 
     @staticmethod
     def _public(message: dict) -> dict:

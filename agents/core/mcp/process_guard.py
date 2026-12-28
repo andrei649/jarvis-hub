@@ -255,6 +255,13 @@ async def terminate_group(proc: Any, *, grace: float = GRACE_SECONDS,
     def live() -> bool:
         return getattr(proc, "returncode", None) is None
 
+    def stop_on_cancel() -> None:
+        if grouped and _group_is_ours(pid, start) and _signal_group(pid, signal.SIGKILL):
+            return
+        if live():
+            with contextlib.suppress(ProcessLookupError, AttributeError):
+                proc.kill()
+
     if grouped and start is None and live():
         start = _start_time(pid)
     if live() and not (grouped and _group_is_ours(pid, start)
@@ -263,7 +270,11 @@ async def terminate_group(proc: Any, *, grace: float = GRACE_SECONDS,
             proc.terminate()
     until = time.monotonic() + grace
     with contextlib.suppress(TimeoutError):
-        await asyncio.wait_for(proc.wait(), timeout=grace)
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=grace)
+        except asyncio.CancelledError:
+            stop_on_cancel()
+            raise
     if not grouped:
         if live():
             with contextlib.suppress(ProcessLookupError, AttributeError):
@@ -271,7 +282,11 @@ async def terminate_group(proc: Any, *, grace: float = GRACE_SECONDS,
             with contextlib.suppress(TimeoutError, ProcessLookupError, AttributeError):
                 await asyncio.wait_for(proc.wait(), timeout=grace)
         return
-    empty = not LINUX_PROC or await _wait_group_empty(pid, until)
+    try:
+        empty = not LINUX_PROC or await _wait_group_empty(pid, until)
+    except asyncio.CancelledError:
+        stop_on_cancel()
+        raise
     if not empty or live():
         if _group_is_ours(pid, start):
             _signal_group(pid, signal.SIGKILL)

@@ -124,9 +124,9 @@ class SpyDecay(DecayMemory):
         self._record("forget_candidates")
         return super().forget_candidates(threshold, now=now)
 
-    def forget(self, item_id):
-        self._record("forget")
-        return super().forget(item_id)
+    def reviewed_removal(self, item_id, tiers, review=None):
+        self._record("reviewed_removal")
+        return super().reviewed_removal(item_id, tiers, review)
 
 
 class SpyConsolidation(ConsolidationEngine):
@@ -270,12 +270,16 @@ async def test_decay_routes_run_off_the_loop_thread(tmp_path, monkeypatch):
 
     ranked = await memory_kg.memory_decay_ranking(limit=10)
     cands = await memory_kg.memory_decay_candidates(threshold=999.0)
-    await memory_kg.memory_decay_forget(_Req({"id": "item-1"}))
+    plan = await memory_kg.memory_decay_forget(_Req({"id": "item-1", "preview": True}))
+    result = await memory_kg.memory_decay_forget(_Req(
+        {"id": "item-1", "confirm": True, "review": json.loads(plan.body)["review"]}))
+    assert result.status_code == 503  # No decision queue on this isolated orchestrator.
+    assert decay.score("item-1") > float("-inf")
 
     assert json.loads(ranked.body)["ranking"], "expected at least one ranked item"
     assert json.loads(cands.body)["candidates"], "expected threshold above every activation"
     seen = _off_loop_ids(decay.call_threads)
-    assert {"ranking", "forget_candidates", "forget"} <= set(decay.call_threads), decay.call_threads
+    assert {"ranking", "forget_candidates", "reviewed_removal"} <= set(decay.call_threads), decay.call_threads
     assert all(tid != loop_tid for tid in seen), (
         f"decay ops ran on the event-loop thread: {decay.call_threads}")
 

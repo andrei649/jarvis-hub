@@ -2,11 +2,13 @@
 import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from agents import web
 from agents.core import session_transition as transition
+from agents.core.checkpoint import CheckpointManager
 from agents.core.commands import Principal
 from agents.core.orchestrator import Orchestrator
 
@@ -96,6 +98,51 @@ async def test_reset_does_not_earn_new_marker(monkeypatch):
     monkeypatch.setattr(session_loops, 'migrate_session', lambda *args: None)
     final = (await events(CommandOrch(), message='/reset'))[-1]
     assert 'session_transition' not in final
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', ['/new', '/reset', '/undo'])
+@pytest.mark.parametrize('replace_after_creation', [False, True])
+async def test_direct_command_end_carries_its_created_instance(monkeypatch, command, replace_after_creation):
+    from agents.core import session_loops
+    orch = CommandOrch()
+    orch.checkpoints = CheckpointManager(':memory:')
+    orch.checkpoints.initialize()
+    orch.checkpoints.create_session_record('global-existing')
+    orch.memory.get_history = AsyncMock(return_value=[{'role': 'user', 'content': 'undo me'}])
+    original_new = orch.new_session
+    created = []
+
+    async def create(requested):
+        sid = await original_new(requested)
+        orch.checkpoints.create_session_record(sid)
+        from agents.core.session_continuation import current_instance
+        instance = current_instance(orch.checkpoints, sid)
+        created.append(instance)
+        transition.capture_created_session(sid, instance)
+        return sid
+
+    def migrate(*args):
+        if replace_after_creation:
+            with orch.checkpoints._lock, orch.checkpoints._conn:
+                orch.checkpoints._conn.execute(
+                    "UPDATE sessions SET instance_id = 'replacement' WHERE id = 'fresh-session'")
+                orch.checkpoints._conn.execute(
+                    "UPDATE session_history_instances SET instance_id = 'replacement' WHERE session_id = 'fresh-session'")
+
+    monkeypatch.setattr(session_loops, 'migrate_session', migrate)
+    orch.new_session = create
+    try:
+        final = (await events(orch, message=command))[-1]
+        instance = orch.checkpoints._conn.execute(
+            "SELECT instance_id FROM sessions WHERE id='fresh-session'").fetchone()[0]
+        assert final['session_id'] == 'fresh-session'
+        assert final['session_instance'] == created[0]
+        if replace_after_creation:
+            assert instance != created[0]
+        assert ('session_transition' in final) is (command == '/new')
+    finally:
+        orch.checkpoints.close()
 
 
 def test_invalid_ids_and_closed_scope_cannot_record_proof():

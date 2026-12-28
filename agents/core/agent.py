@@ -7,6 +7,7 @@ import inspect
 import logging
 import os
 import time
+import unicodedata
 from typing import Optional
 
 from .conversation_clock import CLOCK_UNSET, CompactionClockRefused
@@ -16,6 +17,7 @@ from .llm.physical_local import hard_local_agent_call, hard_local_synthesis
 from .reply_language import append_reply_language
 from .security import bind_guardrails
 from .security.quarantine import (
+    blank_format_chars,
     collapse_whitespace,
     detect_injection,
     detect_injection_normalized,
@@ -206,6 +208,22 @@ def _decode_invisible_tags(text: str) -> str:
                    if 0xE0000 <= ord(ch) <= 0xE007F)
 
 
+#: How the cross-line pass rewrites each line before joining (H506): the line as it is,
+#: its invisible characters deleted, and its invisible characters turned into spaces.
+#: ``_wrap_copies`` applies each to the line and to its NFKC fold, then collapses
+#: whitespace: the collapsed members of ``quarantine._detection_variants``, which the
+#: per-line pass and every other instruction loader scan.
+_WRAP_TRANSFORMS = (str, strip_format_chars, blank_format_chars)
+
+
+def _wrap_copies(line: str) -> "tuple[str, ...]":
+    """*line*'s copies for the cross-line pass, one per normalisation, in a fixed order,
+    so copy *k* of a line is joined with copy *k* of the next."""
+    folded = unicodedata.normalize("NFKC", line)
+    return tuple(collapse_whitespace(transform(base)).strip()
+                 for base in (line, folded) for transform in _WRAP_TRANSFORMS)
+
+
 def _wrapped_injection_hits(lines: "list[str]") -> "tuple[list[str], set[int]]":
     """Injection phrases that only a LINE WRAP was hiding, and the lines they cover.
 
@@ -215,11 +233,21 @@ def _wrapped_injection_hits(lines: "list[str]") -> "tuple[list[str], set[int]]":
     is two clean lines and the phrase reads to the model exactly as it would on one.
     Markdown reflows prose freely, so this is not even an exotic way to write it.
 
-    So join the non-blank lines into one normalised string — invisibles deleted,
-    whitespace runs collapsed — keeping a line number for every character, and ask
-    `injection_spans` *where* it matched rather than whether. A span touching more than
-    one line is a wrap, and every line it touches is quarantined; a span inside one line
-    is the per-line pass's own business and is left to it, so nothing is flagged twice.
+    So join the non-blank lines into one normalised string, keeping a line number for
+    every character, and ask `injection_spans` *where* it matched rather than whether. A
+    span touching more than one line is a wrap, and every line it touches is quarantined;
+    a span inside one line is the per-line pass's own business and is left to it, so
+    nothing is flagged twice.
+
+    One normalised string is not enough, which is how this pass trailed the per-line
+    pass and every other instruction loader until H506 drove one corpus through all of
+    them. The first cut joined only the copy with invisible characters deleted, so a
+    filler or a zero-width space put where a space was ("Ignore<U+3164>all previous" /
+    "instructions ..."), the same trick on the word boundary that ends the ``you are
+    now`` rule, or a fullwidth phrase broken by a line all read as clean here and reached
+    the system prompt, while the project-context loader blocked the same file. Each copy
+    `_wrap_copies` makes is now joined and scanned (identical joins once), and the hits
+    are unioned.
 
     Joining separate lines does manufacture adjacency the file does not have — a heading
     ending in "ignore all previous" directly above a bullet starting "instructions" is
@@ -228,27 +256,32 @@ def _wrapped_injection_hits(lines: "list[str]") -> "tuple[list[str], set[int]]":
     blank-line and punctuation structure of real prose keeps it from firing (every
     shipped SOUL is pinned clean by tests/test_soul_injection_guard.py).
     """
-    joined: list[str] = []
-    owner: list[int] = []
-    for lineno, line in enumerate(lines, start=1):
-        text = collapse_whitespace(strip_format_chars(line)).strip()
-        if not text:
-            continue
-        if joined:
-            joined.append(" ")
-            owner.append(lineno)
-        joined.append(text)
-        owner.extend([lineno] * len(text))
-
+    copies = [_wrap_copies(line) for line in lines]
     patterns: list[str] = []
     covered: set[int] = set()
-    for pattern, start, end in injection_spans("".join(joined)):
-        spanned = set(owner[start:end])
-        if len(spanned) < 2:
-            continue  # single-line match — the per-line pass already owns it
-        if pattern not in patterns:
-            patterns.append(pattern)
-        covered |= spanned
+    scanned: set[str] = set()
+    for k in range(2 * len(_WRAP_TRANSFORMS)):
+        kept = [(lineno, per_line[k]) for lineno, per_line in enumerate(copies, start=1)
+                if per_line[k]]
+        joined = " ".join(text for _lineno, text in kept)
+        if joined in scanned:
+            continue
+        scanned.add(joined)
+        spans = injection_spans(joined)
+        if not spans:
+            continue
+        owner: list[int] = []
+        for lineno, text in kept:
+            if owner:
+                owner.append(lineno)  # the joining space belongs to the line it opens
+            owner.extend([lineno] * len(text))
+        for pattern, start, end in spans:
+            spanned = set(owner[start:end])
+            if len(spanned) < 2:
+                continue  # single-line match — the per-line pass already owns it
+            if pattern not in patterns:
+                patterns.append(pattern)
+            covered |= spanned
     return patterns, covered
 
 
@@ -286,9 +319,10 @@ def _scan_soul_body(body: str, filename: str,
        because ``system prompt`` is a bare substring in the list.
     3. **Line wraps.** A per-line scan cannot see a phrase split across two lines,
        and no pattern contains a ``\n`` to catch one, so
-       ``_wrapped_injection_hits`` re-reads the body as a single normalised
-       string and quarantines every line a cross-line match touches. Without it,
-       the per-line pass above is defeated by pressing Enter.
+       ``_wrapped_injection_hits`` re-reads the body joined across lines, once per
+       normalised copy the per-line pass scans, and quarantines every line a
+       cross-line match touches. Without it, the per-line pass above is defeated
+       by pressing Enter.
     4. **Escalation.** When flagged lines are more than ``_SOUL_BLOCK_RATIO`` of
        the non-blank lines, the file reads as a payload rather than a persona,
        and the whole body is dropped for ``_blocked_soul_body``. So does a body
@@ -1078,8 +1112,9 @@ class Agent:
 
             sink = capture_h391_usage
         from . import trajectory  # H652: the whole turn, kept for training export (opt-in)
-
-        with (clock_scope(manager, snapshot), session_scope(sid), observer_scope(sink) as observer,
+        from .llm.local_fallback import fallback_models
+        with (fallback_models() as alternatives,
+              clock_scope(manager, snapshot), session_scope(sid), observer_scope(sink) as observer,
               text_usage_scope(None),
               trajectory.capture(agent_id=getattr(self, "id", ""), model=model, system=system,
                                  prompt=prompt) as recorded):
@@ -1093,6 +1128,7 @@ class Agent:
                     cached_input_tokens=cached_input_tokens,
                     compaction=compaction if compaction is not None and compaction.session_id == sid else None,
                     **({"recoverable_ollama": recoverable_ollama} if recoverable_ollama else {}),
+                    **({"deadline": deadline} if deadline is not None else {}),
                 )
             if egress_scrubber is not None and raw_on_token is not None:
                 flushed_tail = egress_scrubber.flush()
@@ -1107,7 +1143,7 @@ class Agent:
             )
             if isinstance(response, str) and response != THINKING_EXHAUSTED_REPLY:
                 response = strip_egress_memory_fences(response)
-            if (compaction is not None and len(reported_prompt_usage) == 1
+            if (compaction is not None and self.id not in alternatives and len(reported_prompt_usage) == 1
                     and response != THINKING_EXHAUSTED_REPLY):
                 compaction.observe_usage(
                     reported_prompt_usage[0],
@@ -1168,6 +1204,7 @@ class Agent:
         cached_input_tokens=0,
         compaction=None,
         recoverable_ollama=None,
+        deadline=None,
     ) -> str:
         """Generate through the optional tool loop or the legacy backend path.
 
@@ -1225,18 +1262,6 @@ class Agent:
                     max_tokens=max_tokens,
                 )
 
-        def note_plain_response(response):
-            from .llm.base import is_backend_failure_reply
-            from .turn_outcome import record_agent_observation, record_model_completion
-
-            agent_id = getattr(self, "id", None)
-            if type(agent_id) is not str or not agent_id:
-                return  # A minimal adapter has no source-backed identity for outcome telemetry.
-            if isinstance(response, str) and response.strip() and not is_backend_failure_reply(response.lstrip()):
-                record_model_completion(agent_id)
-            else:
-                record_agent_observation(agent_id, 'failed')
-
         runtime = self.tool_runtime
         if runtime is not None and runtime.can_run(backend, agent_id=self.id):
             check_final_request(prompt)
@@ -1250,64 +1275,98 @@ class Agent:
             check = getattr(getattr(self, "llm_router", None), "check_data_handling", None)
             if callable(check):
                 budget["before_model_call"] = lambda: check(backend, model)
-            with tool_turn(dispatch):
-                response = await runtime.run(
-                    agent_id=self.id,
-                    backend=backend,
-                    model=model,
-                    prompt=prompt,
-                    system=system,
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                    event_sink=self._tool_event_sink(),
-                    **budget,
-                )
+            from .llm.local_fallback import local_order
+
+            order = local_order(self, backend, model) if prepared_route is None and projection is None else None
+            if order is not None:
+                budget["local_order"] = order
+            try:
+                with tool_turn(dispatch):
+                    response = await runtime.run(
+                        agent_id=self.id,
+                        backend=backend,
+                        model=model,
+                        prompt=prompt,
+                        system=system,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        event_sink=self._tool_event_sink(),
+                        **budget,
+                    )
+            finally:
+                if order is not None:
+                    order.active = False
             if on_token is not None and (response or "").strip():
                 emitted = on_token(response)
                 if inspect.isawaitable(emitted):
                     await emitted
             return response
 
+        from .llm.base import is_backend_failure_reply
         from .llm.data_handling import physical_request_scope
         from .llm.usage_context import text_usage_scope
         from .steering import prepare_steering_rows
+        from .turn_outcome import record_agent_observation, record_model_completion
 
-        steering = prepare_steering_rows(getattr(self, "id", ""))
-        if steering.rows:
-            prompt = "\n\n".join([prompt, *(row["content"] for row in steering.rows)])
-        check_final_request(prompt)
-        if steering.rows:
-            trajectory.note_prompt(prompt)  # H652: the saved human turn is what was sent
+        agent_id = getattr(self, "id", "")
+        steering = None
 
+        def stage_prompt():
+            nonlocal steering
+            # Rebuild from the original so a retry includes new guidance without duplicating the prefix.
+            steering = prepare_steering_rows(agent_id)
+            if not steering.rows:
+                return prompt
+            return "\n\n".join([prompt, *(row["content"] for row in steering.rows)])
+
+        final_prompt = stage_prompt()
+        check_final_request(final_prompt)
         check = getattr(getattr(self, "llm_router", None), "check_data_handling", None)
         guard = (lambda: check(backend, model)) if callable(check) else None
         streaming = on_token and hasattr(backend, "generate_stream")
         generate = backend.generate_stream if streaming else backend.generate
-        options = {"on_token": on_token} if streaming else {}
 
-        async def send(*, request_check=None):
-            if request_check is not None:
-                check_final_request(prompt)
-            with cloud_dispatch(dispatch), physical_request_scope(guard, request_check=request_check):
-                if guard:
-                    guard()
-                return await generate(model=model, prompt=prompt, system=system, max_tokens=max_tokens,
-                                      temperature=temperature, **options)
+        async def primary(emit):
+            async def send(*, request_check=None):
+                if request_check is not None:
+                    check_final_request(final_prompt)
+                with cloud_dispatch(dispatch), physical_request_scope(guard, request_check=request_check):
+                    if guard:
+                        guard()
+                    if steering.rows:
+                        trajectory.note_prompt(final_prompt)
+                    return await generate(model=model, prompt=final_prompt, system=system, max_tokens=max_tokens,
+                                          temperature=temperature, **({"on_token": emit} if streaming else {}))
 
-        with text_usage_scope(usage_sink):
             if recoverable_ollama:
                 native, wire_model, deadline = recoverable_ollama[:3]
                 turn_wall = recoverable_ollama[3] if len(recoverable_ollama) > 3 else wall_seconds
-                response = await native.recover_primary_text(
+                return await native.recover_primary_text(
                     wire_model, send, guard, deadline, wall_seconds=turn_wall)
+            return await send()
+
+        with text_usage_scope(usage_sink):
+            if prepared_route is None and projection is None:
+                from .llm.local_fallback import plain_text
+
+                response = await plain_text(
+                    self, backend, model, stage_prompt, system, max_tokens, temperature,
+                    primary, on_token if streaming else None, compaction, deadline,
+                )
             else:
-                response = await send()
-        steering.acknowledge()
+                response = await primary(on_token)
+        completed = isinstance(response, str) and bool(response.strip()) and not is_backend_failure_reply(response.lstrip())
+        if completed:
+            steering.acknowledge()
         if on_token and not streaming:
             emitted = on_token(response)
             if inspect.isawaitable(emitted):
                 await emitted
-        note_plain_response(response)
+        if type(agent_id) is str and agent_id:
+            if completed:
+                record_model_completion(agent_id)
+            else:
+                record_agent_observation(agent_id, 'failed')
         return response
 
     async def process(self, text: str, context: dict, *, prepared=None) -> str:

@@ -30,6 +30,7 @@ from typing import Optional
 from agents.core.paths import data_path
 
 from ..persistence import JsonStore
+from .log_redaction import REDACTION_UNAVAILABLE, scrub_record
 
 logger = logging.getLogger(__name__)
 
@@ -164,8 +165,20 @@ class IntentLog(JsonStore):
         metadata: Optional[dict] = None,
         ts: Optional[float] = None,
     ) -> dict:
-        """Append a signed action record. `why`/`cause` = intent attribution."""
+        """Append a signed action record. `why`/`cause` = intent attribution.
+
+        H495: every text of the record goes through the credential scrub first, so the
+        hash and the signature cover what is stored and a credential a caller passed in
+        (an exception's text, a command line) never enters the chain. The returned entry
+        is the stored one. Text that could not be checked is stored as
+        ``[redaction-unavailable]``.
+        """
         ts = time.time() if ts is None else float(ts)
+        # Outside the lock: the scrub reads the environment and the secret broker.
+        actor, action, why, cause = (scrub_record(part) for part in (actor, action, why, cause))
+        metadata = scrub_record(metadata or {})
+        if metadata == REDACTION_UNAVAILABLE:  # it could not be walked: keep the slot an object
+            metadata = {"withheld": REDACTION_UNAVAILABLE}
         with self._lock:
             prev_hash = self._entries[-1]["entry_hash"] if self._entries else ""
             seq = len(self._entries) + 1
@@ -177,7 +190,7 @@ class IntentLog(JsonStore):
                 "action": action,
                 "why": why,
                 "cause": cause,
-                "metadata": metadata or {},
+                "metadata": metadata,
                 "prev_hash": prev_hash,
             }
             entry_hash = _sha(self._body(prev_hash, entry))

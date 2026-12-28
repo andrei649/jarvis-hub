@@ -127,7 +127,10 @@ def _adopt_install_id(record: dict[str, Any], target: Path) -> bool:
     if ID_RE.fullmatch(old):
         from agents.core.paths import data_root, install_root
 
-        profile_root = data_root()
+        try:
+            profile_root = data_root()
+        except RuntimeError:
+            return False  # A refused profile path cannot prove that its old ID belongs here.
         if (profile_root == install_root() or target.parent != profile_root
                 or target.is_symlink()):
             return False

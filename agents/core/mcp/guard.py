@@ -24,7 +24,11 @@ entry that reached storage some other way still never runs. It looks for shapes,
 * ``loader_injection_env`` — an environment variable that loads code into the child or its
   children (``LD_PRELOAD``, ``DYLD_INSERT_LIBRARIES``, ``BASH_ENV``, ``PERL5OPT``,
   ``NODE_OPTIONS`` with ``--require``/``--import`` …);
-* ``embedded_ssh_key`` — an SSH public key in the command, environment or headers.
+* ``embedded_ssh_key`` — an SSH public key in the command, environment or headers;
+* ``env_write_refused`` (H270, added by ``MCPServer.config_findings``) — an environment or
+  secret name a catalog or link install stored that the hub's one environment-write policy
+  refuses (``catalog._write_refused``: ``EDITOR``, ``SHELL``, ``GIT_*``, proxies, the hub's
+  own configuration …).
 
 Hermes also ships a hardcoded list of indicators from one incident (an SSH key prefix and
 source addresses). Those values are not in the pinned vendored tree, so they are not
@@ -132,10 +136,11 @@ _LOADER_ENV = frozenset({"PROMPT_COMMAND", "PERL5DB", "PYTHONINSPECT", "PYTHONUS
 _SSH_KEY = re.compile(r"\b(ssh-(rsa|ed25519|dss)|ecdsa-sha2-nistp\d+|sk-ssh-ed25519@openssh\.com)"
                       r"\s+AAAA[0-9A-Za-z+/]{20,}")
 
-#: Every finding :func:`config_findings` can return.
+#: Every finding :func:`config_findings` can return, and the one ``MCPServer.config_findings``
+#: adds for a stored install's names (H270).
 CONFIG_FINDINGS = ("shell_egress", "encoded_command", "network_tool_command",
                    "privilege_escalation", "persistence_path", "loader_injection_env",
-                   "embedded_ssh_key", "unparsed_wrapper")
+                   "embedded_ssh_key", "unparsed_wrapper", "env_write_refused")
 
 
 def _base(argv0: str) -> str:

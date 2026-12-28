@@ -174,16 +174,17 @@ def test_run_barriers_refuses_to_overwrite_active_owner_pause(tmp_path):
     assert exc.value.reason == "owner_paused"
 
 
-def test_default_company_graders_verify_and_judge_clean_run(tmp_path):
+def test_default_company_graders_reject_an_unbound_run_even_with_a_step(tmp_path):
     ledger = WorkRunLedger(tmp_path / "runs2.db")
     goal = SimpleNamespace(goal_id="g-2", title="Ship feature", approved_by="task:2:owner")
     run = ledger.open_run(goal, budget=Budget(max_steps=10, max_seconds=3600.0))
     ledger.record_step(run.id, kind="note", summary="Completed step 1", outcome="ok", task_id=10)
     verify_fn, judge_fn = _default_graders(ledger, read_task=None)
-    v_res = verify_fn(run.id)
-    assert v_res.passed is True
+    v_res = asyncio.run(verify_fn(run.id))
+    assert v_res.passed is False
     j_res = asyncio.run(judge_fn(run.id))
-    assert j_res.passed is True
+    assert j_res.passed is False
+    assert ledger.get(run.id).status == "failed"
 
 
 # ── DRA-59, 0.37, 0.21, AUD-13, AUD-14 / H264 ────────────────────────────────

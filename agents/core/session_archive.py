@@ -42,6 +42,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -55,6 +56,39 @@ CONFIRM = "DELETE"
 BACKUP_SUFFIX = ".json.enc"
 #: How many per-session backups are kept, newest first (``JARVIS_SESSION_BACKUP_KEEP``).
 BACKUP_KEEP_DEFAULT = 10
+_presence_lock = threading.Lock()
+_presence_waiters: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
+_MAX_PRESENCE_WAITERS = 256
+
+
+def watch_removal(session_id: str) -> tuple[asyncio.AbstractEventLoop, asyncio.Event] | None:
+    """Subscribe before probing identity so a concurrent delete cannot be missed."""
+    watcher = (asyncio.get_running_loop(), asyncio.Event())
+    with _presence_lock:
+        if sum(map(len, _presence_waiters.values())) >= _MAX_PRESENCE_WAITERS:
+            return None
+        _presence_waiters.setdefault(session_id, set()).add(watcher)
+    return watcher
+
+
+def unwatch_removal(session_id: str, watcher: tuple[asyncio.AbstractEventLoop, asyncio.Event]) -> None:
+    with _presence_lock:
+        waiting = _presence_waiters.get(session_id)
+        if waiting is not None:
+            waiting.discard(watcher)
+            if not waiting:
+                del _presence_waiters[session_id]
+
+
+def _publish_removal(session_id: str) -> None:
+    from .chat_reconnect import forget
+
+    forget(session_id)
+    with _presence_lock:
+        waiting = tuple(_presence_waiters.get(session_id, ()))
+    for loop, event in waiting:
+        with contextlib.suppress(RuntimeError):  # loop closed after the request was cancelled
+            loop.call_soon_threadsafe(event.set)
 
 
 class SessionDeleteError(RuntimeError):
@@ -337,20 +371,24 @@ def _delete_traces(session_id: str, checkpoints: Any, files: dict[str, Path],
         rows = checkpoints.delete_session_rows(session_id, expired=expired)
         if rows is None:
             raise SessionDeleteError("no_longer_expired")
-    removed: dict[str, Any] = {"rows": rows}
-    for name, path in files.items():
-        try:
-            path.unlink()
-            removed[name] = True
-        except FileNotFoundError:
-            removed[name] = False
-    # H574: the transcript's turns leave the session-search index in the same delete.
-    snapshot = files.get("snapshot")
-    if snapshot is not None:
-        from agents.core.memory import session_index
+    try:
+        removed: dict[str, Any] = {"rows": rows}
+        for name, path in files.items():
+            try:
+                path.unlink()
+                removed[name] = True
+            except FileNotFoundError:
+                removed[name] = False
+        # H574: the transcript's turns leave the session-search index in the same delete.
+        snapshot = files.get("snapshot")
+        if snapshot is not None:
+            from agents.core.memory import session_index
 
-        removed["search_index"] = bool(session_index.forget_sessions(snapshot.parent, [session_id]))
-    return removed
+            removed["search_index"] = bool(session_index.forget_sessions(snapshot.parent, [session_id]))
+        return removed
+    finally:
+        if isinstance(rows, dict) and rows.get("sessions") == 1:
+            _publish_removal(session_id)
 
 
 def _memory_locks(memory: Any) -> list[asyncio.Lock]:

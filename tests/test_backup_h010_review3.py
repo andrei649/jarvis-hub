@@ -490,26 +490,48 @@ def test_a_fresh_process_waits_without_building_and_builds_once_after(root, monk
     assert log.count("build") == 1
 
 
-def _yielding_child(tmp_path: Path, count: Path, *, uptime: float) -> Path:
+def _restore_respawns(tmp_path: Path, *, uptime: float) -> tuple[list[float], list[dict]]:
+    # Keep real child exits. Windows process startup can itself exceed the yield threshold.
     child = tmp_path / "fake_coordinator.py"
+    count = tmp_path / "count"
     child.write_text(
-        "import sys, pathlib, time\n"
+        "import sys, pathlib\n"
         f"p = pathlib.Path({str(count)!r})\n"
         "n = int(p.read_text()) if p.exists() else 0\n"
         "p.write_text(str(n + 1))\n"
-        f"time.sleep({uptime})\n"
-        f"sys.exit({coordinator.RESTORE_YIELD_EXIT} if n < 4 else 0)\n", encoding="utf-8")
-    return child
-
-
-def _patched_supervisor(tmp_path: Path, child: Path) -> Path:
-    src = (REPO / "scripts" / "runtime_supervisor.py").read_text(encoding="utf-8")
-    patched = src.replace('_COORDINATOR = str(_REPO_ROOT / "scripts" / "coordinator.py")',
-                          f"_COORDINATOR = {str(child)!r}")
-    assert patched != src
-    script = tmp_path / "runtime_supervisor.py"
-    script.write_text(patched, encoding="utf-8")
-    return script
+        f"sys.exit({coordinator.RESTORE_YIELD_EXIT} if n < 4 else {runtime_supervisor.SERVICE_DISABLED_EXIT})\n",
+        encoding="utf-8",
+    )
+    log = tmp_path / "runtime.jsonl"
+    waits = tmp_path / "waits.json"
+    # Isolate the supervisor's signal handlers. The fifth child shuts the loop down cleanly.
+    driver = """
+import itertools, json, pathlib, sys, time, types
+from scripts import runtime_supervisor as supervisor
+_, child, uptime, output = sys.argv
+ticks = itertools.count(step=float(uptime))
+waits = []
+supervisor.time = types.SimpleNamespace(time=time.time, monotonic=ticks.__next__, sleep=waits.append)
+supervisor._COORDINATOR = child
+sys.argv = [sys.argv[0], supervisor.EXIT_WHEN_DISABLED_SWITCH]
+result = supervisor.main()
+pathlib.Path(output).write_text(json.dumps(waits))
+sys.exit(result)
+"""
+    env = dict(os.environ)
+    for prefix in ("JARVIS", "NERVA"):
+        env[f"{prefix}_RUNTIME_LOG"] = str(log)
+        env[f"{prefix}_RUNTIME_RESPAWN_DELAY"] = "2"
+    result = subprocess.run(  # nosec B603
+        [sys.executable, "-c", driver, str(child), str(uptime), str(waits)],
+        cwd=REPO, env=env, timeout=90, check=False,
+    )
+    assert result.returncode == runtime_supervisor.SERVICE_DISABLED_EXIT
+    assert count.read_text() == "5"
+    exits = [e for e in _events(log) if e.get("supervisor_event") == "child_exited"
+             and e.get("exit_code") == coordinator.RESTORE_YIELD_EXIT]
+    assert len(exits) == 4
+    return json.loads(waits.read_text()), exits
 
 
 def _kill_proc(proc: subprocess.Popen, timeout: float = 30.0) -> None:
@@ -526,39 +548,15 @@ def _kill_proc(proc: subprocess.Popen, timeout: float = 30.0) -> None:
 
 def test_a_restore_yield_that_ran_nothing_still_backs_off(tmp_path):
     """A child exiting 75 at once (it never ran an orchestrator) cannot make the loop spin."""
-    count = tmp_path / "count"
-    script = _patched_supervisor(tmp_path, _yielding_child(tmp_path, count, uptime=0.0))
-    log = tmp_path / "runtime.jsonl"
-    env = {**os.environ, "JARVIS_RUNTIME_LOG": str(log), "JARVIS_RUNTIME_RESPAWN_DELAY": "2"}
-    sup = subprocess.Popen([sys.executable, str(script)], env=env)  # nosec B603
-    try:
-        time.sleep(3.0)
-        assert int(count.read_text()) <= 2               # 2 s, then 4 s between spawns
-    finally:
-        _kill_proc(sup)
-    assert not [e for e in _events(log) if e.get("restore_yield")]
+    waits, exits = _restore_respawns(tmp_path, uptime=0.0)
+    assert waits == [2, 4, 8, 16]
+    assert not any(e.get("restore_yield") for e in exits)
 
 
 def test_the_supervisor_respawns_a_restore_yield_at_once(tmp_path):
-    count = tmp_path / "count"
-    child = _yielding_child(tmp_path, count, uptime=runtime_supervisor.YIELD_MIN_UPTIME_SECONDS + 0.1)
-    src = (REPO / "scripts" / "runtime_supervisor.py").read_text(encoding="utf-8")
-    patched = src.replace('_COORDINATOR = str(_REPO_ROOT / "scripts" / "coordinator.py")',
-                          f"_COORDINATOR = {str(child)!r}")
-    assert patched != src
-    script = tmp_path / "runtime_supervisor.py"
-    script.write_text(patched, encoding="utf-8")
-    log = tmp_path / "runtime.jsonl"
-    env = {**os.environ, "JARVIS_RUNTIME_LOG": str(log), "JARVIS_RUNTIME_RESPAWN_DELAY": "3"}
-    sup = subprocess.Popen([sys.executable, str(script)], env=env)  # nosec B603
-    try:
-        _wait_for(lambda: count.exists() and count.read_text() == "5", timeout=15.0,
-                  what="five spawns")                # a 3 s backoff would need 3+6+12+24 s
-    finally:
-        _kill_proc(sup)
-    yields = [e for e in _events(log) if e.get("supervisor_event") == "child_exited"
-              and e.get("exit_code") == coordinator.RESTORE_YIELD_EXIT]
-    assert len(yields) == 4 and all(e.get("restore_yield") is True for e in yields)
+    waits, exits = _restore_respawns(tmp_path, uptime=runtime_supervisor.YIELD_MIN_UPTIME_SECONDS)
+    assert waits == []
+    assert all(e.get("restore_yield") is True for e in exits)
     assert runtime_supervisor.RESTORE_YIELD_EXIT == coordinator.RESTORE_YIELD_EXIT
 
 

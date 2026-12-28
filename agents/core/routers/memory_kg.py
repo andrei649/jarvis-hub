@@ -304,7 +304,11 @@ async def memory_consolidate_preview(q: str = "", top_k: int = Query(20, ge=1, l
                              "existing": [], "total": 0, "query": q, "tainted": False})
     async with _recall_scope():
         try:
-            hits = await _fused_recall(memory, q, top_k)
+            if getattr(memory, "vector_backend", None) == "sqlite" and not q.strip():
+                rows = await asyncio.to_thread(memory.vectors.recent, top_k)
+                hits = [{"id": r["id"], "sources": ["vector"], "payload": r} for r in rows]
+            else:
+                hits = await _fused_recall(memory, q, top_k)
         except Exception as e:
             return error_json(e, 200, "memory recall failed", extra={
                 "available": True, "existing": [], "total": 0, "query": q, "tainted": False})
@@ -312,16 +316,21 @@ async def memory_consolidate_preview(q: str = "", top_k: int = Query(20, ge=1, l
         tainted = _mark_if_tainted(guarded)
         existing = []
         for row, hit in zip(guarded, hits, strict=False):
+            if row.get("dropped"):
+                continue
             adapted = existing_from_hits([hit])
             if not adapted:
                 continue
             entry = adapted[0]
+            if getattr(memory, "vector_backend", None) == "sqlite" and entry["persistable"]:
+                entry["vector_revision"] = row.get("payload", {}).get("vector_revision")
             if row.get("injection_flagged"):
                 entry["text"] = REDACTION
                 entry["injection_flagged"] = True
             entry["tainted"] = bool(row.get("tainted"))
             existing.append(entry)
         return nocache_json({"available": True, "existing": existing, "total": len(existing),
+                             "vector_backend": "sqlite" if getattr(memory, "vector_backend", None) == "sqlite" else None,
                              "query": q, "tainted": tainted,
                              "action_origin": current_action_origin()})
 
@@ -356,6 +365,7 @@ async def _persist_consolidation(memory, plan: list[dict], existing: list[dict],
                                  on_removed=None) -> dict:
     """Write an applied plan back to the live vector store, honestly.
 
+    SQLite changes the reviewed row atomically. For the other stores,
     ADD → ``remember``; UPDATE → remove + ``remember`` under the same id (a plain
     re-add would leave the stale vector behind); DELETE → remove. Rows the preview
     marked non-persistable (graph-only) are *skipped with a reason*, as is an ADD
@@ -381,6 +391,20 @@ async def _persist_consolidation(memory, plan: list[dict], existing: list[dict],
             elif kind in (UPDATE, DELETE):
                 if not by_id.get(target, {}).get("persistable", False):
                     skipped.append({"index": idx, "op": kind, "reason": "not_vector_backed"})
+                    continue
+                if getattr(memory, "vector_backend", None) == "sqlite":
+                    text = op["text"] if kind == UPDATE else None
+                    reason = None
+                    try:
+                        reason = await memory.change_local_vector(
+                            target, by_id[target].get("vector_revision"), text)
+                    finally:
+                        if reason is None and on_removed is not None:
+                            on_removed()
+                    if reason:
+                        skipped.append({"index": idx, "op": kind, "reason": reason})
+                    else:
+                        persisted[kind] += 1
                     continue
                 removed = None  # unknown until the call returns: a cancelled call may still remove
                 try:
@@ -431,6 +455,15 @@ async def memory_consolidate_apply(req: Request):
     if reasons:
         return JSONResponse({"error": "plan not admissible", "reason": reasons[0],
                              "reasons": reasons}, status_code=422)
+    if not dry_run:
+        if getattr(getattr(orch, "memory", None), "vector_backend", None) == "sqlite":
+            from agents.core import safe_mode
+
+            await admin_guard(req)
+            if safe_mode.enabled():
+                return nocache_json({"error": "safe mode"}, 409)
+        elif any(isinstance(row, dict) and row.get("vector_revision") for row in existing):
+            return nocache_json({"error": "memory destination changed"}, 409)
     store = ListStore(existing)
     report = await _kg_call(eng.apply_report, plan, store, dry_run=dry_run)
     out = {"ok": not report["errors"], "dry_run": dry_run, "counts": report["counts"],
@@ -567,7 +600,7 @@ async def memory_decay_ranking(limit: int = Query(100, ge=1, le=1000)):
     d = getattr(orch, "decay", None) if orch else None
     if d is None:
         return nocache_json({"ranking": []})
-    # ranking() takes the store's threading.Lock once per item — off-loop.
+    # ranking() scores the items under the store lock — off-loop.
     return nocache_json({"ranking": await _kg_call(d.ranking, limit=limit)})
 
 
@@ -583,24 +616,39 @@ async def memory_decay_candidates(threshold: float = 0.0):
     return nocache_json({"threshold": threshold, "candidates": candidates})
 
 
-@router.post("/api/memory/decay/forget", dependencies=[Depends(user_guard)])
+@router.post("/api/memory/decay/forget", dependencies=[Depends(admin_guard)])
 async def memory_decay_forget(req: Request):
-    """Forget an item + its transitive dependents (anti-recontamination)."""
-    _, d, err = require_component("decay", "decay memory not available")
+    """Review with {id, preview: true}, then send {id, confirm: true, review}.
+
+    Confirmation queues a separate owner decision (HTTP 202). Only an approved
+    request can remove the listed tracking records and matching living memory tiers.
+    Saved facts, conversations, external stores and backups are separate.
+    """
+    from agents.core.memory import removal
+    from agents.core.memory.decay import ReviewChanged
+
+    orch, _, err = require_component("decay", "decay memory not available")
     if err is not None:
         return err
     try:
         body = await req.json()
     except Exception:
-        body = {}
-    item_id = (body or {}).get("id", "")
-    if not item_id:
-        return JSONResponse({"error": "id required"}, status_code=400)
-    # forget() deletes + rewrites the decay JSON file under the store lock.
-    removed = await _kg_call(d.forget, item_id)
-    if not removed:
-        return JSONResponse({"error": "not found"}, status_code=404)
-    return nocache_json({"ok": True, "removed": removed})
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("id"), str) or not body["id"].strip():
+        return nocache_json({"error": "id required"}, 400)
+    review = body.get("review")
+    if set(body) == {"id", "preview"} and body["preview"] is True:
+        review = None
+    elif (set(body) != {"id", "confirm", "review"} or body["confirm"] is not True
+          or not isinstance(review, str) or len(review) != 64 or not review.isascii()):
+        return nocache_json({"error": "Review the affected items before confirming removal."}, 400)
+    try:
+        status, result = await _kg_call(removal.request, orch, body["id"], review)
+    except ReviewChanged:
+        return nocache_json({"error": "Memory changed. Reload and review the current items."}, 409)
+    except (OSError, ValueError, TypeError, KeyError):
+        return nocache_json({"error": "Memory unavailable. Reload before retrying."}, 503)
+    return nocache_json(result, status)
 
 
 # ── H12.3 Knowledge-graph editor (query / edit / delete entities + relations) ─
@@ -1117,11 +1165,20 @@ async def _memory_status_body(orch) -> dict:
     from agents.core.learning.core_block import CORE_BLOCK_MAX_CHARS
     from agents.core.memory_tool import switched_on
 
+    backend = getattr(getattr(orch, "memory", None), "vector_backend", None)
+    vector_backend = backend if isinstance(backend, str) else None
+    try:
+        revision, destination = await asyncio.to_thread(orch.memory.vector_review_destination)
+        vector_destination = {**destination, "revision": revision}
+    except Exception:
+        # Curated facts remain available even if the separate recall store is offline.
+        vector_destination = None
     living = _memory_module(orch)
     switch = switched_on(getattr(orch, "get_setting", None))
     if living is None:
         return {"available": False, "enabled": False, "switch": switch, "cognition": False,
-                "injected": False, "tool": False, "stores": {}, "builtin_files": {}}
+                "injected": False, "tool": False, "stores": {}, "builtin_files": {},
+                "vector_backend": vector_backend, "vector_destination": vector_destination}
     cog = getattr(orch, "cognition", None)
     cognition_on = bool(cog.sub_enabled("memory_enabled"))
     enabled = cognition_on and switch
@@ -1133,6 +1190,8 @@ async def _memory_status_body(orch) -> dict:
         "safe_mode": safe, "injected": enabled and not safe,
         "tool": enabled and not safe and _memory_tool_offered(orch),
         "stores": stores,
+        "vector_backend": vector_backend,
+        "vector_destination": vector_destination,
         "builtin_files": {target: stores[target]["bytes"] for target in stores},
         "block_max_chars": CORE_BLOCK_MAX_CHARS,
     }
@@ -1236,11 +1295,11 @@ async def _memory_proposals_body(orch) -> dict:
 
 @router.get("/api/memory/proposals", dependencies=[Depends(admin_guard)])
 async def memory_proposals():
-    """H443 — the memory writes the post-turn review (or a ``/refine``) holds for the
-    owner (Hermes's ``/memory pending``): each with its facts, the ring each would go to,
-    why it waits (``memory.write_approval``, a conversation that read untrusted content,
-    the approval dial) and its approval card. Admin-only: a held fact is not yet the
-    owner's memory. ``write_approval`` is the gate as the settings store holds it now."""
+    """List held memory changes, their original destinations and recent outcomes.
+
+    Only the administrator sees the proposed contents. The current write approval
+    setting affects new requests. A pending request still needs a decision.
+    """
     return nocache_json(await _memory_proposals_body(get_orch()))
 
 
@@ -1248,9 +1307,8 @@ async def memory_proposals():
 async def memory_proposal_decide(proposal_id: str, body: MemoryProposalDecision):
     """H443 — approve or reject one held memory write (Hermes's ``/memory approve|reject``).
     It decides the proposal's own approval card, and what the card then says is what
-    happens: approved, each fact goes through the ring's own checks (the owner's memory
-    switch, the injection scan, the budget) and the reply says what landed; rejected,
-    nothing is written. Deciding the card in the Decision Inbox does the same."""
+    happens. Approved writes recheck the original destination. Inspect the returned
+    outcome before retrying. Rejection writes nothing to memory."""
     orch = get_orch()
     if orch is None or getattr(orch, "memory_proposals", None) is None:
         return nocache_json({"ok": False, "reason": "unavailable",
@@ -1275,11 +1333,10 @@ async def memory_proposal_decide(proposal_id: str, body: MemoryProposalDecision)
 @router.post("/api/memory/approval", dependencies=[Depends(admin_guard)])
 async def memory_write_approval(body: MemoryApprovalBody):
     """H443 — the owner turns ``memory.write_approval`` on or off (Hermes's ``/memory
-    approval on|off``). On, the post-turn review's and a ``/refine``'s memory writes wait
-    for the owner; the model's ``memory`` tool and ``POST /api/memory/remember`` are not
-    held by it. The gate is read from the settings store on every review pass, so it
-    holds from the next pass on. Recorded in the intent log as ``memory.write_approval``;
-    switching it **off** is refused when that record cannot be written."""
+    approval on|off``). When enabled, post-turn learning, /refine, model memory changes
+    and API or MCP remember requests wait for owner approval. Existing proposals keep
+    their decisions. Recorded in the intent log as ``memory.write_approval``.
+    Switching it **off** is refused when that record cannot be written."""
     from agents.core.learning.memory_proposals import set_write_approval, write_approval_required
 
     orch = get_orch()
@@ -1345,22 +1402,15 @@ async def memory_reset(body: dict):
 
 @router.post("/api/memory/remember", dependencies=[Depends(user_guard)])
 async def memory_remember(req: Request):
-    """Store a fact in long-term memory with a real embedding, for later recall."""
-    orch = get_orch()
-    if not orch or not orch.memory:
-        return JSONResponse({"error": "not initialized"}, status_code=503)
+    """Store a vector fact or return HTTP 202 and its pending proposal ID for owner review."""
+    from agents.core.learning.direct_memory import remember
+
     try:
         body = await req.json()
     except Exception:
         body = {}
-    text = (body or {}).get("text", "")
-    text = text.strip() if isinstance(text, str) else ""
-    if not text:
-        return JSONResponse({"error": "text required"}, status_code=400)
-    metadata = (body or {}).get("metadata")
-    metadata = metadata if isinstance(metadata, dict) else {}
-    rid = await orch.memory.remember(text, metadata=metadata)
-    return nocache_json({"ok": rid is not None, "id": rid})
+    status, result = await remember(get_orch(), body, origin="remember_api")
+    return nocache_json(result, status)
 
 
 @router.get("/api/memory/recall", dependencies=[Depends(user_guard)])

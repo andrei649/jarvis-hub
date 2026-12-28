@@ -45,6 +45,15 @@ def event(code=EVENT_JOB_EXECUTED, *, result=None):
                              traceback="private stack")
 
 
+def test_probe_events_do_not_pollute_persistent_job_outcomes(health):
+    store, scheduler = health
+    for code in (EVENT_JOB_MISSED, EVENT_JOB_EXECUTED):
+        beat = event(code)
+        beat.job_id = "scheduler-pulse"
+        scheduler.emit(beat)
+    assert "scheduler-pulse" not in store.scheduler_results()
+
+
 @pytest.mark.parametrize("code,status", [(EVENT_JOB_ERROR, "failed"), (EVENT_JOB_MISSED, "missed")])
 def test_scheduler_failures_persist_without_exception_details(health, code, status):
     store, scheduler = health

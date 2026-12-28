@@ -98,7 +98,7 @@ _LOCAL_PROVIDER_IDS = {"LM Studio": "lm-studio", "Ollama": "ollama"}
 
 
 def local_backend_degraded_reply(backend_name: str, server_hint: str, exc: Exception,
-                                 model: str | None = None) -> str:
+                                 model: str | None = None, *, response_started: bool = False) -> str:
     """Map a local-backend failure to a clean, user-facing degraded reply (H23.12).
 
     Never raises and never leaks the raw exception — which used to land verbatim in
@@ -108,7 +108,12 @@ def local_backend_degraded_reply(backend_name: str, server_hint: str, exc: Excep
     """
     from .provider_errors import note_provider_failure
 
-    note_provider_failure(_LOCAL_PROVIDER_IDS.get(backend_name, backend_name.lower()), model, exc)
+    retryable = not response_started and (
+        isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+        or (isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (429, 500, 502, 503, 504))
+    )
+    note_provider_failure(_LOCAL_PROVIDER_IDS.get(backend_name, backend_name.lower()), model, exc,
+                          retryable_local=retryable)
     if isinstance(exc, _LOCAL_UNREACHABLE):
         logger.warning("%s unreachable — serving a degraded reply: %s", backend_name, exc)
         return (
@@ -917,6 +922,7 @@ class LMStudioBackend(LLMBackend):
         for _ in range(3 + int(auxiliary_recovery) + int(cap_recovery and "max_tokens" in payload)):
             _require_no_job_reasoning()
             emitted = ""          # filtered text actually streamed to the user
+            response_started = False
             reasoning_full = ""   # accumulated reasoning_content (never emitted live)
             finish = None
             usage = None
@@ -957,6 +963,7 @@ class LMStudioBackend(LLMBackend):
                     else:
                         resp.raise_for_status()
                     if pending_status_error is None:
+                        response_started = True
                         async for line in resp.aiter_lines():
                             if auxiliary_recovery:
                                 stream_activity = True
@@ -1038,7 +1045,8 @@ class LMStudioBackend(LLMBackend):
                                if key != "max_tokens"}
                     continue
                 err = local_backend_degraded_reply(
-                    "LM Studio", f"LM Studio ({self.base_url})", e, model=model
+                    "LM Studio", f"LM Studio ({self.base_url})", e, model=model,
+                    response_started=response_started,
                 )
                 if on_token:
                     await _emit(on_token, err)
@@ -1363,11 +1371,13 @@ class OllamaBackend(LLMBackend):
         sf = ThinkingStreamFilter()
         rg = RepetitionStreamGuard()   # H393: never paint a loop live
         saw_native_thinking = False
+        response_started = False
         try:
             async with self.client.stream(
                 "POST", "/api/generate", json=payload, **self._primary_wait(payload["model"])
             ) as resp:
                 resp.raise_for_status()
+                response_started = True
                 async for line in resp.aiter_lines():
                     if line.strip():
                         if on_activity is not None:
@@ -1400,7 +1410,8 @@ class OllamaBackend(LLMBackend):
                             usage_failed = True
                             continue
         except Exception as e:
-            err = local_backend_degraded_reply("Ollama", f"Ollama ({self.base_url})", e, model=model)
+            err = local_backend_degraded_reply("Ollama", f"Ollama ({self.base_url})", e, model=model,
+                                               response_started=response_started)
             if on_token:
                 await _emit(on_token, err)
             return err

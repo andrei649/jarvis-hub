@@ -438,9 +438,10 @@ class HeartbeatScheduler:
 
         jobs = getattr(orchestrator, "jobs", None)
         if jobs is not None:
-            from .scheduler_health import install_scheduler_health
+            from .scheduler_health import install_pulse, install_scheduler_health
 
             install_scheduler_health(self.scheduler, jobs.store)
+            install_pulse(self.scheduler)
 
         for agent_id, config in self._heartbeat_configs.items():
             if agent_id in self._blocked:
@@ -507,11 +508,21 @@ class HeartbeatScheduler:
         # One instance at a time: a long tick makes the next scan wait, never overlap.
         # No orchestrator, no conversations to drive (and no job).
         if orchestrator is not None:
+            from . import session_background
+            from .session_heartbeat import scan as scan_heartbeats
             from .session_loops import SCAN_SECONDS
 
             self.scheduler.add_job(
                 self._scan_session_loops, "interval", seconds=SCAN_SECONDS, args=[orchestrator],
                 id="session-loops", replace_existing=True, max_instances=1, coalesce=True,
+            )
+            self.scheduler.add_job(
+                scan_heartbeats, "interval", seconds=5, args=[orchestrator],
+                id="session-heartbeats", replace_existing=True, max_instances=1, coalesce=True,
+            )
+            self.scheduler.add_job(
+                session_background.scan, "interval", seconds=3, args=[orchestrator],
+                id=session_background.JOB, replace_existing=True, max_instances=3, coalesce=True,
             )
         self.scheduler.start()
         logger.info("Heartbeat scheduler started")

@@ -345,6 +345,39 @@ describe('CompanyRoomPanel — the night shift, reported without flattery', () =
 
 /* H462 — the owner can ASK for a goal here; the run still opens only in the inbox. */
 describe('CompanyRoomPanel — proposing a goal and adding a criterion (H462)', () => {
+  it('adds the task completion check only on request, preserving other verification lines', async () => {
+    const fn = mockFetch({
+      '/api/company/goals': ok({ ok: true, task_id: 12 }),
+      '/api/company/runs': ok(BRIEF),
+    });
+    render(<CompanyRoomPanel />);
+    await waitFor(() => expect(screen.getByText('propose a goal')).toBeTruthy());
+    fireEvent.click(screen.getByText('propose a goal'));
+    fireEvent.change(screen.getByLabelText('goal'), { target: { value: 'Prepare the brief' } });
+    fireEvent.change(screen.getByLabelText('verify'), { target: { value: 'reviewer signs it\noutput is in docs/' } });
+    expect(screen.getByRole('button', { name: 'add task completion check' }).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('steps'), { target: { value: 'write: draft the brief' } });
+
+    expect(screen.getByLabelText('verify').value).toBe('reviewer signs it\noutput is in docs/');
+    expect(screen.getByText(/every listed task finished/)).toBeTruthy();
+    expect(screen.getByText(/cannot certify output quality/)).toBeTruthy();
+    expect(screen.getByText(/free text and missing checks cannot automatically pass/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'add task completion check' }));
+    expect(screen.getByLabelText('verify').value).toBe('reviewer signs it\noutput is in docs/\nplan tasks completed');
+    expect(screen.getByRole('button', { name: 'add task completion check' }).disabled).toBe(true);
+    fireEvent.click(screen.getByText('send for approval'));
+    await waitFor(() => expect(fn.mock.calls.some((c) => String(c[0]) === '/api/company/goals')).toBe(true));
+    const call = fn.mock.calls.find((c) => String(c[0]) === '/api/company/goals');
+    expect(JSON.parse(call[1].body).text).toBe([
+      'Prepare the brief',
+      'verify: reviewer signs it',
+      'verify: output is in docs/',
+      'verify: plan tasks completed',
+      'step: write: draft the brief',
+    ].join('\n'));
+  });
+
   it('composes the same text /goal takes, one prefixed line per line typed', () => {
     expect(composeGoalText({
       goal: '  Prepare the quarterly brief ', verify: 'the brief is in docs/\n\n a reviewer signs it ',

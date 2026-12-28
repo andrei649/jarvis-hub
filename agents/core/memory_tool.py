@@ -154,7 +154,8 @@ DESCRIPTION = (
     "about the user (preferences, how they like to work). Send operations: add a fact (text), "
     "replace the one fact old_text matches with text, or remove the one fact old_text matches. "
     "Each fact is one short line. Save what will still matter next time; do not save what "
-    "belongs to this task only. A call with no operations reads both. Every change is "
+    "belongs to this task only. A call with no operations reads both. If pending is true, "
+    "tell the owner to review the proposal in Long-Term Memory. Nothing has been saved yet. Every change is "
     "recorded and the owner can undo it. Each target has a character budget (memory "
     f"{CHAR_BUDGETS['memory']:,}, user {CHAR_BUDGETS['user']:,}), and your prompt's [core memory] and "
     "[user profile] headers show how full each one was when this conversation's memory was loaded. "
@@ -319,7 +320,8 @@ def _check_budget(target: str, before: list[str], after: list[str], budget: int)
 
 
 def plan(operations: Any, rings: Mapping[str, list[str]], cap: Mapping[str, int],
-         budgets: Mapping[str, int] | None = None) -> tuple[dict, list[dict]]:
+         budgets: Mapping[str, int] | None = None, *, review_ops: list[dict] | None = None,
+         exact_old: bool = False) -> tuple[dict, list[dict]]:
     """The rings after *operations*, checked in full before anything is written, and one
     row per applied operation (``action``, ``target``: no digest of the fact, which the
     intent log would keep past a forget). Raises :class:`MemoryToolError`; an add that is
@@ -345,7 +347,10 @@ def plan(operations: Any, rings: Mapping[str, list[str]], cap: Mapping[str, int]
                                   f"operation {index}: target is one of {', '.join(sorted(after))}")
         facts = after[target]
         text = _clean_text(op.get("text"), index, "text") if action != "remove" else None
-        old = _clean_text(op.get("old_text"), index, "old_text") if action != "add" else None
+        old = (op.get("old_text") if exact_old else _clean_text(op.get("old_text"), index, "old_text")) \
+            if action != "add" else None
+        if exact_old and action != "add" and not isinstance(old, str):
+            raise MemoryToolError("memory_bad_text", f"operation {index}: old_text must be text")
         if action == "remove" and op.get("text") is not None:
             raise MemoryToolError("memory_unknown_field", f"operation {index}: remove takes old_text only")
         if action == "add" and op.get("old_text") is not None:
@@ -353,18 +358,30 @@ def plan(operations: Any, rings: Mapping[str, list[str]], cap: Mapping[str, int]
         if text is not None:
             _scan(text, index)
         if action == "add":
+            if review_ops is not None:
+                review_ops.append({"action": action, "target": target, "text": text})
             if text in facts:
                 rows.append({"action": "unchanged", "target": target})
                 continue
             facts.append(text)
         else:
-            pos = _match(facts, old, index)
+            if exact_old:
+                if old not in facts:
+                    raise MemoryToolError("memory_no_match", f"operation {index}: exact fact is no longer saved")
+                pos = facts.index(old)
+            else:
+                pos = _match(facts, old, index)
+            matched = facts[pos]
             if action == "remove":
+                if review_ops is not None:
+                    review_ops.append({"action": action, "target": target, "text": "", "old_text": matched})
                 facts.pop(pos)
                 rows.append({"action": "remove", "target": target})
                 continue
             if text != facts[pos] and text in facts:
                 raise MemoryToolError("memory_duplicate", f"operation {index}: that fact is already saved")
+            if review_ops is not None:
+                review_ops.append({"action": action, "target": target, "text": text, "old_text": matched})
             facts[pos] = text
         rows.append({"action": action, "target": target})
     # H423: the budget holds for the batch's final state, so an add listed before the
@@ -383,6 +400,13 @@ def plan(operations: Any, rings: Mapping[str, list[str]], cap: Mapping[str, int]
         if target in budgets and after[target] != rings[target]:
             _check_budget(target, list(rings[target]), after[target], int(budgets[target]))
     return after, rows
+
+
+def _batch_digest(rings: Mapping[str, list[str]], sources: Mapping[str, dict],
+                  targets: set[str]) -> str:
+    data = {target: {"facts": rings[target], "sources": sources[target]} for target in sorted(targets)}
+    return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False,
+                                   separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def _sha(text: str) -> str:
@@ -815,6 +839,45 @@ def owner_add(living: Any, target: str, text: str, *, audit: Any,
     return result
 
 
+def apply_reviewed_batch(living: Any, operations: list[dict], before: str, *,
+                         audit: Any, actor: str) -> dict:
+    """Apply an approved exact model batch once, through the ordinary audited undo path."""
+    if living is None or not isinstance(operations, list) or not operations or not isinstance(before, str):
+        return {"outcome": "refused"}
+    try:
+        targets = {op["target"] for op in operations if isinstance(op, dict)}
+        if not targets or not targets <= TARGETS.keys():
+            return {"outcome": "refused"}
+        with _WRITE_LOCK, _ring_locks(living):
+            _settle(living)
+            current = {target: getattr(living, attr).list() for target, attr in TARGETS.items()}
+            if _batch_digest(current, _source_maps(living), targets) != before:
+                return {"outcome": "stale"}
+            if any(not isinstance(op, dict) or op.get("action") not in ACTIONS or
+                   op.get("target") not in TARGETS or
+                   (op["action"] == "remove" and op.get("text") != "") for op in operations):
+                return {"outcome": "refused"}
+            planned_ops = [{key: value for key, value in op.items()
+                            if not (key == "text" and op["action"] == "remove")}
+                           for op in operations]
+            caps = {target: int(getattr(getattr(living, attr), "cap", 20))
+                    for target, attr in TARGETS.items()}
+            checked: list[dict] = []
+            after, rows = plan(planned_ops, current, caps, review_ops=checked, exact_old=True)
+            if checked != operations or after == current:
+                return {"outcome": "refused"}
+            ref = _write_recorded(living, current, after, rows, sink=audit, actor=actor,
+                                  undo_store=UNDO, why="the owner approved a model memory batch")
+            return {"outcome": "changed", "undo_ref": ref}
+    except MemoryToolError as exc:
+        if exc.reason in ("memory_drift", "memory_drift_unreadable", "memory_changed_meanwhile"):
+            return {"outcome": "stale"}
+        return {"outcome": "blocked" if exc.reason == "memory_injection_flagged" else "refused"}
+    except Exception:
+        logger.warning("memory: the approved batch ended without a receipt")
+        return {"outcome": "uncertain"}
+
+
 def undo(ref: str, *, living: Any, audit: Any, actor: str = "owner", store: UndoStore | None = None) -> dict:
     """Restore the rings a write replaced, while nothing has changed them since."""
     store = UNDO if store is None else store
@@ -968,6 +1031,7 @@ def register_memory_tool(
     origin: Callable[[], str] = _turn_origin,
     store: UndoStore | None = None,
     switch: Callable[[], bool] | None = None,
+    orchestrator: Callable[[], Any] | None = None,
 ) -> str:
     """Expose ``memory`` on a ToolRPC server (ungated, audited, undoable). ``living``
     returns the LivingMemory module, or None when cognition memory is off; ``audit`` the
@@ -1074,23 +1138,31 @@ def register_memory_tool(
             return _terminal()
         undo_store = UNDO if store is None else store
 
-        def _write() -> tuple[dict, list[dict], list[str], str]:
+        def _write() -> tuple[dict, list[dict], list[str], str, tuple[list[dict], str] | None]:
             # Runs in a worker thread: waiting for another writer's ring lock (up to
             # LOCK_TIMEOUT_S) must not stall the event loop (H423).
             with _WRITE_LOCK, _ring_locks(mem):
                 _settle(mem)
                 before = {target: getattr(mem, attr).list() for target, attr in TARGETS.items()}
                 caps = {target: int(getattr(getattr(mem, attr), "cap", 20)) for target, attr in TARGETS.items()}
-                after, rows = plan(operations, before, caps)
+                exact: list[dict] = []
+                after, rows = plan(operations, before, caps, review_ops=exact)
                 changed = sorted(t for t in TARGETS if after[t] != before[t])
                 ref = ""
+                pending = None
                 if changed:
-                    ref = _write_recorded(mem, before, after, rows, sink=audit(), actor=current_tool_actor(),
-                                          undo_store=undo_store, why="the model changed its long-term memory")
-                return after, rows, changed, ref
+                    from .learning.memory_proposals import write_approval_required
+
+                    if write_approval_required():
+                        pending = (exact, _batch_digest(before, _source_maps(mem),
+                                                        {op["target"] for op in exact}))
+                    else:
+                        ref = _write_recorded(mem, before, after, rows, sink=audit(), actor=current_tool_actor(),
+                                              undo_store=undo_store, why="the model changed its long-term memory")
+                return after, rows, changed, ref, pending
 
         try:
-            after, rows, changed, ref = await asyncio.to_thread(_write)
+            after, rows, changed, ref, pending = await asyncio.to_thread(_write)
         except MemoryToolError as exc:
             # H422: a ring over its character budget is as full as one at its fact cap.
             if exc.reason in ("memory_full", "memory_over_budget") and _count_full(turn):
@@ -1099,6 +1171,25 @@ def register_memory_tool(
         except Exception:
             logger.warning("memory: the write failed", exc_info=True)
             return {"ok": False, "reason": "memory_write_failed", "detail": "the memory could not be saved"}
+        if pending is not None:
+            from .learning.memory_proposals import stage_direct
+
+            try:
+                orch = orchestrator() if orchestrator is not None else None
+                if orch is None or getattr(orch, "memory_proposals", None) is None:
+                    raise RuntimeError("memory proposal ledger is unavailable")
+                staged = await asyncio.to_thread(stage_direct, orch, origin="memory_tool",
+                                                 operations=pending[0], before=pending[1],
+                                                 actor=current_tool_actor())
+            except Exception:
+                logger.warning("memory: the model batch could not be staged", exc_info=True)
+                staged = {"ok": False, "reason": "memory_approval_unavailable"}
+            if staged.get("ok") is not True or staged.get("pending") is not True:
+                return {"ok": False, "reason": staged.get("reason") or "memory_approval_unavailable",
+                        "detail": "the memory change was not saved or queued for approval"}
+            return {"ok": True, "pending": True, "proposal_id": staged["proposal_id"],
+                    "applied": False, "changed": [],
+                    "note": "nothing saved; the owner can review this in Long-Term Memory"}
         if changed:
             _record_event(rows, changed)
         reply: dict[str, Any] = {"ok": True, "changed": changed, "memory": after["memory"], "user": after["user"],

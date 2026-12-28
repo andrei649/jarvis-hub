@@ -8,7 +8,9 @@ dangerous setting: `JARVIS_CHANNEL_PAIRING` (an unpaired chat bot answers anyone
 since H502, `JARVIS_MCP_STDIO_ENV_BASELINE` (off hands every spawned MCP server the
 whole keyring). `NERVA_WORKSPACE_SCHEDULER` also ships on, but does nothing until
 `NERVA_WORKSPACE` itself is switched on (off would stop scheduled reports and approval
-expiry). The `Default` column of the decision table is the authority. This is what each one actually buys you — and
+expiry). The `Default` column of the decision table is the authority. Which flags change the safety
+posture, and what a value Nerva cannot read does to each, is the table under "Safety-posture flags"
+below (H274). This is what each one actually buys you — and
 what it costs. The first three are the posture flags everything else composes with;
 verified against code at `75e92811`. The wave-2026-09-06 flags are appended after
 them and verified against `214bc5eb`.
@@ -160,6 +162,52 @@ Nerva Workspace's company data (`<data root>/business`, compared by real path: `
 symlinks resolved) is dropped by `FileScope.from_env()` with one WARNING per root per process, and
 when no root is left the default applies (BACKLOG NWS-17). Nothing is dropped while
 `NERVA_WORKSPACE` is off and `business/` does not exist.
+
+**What the file tools never touch, however broad the roots (H505).** Name your home folder as a
+root and these are still refused:
+
+- **Credential stores and secret-looking names** — `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`,
+  `.azure`, `.config/gh`, `.config/gcloud`, `.password-store`, `.git`; `.env`, `.envrc`, `.env.*`,
+  `.netrc`, `.pgpass`, `.npmrc`, `.pypirc`, `.git-credentials`; key and certificate files
+  (`id_rsa*`, `*.pem`, `*.key`, …); and any name with a word such as `key`, `token`, `secret`,
+  `password`, `credential` or `auth` in it as a whole word (`api_key.txt`, not `keyboard.md`).
+- **System files** — `passwd`, `shadow`, `sudoers`, `sudoers.d` and the `/etc/systemd` tree.
+- **Nerva's own state, in the data root it runs from** — the folders that hold its credentials
+  (`security`, `tokens`, `vault`, `secrets`, `config`, `oauth`, `keys`, `mcp_tokens`), the stores
+  that decide what the agent may do and who may command it (`settings.db`, `autonomy.db`,
+  `permissions.db`, `action_approvals.json`, `kill_switch.json`, `sender_pairing.json`,
+  `webhooks.json`; from another machine `a2a.json` — the A2A peers and the shared secrets they
+  sign with, kept in clear — `room_peers.json` and `openai_api.db`), these tools' own snapshots
+  (`file_tools`), and `sessions`, `checkpoints`, `vector_memory`, `audit`. The exact names are
+  `_HUB_SELF_STATE_DIRS` and `_HUB_SELF_STATE_FILES` in `agents/core/file_tools.py`. The data
+  root's `workspace/` folder stays yours to use.
+
+Any of these, named directly, gets `secret_path` from all six tools (`file_read`, `file_list`,
+`file_search`, `file_write`, `file_patch`, `file_delete`), and a refused write never becomes an
+approval card. Inside a folder you list or search, they are left out and counted under `hidden`.
+
+**Where the file tools may write (H505).** Set `JARVIS_FILE_WRITE_ROOTS` (also read as
+`NERVA_FILE_WRITE_ROOTS`) to a comma list of **absolute** folders, and `file_write`, `file_patch`
+and `file_delete` are refused outside them (`outside_scope`) before any approval card exists — in
+the main chat, in a `/worktree` session, in a delegated child's tree and in a board card's
+workspace (list the board's workspace folder too if cards should write there). A card approved
+earlier that runs after you narrowed the setting and restarted is refused the same way. Reading
+is not narrowed; the refusals above still apply inside a write root; and a write root never
+widens anything — a folder the turn cannot read stays unwritable. A folder the setting names
+that Nerva refuses (company data, as for `JARVIS_FILE_ROOTS` above) is dropped with one WARNING;
+if that leaves none, nothing is writable — no default takes over — and one more WARNING says so.
+Unset or blank, a write may land wherever a read may.
+
+**Limits — defence in depth, not a sandbox.** All of this binds the six file tools only. A
+terminal command you approve runs as the hub's user under the terminal's own approval, not under
+this list or the write roots. Names are matched by convention, so a secret in an ordinarily named
+file is not recognised. Only the running hub's data root is recognised (another profile's, and
+the install root a profile runs beside, are ordinary folders), and state in it that is not listed
+above — `notes.json`, `run_history.json`, `payments.json`, `extensions/consent.json` or `logs/`,
+for example — stays reachable: do not put the data root, or a folder above it, in
+`JARVIS_FILE_ROOTS`. A restore you run yourself (`restore_snapshot`, a checkpoint rollback) is not
+held to the write roots.
+
 **Cost:** the model loop can read and — after your approval — replace or delete files
 inside the roots you named. Snapshots have no retention/GC yet.
 **Revert:** unset + restart; the tools disappear from the allowlist.
@@ -181,6 +229,27 @@ authorize on every backend including docker (a hit leaves no audit entry and nev
 spawns); then the target policy, then a **durable approved task**, then the
 `terminal.exec` contract, then an Action-Kernel GRANT. `JARVIS_ACTION_KERNEL` is
 mandatory — without it the backend refuses `kernel_unavailable`.
+A wrapper the denylist knows (`sudo`, `doas`, `env`, `nice`, `nohup`, `xargs`, `time`,
+`command`, `exec`, `busybox`, by name or by path), its options and their values, an
+assignment, `--`, a group opener, `!` or a compound keyword in front of a catastrophic
+command, or of the shell that runs it, does not hide it from that denylist: `sudo -u root
+mkfs.ext4 /dev/sda`, `doas -u root reboot`, `nice -n 10 rm -rf ${HOME}`, `FOO=1 rm -rf /`,
+`{ sh -c 'rm -rf /'; }` and `/usr/bin/sudo bash <<< 'rm -rf /'` are refused like the bare
+command, whoever approved them. These still pass where the bare command is refused: a
+redirection in front of the command word (`2>/dev/null rm -rf /`), `time ! rm -rf /`, a
+quote at a word boundary (`'mkfs.ext4' /dev/sda`), the command line `env -S` carries and a
+wrapper option in front of a piped shell (`curl … | sudo -E bash`), and an `rm` inside a
+command substitution in a statement (`echo $(rm -rf /)`; the same substitution in a heredoc
+is refused). Wrappers it does not know yet (`timeout`, `setsid`, `su -c`) are not read
+through.
+
+To ask what the floor does to a command without running it:
+`nerva kernel explain terminal.exec --command "sudo -u root rm -rf /"` prints
+`terminal floor refused: hardline_denied:recursive_root_removal` and a DENY verdict, the
+refusal the runner itself gives, in every spelling the floor reads (`sh -c '…'`, `r"m" -rf /`,
+a wrapper and its options). A command the floor lets through previews the approval queue; a
+local or SSH target can still refuse it after approval (shell syntax such as `|`, for one),
+so the preview never promises that a command will run.
 **Cost:** approved commands really run on your machine, as you. Rollback is `none`
 — shell effects are not automatically reversible, and the contract says so.
 **Revert:** unset + restart.
@@ -1031,7 +1100,13 @@ budgets and Qwen3 `/no_think` behavior; review keeps its bounded learning settin
 compression keeps streamed activity, inactivity/hold limits and offline digest
 fallback. Acquisition keeps its two-attempt JSON bound, 2048/1024-token budgets and
 temperature progression from 0.2 to 0; policy, configuration and provider failures
-do not become JSON retries. There is no model-ID editor or auxiliary listing in the HUD/native app
+do not become JSON retries. A local server that answers with an error or cannot be
+reached ends the acquisition step after one request; a model that answers with no
+visible text keeps the one JSON retry. Each auxiliary task and the approval judge is
+checked through an empty answer, HTTP 503 and a refused connection on the real LM Studio
+adapter (`tests/test_h277_role_failures.py`): it reports no result, sends only to its
+own loopback address and model, and leaves the other tasks on their own models.
+There is no model-ID editor or auxiliary listing in the HUD/native app
 for these environment settings. Broader auxiliary discovery/recovery remains open.
 
 The explicitly configured native OpenAI-compatible approval judge may repeat once
@@ -1133,6 +1208,18 @@ seen. The door it counts: the Telegram bot. **Cost of ON:** on upgrade the owner
 themselves once — or set `TELEGRAM_ALLOWED_USER_IDS`, which now passes the gate on its own.
 With pairing on, the unauthenticated `POST /api/channels/pairing/request` door is live too
 (bounded pending list, store-wide code-guess budget, the rate limiter); `0` closes it.
+Five wrong pairing codes in a row, from any sender, close code checks for one hour: no code
+is looked at until then, the right one included, and each gets the reply a wrong one gets.
+The count and the hour survive a restart, guessing during the hour does not lengthen it, and
+a right code or a new code clears the count. Setting a new code ends the hour at once;
+approving a sender by hand and pairing links are not affected. `nerva pairing list` shows the
+minutes left.
+Only a direct message asks to be paired. In a Telegram group, a message from a sender who is
+neither paired nor allowlisted is ignored and written down nowhere: no pending request and no
+reply, whether it mentioned the bot, was only observed (`TELEGRAM_GROUP_OBSERVE=1`) or came from
+a group that needs no mention (`TELEGRAM_GROUP_REQUIRE_MENTION=0`). A busy group therefore
+cannot fill the pending list, which drops its oldest request when full. A group member who
+wants in writes to the bot directly; once approved, they are answered in the group too.
 
 ### `JARVIS_CHANNEL_OPEN`
 
@@ -1219,8 +1306,13 @@ gunicorn worker) passes its value out of the app's sight — use `serve.py`.
 header besides the ones always accepted (loopback names, IP literals, the bind and server
 address): `nerva.<tailnet>.ts.net`, the Caddy site name. Any other name is `400 host not
 allowed` — that is the DNS-rebinding defence. `*` and leading-dot wildcards refuse boot.
-`/healthz`, `/readyz`, `/metrics` are exempt. No WebSocket route exists today; a future one
-must call `host_accepted` itself, since the HTTP middleware would not cover it.
+`/healthz` and `/readyz` still answer an unlisted name, with the bare verdict only
+(`{"status":"ok"}`, `{"ready":true}` or `{"ready":false}`), and a profile run ID sent under
+it never matches; `/metrics` is refused unless `JARVIS_METRICS_ALLOW_ANY_HOST=1`. The HTTP
+middleware does not cover a WebSocket upgrade, so each upgrade route (`/api/kanban/events`,
+`/api/hermes/ws`) calls `connection_host_accepted` itself before it accepts the socket; a new
+one must do the same, and `tests/test_h510_rebound_host_probes_and_upgrades.py` fails until
+it is added there. `docs/PHONE_ACCESS.md` says the same in plain words.
 
 ## Wave 2026-09-10 — the model may write a script (K1)
 
@@ -1381,6 +1473,21 @@ once an hour the autonomy tick reclaims the project's worktrees older than
 unlocked, not on a protected branch and not in use — the same rule as `/worktree prune
 --apply`. It is skipped while the approval mode is `off`, under the emergency stop, and —
 Action Kernel on — without a `file.write` grant.
+
+**`/worktree prune`** (H053). Without `--apply` it is a preview and changes nothing on disk:
+each tree's line gives its verdict and the reason, and a removable tree with untracked files
+says how many would be archived first. With `--apply` it removes only trees whose commits a
+remote-tracking branch already holds (with no remote: `main`, `master` or `trunk`), so a
+branch merged into the trunk qualifies. Untracked files are copied into
+`<data>/worktrees/archive` before anything is removed, and an archive never replaces an
+earlier one. A tree whose untracked files cannot be archived is kept, and the preview already
+says so on its line: an untracked folder holds its own git repository (`nested_repository`),
+or there are more than 5,000 untracked files (`scratch_too_many_files`) or more than 64 MiB
+of them (`scratch_too_large`). `--apply` also keeps a tree, with the reason on its line, when
+an untracked file changes after it was archived (`scratch_kept`: the changed file stays in
+the tree, the earlier copy stays in the archive), or when the tree gained an edit, a commit,
+or a new untracked or git-ignored file after it was checked (`changed_since_classified`).
+The autonomy tick's reclaim follows the same rules.
 
 **Rollback:** turn the switches off; kept trees stay where they are (`/worktree list`), and
 archives stay under `<data>/worktrees/archive`.
@@ -1724,7 +1831,7 @@ failed query to a second configured provider. **Revert:** unset the variable.
 |---|---|---|---|---|
 | `JARVIS_ACTION_KERNEL` | off (`kernel/flags.py:14`) | Broker GRANTs enqueue as `act` (auto-run) instead of inbox-blocked; DENY blocks early | Autonomous execution of reversible actions; money/taint/owner floors remain | Unset + restart: hooks no-op structurally (`http_client.py:48`), tasks return to ask-floor |
 | `JARVIS_UNIFIED_ACTION_API` | off (`capability_actions.py:17`) | Arms house/media/desktop facade; without it those routes refuse forever | Real-world side effects (lights, playback, desktop input) on GRANT | Unset + restart: `perform()` returns `disabled` (`capability_actions.py:129`) |
-| `JARVIS_TERMINAL_TARGETS` | off (checked in the `terminal_run` tool handler) | Arms the gated `terminal_run` ToolRPC tool: post-approval shell commands on named targets through the audit-chained policy plane, docker transport only (`environments/execution.py`) | Approved commands actually execute in the containment sandbox; **ssh** still refuses (`ssh_transport_not_implemented`), and the local host is available only with `JARVIS_TERMINAL_LOCAL_HOST` + `JARVIS_ACTION_KERNEL` + a durable approval (row below) | Unset + restart: the tool refuses `terminal_targets_disabled`; policy plane and audit chain stay inert |
+| `JARVIS_TERMINAL_TARGETS` | off (checked in the `terminal_run` tool handler) | Arms the gated `terminal_run` ToolRPC tool: post-approval shell commands on named targets through the audit-chained policy plane (`environments/execution.py`) | Approved commands actually execute: docker targets in the containment sandbox, the local host only with `JARVIS_TERMINAL_LOCAL_HOST`, and an SSH target only with `JARVIS_TERMINAL_SSH_HOST`; those two also need `JARVIS_ACTION_KERNEL` and a durable approval (rows below), and refuse without them | Unset + restart: the tool refuses `terminal_targets_disabled`; policy plane and audit chain stay inert |
 
 | `JARVIS_PERMISSION_LEDGER` | off (`permission_ledger.py`) | Consent ledger enforces: first contact with an app/site/device/file-root/terminal-target answers `ask`; widening is the `permission.grant` approval task | More approval cards early on; `never` rows and the default-deny list always deny | Unset + restart: `check()` allows legacy callers again, ledger inert |
 | `JARVIS_FILE_TOOLS` (+ `JARVIS_FILE_ROOTS`, `JARVIS_FILE_MAX_BYTES`) | off · `<data root>/workspace` · `2000000` | Registers `file_read`/`file_list`/`file_search` (ungated inside the roots) and gated `file_write`/`file_delete` ask-tier ToolRPC tasks with snapshot-restore; a root reaching `<data root>/business` is dropped with a warning | The model loop can read and search your files and, after approval, replace/delete them inside the named roots; snapshots have no GC yet | Unset + restart: `register_file_tools` is a no-op, no file tool on the allowlist |
@@ -1802,14 +1909,35 @@ settings and grants no tool authority.
 ## H486 denial breaker and per-turn ceilings (2026-10-24)
 
 The consecutive-denial breaker (`JARVIS_SMART_DENIAL_BREAKER_THRESHOLD`, default
-3) now counts the owner's own **reject** of a chat-originated `terminal_run`
-approval card as a denial, exactly like a smart-reviewer DENY (same per-session
-tally, reset by any owner approval, one event per task). It therefore trips with
-`JARVIS_SMART_APPROVALS` left off. Every settled owner "no" counts: the single-card
-reject, each member of a grouped reject (a model retrying one command lands as one
-approval group), and each member of a reusable-consent **deny**; a consent
-**session**/**always** grant is an owner approval and resets the tally. An approval
-that merely expires unanswered does not count.
+3) counts the owner's own **reject** of a chat-originated approval card as a
+denial, exactly like a smart-reviewer DENY (one tally per chat session and owner,
+one event per card). It therefore trips with `JARVIS_SMART_APPROVALS` left off.
+Every settled owner "no" counts: the single-card reject, each member of a grouped
+reject (a model retrying one command lands as one approval group), and each member
+of a reusable-consent **deny**.
+
+Since 2026-12-19 two more kinds of "no" count on the same tally:
+
+- the owner's reject of a card for **any gated tool** the chat model asked for (a
+  file write or delete, a browser run, any other gated tool), not only `terminal_run`;
+- a chat card that **expires unanswered** at its deadline. Silence is not consent.
+  A decision that arrives after the deadline counts as that expiry, not as a reject
+  or an approval.
+
+A card is counted once. A card the reviewer already denied is not counted again when
+the owner rejects it or when it expires, and an expired card keeps showing the
+denial it counted. The tally resets only when a terminal action is approved: the
+owner's approval of a `terminal_run` card, a consent **session**/**always** grant,
+or a reviewer approval. Approving a card for another tool does not reset it, so no
+sequence trips the breaker later than it did before. Once it trips, the model's next
+turn starts with "Repeated operations were denied by the security reviewer or the
+owner, or expired unanswered. STOP attempting variations of the blocked operation."
+
+Chat approval cards carry no deadline today, so in daily use a card waits until you
+answer it. The expiry rule applies to cards that do carry a deadline. A few gated
+tools queue their card through their own intake without linking it to the chat
+(image generation, video generation and the speak tool), so rejecting those cards
+does not count yet.
 
 `llm.tool_loop_web_search_cap` is a runtime setting, default **50** (Hermes'
 ceiling), `0` = off, whole numbers up to 10000. It applies in the tool loop beside
@@ -1947,6 +2075,114 @@ lists more. The behaviour from before this setting is
 `{"*": {"dm": ["btw", "jobs", "recap", "sessions", "status", "voice"], "group": ["btw", "jobs", "recap", "sessions", "status", "voice"]}}`;
 owner commands stay the owner's either way.
 
+## H301 — what each channel is offered
+
+Two **runtime settings** in the settings store (Admin → Settings → `llm`). A running hub picks
+up a change within 30 seconds, through its settings reload, without a restart.
+
+### `llm.channel_tools` · `llm.custom_toolsets`
+
+**Default: `{}` for both, so every channel keeps the offer of its posture**
+(`agents/core/tool_profiles.py`; declared in `agents/core/settings_db.py`).
+
+A turn's offer comes from its posture (operator, inbound or internal; owner, guest or
+system), narrowed by the agent's `tools:` list in `agents.yaml`. `llm.channel_tools` also
+narrows it by the channel the turn came in on:
+
+```json
+{"telegram": ["@lookup", "todo"],
+ "whatsapp": ["@basic"],
+ "web":      ["*"]}
+```
+
+- **Keys** are channel names as the hub binds them (`telegram`, `web`, `voice`, …). A
+  channel without an entry keeps its posture's offer. `[]` offers that channel nothing.
+  The key `unknown` is refused because no turn is bound to it.
+- **Entries** are tool names, glob patterns (`web_*`, `mcp__github__*`) or `@` followed by
+  a toolset name. That can be a built-in group from `job_toolsets.CATALOG` (`@basic`,
+  `@files`, `@web`, …) or one of your own toolsets.
+- **It narrows and never widens.** The posture applies first. A guest still gets only
+  `llm.guest_tools` and never a gated tool. An inbound owner gets gated tools only with
+  `llm.inbound_actuation` on, whatever the channel's list says. When the agent has a list
+  too, a turn is offered what both lists allow.
+- **Where it applies.** The model's offer and the re-check before each of the model's
+  calls read it: a call outside the list is refused as `tool_not_allowed`. The reach of an
+  `execute_code` script reads it too, and there such a call is refused as
+  `tool_not_offered`. A room member's remote call (channel `room_peer`) does not read it:
+  the room's own tool grant and what a guest may be offered decide that call. Actions that
+  call a tool directly, such as HUD and API routes, quick commands and capability actions,
+  do not read it either.
+
+`llm.custom_toolsets` defines your own toolsets. `includes` names other toolsets, built-in
+or yours, and is followed recursively:
+
+```json
+{"readers": {"tools": ["file_read", "file_list"], "includes": ["basic"]},
+ "lookup":  {"description": "Look things up", "tools": ["web_*"], "includes": ["readers"]}}
+```
+
+- **Refused on write.** Admin and `nerva config set` refuse the value and give the reason
+  when there is an include cycle (named in full, such as `include cycle: a -> b -> a`), an
+  include that names no toolset, or a name a built-in group already uses. They also
+  refuse more than 32 toolsets, more than 64 entries in one list and a toolset that
+  resolves to more than 256 names. Two toolsets may include the same third one.
+- An agent's `tools:` list can name toolsets as well, for example
+  `tools: ["@readers", "time"]`.
+
+**Fails closed.** A reference to a toolset that does not exist offers nothing. A stored
+`llm.custom_toolsets` value that would now be refused, from a restored backup or a hand
+edit, is not used at all. References to your toolsets then offer nothing, while the
+built-in groups still work. A stored `llm.channel_tools` value that fails its check gives
+every turn that names a channel no tools: that includes the HUD's own web and voice turns
+and the kanban workers, which run on the channel `internal`. When the settings store itself
+cannot be loaded, the hub keeps the last value it loaded. Turns without a channel, such as
+heartbeats and jobs, are not affected.
+
+**Check it:** Console → Admin → Inspector shows the Telegram offer in its two inbound views.
+From a terminal, `nerva inspect --channel <name>` shows any channel (H030, below). Each
+turn's `tool_profile` event lists what was withheld.
+
+**Revert:** set both back to `{}`.
+
+### H030 — see what a named channel is offered, and why
+
+`nerva inspect --as inbound-owner --channel whatsapp --section tools` shows what a turn from
+you on WhatsApp is offered right now. Use `--as inbound` for a stranger on that channel.
+Use `--as owner` or `--as guest` with `--channel voice` or `--channel web` for the HUD's own
+channels. The answer comes from the running hub (`GET /api/admin/inspector` with the admin
+token), so it reflects the hub's registered tools, settings and backends.
+
+The tools section shows:
+
+- **The channel's own list** in `llm.channel_tools`, or a note that it has none and keeps
+  its posture's offer. An entry that reaches no tool registered on this hub is named, for
+  example `speak` while the Media Director is off, or a toolset that does not exist.
+- **Every offered tool**, as before.
+- **Why each other tool is withheld**, one line per reason, for example
+  `approval-bound: on an external channel the owner is offered it only with
+  llm.inbound_actuation on: desktop_run, file_write`. The reason is the first rule that
+  refused the tool, recorded by the same resolution that decides the offer, so the two
+  always agree. If that resolution cannot say why, the offer is still shown and the
+  reasons are reported as unavailable. Other reasons include the channel's list, the
+  guest list (`llm.guest_tools`), a switch that is off (with the `nerva config set`
+  command that turns it on) and an unavailable backend, such as `execute_code` without a
+  Docker or WASM sandbox.
+- **Setup needed:** an offered `web_search` with no search backend of yours, or both web
+  tools when the websearch plugin is not loaded. `nerva config env --credentials` lists the
+  search keys.
+
+To change one channel's tools, write that channel's list:
+`nerva config set llm.channel_tools.whatsapp '["time", "@web"]'`. Every other channel keeps
+its list. `nerva config unset llm.channel_tools.whatsapp` gives WhatsApp its posture's offer
+back. Writing the whole `llm.channel_tools` value, with
+`nerva config set llm.channel_tools '{…}'` or in Admin → Settings, replaces every channel's
+list: a channel the new value leaves out goes back to its posture's offer.
+A malformed list is refused and the stored one stays. A running hub picks up a change from
+`nerva config set` within 30 seconds; run `nerva inspect` again to see it. `--channel` needs
+a human view and a channel name a turn can be bound with: lower case, at most 32
+characters, and not `unknown`. Anything else stops the command with exit code 2 before it
+contacts the hub. The HUD's Inspector panel still shows only the five fixed views.
+
 ## Variable names — `NERVA_<X>` and `JARVIS_<X>` are one variable (RB-2)
 
 The product is Nerva; `jarvis-hub` is the engine's codename. Every hub variable on this
@@ -2058,6 +2294,39 @@ Names that stay `JARVIS_`-only because nothing in the hub reads them through the
 `$JARVIS_ADMIN_TOKEN` / `$JARVIS_USER_TOKEN` shell variables in the generated API sweep
 snippets (`scripts/gen_api_sweep.py`, text for a human to paste).
 
+## What each variable is for — `nerva config env` (H264)
+
+`nerva config env` lists the variables the hub reads by name, set or unset, with their shipped
+default and purpose (`--json` adds the type), and never a value. Names built at run time are
+recognised but not listed one by one, so they have no purpose, type or default there:
+`NERVA_ROLE_*`, `NERVA_VLM_*` and `NERVA_TERMINAL_SSH_*` (the SSH host switch, its host list,
+its known-hosts file and its connect timeout). `nerva config check` and
+`nerva doctor` use the same list to name a variable set in a `.env` file that nothing reads.
+The list is `agents/core/env_registry.json`, which `python scripts/gen_env_registry.py`
+writes from the typed reads in the code, `.env.example` and this page.
+
+A purpose comes from the comment above the name in `.env.example`, else from this page: the
+paragraph under a heading that names the variable (under a heading that names several, only
+the first gets the paragraph) or a table row's purpose column, never its `Default` column.
+A cloud model provider key gets its sentence from `agents/core/llm/hermes_provider_table.py`,
+which lists the providers that read it. A reviewed sentence in `scripts/gen_env_registry.py`
+wins over all of these: `PURPOSES` for hub variables and `OTHER_PURPOSES` for the other names
+`.env.example` asks for.
+
+Extraction cannot tell a sentence about the name under it from a comment written for several
+names, a list of values or a side note. A comment above a run of names goes to each of them;
+a comment followed by a line for each name goes to the first name only (the backup caps were
+like that). `tests/test_h264_env_registry.py` checks four heuristics, not meaning: no two
+variables share one purpose, every purpose has at least four words, no purpose opens with
+another variable's name, and every reviewed sentence belongs to a variable the registry
+lists. It also keeps the reviewed sentences of the purposes a review found wrong. So when you
+add a variable, read its purpose in `nerva config env`; when it is not a sentence about that
+variable, give it one in `PURPOSES` or `OTHER_PURPOSES`.
+
+Still open: the registry does not yet give a default for every variable. 124 hub variables
+are read without a typed getter, so it lists no default for them. It does not yet say where
+each variable applies either.
+
 ## Updating the hub (H624)
 
 | Variable | Default | What it changes |
@@ -2067,3 +2336,104 @@ snippets (`scripts/gen_api_sweep.py`, text for a human to paste).
 
 Trust (which keys or commit an update may apply) is not an environment variable: it is pinned by an
 approval card (`nerva update trust`) and kept under `<data root>/update/`.
+
+## Safety-posture flags: what a value Nerva cannot read does (H274)
+
+Every switch below changes what Nerva may do without asking you, who can reach it, what
+leaves the machine, or which protection applies. Each is read through one parser
+(`env_config.env_flag`): `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off` (any case;
+`disable`/`disabled` also mean off), and unset or blank means the default. Each `NERVA_<X>`
+spelling is the same variable as `JARVIS_<X>`.
+
+A value Nerva cannot read — `JARVIS_HARDENED=ture`, `JARVIS_HOOKS=of` — never guesses:
+
+- When the default **is** the safe position, the flag stays there. A typo in
+  `JARVIS_ALLOW_INSECURE_BIND` cannot open the bind, and a typo in `JARVIS_STRICT_EGRESS`
+  cannot relax egress.
+- When the default is **not** the safe position, the hub **refuses to start**. That covers a
+  protection you switch on, such as `JARVIS_HARDENED`, and a kill switch that ships on, such
+  as `JARVIS_HOOKS`. Falling back would quietly leave the wider posture, so the refusal
+  names the variable as you spelled it, never its value, and says what the fallback would
+  have cost. It exits with status 78, so a service manager does not restart it in a loop.
+  Fix the spelling and start again.
+
+The two front-door flags (`JARVIS_CHANNEL_PAIRING`, `JARVIS_CHANNEL_OPEN`) refuse an
+unreadable value whichever way it points.
+
+| Flag | What the other position costs | Default | Safe position | A value Nerva cannot read |
+|---|---|---|---|---|
+| `JARVIS_HARDENED` | Off runs without the hardened profile: no required audit key, and the strict-egress and mutating-MCP overrides lift | off | on | refuses to start |
+| `JARVIS_STRICT_LOCAL` | Off lets requests reach cloud models | off | on | refuses to start |
+| `JARVIS_REQUIRE_SIGNED_SKILLS` | Off accepts skills that carry no valid signature | off | on | refuses to start |
+| `JARVIS_REQUIRE_REVIEWED_SKILLS` | Off installs marketplace skills nobody moderated | off | on | refuses to start |
+| `JARVIS_PLUGIN_LEAST_PRIVILEGE` | Off lets external-write plugins act for every agent they declare, without your grant (`JARVIS_PLUGIN_GRANTS`) | off | on | refuses to start |
+| `JARVIS_SAFE_MODE` | Off loads the added skills, MCP servers and extensions that safe mode leaves out | off | on | refuses to start |
+| `JARVIS_PERMISSION_LEDGER` | Off lets a first contact with an app, site, device, file root or terminal target pass without asking | off | on | refuses to start |
+| `NERVA_PUBLIC_PROFILE` | Off is the private install, which seeds the owner's personal knowledge graph | off | on | refuses to start |
+| `JARVIS_CHANNEL_PAIRING` | Off answers every sender who finds the chat bot | on | on | refuses to start |
+| `JARVIS_STRICT_EGRESS` | Off relaxes the outbound host checks on plugin and model traffic (`JARVIS_HARDENED` forces it on) | on | on | stays on |
+| `JARVIS_STRICT_MODELS` | Off only warns when routing picks a model outside an agent's approved list | on | on | stays on |
+| `JARVIS_LOG_REDACTION` | Off writes secrets that reach a log line unmasked | on | on | stays on |
+| `JARVIS_LSP_REQUIRE_SANDBOX` | Off starts language servers without the sandbox | on | on | stays on |
+| `JARVIS_MCP_STDIO_ENV_BASELINE` | Off hands every stdio MCP server the hub's whole environment, keys included | on | on | stays on |
+| `JARVIS_HOOKS` | On runs the owner's event hooks, commands included | on | off | refuses to start |
+| `JARVIS_LSP` | On starts third-party language servers after file writes in trusted workspaces | on | off | refuses to start |
+| `JARVIS_BROWSER_BROKER_ALLOW_LOOPBACK_HTTP` | On accepts browser artifact transfers over plain HTTP from loopback | on | off | refuses to start |
+| `DEV_MODE` | On serves developer-only routes | off | off | stays off |
+| `JARVIS_ALLOW_INSECURE_BIND` | On accepts a network bind with no token | off | off | stays off |
+| `JARVIS_ALLOW_INSECURE_SIGNIN` | On allows browser sign-in over plain HTTP from the network | off | off | stays off |
+| `JARVIS_DISABLE_CSP` | On serves the HUD without its Content-Security-Policy | off | off | stays off |
+| `JARVIS_METRICS_ALLOW_ANY_HOST` | On answers `/metrics` under any Host name | off | off | stays off |
+| `JARVIS_CHANNEL_OPEN` | On lets a chat bot with no allowlist and pairing off answer anyone | off | off | refuses to start |
+| `JARVIS_A2A_ENABLED` | On opens the agent-to-agent endpoint | off | off | stays off |
+| `JARVIS_ROOM_PEERS` | On accepts room members who live on other machines | off | off | stays off |
+| `JARVIS_ROOM_PEERS_ALLOW_HTTP` | On talks to room peers over plain HTTP | off | off | stays off |
+| `NERVA_WORKSPACE` | On serves the Nerva Workspace sign-in and API | off | off | stays off |
+| `JARVIS_ACTION_KERNEL` | On lets granted reversible actions run without waiting in the inbox | off | off | stays off |
+| `JARVIS_SMART_APPROVALS` | On lets a model reviewer approve calls for you | off | off | stays off |
+| `JARVIS_UNIFIED_ACTION_API` | On arms house, media and desktop actions | off | off | stays off |
+| `JARVIS_COMPANY_MODE` | On works an approved goal across turns and restarts | off | off | stays off |
+| `JARVIS_FILE_TOOLS` | On lets the model read your files and, after approval, change them inside the roots | off | off | stays off |
+| `JARVIS_TERMINAL_TARGETS` | On arms the `terminal_run` tool | off | off | stays off |
+| `JARVIS_TERMINAL_LOCAL_HOST` | On runs approved commands on this machine | off | off | stays off |
+| `JARVIS_TERMINAL_SSH_HOST` | On runs approved commands on SSH hosts | off | off | stays off |
+| `JARVIS_DESKTOP_HOST` | On lets the desktop operator drive this machine's desktop | off | off | stays off |
+| `JARVIS_DESKTOP_ISOLATED` | On declares the desktop isolated, the second key for host desktop control | off | off | stays off |
+| `JARVIS_PLAYWRIGHT_HOST` | On runs the browser operator on this machine | off | off | stays off |
+| `JARVIS_BROWSER_ALLOW_PRIVATE_URLS` | On lets governed browsing reach LAN and loopback addresses | off | off | stays off |
+| `JARVIS_VOICE_COMMANDS` | On runs owner-approved voice command programs | off | off | stays off |
+| `JARVIS_MEDIA_DIRECTOR` | On gives the model gated tools that play media or speak on house devices | off | off | stays off |
+| `JARVIS_MCP_AUTOCONNECT` | On starts every saved MCP server at boot | off | off | stays off |
+| `JARVIS_MCP_HTTP_CLIENT` | On connects to remote MCP endpoints over HTTP | off | off | stays off |
+| `JARVIS_MCP_ROUTE_TOOLS` | On lets MCP clients read hub state through its read-only routes | off | off | stays off |
+| `JARVIS_MCP_MUTATING_TOOLS` | On, with the route tools, lets MCP clients call hub routes that change things (`JARVIS_HARDENED` keeps them off) | off | off | stays off |
+| `JARVIS_HERMES_ENABLED` | On runs the Hermes agent runtime beside the hub | off | off | stays off |
+| `JARVIS_PROVIDER_PLUGINS` | On lets signed model-provider packages be installed | off | off | stays off |
+| `JARVIS_MODEL_PULL` | On lets onboarding download models | off | off | stays off |
+| `JARVIS_OS_ALLOW_HARDLINKS` | On lets the Jarvis OS vault reader open hard links | off | off | stays off |
+| `JARVIS_PASSIVE_CAPTURE` | On feeds clipboard, browser and file context into memory | off | off | stays off |
+| `JARVIS_FAULT_INJECT` | On lets the test harness patch network, disk and clock calls in the running hub | off | off | stays off |
+| `JARVIS_WRITEBACK_LIVE` | On performs real writes to Notion, GitHub, calendars and the like after approval | off | off | stays off |
+| `JARVIS_SOCIAL_LIVE` | On posts to social accounts after approval | off | off | stays off |
+| `JARVIS_CALL_LIVE` | On places real phone calls after approval | off | off | stays off |
+| `JARVIS_E2E_SYNC` | On syncs encrypted configuration and skills with your other devices | off | off | stays off |
+| `JARVIS_ORACLE_WATCH` | On polls a GitHub repository every 30 seconds | off | off | stays off |
+| `JARVIS_ROLE_APPROVAL_JUDGE_ALLOW_REMOTE` | On sends queued approvals to a remote judge model | off | off | stays off |
+| `JARVIS_ROLE_VIDEO_ALLOW_REMOTE` | On sends video to a remote model | off | off | stays off |
+| `NERVA_CODEX_IMAGE_OAUTH_ENABLED` | On sends image prompts to the Codex image service with your OAuth token | off | off | stays off |
+
+The list is in code as `boot_guards.POSTURE_FLAGS`. `tests/test_h274_posture_flags.py` keeps
+it honest. It reads every boolean flag read in `agents/` and `serve.py` and fails when a read
+passes a default other than the one declared here. It also fails when a boolean flag is
+neither in this table nor on its list of switches that change no posture, or when this
+table and the list disagree.
+
+This table is the last section on purpose. Where `.env.example` says nothing about a variable,
+`scripts/gen_env_registry.py` describes it with the first entry in this file that names it, so
+the sections above keep their descriptions, and this table's second column is used only for a
+flag nothing else describes.
+
+Not covered here: the posture knobs that are not on/off switches have their own refusals at
+start. These are `JARVIS_TASK_MEDIATION`, `JARVIS_TRUSTED_PROXIES`, `JARVIS_ALLOWED_HOSTS` and
+the CA variables. Runtime settings such as `security.*` and `llm.*` live in the settings
+store, not the environment.

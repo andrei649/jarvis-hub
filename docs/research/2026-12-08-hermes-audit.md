@@ -4,6 +4,8 @@ December 8, 2026 · [Nerva source under review](https://github.com/andrei649/jar
 
 **Try Nerva alongside Hermes. Keep the existing installation available.** The most consequential unknowns are recovery after interruption, migration without lost state, memory boundaries and duplicate external effects. Start with SW-01 to identify the actual client, running backend and profile. A successful test of one checkout says little about a different running installation.
 
+**December 9 update.** [Hermes 1.0 and subsequent development](2026-12-09-hermes-olympus.md) supersedes the release information below. The December 8 counts remain the baseline.
+
 ## What happened to the 697?
 
 Every identifier survives exactly once in the [contract review](2026-12-08-hermes-audit.csv). The [original inventory](../HERMES_CAPABILITIES.md) measures a frozen August 31 target. The November finish decision selected a narrower set of everyday outcomes. Closing that queue did not satisfy every older requirement. This independent review leaves the original assessment and its IDs intact.

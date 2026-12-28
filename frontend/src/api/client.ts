@@ -1,4 +1,5 @@
 import { appUrl } from '../base-path';
+import { backupSaveWorker, saveBackup } from './backup-save';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, ownerSession, requireSignIn } from './owner-session';
 /* HUD v2 · API client — same-origin fetch with an optional user token and graceful
    errors. The guarded endpoints (/api/agents, /dashboard, /tasks, /ticker) are
@@ -318,7 +319,7 @@ export async function apiExportBlender(source: string): Promise<Blob> {
  *  - No header credential (the owner's cookie session, or loopback): an anchor to the
  *    same-origin URL; the browser streams it straight to disk with the cookie.
  *  - A header token: the File System Access API, piping the response body to the file.
- *  - Neither: refused (`stream_unavailable`) rather than buffered as a Blob. */
+ *  - For backups without a picker, the HUD worker can hand the stream to the browser. */
 export async function apiDownload(path: string, filename: string, opts?: { admin?: boolean }): Promise<'navigated' | 'streamed'> {
   const headers = buildHeaders(opts?.admin);
   const needsHeader = !!(headers['X-User-Token'] || headers['X-Admin-Token']);
@@ -329,16 +330,27 @@ export async function apiDownload(path: string, filename: string, opts?: { admin
     return 'navigated';
   }
   const picker = (globalThis as any).showSaveFilePicker;
-  if (typeof picker !== 'function') {
+  const backup = path.startsWith('/api/admin/backup/download?');
+  const worker = typeof picker !== 'function' && backup
+    ? backupSaveWorker() : null;
+  if (typeof picker !== 'function' && !worker) {
     throw Object.assign(new Error('stream_unavailable'), { status: 0, body: { error: 'this browser cannot stream a download sent with a token: sign in as the owner (session) or copy the archive from the backups folder' } });
   }
-  const handle = await picker({ suggestedName: filename });
+  const handle = worker ? null : await picker({ suggestedName: filename });
   headers.Accept = 'application/octet-stream';
-  const res = await fetch(appUrl(path), { method: 'GET', headers, credentials: 'same-origin', cache: 'no-store' });
+  const res = await fetch(appUrl(path), { method: 'GET', headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
   if (!res.ok || !res.body) {
     let body: unknown;
     try { body = await res.json(); } catch { /* non-JSON */ }
     throw Object.assign(new Error(`GET ${path} -> ${res.status}`), { status: res.status, body });
+  }
+  if (backup && (res.status !== 200 || res.headers.get('Content-Type')?.split(';')[0] !== 'application/octet-stream')) {
+    await res.body.cancel();
+    throw Object.assign(new Error('invalid_backup'), {body:{error:'Expected a complete backup archive'}});
+  }
+  if (worker) {
+    await saveBackup(worker, res, filename);
+    return 'navigated';
   }
   const writable = await handle.createWritable();
   await res.body.pipeTo(writable);
@@ -355,9 +367,10 @@ export async function apiPutBytes<T = unknown>(path: string, data: Blob, opts?: 
 }
 
 export async function apiPost<T = unknown>(path: string, body?: unknown,
-  opts?: { admin?: boolean; accept?: AcceptRefusal; timeoutMs?: number }): Promise<T> {
-  const reqOpts = (opts?.admin !== undefined || opts?.timeoutMs !== undefined)
-    ? { admin: opts?.admin, timeoutMs: opts?.timeoutMs }
+  opts?: { admin?: boolean; accept?: AcceptRefusal; timeoutMs?: number; idempotencyKey?: string }): Promise<T> {
+  const reqOpts = (opts?.admin !== undefined || opts?.timeoutMs !== undefined || opts?.idempotencyKey !== undefined)
+    ? { admin: opts?.admin, timeoutMs: opts?.timeoutMs,
+        headers: opts?.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : undefined }
     : undefined;
   const res = await request('POST', path, body, reqOpts);
   if (!res.ok) {
@@ -378,6 +391,10 @@ export async function postStream(
 ): Promise<void> {
   const res = await request('POST', path, body, opts);
   if (!res.ok) await failMutation('POST', path, res);
+  return readLegacyStream(res, path, onEvent);
+}
+
+async function readLegacyStream(res: Response, path: string, onEvent: (evt: any) => void): Promise<void> {
   if (!res.body) throw Object.assign(new Error(`stream ${path} -> ${res.status}`), { status: res.status });
   const reader = res.body.getReader();
   const dec = new TextDecoder();
@@ -403,6 +420,184 @@ export async function postStream(
     throw err;
   }
   if (buf) flush(buf);
+}
+
+/** An opted-in chat turn sends its prompt once and keeps only its relay secret in this call. */
+export async function postReconnectStream(path: '/chat/stream', body: unknown, onEvent: (evt: any) => void,
+  opts: { turnId: string; admin?: boolean; signal?: AbortSignal; isCurrent: () => boolean;
+    onReconnectStateChange?: (active: boolean) => void; savePartial?: boolean }): Promise<void> {
+  if (!/^[a-f0-9]{32}$/.test(opts.turnId) || !globalThis.crypto?.getRandomValues)
+    throw new Error('secure chat reconnection unavailable');
+  const secret = Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
+  const headers = { 'X-Nerva-Turn-Id': opts.turnId, 'X-Nerva-Reconnect': secret };
+  let cursor = 0;
+  let complete = false;
+  let accepted = false;
+  let sendUncertain = false;
+  let unrecoverable = false;
+  const current = () => {
+    if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!opts.isCurrent()) throw new Error('chat identity changed during reconnection');
+  };
+  const send = async (target: string, cursorHeader?: number, timeoutMs?: number): Promise<Response> => {
+    current();
+    if (needsOwnerSession('POST')) await loadOwnerSession();
+    current();
+    const requestHeaders: Record<string, string> = { ...buildHeaders(opts.admin, 'POST'), ...headers,
+      Accept: 'text/event-stream', ...(cursorHeader === undefined ? {} : { 'Last-Event-ID': String(cursorHeader) }) };
+    if (target === path) {
+      requestHeaders['Content-Type'] = 'application/json';
+      if (opts.savePartial) {
+        requestHeaders['X-Nerva-Save-Partial'] = '1';
+        requestHeaders['X-Nerva-Save-Tool-Outcomes'] = '1';
+      }
+    }
+    const timeout = timeoutMs ? new AbortController() : null;
+    const signal = timeout ? opts.signal ? AbortSignal.any([opts.signal, timeout.signal]) : timeout.signal : opts.signal;
+    const timer = timeout ? setTimeout(() => timeout.abort(), timeoutMs) : undefined;
+    try {
+      const response = await fetch(appUrl(target), { method: 'POST', headers: requestHeaders,
+        ...(target === path ? { body: JSON.stringify(body) } : {}), signal,
+        redirect: 'error', credentials: 'same-origin', cache: 'no-store' });
+      if (response.status === 401 && isNetworkedOrigin() && !getToken() && typeof window !== 'undefined') requireSignIn();
+      return response;
+    } finally { if (timer !== undefined) clearTimeout(timer); }
+  };
+  const discard = () => {
+    if (!opts.isCurrent()) return;
+    const timeout = new AbortController();
+    setTimeout(() => timeout.abort(), 1000);
+    const requestHeaders = { ...buildHeaders(opts.admin, 'POST'), ...headers };
+    void fetch(appUrl('/chat/stream/discard'), { method: 'POST', headers: requestHeaders,
+      signal: timeout.signal, redirect: 'error', credentials: 'same-origin', cache: 'no-store' }).catch(() => {});
+  };
+  const readOrdered = async (res: Response) => {
+    if (!res.body) throw new Error('chat stream missing body');
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let lines: string[] = [];
+    let broken = false;
+    const deliver = () => {
+      if (!lines.length) return;
+      const eventLines = lines;
+      lines = [];
+      if (eventLines.every(line => line.startsWith(':'))) return;
+      const fields = eventLines.filter(line => !line.startsWith(':'));
+      if (fields.length !== 2 || !fields[0].startsWith('id:') || !fields[1].startsWith('data:'))
+        throw new Error('invalid chat stream event');
+      const idText = fields[0].slice(3).trim();
+      if (!/^[1-9][0-9]*$/.test(idText)) throw new Error('invalid chat stream event id');
+      const id = Number(idText);
+      if (!Number.isSafeInteger(id) || id !== cursor + 1) throw new Error('chat stream event gap');
+      const event = JSON.parse(fields[1].slice(5).trim());
+      current();
+      onEvent(event);
+      cursor = id;
+      if (event?.type === 'end' || event?.type === 'session_replaced') complete = true;
+    };
+    try {
+      while (!complete) {
+        current();
+        let timer!: ReturnType<typeof setTimeout>;
+        let abortRead!: () => void;
+        const idle = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(Object.assign(new Error('chat stream idle'), { transport: true })), 7000);
+          abortRead = () => reject(new DOMException('Aborted', 'AbortError'));
+          opts.signal?.addEventListener('abort', abortRead, { once: true });
+        });
+        const { done, value } = await Promise.race([reader.read(), idle])
+          .catch(() => { current(); throw Object.assign(new Error('chat stream disconnected'), { transport: true }); })
+          .finally(() => { clearTimeout(timer); opts.signal?.removeEventListener('abort', abortRead); });
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let lineEnd: number;
+        while ((lineEnd = buffer.indexOf('\n')) >= 0) {
+          const line = buffer.slice(0, lineEnd).replace(/\r$/, '');
+          buffer = buffer.slice(lineEnd + 1);
+          if (line) lines.push(line); else deliver();
+          if (complete) break;
+        }
+      }
+    } catch (error) { broken = true; throw error; }
+    finally {
+      if (complete || opts.signal?.aborted || broken) void reader.cancel().catch(() => {});
+    }
+  };
+  try {
+    let initial: Response | undefined;
+    try { initial = await send(path); }
+    catch (error) { sendUncertain = true; current(); /* The send may have reached the hub; only resume it. */ }
+    // A gateway can lose the response after forwarding the prompt. Only look up that turn.
+    const gatewayLostReply = initial?.status === 502 || initial?.status === 504;
+    if (gatewayLostReply) {
+      sendUncertain = true;
+      void initial?.body?.cancel().catch(() => {});
+    } else if (initial) {
+      if (!initial.ok) await failMutation('POST', path, initial);
+      accepted = initial.headers.get('X-Nerva-Reconnect') === '1';
+      if (!accepted) return readLegacyStream(initial, path, onEvent);
+      try { await readOrdered(initial); }
+      catch (error) { if (!(error as { transport?: boolean })?.transport) throw error; current(); }
+    }
+    if (complete) return;
+    opts.onReconnectStateChange?.(true);
+    let deadline = Date.now() + 10_000;
+    let backoff = 250;
+    const waitToResume = async (retryAfter?: string | null) => {
+      current();
+      const requested = !retryAfter ? 0 : /^\d+$/.test(retryAfter)
+        ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+      const delay = Math.min(deadline - Date.now(), Math.max(backoff, requested || 0));
+      backoff = Math.min(backoff * 2, 1000);
+      await new Promise<void>(resolve => {
+        const done = () => {
+          clearTimeout(timer);
+          opts.signal?.removeEventListener('abort', done);
+          resolve();
+        };
+        const timer = setTimeout(done, delay);
+        opts.signal?.addEventListener('abort', done, {once:true});
+      });
+      current();
+    };
+    if (gatewayLostReply && initial?.headers.has('Retry-After')) await waitToResume(initial.headers.get('Retry-After'));
+    while (!complete && Date.now() < deadline) {
+      current();
+      let response: Response;
+      try { response = await send('/chat/stream/resume', cursor, Math.min(2000, deadline - Date.now())); }
+      catch { await waitToResume(); continue; }
+      if ([502, 503, 504].includes(response.status)) {
+        void response.body?.cancel().catch(() => {});
+        await waitToResume(response.headers.get('Retry-After'));
+        continue;
+      }
+      if (!response.ok) await failMutation('POST', '/chat/stream/resume', response);
+      if (response.headers.get('X-Nerva-Reconnect') !== '1') throw new Error('chat resume not accepted');
+      accepted = true;
+      opts.onReconnectStateChange?.(false);
+      const before = cursor;
+      try { await readOrdered(response); }
+      catch (error) { if (!(error as { transport?: boolean })?.transport) throw error; current(); }
+      if (!complete) {
+        opts.onReconnectStateChange?.(true);
+        // A later break gets its own window only after actual progress.
+        if (cursor > before) {
+          deadline = Date.now() + 10_000;
+          backoff = 250;
+        } else await waitToResume();
+      }
+    }
+    if (!complete) throw Object.assign(new Error('chat stream incomplete after reconnection'), {reconnectExpired:true});
+  } catch (error) {
+    unrecoverable = true;
+    if ((accepted || sendUncertain) && !opts.signal?.aborted && error instanceof Error)
+      Object.assign(error, { reconnectUncertain: true });
+    throw error;
+  } finally {
+    opts.onReconnectStateChange?.(false);
+    if ((accepted || sendUncertain) && (complete || opts.signal?.aborted || unrecoverable)) discard();
+  }
 }
 
 export async function apiPut<T = unknown>(path: string, body?: unknown, opts?: { admin?: boolean; conflictIsExpected?: boolean; timeoutMs?: number }): Promise<T> {

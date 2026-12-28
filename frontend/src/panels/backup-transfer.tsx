@@ -8,7 +8,7 @@
    - By default a restore keeps the live credentials (security/) and hooks (hooks/); the
      owner can ask for them to be replaced too, and the card says so.
    - A download streams to disk (the browser's own download with the owner session, or
-     the File System Access API with a token); it is never held whole in the page.
+     a file picker or the HUD worker with a token); it is never held whole in the page.
    - An upload must be encrypted with this box's backup key; it is restore-drilled before
      it is listed, and one that fails is refused and not kept. Its restore card says it
      came from elsewhere.
@@ -40,31 +40,48 @@ export function restoreQueuedNote(r: any, name: string): string {
   return `restore of ${name} waits for your decision · ${card} in the decision inbox · ${restart}`;
 }
 
-/** Restore + download actions for one listed archive. */
-export function BackupRowActions({ name, uploaded = false, onNote }: { name: string; uploaded?: boolean; onNote: (s: string) => void }) {
+/** Keep each result next to the archive the owner chose. */
+export function BackupRowActions({ name, uploaded = false, onRestore }: { name: string; uploaded?: boolean; onRestore: () => void }) {
+  const [note, onNote] = useState('');
+  const [verifying, setVerifying] = useState(false);
+  const verify = async () => {
+    setVerifying(true);
+    onNote(`Checking ${name}…`);
+    try {
+      const r = await apiPost<any>('/api/admin/backup/verify', {name}, {admin:true});
+      const problem = r?.problem || Object.entries(r?.dbs || {}).find(([, status]) => status !== 'ok')?.join(' · ');
+      onNote(r?.ok ? `${name} · restore-drill OK · ${r.file_count || 0} files`
+        : `${name} · verify failed · ${problem || 'archive did not pass the drill'}`);
+    } catch (error) {
+      onNote(`${name} · verify failed · ${why(error)}`);
+    } finally { setVerifying(false); }
+  };
   const [replace, setReplace] = useState(false);
   const download = () => {
     apiDownload(`/api/admin/backup/download?${new URLSearchParams({ name })}`, name, { admin: true })
-      .then((how) => onNote(how === 'streamed' ? `downloaded ${name}` : `download of ${name} started in your browser`))
+      .then((how) => onNote(how === 'streamed' ? `downloaded ${name}` : `download of ${name} started in your browser · keep this tab open and check Downloads for completion`))
       .catch((x: any) => { if (x?.name !== 'AbortError') onNote(`not downloaded · ${why(x)}`); });
   };
   const restore = () => apiPost('/api/admin/backup/restore', { name, replace_credentials: replace }, { admin: true })
-    .then((r) => { onNote(restoreQueuedNote(r, name)); return true; })
+    .then((r) => { onNote(restoreQueuedNote(r, name)); onRestore(); return true; })
     .catch((x: any) => { onNote(`restore not asked · ${why(x)}`); return false; });
   const what = replace ? 'including the credentials (security/) and hooks (hooks/)'
     : 'keeping the live credentials (security/) and hooks (hooks/)';
   return (
-    <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+    <span style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexWrap: 'wrap', maxWidth: '100%' }}>
       {uploaded && <Tag c="var(--amber)">uploaded</Tag>}
+      <button className="tool-btn" aria-label={`verify ${name}`} disabled={verifying} onClick={verify}>verify</button>
       <button className="tool-btn" aria-label={`download ${name}`} onClick={download}>download</button>
-      <label style={{ fontSize: 'var(--n-fs-meta)', display: 'inline-flex', gap: 3, alignItems: 'center' }}>
+      <label style={{ fontSize: 'var(--n-fs-meta)', display: 'inline-flex', gap: 3, alignItems: 'center', maxWidth: '100%' }}>
         <input type="checkbox" checked={replace} aria-label={`also replace credentials and hooks from ${name}`}
-          onChange={(e) => setReplace(e.target.checked)} />creds
+          onChange={(e) => setReplace(e.target.checked)} />
+        <span>Keep current credentials and hooks by default. Check to replace them.</span>
       </label>
       <ConfirmAction tier={RISK_TIER.IRREVERSIBLE_OR_MONEY} label="restore…" phrase="RESTORE" armedLabel="ask to restore"
         ariaLabel={`restore ${name}`}
         prompt={`type RESTORE to ask for ${uploaded ? 'the UPLOADED archive ' : ''}${name} over the live data, ${what} (a card waits for your accept; a rollback snapshot is taken first):`}
         onConfirm={restore} />
+      {note && <span role="status" style={{flexBasis:'100%', minWidth:0, overflowWrap:'anywhere'}}>{note}</span>}
     </span>
   );
 }

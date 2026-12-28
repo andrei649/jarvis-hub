@@ -38,6 +38,7 @@ class WebTurn:
     choice: HistoryChoice | None = None
     history: str = ""
     route_scope: str = ""
+    preload_skills: tuple[str, ...] = ()
 
 
 @dataclass
@@ -93,7 +94,10 @@ async def preview(orch, request):
 async def prepare(orch, request, *, owner):
     choice = request.cloud_history
     if choice is None:
-        return WebTurn(request.message, request.session_id, request.agent)
+        skills = tuple(getattr(request, "preload_skills", None) or ())
+        if skills and owner is not True:
+            raise HTTPException(403, "skill_preload_owner_required")
+        return WebTurn(request.message, request.session_id, request.agent, preload_skills=skills)
     if not owner:
         raise HTTPException(403, "cloud_history_owner_required")
     if request.session_id != choice.session_id or request.agent != choice.agent:
@@ -120,6 +124,12 @@ def web_turn(turn):
 
 def web_turn_active():
     return _turn.get() is not None
+
+
+def selected_agent() -> str | None:
+    """The desktop recipient, including the default normally left to classification."""
+    scope = _turn.get()
+    return scope.turn.agent if scope is not None and scope.active else None
 
 
 def remember_current_inputs(agent, text, plugin_block, runtime_block):
@@ -156,6 +166,8 @@ def cloud_prompt(router, backend, model, agent, session_id):
     if not scope.active:
         raise data_handling.DataHandlingRefused("cloud chat turn has ended")
     turn = scope.turn
+    if turn.preload_skills:
+        raise data_handling.DataHandlingRefused("preloaded skills require a local model")
     if turn.message.lstrip().startswith("/"):
         raise data_handling.DataHandlingRefused("cloud chat cannot verify this command's expanded context")
     if turn.session_id is not None and turn.session_id != session_id:

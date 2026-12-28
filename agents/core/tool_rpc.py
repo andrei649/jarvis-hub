@@ -9,7 +9,9 @@ surface instead of round-tripping every step through the LLM context →
 This module is the **governed RPC surface** — the security-critical core:
 
   * **Allowlist:** only explicitly registered tools are callable; anything else
-    is denied (the sandbox can't reach arbitrary host functions).
+    is denied (the sandbox can't reach arbitrary host functions). A registered
+    name is one registration (H294): a second ``register_tool`` under it is
+    refused and changes nothing unless the registrar passes ``replace=True``.
   * **Risk gating:** read-only tools run inline; *gated* (external/mutating)
     tools never execute from the sandbox — they enqueue an ask-tier governed
     task and return ``approval_required`` (the script can't escalate).
@@ -598,8 +600,21 @@ class ToolRPCServer:
         risk: str | None = None,
         rollback: RollbackContract | None = None,
         visible: Callable[[], bool] | None = None,
+        replace: bool = False,
     ) -> "ToolRPCServer":
         """Expose one tool. ``gated=True`` ⇒ external/mutating ⇒ needs approval.
+
+        ``replace`` (H294) is the registrar's explicit word that it means to take over
+        a name that is already registered. Without it a registered name is refused
+        (``ValueError``) and the standing registration stays exactly as it was: its
+        handler, its gate, its ``visible`` rule, its declared effect and the
+        registration id approvals and room grants are bound to. So the last writer
+        does not win, and a second registrar cannot turn a gated tool into an inline
+        one by reusing its name. ``replace=True`` swaps the whole registration
+        (nothing of the old one is inherited), is logged, and is still refused while
+        a call to the tool is in flight. It must be a real ``bool``. A name revoked
+        with :meth:`unregister_tool` is free again and needs no such word. A
+        registration refused for any reason changes nothing.
 
         ``untrusted_output=True`` declares that what the handler returns is content
         from outside the box (a web page, a search result, an OSINT lookup). The tool
@@ -659,12 +674,18 @@ class ToolRPCServer:
         left out of :meth:`tools` and refused by :meth:`handle` (as if not registered)
         unless the predicate answers ``True``; a predicate that raises hides it. An
         approved card still runs through :meth:`execute`, which the owner decided.
+        It is also the availability gate a registrar declares with the tool (a
+        backend that is not configured yet): a ``visible`` that is not callable
+        refuses the whole registration (H294), so a tool is never left on the
+        allowlist without the gate it asked for.
         """
         if name in BRIDGE_TOOL_NAMES:
             # G8 (H585): the tool-search bridge names are the loop's, unwrapped before a
             # call reaches this server; a tool registered under one would make the bridge
             # itself an authorizable action.
             raise ValueError(f"tool name is reserved for the tool-search bridge: {name}")
+        if type(replace) is not bool:
+            raise ValueError("replace must be a bool")
         if parallel_safe is not None and type(parallel_safe) is not bool:
             raise ValueError("parallel_safe must be a bool or None")
         effect = _effect_declaration(risk, rollback, gated=bool(gated))
@@ -698,6 +719,10 @@ class ToolRPCServer:
             raise ValueError("a call classifier requires a gated tool")
         if schema_overrides is not None and not callable(schema_overrides):
             raise ValueError("schema_overrides must be a zero-argument callable")
+        if visible is not None and not callable(visible):
+            # H294: checked before anything is installed, so a refused registration
+            # never leaves the tool on the allowlist without its availability rule.
+            raise ValueError("visible must be a zero-argument callable")
         if capability_id is not None:
             if (
                 not isinstance(capability_id, str)
@@ -716,6 +741,11 @@ class ToolRPCServer:
             "properties": {},
         }
         existing = self._tools.get(name)
+        if existing is not None and not replace:
+            # H294: the name is someone's registration. Refused before anything is
+            # touched, so a registrar that merely reuses the name cannot swap the
+            # standing handler, gate, availability rule or declared effect.
+            raise ValueError(f"tool name already registered: {name}")
         if existing is not None and existing.get("active_tasks"):
             raise RuntimeError(f"tool has in-flight calls: {name}")
         if _live(self._sync_threads.get(name)):
@@ -742,6 +772,11 @@ class ToolRPCServer:
             "active_tasks": set(),
         }
         spec["_consent_registration_key"] = trusted_registration_key(name, spec)
+        if existing is not None:
+            # H294: only reached with replace=True. Approvals and room grants bound to
+            # the old registration stop being live here, so the swap leaves a trace.
+            logger.warning("tool-rpc: tool %r replaced by its registrar (replace=True), now %s",
+                           name, _callable_identity(handler))
         self._tools[name] = spec
         if parallel_safe is None:
             self._parallel_safe.pop(name, None)
@@ -754,8 +789,6 @@ class ToolRPCServer:
         if visible is None:
             self._visible.pop(name, None)
         else:
-            if not callable(visible):
-                raise ValueError("visible must be a zero-argument callable")
             self._visible[name] = visible
         return self
 
@@ -912,6 +945,21 @@ class ToolRPCServer:
 
     async def handle(self, request: dict, *, actor: Optional[str] = None,
                      _execution_check: Callable[[str, Mapping], bool] | None = None) -> dict:
+        from .tool_recovery import active_capture, track
+
+        draft = active_capture.get()
+        if draft is not None and draft.tools and not draft.closed:
+            # Await the durable marker before reading the registration or checking admission.
+            name = str((request or {}).get("tool", ""))
+            registration = self._tools.get(name)
+            async with track(draft, name) as attempt:
+                if (str((request or {}).get("tool", "")) != name
+                        or self._tools.get(name) is not registration):
+                    return {"ok": False, "reason": "registration_changed", "tool": name}
+                return await self._handle(request, actor, _execution_check, attempt)
+        return await self._handle(request, actor, _execution_check, None)
+
+    async def _handle(self, request, actor, _execution_check, attempt):
         effective_actor = actor or self.agent
         name = str((request or {}).get("tool", ""))
         args = (request or {}).get("args") or {}
@@ -1027,7 +1075,11 @@ class ToolRPCServer:
                     from .approval_outcomes import tool_approval_scope
                     # Specialized intake finalization is not yet proven for this slice.
                     with tool_approval_scope(None):
+                        if attempt:
+                            attempt.dispatch()
                         task_id = intake(effective_actor, intake_args)
+                        if attempt:
+                            attempt.task_id = task_id
                 except ToolRPCValidationError as exc:
                     return refused(exc.reason)
                 except Exception:
@@ -1035,6 +1087,9 @@ class ToolRPCServer:
                     return refused("enqueue_failed")
                 self._record("toolrpc.gated", name, agent=effective_actor)
                 if review is not None:
+                    if attempt:
+                        # Review can wait for an owner decision. Keep the task link across a crash.
+                        await attempt.save()
                     if self._tools.get(name) is not spec:
                         return {"ok": False, "reason": "registration_changed", "tool": name,
                                 "task_id": task_id}
@@ -1108,10 +1163,14 @@ class ToolRPCServer:
                         self._tools.get(name) is spec
                         and trusted_registration_key(name, spec) == candidate),
                 ):
+                    if attempt:
+                        attempt.dispatch()
                     task_id = self._enqueue(
                         effective_actor, f"toolrpc.{name}", title,
                         payload=payload,
                         risk_tier=_RISK_TIER, autonomy_level="ask", origin="generated")
+                    if attempt:
+                        attempt.task_id = task_id
             except Exception:
                 logger.warning("tool-rpc gated enqueue failed", exc_info=True)
                 return refused("enqueue_failed")
@@ -1149,6 +1208,8 @@ class ToolRPCServer:
                 }
 
         try:
+            if attempt:
+                attempt.dispatch(spec["handler"])
             result = await self._invoke_handler(spec, args, effective_actor, name=name)
         except SyncHandlerBusy:
             return refused("tool_busy")
@@ -1200,6 +1261,9 @@ class ToolRPCServer:
         if spec is None:
             record_tool_refused()
             return {"status": "failed", "reason": "tool_not_allowed", "tool": name}
+        if spec.get("capability_id") == f"tool:mcp.{name}" and not spec["gated"]:
+            record_tool_refused()
+            return {"status": "failed", "reason": "approval_class_mismatch", "tool": name}
         args, denial = self._run_preflight(spec, args, name)
         if denial is not None:
             record_tool_refused()

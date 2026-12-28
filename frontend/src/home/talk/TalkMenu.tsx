@@ -47,6 +47,27 @@ export function TalkMenu({ label, ariaLabel, menuLabel, open: controlled, onOpen
   const setRef = useRef(set);
   setRef.current = set;
 
+  React.useLayoutEffect(() => {
+    if (!open || hook !== 'options') return;
+    const panel = document.getElementById(panelId);
+    const area = root.current?.closest('.n-areapage__body');
+    if (!panel || !area) return;
+    // The page header clips the first options even when the panel fits the viewport.
+    const fit = () => {
+      const room = panel.getBoundingClientRect().bottom - Math.max(0, area.getBoundingClientRect().top);
+      panel.style.maxHeight = `min(62vh, 560px, ${Math.max(0, Math.floor(room))}px)`;
+    };
+    fit();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    observer?.observe(area);
+    window.addEventListener('resize', fit);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', fit);
+      panel.style.removeProperty('max-height');
+    };
+  }, [open, hook, panelId]);
+
   useEffect(() => {
     if (!open || hold) return undefined;
     const away = (event: MouseEvent) => {

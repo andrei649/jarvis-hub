@@ -3,6 +3,7 @@ import { fmt, pick } from '../frame/strings';
 import {
   approveWorkshopBoardTask,
   cancelWorkshopBoardTask,
+  changeWorkshopTaskCorrection,
   executeWorkshopBoardTaskPlan,
   launchWorkshopBoardTask,
   listWorkshopBoardTasks,
@@ -18,6 +19,13 @@ interface PlanDraftState {
   baseRevision: number;
   dirty: boolean;
   steps: BoardTaskPlanStepInput[];
+}
+
+interface CorrectionDraftState {
+  baseRevision: number;
+  text: string;
+  dirty: boolean;
+  conflict: boolean;
 }
 
 const copy = {
@@ -39,6 +47,30 @@ const copy = {
     version: 'Base version',
     interrupted: 'Interrupted after restart; no task was rerun.',
     noSources: 'No attached source text.',
+    chatBinding: 'New tasks are linked to the current conversation for an explicit return to Chat.',
+    noChatBinding: 'New tasks have no current conversation binding. Review any correction manually.',
+    correction: 'Correction',
+    correctionForTask: 'Correction for task',
+    correctionNotice: 'Saved text is shared board data and can enter the next local generation attempt.',
+    correctionStatus: {
+      empty: 'No saved correction.',
+      held: 'Held for review. No saved result confirms use yet.',
+      used: 'Sent to the model for the saved result. Check whether it followed the correction.',
+      returned: 'Returned to Chat. Keep this text available to copy if the response was lost.',
+      discarded: 'Correction discarded.',
+    },
+    savedRevision: 'Saved revision',
+    savedText: 'Saved text to copy',
+    saveCorrection: 'Save correction',
+    discardCorrection: 'Discard saved correction',
+    returnCorrection: 'Return to Chat',
+    manualCorrection: 'Review manually. This task is not bound to the current conversation.',
+    stopBeforeReturn: 'Stop this task before returning its correction to Chat.',
+    retryPending: 'Retry pending. The next local request can include your saved correction.',
+    correctionConflict: 'Review the latest saved correction before replacing it. Your draft is preserved.',
+    useLatestRevision: 'Use latest revision',
+    correctionFailed: 'Correction request failed. Refresh to check the saved state. Your draft is preserved.',
+    returnFailed: 'Return did not complete. Refresh and review the saved correction.',
   },
   ro: {
     title: 'Sarcini pe planșă',
@@ -58,6 +90,30 @@ const copy = {
     version: 'Versiunea inițială',
     interrupted: 'Sarcină întreruptă după repornire; nu a fost reluată.',
     noSources: 'Niciun text sursă atașat.',
+    chatBinding: 'Sarcinile noi sunt legate de conversația curentă pentru întoarcere explicită în Chat.',
+    noChatBinding: 'Sarcinile noi nu sunt legate de o conversație curentă. Verifică manual orice corecție.',
+    correction: 'Corecție',
+    correctionForTask: 'Corecție pentru sarcina',
+    correctionNotice: 'Textul salvat este partajat pe planșă și poate intra în următoarea încercare locală de generare.',
+    correctionStatus: {
+      empty: 'Nicio corecție salvată.',
+      held: 'Păstrată pentru verificare. Niciun rezultat salvat nu confirmă încă folosirea ei.',
+      used: 'Trimisă modelului pentru rezultatul salvat. Verifică dacă modelul a respectat corecția.',
+      returned: 'Întoarsă în Chat. Textul rămâne disponibil pentru copiere dacă răspunsul s-a pierdut.',
+      discarded: 'Corecție eliminată.',
+    },
+    savedRevision: 'Revizia salvată',
+    savedText: 'Text salvat pentru copiere',
+    saveCorrection: 'Salvează corecția',
+    discardCorrection: 'Elimină corecția salvată',
+    returnCorrection: 'Întoarce în Chat',
+    manualCorrection: 'Revizuiește manual. Sarcina nu este legată de conversația curentă.',
+    stopBeforeReturn: 'Oprește sarcina înainte de a întoarce corecția în Chat.',
+    retryPending: 'Reîncercare în așteptare. Următoarea cerere locală poate include corecția salvată.',
+    correctionConflict: 'Revizuiește ultima corecție salvată înainte de înlocuire. Textul tău este păstrat.',
+    useLatestRevision: 'Folosește ultima revizie',
+    correctionFailed: 'Cererea de corecție a eșuat. Actualizează starea salvată. Textul tău este păstrat.',
+    returnFailed: 'Întoarcerea nu s-a încheiat. Actualizează și verifică corecția salvată.',
   },
 };
 
@@ -76,11 +132,15 @@ export function WorkshopBoardTasks({
   cards,
   lang,
   onApplied,
+  chatReturnKey,
+  onReturnCorrection,
 }: {
   boardId: string;
   cards: WorkshopCard[];
   lang: string;
   onApplied: () => void;
+  chatReturnKey?: string | null;
+  onReturnCorrection?: (task: BoardTask, stillCurrent: () => boolean) => Promise<boolean>;
 }) {
   const s = lang === 'ro' ? copy.ro : copy.en;
   const ws = pick(WORKSHOP_STRINGS, lang);
@@ -89,10 +149,13 @@ export function WorkshopBoardTasks({
   const [instruction, setInstruction] = useState('');
   const [planFirst, setPlanFirst] = useState(false);
   const [planDrafts, setPlanDrafts] = useState<Record<number, PlanDraftState>>({});
+  const [correctionDrafts, setCorrectionDrafts] = useState<Record<number, CorrectionDraftState>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
   const mounted = useRef(false);
+  const currentBoardId = useRef(boardId);
+  currentBoardId.current = boardId;
 
   useEffect(() => {
     mounted.current = true;
@@ -120,6 +183,20 @@ export function WorkshopBoardTasks({
       }
       return next;
     });
+    setCorrectionDrafts((prev) => {
+      const next: Record<number, CorrectionDraftState> = {};
+      for (const task of incoming) {
+        if (!task.correction) continue;
+        const existing = prev[task.id];
+        next[task.id] = existing?.dirty || existing?.conflict ? existing : {
+          baseRevision: task.correction.revision,
+          text: task.correction.text,
+          dirty: false,
+          conflict: false,
+        };
+      }
+      return next;
+    });
   };
 
   const refresh = async (forceResetTaskId?: number) => {
@@ -139,6 +216,7 @@ export function WorkshopBoardTasks({
   useEffect(() => {
     setTasks([]);
     setPlanDrafts({});
+    setCorrectionDrafts({});
     setLoaded(false);
     setError('');
     setCardId(cards[0]?.id || '');
@@ -151,7 +229,7 @@ export function WorkshopBoardTasks({
   }, [cards]);
 
   useEffect(() => {
-    if (!tasks.some((task) => ['planned', 'active'].includes(task.status))) return;
+    if (!tasks.some((task) => task.retry_pending || ['planned', 'active'].includes(task.status))) return;
     const timer = window.setInterval(() => {
       void refresh();
     }, 2000);
@@ -199,6 +277,7 @@ export function WorkshopBoardTasks({
         card_id: cardId,
         instruction: instruction.trim(),
         ...(planFirst ? { mode: 'plan_first' } : {}),
+        ...(chatReturnKey ? { return_key: chatReturnKey } : {}),
       });
       setInstruction('');
       await refresh();
@@ -314,6 +393,60 @@ export function WorkshopBoardTasks({
     }
   };
 
+  const changeCorrection = async (task: BoardTask, action: 'save' | 'discard') => {
+    const saved = task.correction;
+    const draft = correctionDrafts[task.id];
+    if (busy || !saved || !draft || draft.conflict || (action === 'save' && !draft.text.trim())) return;
+    const submittedText = draft.text;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await changeWorkshopTaskCorrection(boardId, task.id, {
+        action,
+        expected_revision: draft.baseRevision,
+        ...(action === 'save' ? { text: submittedText.trim() } : {}),
+      });
+      setCorrectionDrafts((prev) => {
+        const current = prev[task.id];
+        const editedSinceRequest = current?.text !== submittedText;
+        return { ...prev, [task.id]: {
+          baseRevision: response.task.correction?.revision ?? draft.baseRevision + 1,
+          text: editedSinceRequest ? current.text : response.task.correction?.text ?? '',
+          dirty: editedSinceRequest,
+          conflict: false,
+        } };
+      });
+      await refresh();
+    } catch (reason: any) {
+      if (reason?.status === 409) {
+        setCorrectionDrafts((prev) => ({ ...prev, [task.id]: { ...(prev[task.id] || draft), conflict: true } }));
+        setError(s.correctionConflict);
+      } else {
+        setError(s.correctionFailed);
+      }
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const returnCorrection = async (task: BoardTask) => {
+    if (busy || !onReturnCorrection) return;
+    setBusy(true);
+    setError('');
+    try {
+      if (!await onReturnCorrection(task, () => mounted.current && currentBoardId.current === boardId)) {
+        setError(s.returnFailed);
+        await refresh();
+      }
+    } catch {
+      setError(s.returnFailed);
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <section className="n-ws-tasks" aria-label={s.title}>
       <h3>{s.title}</h3>
@@ -356,6 +489,7 @@ export function WorkshopBoardTasks({
         <button type="button" className="n-btn" disabled={busy} onClick={() => void refresh()}>
           {s.refresh}
         </button>
+        <p className="n-ws-tasks__binding">{chatReturnKey ? s.chatBinding : s.noChatBinding}</p>
       </div>
       {error && <p role="alert">{error}</p>}
       {loaded && !tasks.length && <p>{s.empty}</p>}
@@ -368,6 +502,13 @@ export function WorkshopBoardTasks({
           };
           const hasEnabled = draft.steps.some((step) => step.enabled);
           const hasValidTitles = draft.steps.length > 0 && draft.steps.every((step) => step.title.trim().length > 0);
+          const correction = task.correction;
+          const correctionDraft = correctionDrafts[task.id] || (correction ? {
+            baseRevision: correction.revision, text: correction.text, dirty: false, conflict: false,
+          } : null);
+          const inactive = !['awaiting_plan_approval', 'planned', 'active'].includes(task.status) && !task.retry_pending;
+          const canReturn = correction?.status === 'held' && inactive && !!chatReturnKey &&
+            task.return_key === chatReturnKey && !!onReturnCorrection;
 
           return (
             <li key={task.id}>
@@ -376,6 +517,53 @@ export function WorkshopBoardTasks({
               </h4>
               <p>{task.instruction}</p>
               {task.status === 'interrupted' && <p role="status">{s.interrupted}</p>}
+              {task.retry_pending && <p role="status">{s.retryPending}</p>}
+
+              {correction && correctionDraft && (
+                <div className="n-ws-tasks__correction" role="region" aria-label={`${s.correction} #${task.id}`}>
+                  <label htmlFor={`n-ws-correction-${task.id}`}>{s.correctionForTask} #{task.id}</label>
+                  <textarea
+                    id={`n-ws-correction-${task.id}`}
+                    className="n-field"
+                    maxLength={2000}
+                    value={correctionDraft.text}
+                    onChange={(event) => setCorrectionDrafts((prev) => ({ ...prev, [task.id]: {
+                      ...correctionDraft, text: event.target.value, dirty: true,
+                    } }))}
+                  />
+                  <p>{s.savedRevision} {correction.revision} · {s.correctionStatus[correction.status]}</p>
+                  {correctionDraft.dirty && correction.text && correction.text !== correctionDraft.text && (
+                    <div><p>{s.savedText}</p><pre>{correction.text}</pre></div>
+                  )}
+                  <p>{s.correctionNotice}</p>
+                  {correctionDraft.conflict && (
+                    <div role="alert">
+                      <p>{s.correctionConflict}</p>
+                      <pre>{correction.text}</pre>
+                      <button type="button" className="n-btn" onClick={() => {
+                        setCorrectionDrafts((prev) => ({
+                          ...prev, [task.id]: { ...prev[task.id], baseRevision: correction.revision, conflict: false },
+                        }));
+                        setError('');
+                      }}>{s.useLatestRevision}</button>
+                    </div>
+                  )}
+                  <div className="n-ws-plan-editor__actions">
+                    <button type="button" className="n-btn" disabled={busy || correctionDraft.conflict || !correctionDraft.text.trim() || !correctionDraft.dirty}
+                      onClick={() => void changeCorrection(task, 'save')}>{s.saveCorrection}</button>
+                    {correction.status === 'held' && (
+                      <button type="button" className="n-btn" disabled={busy || correctionDraft.conflict || correctionDraft.dirty}
+                        onClick={() => void changeCorrection(task, 'discard')}>{s.discardCorrection}</button>
+                    )}
+                    {canReturn && (
+                      <button type="button" className="n-btn n-btn--primary" disabled={busy || correctionDraft.dirty || correctionDraft.conflict}
+                        onClick={() => void returnCorrection(task)}>{s.returnCorrection}</button>
+                    )}
+                  </div>
+                  {correction.status === 'held' && !inactive && <p>{s.stopBeforeReturn}</p>}
+                  {correction.status === 'held' && inactive && !canReturn && <p>{s.manualCorrection}</p>}
+                </div>
+              )}
 
               {task.status === 'awaiting_plan_approval' && (
                 <div

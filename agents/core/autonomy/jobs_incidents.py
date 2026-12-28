@@ -97,7 +97,7 @@ class JobIncidents:
         signature = hashlib.sha256((code + "\0" + normalized).encode()).hexdigest()
         now = datetime.now(UTC).isoformat()
         kind = classify_failure(code, safe_error)
-        # A closed signature stays closed (terminal); only a new error text opens a new one.
+        # A closed signature stays closed until the owner resumes the job.
         conn.execute("""INSERT INTO job_incidents
             (job_id,signature,state,first_seen,last_seen,occurrences,failure_count,error_code,safe_error,
              failure_type)
@@ -175,8 +175,8 @@ class JobIncidents:
             conn = self.store._conn
             conn.execute("BEGIN IMMEDIATE")
             try:
-                conn.execute("""UPDATE job_incidents SET state='closed',
-                    acknowledged_at=COALESCE(acknowledged_at,?) WHERE id=?""",
+                conn.execute("""UPDATE job_incidents SET state='closed', acknowledged_at=?
+                    WHERE id=? AND (state!='closed' OR acknowledged_at IS NULL)""",
                     (datetime.now(UTC).isoformat(), incident_id))
                 row = conn.execute("SELECT * FROM job_incidents WHERE id=?", (incident_id,)).fetchone()
                 conn.commit()

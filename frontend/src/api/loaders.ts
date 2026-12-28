@@ -331,7 +331,7 @@ export function createLatestRefreshRunner<TData, TLocality>({
 
 function normWeather(w: any) {
   return {
-    city: w.city || 'București', temp: w.temp ?? '—', desc: w.desc || '—',
+    city: typeof w.city === 'string' ? w.city.trim() : '', temp: w.temp ?? '—', desc: w.desc || '—',
     wind: w.wind || '—', humidity: w.humidity || '—', feels: w.feels || '—',
     updated: w.updated || '—', forecast: Array.isArray(w.forecast) ? w.forecast : [],
   };

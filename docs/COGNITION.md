@@ -24,11 +24,13 @@
    signal-to-noise high at any scale, a bigger store gets *more* useful over time, not
    slower or noisier.
 3. **Future-proof / neuroplastic — improves as technology improves.** The architecture
-   is storage- and model-agnostic so it *automatically exploits* better embeddings,
+   has storage and model interfaces for better embeddings,
    bigger context windows, cheaper storage, and faster hardware as they arrive. Every
    trace records its **embedding-model version**; the background maintenance path has a
    default-off **re-projection** hook (cortical remapping / neuroplasticity) that upgrades
-   old memories to new models during idle once a real embedder is supplied.
+   old memories to new models during idle once a real embedder is supplied. The
+   profile SQLite vector store instead scopes recall to the current embedding
+   destination; switching models does not migrate its older records.
    Working memory is **context-window-elastic**. See §6.
 4. **Local-first & honesty-anchored.** Everything runs on owned hardware; honesty
    (HEXACO Honesty-Humility) is structurally protected (§7 anti-sycophancy).
@@ -72,7 +74,7 @@ diagnostic anchor: if a *function* misbehaves, this is the *module/store/flag* t
 | 24 | **Neuroplasticity / cortical remapping** | Reorganization, relearning | **Re-embed / re-index** cold memories when a better model arrives (future-proofing) | `LivingMemory.reproject_stale` + scheduler embedder handoff ✅ | `embed_version` + optional `vector` in tier metadata | `cognition.memory_enabled` |
 | 25 | **Memory reconsolidation** | Recalled memory becomes labile → updatable | Update-on-recall + belief revision | `memory/bitemporal.py` ✅ + consolidation | bitemporal store | — |
 | 26 | **Gist vs verbatim** (fuzzy-trace) | Meaning trace vs detail trace | Tiered detail: gist hot, verbatim cold (both kept) | memory tiers 🟢 | tiered stores | — |
-| 27 | **Sparse distributed coding / engrams** | Efficient trace at scale | ANN sparse vector indices | `memory/qdrant_store.py` ✅ | vector backend | `VECTOR_BACKEND` |
+| 27 | **Sparse distributed coding / engrams** | Efficient trace at scale | Vector retrieval | `memory/store.py`, `memory/sqlite_vectors.py`, `memory/qdrant_store.py` ✅ | vector backend | `memory.vector_backend` / `VECTOR_BACKEND` |
 | 28 | **Prospective memory** | Remembering to act in future | Reminders + autonomy task queue | `autonomy/queue.py` ✅ | `autonomy.db` | — |
 | 29 | **Theory of Mind / mirror neurons** | Model others' beliefs/goals | User model (1st/2nd order) | `cognition/relational` 🟢 + profile | profile/relational | `cognition.relational_enabled` |
 | 30 | **Metacognition (PFC)** | Feeling-of-knowing, confidence | Calibration + reliable abstain ("I don't know") | `cognition/mastery` 🟢, `memory/metamemory` 🟢 | `kc.db` | `cognition.calibration_enabled` |
@@ -189,11 +191,11 @@ DailyReflector.run  (night window 22:00-07:00, gated by system.reflection_enable
 
 | Tech improves… | Brain analogy | Mechanism | Diagnostic |
 |---|---|---|---|
-| Better embedding model | Cortical remapping | Each trace stores `embed_version`; nightly **re-projection** upgrades old vectors when the orchestrator exposes `MemoryManager.embed`; mixed generations coexist meanwhile | check `embed_version` distribution; `run_memory_maintenance()["reprojection"]` |
+| Better embedding model | Cortical remapping | LivingMemory's `embed_version` and re-projection hook can refresh its tier vectors; profile SQLite vectors stay in the old namespace until source content is re-indexed | check `embed_version` distribution; check the active SQLite embedding destination |
 | Bigger context window | Larger working memory | Working-memory manager is **elastic** — uses as much context as the model exposes (caps from settings, not hard-coded) | check `cognition.working_set_tokens` vs model limit |
 | Cheaper / faster storage | More cortex | Tiering thresholds are settings; cold tier can be any backend (local SSD → object store) | check tier backend config |
 | Faster / bigger local model | Faster cortex | Existing hybrid router auto-detects loaded model; deep-slot escalation already present | `/api/llm/...` model report |
-| New vector DB | Neurogenesis (capacity) | `VECTOR_BACKEND` is pluggable (memory/Qdrant today); add backends behind the same interface | `VECTOR_BACKEND` setting |
+| New vector DB | Neurogenesis (capacity) | The same vector interface supports temporary memory, profile SQLite and Qdrant; `off` disables vector recall | `memory.vector_backend` setting; `VECTOR_BACKEND` when set to `environment` |
 
 **No hard caps.** Any limit (working-set tokens, tier sizes, consolidation batch) is a
 *setting with a generous default*, never a structural ceiling.

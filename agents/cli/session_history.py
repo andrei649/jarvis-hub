@@ -14,6 +14,7 @@ _TEXT_FIELDS = ("agent_id", "started_at", "ended_at", "summary", "title", "title
                 "archived_at", "pinned_at")
 _BOOL_FIELDS = ("archived", "pinned", "earlier_part")
 _INT_FIELDS = ("turn_count", "continuations")
+SOURCES = ("native", "hermes", "claude", "codex", "nerva", "unknown")
 _INVALID = "Invalid session history page"
 
 
@@ -22,9 +23,10 @@ def valid_cursor(value: object) -> bool:
 
 
 def validate_options(*, archived=False, limit=100, max_pages=10, cursor=None, agent=None,
-                     unassigned=False, older_than_days=None, query=None, as_of=None):
+                     unassigned=False, older_than_days=None, query=None, source=None,
+                     min_tool_calls=None, max_tool_calls=None, include_activity=False, as_of=None):
     """Validate caller input before constructing a client or requesting a page."""
-    if (type(archived) is not bool or type(unassigned) is not bool
+    if (type(archived) is not bool or type(unassigned) is not bool or type(include_activity) is not bool
             or type(limit) is not int or not 1 <= limit <= 1000
             or type(max_pages) is not int or not 1 <= max_pages <= 100
             or (cursor is not None and not valid_cursor(cursor))
@@ -35,6 +37,11 @@ def validate_options(*, archived=False, limit=100, max_pages=10, cursor=None, ag
                                                 or not 0 <= older_than_days <= 36500))
             or (query is not None and (not isinstance(query, str) or not query.strip()
                                        or len(query) > 256))
+            or (source is not None and source not in SOURCES)
+            or (min_tool_calls is not None and (type(min_tool_calls) is not int or min_tool_calls < 0))
+            or (max_tool_calls is not None and (type(max_tool_calls) is not int or max_tool_calls < 0))
+            or (min_tool_calls is not None and max_tool_calls is not None
+                and min_tool_calls > max_tool_calls)
             or (as_of is not None and not isinstance(as_of, datetime))):
         raise ValueError("Invalid session history options")
 
@@ -46,7 +53,7 @@ def _text(value):
     return value
 
 
-def project_page(raw, requested_limit):
+def project_page(raw, requested_limit, *, activity=False):
     """Copy the public metadata contract; never inspect or expose raw metadata."""
     if (not isinstance(raw, dict) or not isinstance(raw.get("sessions"), list)
             or len(raw["sessions"]) > requested_limit or "next_cursor" not in raw):
@@ -81,6 +88,12 @@ def project_page(raw, requested_limit):
                 if type(raw_row[field]) is not int or not 0 <= raw_row[field] <= 2**63 - 1:
                     raise ValueError(_INVALID)
                 row[field] = raw_row[field]
+        if activity:
+            source, calls = raw_row.get("source"), raw_row.get("tool_calls")
+            if (source not in SOURCES or "tool_calls" not in raw_row
+                    or (calls is not None and (type(calls) is not int or not 0 <= calls <= 2**63 - 1))):
+                raise ValueError(_INVALID)
+            row.update(source=source, tool_calls=calls)
         rows.append(row)
     if not rows and cursor is not None:
         raise ValueError(_INVALID)
@@ -105,10 +118,15 @@ def encode_history(document):
 
 
 def collect_history(client, *, archived=False, limit=100, max_pages=10, cursor=None,
-                    agent=None, unassigned=False, older_than_days=None, query=None, as_of=None):
+                    agent=None, unassigned=False, older_than_days=None, query=None,
+                    source=None, min_tool_calls=None, max_tool_calls=None,
+                    include_activity=False, as_of=None):
     validate_options(archived=archived, limit=limit, max_pages=max_pages, cursor=cursor,
                      agent=agent, unassigned=unassigned, older_than_days=older_than_days,
-                     query=query, as_of=as_of)
+                     query=query, source=source, min_tool_calls=min_tool_calls,
+                     max_tool_calls=max_tool_calls, include_activity=include_activity, as_of=as_of)
+    activity = (include_activity or source is not None or min_tool_calls is not None
+                or max_tool_calls is not None)
     now = as_of or datetime.now(UTC)
     now = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
     cutoff = now - timedelta(days=older_than_days) if older_than_days is not None else None
@@ -119,9 +137,12 @@ def collect_history(client, *, archived=False, limit=100, max_pages=10, cursor=N
     while True:
         requested = min(100, limit - len(matches))
         params = {"archived": str(archived).lower(), "limit": requested}
+        if activity:
+            params["activity"] = "true"
         if cursor is not None:
             params["cursor"] = cursor
-        rows, next_cursor = project_page(client.get("/sessions/page?" + urlencode(params)), requested)
+        rows, next_cursor = project_page(client.get("/sessions/page?" + urlencode(params)),
+                                         requested, activity=activity)
         if next_cursor is not None and next_cursor in seen_cursors:
             raise ValueError(_INVALID)
         if next_cursor is not None:
@@ -136,6 +157,14 @@ def collect_history(client, *, archived=False, limit=100, max_pages=10, cursor=N
             if agent is not None and row.get("agent_id") != agent:
                 continue
             if unassigned and row.get("agent_id") not in (None, ""):
+                continue
+            if source is not None and row["source"] != source:
+                continue
+            if min_tool_calls is not None and (row["tool_calls"] is None
+                                               or row["tool_calls"] < min_tool_calls):
+                continue
+            if max_tool_calls is not None and (row["tool_calls"] is None
+                                               or row["tool_calls"] > max_tool_calls):
                 continue
             if cutoff is not None:
                 stamp = _timestamp(row.get("started_at"))
@@ -163,10 +192,13 @@ def collect_history(client, *, archived=False, limit=100, max_pages=10, cursor=N
               "scanned_pages": pages, "scanned_rows": scanned, "stop_reason": reason,
               "filters": {"archived": archived, "agent": agent, "unassigned": unassigned,
                           "older_than_days": older_than_days, "query": query}, "as_of": now.isoformat()}
+    if source is not None or min_tool_calls is not None or max_tool_calls is not None:
+        result["filters"].update(source=source, min_tool_calls=min_tool_calls,
+                                 max_tool_calls=max_tool_calls)
     encode_history(result)
     return result
 
 
 def display_text(value):
     """Keep human output on one terminal line without server control sequences."""
-    return "".join(char if char.isprintable() else " " for char in str(value or ""))
+    return "".join(char if char.isprintable() else " " for char in str("" if value is None else value))

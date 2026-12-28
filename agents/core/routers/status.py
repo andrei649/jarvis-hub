@@ -34,13 +34,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from agents.core import paths, service_status, support_bundle
 from agents.core.app_state import get_gateway, get_orch
 from agents.core.llm.local_model_inventory import project_llm_status
-from agents.core.routers._deps import admin_guard, user_guard
+from agents.core.routers._deps import admin_guard, direct_local_owner, user_guard
 from agents.core.validation import is_valid_session_id
 from agents.core.web_helpers import nocache_json
 
@@ -362,6 +362,33 @@ def runtime_identity(request: Request):
     })
 
 
+class LocalProfile(BaseModel):
+    name: str
+    origin: str | None
+
+
+class LocalProfiles(BaseModel):
+    active: str
+    profiles: list[LocalProfile]
+    truncated: bool
+
+
+@router.get("/api/admin/local-profiles", dependencies=[Depends(admin_guard)], response_model=LocalProfiles)
+def local_profile_list(request: Request):
+    """List local profile names and verified browser origins for the direct owner."""
+    from agents.core import local_profiles
+
+    if not direct_local_owner(request):
+        raise HTTPException(403, "direct local owner required")
+    inventory = getattr(request.app.state, "profile_inventory", None)
+    if not inventory:
+        raise HTTPException(503, "local profiles unavailable")
+    try:
+        return nocache_json(local_profiles.discover(*inventory))
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(503, "local profiles unavailable") from None
+
+
 @router.get("/api/status/slots", dependencies=[Depends(user_guard)])
 async def status_slots():
     """H019 — who holds the slots ``GET /status`` counts (Hermes ``hermes status`` →
@@ -393,13 +420,14 @@ async def admin_inspector(agent: str = "jarvis", view: str = "owner",
                           section: Annotated[list[str] | None, Query()] = None):
     """H227 — what *agent* can do right now as *view* sees it: status, the tools its
     profile offers, the skills its prompt names, the MCP servers and the resolved prompt
-    (secrets masked, 64 KB at most). Read-only; ``section`` narrows it (repeatable)."""
-    from agents.core.inspector import SECTIONS, VIEWS, build_inspector
+    (secrets masked, 64 KB at most). Read-only; ``section`` narrows it (repeatable).
+    H030: a human view may name a channel, ``inbound-owner@whatsapp``."""
+    from agents.core.inspector import SECTIONS, VIEWS, build_inspector, known_view
 
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
-    if view not in VIEWS:
+    if not known_view(view):
         return nocache_json({"error": "unknown_view", "views": list(VIEWS)}, status_code=400)
     if section and any(name not in SECTIONS for name in section):
         return nocache_json({"error": "unknown_section", "sections": list(SECTIONS)}, status_code=400)

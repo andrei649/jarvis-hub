@@ -127,6 +127,9 @@ async def admin_mcp_list():
                 {
                     "name": t.name,
                     "description": t.description,
+                    "definition_digest": getattr(t, "definition_digest", None),
+                    **({"input_schema": getattr(t, "input_schema", None)}
+                       if getattr(srv, "require_tool_consent", False) and not getattr(t, "read_only", False) else {}),
                     "read_only": getattr(t, "read_only", None) is True,
                     **(p if (p := _tool_price_fields(srv, t))["cost_usd"] is not None else {}),
                 }
@@ -589,6 +592,7 @@ _WRITE = [Depends(admin_guard), Depends(_same_origin)]
 
 
 class MCPConsentGrantBody(BaseModel):
+    definition_digest: str = Field(..., pattern=r"^[a-f0-9]{64}$")
     tool: str = Field(..., min_length=1, max_length=200)
     duration: str = "once"
     session_id: Optional[str] = Field(None, max_length=200)
@@ -608,11 +612,13 @@ async def admin_mcp_grant_consent(name: str, body: MCPConsentGrantBody):
         return srv.grant_consent(
             body.tool.strip(),
             duration=body.duration,
+            expected_definition_digest=body.definition_digest,
             session_id=body.session_id,
             session_instance=body.session_instance,
         )
     except ValueError as exc:
-        return JSONResponse({"error": str(exc), "server": name}, status_code=400)
+        status = 409 if str(exc) in {"definition_changed", "unlisted_tool"} else 400
+        return JSONResponse({"error": str(exc), "server": name}, status_code=status)
 
 
 @router.delete("/api/admin/mcp/{name}/consent", dependencies=_WRITE)

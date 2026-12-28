@@ -358,51 +358,71 @@ async def _walk(checklist: ChecklistPlanner, context: Any) -> Any:
     return action
 
 
+def _plan_tasks_completed(ledger, run_id, goal, read_task) -> bool:
+    """Only certify the queued work named on the card, never its quality."""
+    from agents.core.autonomy.worker import AutonomyWorker
+
+    plan = goal.plan_steps()
+    # Read one extra row so omitted, repeated, refused or failed work cannot pass.
+    steps = ledger.steps(run_id, limit=len(plan) + 1)
+    if not plan or len(steps) != len(plan):
+        return False
+    seen = set()
+    for row, step in zip(plan, steps, strict=True):
+        if (step.kind, step.summary, step.outcome) != (row.kind, row.summary, "ok"):
+            return False
+        if not step.task_id or step.task_id in seen:
+            return False
+        seen.add(step.task_id)
+        task = read_task(step.task_id)
+        if task is None or task.id != step.task_id or not AutonomyWorker.task_succeeded(task):
+            return False
+        if any(getattr(task, key) != row.task.get(key) for key in ("agent", "kind", "title")):
+            return False
+        if any(key not in task.payload or task.payload[key] != value
+               for key, value in (row.task.get("payload") or {}).items()):
+            return False
+    return True
+
+
 def _default_graders(ledger: Any, read_task: Callable[[int], Any] | None):
-    """H462: deterministic fail-closed verifier and WorkJudge for scheduled company-mode runs."""
-    from types import SimpleNamespace
+    """Only the checks on the fingerprint-bound approval can certify the run."""
+    from agents.core.autonomy.goal_contract import PLAN_TASKS_COMPLETED
+    from agents.core.autonomy.work_judge import WorkJudge
+    from agents.core.autonomy.work_verifier import Check, WorkVerifier
 
-    from agents.core.autonomy.work_judge import GoalTerms, WorkJudge
+    async def _check(run_id, goal, *, record):
+        def completed():
+            return _plan_tasks_completed(ledger, run_id, goal, read_task)
 
-    def _verify_run(run_id: str):
-        snap = ledger.snapshot(run_id)
-        seen_subgoals = [
-            str(row.get("id"))
-            for row in list(snap.get("subgoals") or ())
-            if isinstance(row, dict) and row.get("id")
-        ]
-        if snap.get("tampered"):
-            ledger.record_verdict(
-                run_id, role="verifier", passed=False, reason="tampered ledger",
-                subgoals_seen=seen_subgoals,
-            )
-            return SimpleNamespace(passed=False, reason="tampered ledger")
-        steps = list(snap.get("steps") or ())
-        failed = [s for s in steps if s.get("outcome") in {"failed", "refused"}]
-        if failed:
-            reason = f"{len(failed)} step(s) failed or were refused"
-            ledger.record_verdict(
-                run_id, role="verifier", passed=False, reason=reason,
-                subgoals_seen=seen_subgoals,
-            )
-            return SimpleNamespace(passed=False, reason=reason)
-        ledger.record_verdict(
-            run_id, role="verifier", passed=True, reason="all checklist steps verified",
-            evidence=[f"steps:{len(steps)}"], subgoals_seen=seen_subgoals,
-        )
-        return SimpleNamespace(passed=True, reason="all checklist steps verified")
+        checks = goal.verifier_checks({PLAN_TASKS_COMPLETED: completed})
+        # A custom card cannot relabel a probe or mask a later owner subgoal.
+        if any(c.id.startswith("subgoal:") or (c.probe and c.describe != PLAN_TASKS_COMPLETED)
+               for c in checks) or not any(c.required for c in checks):
+            checks.append(Check(id="approval", describe="A distinct required check is needed",
+                                probe=None, required=True))
+        return await WorkVerifier(ledger).verify(run_id, checks, record=record)
+
+    async def _verify_run(run_id: str):
+        # A restart can leave the single verifier verdict written before judgement.
+        for verdict in ledger.verdicts(run_id):
+            if verdict.role == "verifier":
+                return verdict
+        found = _read_back(ledger.get(run_id), read_task)
+        if found.goal is None:
+            return ledger.record_verdict(run_id, role="verifier", passed=False, reason=found.reason)
+        return await _check(run_id, found.goal, record=True)
 
     async def _judge_run(run_id: str):
-        run = ledger.get(run_id)
-        found = _read_back(run, read_task) if run is not None else None
-        goal = getattr(found, "goal", None)
-        terms = GoalTerms(
-            goal_id=str(getattr(run, "goal_id", "") or ""),
-            title=str(getattr(goal, "title", None) or getattr(run, "title", "") or ""),
-            scope_kinds=getattr(goal, "scope_kinds", frozenset()) or frozenset(),
-            deliverable=str(getattr(goal, "deliverable", "") or ""),
-        )
-        return await WorkJudge(ledger).judge(run_id, terms)
+        found = _read_back(ledger.get(run_id), read_task)
+        if found.goal is None:
+            return ledger.record_verdict(run_id, role="judge", passed=False, reason=found.reason)
+        # Recheck even after a restart. Older versions counted steps as evidence.
+        current = await _check(run_id, found.goal, record=False)
+        if not current.passed:
+            return ledger.record_verdict(run_id, role="judge", passed=False, reason=current.reason,
+                                         evidence=current.evidence)
+        return await WorkJudge(ledger).judge(run_id, found.goal.goal_terms())
 
     return _verify_run, _judge_run
 

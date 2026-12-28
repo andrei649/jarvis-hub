@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Mapping
 from ipaddress import ip_address
 
@@ -179,6 +180,27 @@ def host_accepted(
     if host == normalize_host(bind_host) or host == normalize_host(server_host):
         return True
     return host in allowed
+
+
+def direct_loopback(connection) -> bool:
+    return bool(
+        connection.client and connection.client.host in {"127.0.0.1", "::1"}
+        and not any(key in connection.headers for key in (
+            "forwarded", "x-forwarded-for", "x-real-ip", "x-forwarded-host", "x-forwarded-proto",
+        ))
+    )
+
+
+def connection_host_accepted(connection) -> bool:
+    """HTTP and WebSocket requests share the same exact local profile binding."""
+    header = connection.headers.get("host", "")
+    host = normalize_host(header)
+    if re.fullmatch(r"nerva-[0-9a-f]{32}\.localhost", host):
+        # A previous tab must stop working when another profile takes its port.
+        return direct_loopback(connection) and host == getattr(connection.app.state, "profile_host", None)
+    server = connection.scope.get("server") or ("", 0)
+    return host_accepted(header, bind_host=env_str("JARVIS_HOST", "127.0.0.1"),
+                         server_host=server[0] or "", allowed=allowed_hosts())
 
 
 def assert_parseable_allowed_hosts(environ: Mapping[str, str] | None = None) -> None:

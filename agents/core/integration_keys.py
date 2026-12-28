@@ -21,6 +21,12 @@ values here instead:
 * **Choices.** Two non-secret choices are kept the same way: the search backend
   (``JARVIS_WEB_BACKEND``) and the video provider (``JARVIS_VIDEO_PROVIDER``, G19), each
   applied at start only with a value the panel offers.
+* **Names that are never stored (H499).** :func:`set_key` and :func:`set_choice` refuse a
+  name on ``code_env``'s denylist for persistent environment writes (loader, interpreter,
+  shell, launched-program, proxy and package-source variables, and the hub's own
+  configuration other than the two choices above) before anything is stored or placed;
+  :func:`apply_stored` skips one already in the store. Taking a stored value out is never
+  refused.
 * **``.env`` wins.** A name the environment already sets (the process environment or a
   ``.env`` file, under either spelling for a ``JARVIS_``/``NERVA_`` name) belongs to it:
   the panel shows it as "set in .env" and refuses to overwrite or remove it there. At
@@ -70,6 +76,16 @@ def _refuse_managed(name: str) -> None:
     from agents.core.managed_scope import check_env_write
 
     check_env_write(name)
+
+
+def _refuse_denied(name: str) -> None:
+    """H499 — raise ``code_env.EnvWriteRefused`` (a ``ValueError`` naming the variable, never
+    the value) when *name* is on the shared denylist for persistent environment writes. A
+    value stored here lands in the hub's own environment, so the caller's allowlist (built
+    from provider profiles and catalog data) is not the last word on what may be stored."""
+    from agents.core.code_env import check_persistent_write
+
+    check_persistent_write(name)
 
 
 def admin_managed(name: str) -> bool:
@@ -137,6 +153,16 @@ def _check(name: str, allowed: frozenset[str] | None) -> None:
         raise UnknownName(name)
 
 
+def _refuse_undeclared(name: str, *, choice: bool = False) -> None:
+    """H270 — the writer's own allowlist: raise ``UnknownName`` unless *name* is one the start
+    would apply (:func:`_allowed_names`: the Integrations panel's key names and the Channels
+    panel's secrets, or the panel's two choices). A caller's allowlist only narrows it, so no
+    caller can store, and place in the hub's environment, a name nothing declares."""
+    keys, choices = _allowed_names()
+    if name not in (choices if choice else keys):
+        raise UnknownName(name)
+
+
 # ── keys ─────────────────────────────────────────────────────────────────────────
 
 #
@@ -175,7 +201,9 @@ def set_key(name: str, value: str, *, allowed: frozenset[str] | None = None, own
     """Store *value* for key *name* (encrypted) and put it in effect now. *owner* is the
     panel entry it was typed for; *keep_owners* keeps the entries that already vouched for
     the same key (the owner confirmed it is the same key), else they are replaced."""
+    _refuse_denied(name)                # H499: first, whatever the caller's allowlist says
     _check(name, allowed)
+    _refuse_undeclared(name)            # H270: and only a declared name, whoever calls
     _refuse_managed(name)
     value = str(value or "").strip()
     if not value or len(value) > MAX_VALUE or any(ch in value for ch in "\r\n\x00"):
@@ -248,8 +276,14 @@ def status(name: str) -> dict:
 
 def set_choice(name: str, value: str) -> None:
     """Store a non-secret choice (``JARVIS_WEB_BACKEND``) and put it in effect; an empty
-    value removes it (back to the default)."""
+    value removes it (back to the default). H499: only a name the shared denylist lets
+    through can be stored (of the hub's own variables, the panel's two choices); taking a
+    stored choice out is never refused by it. H270: and only one of the panel's two choices
+    (``UnknownName`` otherwise); taking one out is never refused either."""
     value = str(value or "").strip()
+    if value:
+        _refuse_denied(name)
+        _refuse_undeclared(name, choice=True)
     _refuse_managed(name)
     with _LOCK:
         if env_owned(name):
@@ -306,6 +340,8 @@ def apply_stored() -> list[str]:
         logger.warning("integration keys not applied (type=%s)", type(exc).__name__)
         return []
     keys, choices = _allowed_names()
+    from agents.core.code_env import persistent_write_refusal  # H499: the shared denylist
+
     try:            # G1 — a name the administrator pinned is never overwritten by a stored copy
         from agents.core.managed_scope import env_pins
 
@@ -324,6 +360,12 @@ def apply_stored() -> list[str]:
             else:
                 continue
             if not name or not allowed_here or env_owned(name) or placed_here(name):
+                continue
+            if persistent_write_refusal(name) is not None:
+                # H499: stored by an older build, by hand or by another tool, and named by
+                # the catalog all the same: it never reaches the environment.
+                logger.warning("the stored integration value for %s is not applied: the name is on "
+                               "the environment-write denylist", name)
                 continue
             from agents.core.managed_scope import canonical_env
 

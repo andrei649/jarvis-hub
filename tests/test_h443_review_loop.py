@@ -448,7 +448,7 @@ async def test_an_injected_fact_is_neither_written_nor_held(hub):
 def test_the_gate_is_a_declared_route_only_setting_default_off(hub):
     spec = settings_db._SPEC[("memory", "write_approval")]
     assert spec["value"] is False and spec["kind"] == "toggle"
-    assert "the memory tool and /api/memory/remember still write" in spec["label"]   # says what it does not hold
+    assert "the memory tool and /api/memory/remember (including MCP)" in spec["label"]
     assert "POST /api/memory/approval" in settings_db.ROUTE_ONLY[("memory", "write_approval")]
     assert settings_db.route_only_problems("memory", {"write_approval": False})     # no generic write
     reply = hub.client.put("/api/admin/settings/memory", json={"values": {"write_approval": True}}, headers=ADMIN)
@@ -1215,3 +1215,150 @@ async def test_a_skill_proposed_from_a_conversation_that_is_not_clean_says_so(hu
     hub.model.replies.append(_reply(skills=update))
     await _end_turn(hub, "how do I deploy", "like this", session="web-2")
     assert hub.orch.reviewer.last_result["actions"] == ["Skill 'deploy-site' proposed (quarantined, pending review)"]
+
+
+def _review_vector(hub):
+    from unittest.mock import AsyncMock
+
+    from agents.core.memory.manager import MemoryManager
+
+    memory = hub.orch.memory = MemoryManager(graph_backend="memory", vector_backend="memory")
+    memory._embedder = SimpleNamespace(backend="hash", model="fixture")
+    memory.embed = AsyncMock(return_value=[1.0] * memory.vectors.dimension)
+    memory.remember = AsyncMock(wraps=memory.remember)
+    return memory.remember
+
+
+def test_direct_vector_requires_owner_and_preserves_exact_destination_after_restart(hub):
+
+    _gate(hub, True)
+    remember = _review_vector(hub)
+    body = {"text": "Private  line\nwith spacing", "metadata": {"source": "synthetic", "tags": ["private"]}}
+
+    def stage():
+        response = hub.client.post("/api/memory/remember", json=body, headers=ADMIN)
+        assert response.status_code == 202, response.text
+        reply = response.json()
+        assert reply["ok"] and reply["pending"] and not reply["applied"] and reply["id"] is None
+        assert reply["store"] == "temporary memory (cleared when the hub stops)"
+        assert reply["embedding"] == "hash"
+        return reply["proposal_id"]
+
+    first = stage()
+    assert stage() == first
+    (card,) = hub.queue.list("pending")
+    assert "Private" not in json.dumps(card) and "synthetic" not in json.dumps(card)
+    assert hub.client.get("/api/memory/proposals").status_code in (401, 403)
+    assert hub.client.post(f"/api/memory/proposals/{first}/decide",
+                           json={"approved": True}).status_code in (401, 403)
+    rejected = hub.client.post(f"/api/memory/proposals/{first}/decide", headers=ADMIN,
+                               json={"approved": False}).json()
+    assert rejected["status"] == "rejected"
+    pid = stage()
+    _gate(hub, False)
+    hub.orch.memory_proposals = MemoryProposalStore(hub.ledger)
+    (held,) = hub.client.get("/api/memory/proposals", headers=ADMIN).json()["pending"]
+    assert held["origin"] == "remember_api"
+    assert held["operations"] == [{"action": "add", "target": "vector", **body, "embedding": "hash",
+                                    "store": "temporary memory (cleared when the hub stops)"}]
+    remember.assert_not_awaited()
+    result = hub.client.post(f"/api/actions/{held['card']}/decide", headers=ADMIN,
+                             json={"approved": True}).json()["action"]["applied"]
+    assert result["applied"] and result["proposal"]["record_id"] == remember.await_args.kwargs["record_id"]
+    assert _rings(hub) == ([], [])
+    assert hub.client.post(f"/api/memory/proposals/{pid}/decide", headers=ADMIN,
+                           json={"approved": True}).status_code == 409
+    remember.assert_awaited_once()
+    assert remember.await_args.args[0] == body["text"]
+    assert remember.await_args.kwargs["metadata"] == body["metadata"]
+
+
+def test_direct_staging_never_falls_through_to_embedding(hub):
+    _gate(hub, True)
+    remember = _review_vector(hub)
+    body = {"text": "original", "metadata": {"text": "different"}}
+    assert hub.client.post("/api/memory/remember", headers=ADMIN, json=body).status_code == 400
+    assert hub.client.post("/api/memory/remember", headers=ADMIN,
+                           json={"text": "hold", "destination_revision": "stale"}).status_code == 409
+    hub.orch.memory_proposals = None
+    assert hub.client.post("/api/memory/remember", headers=ADMIN, json={"text": "hold"}).status_code == 503
+    remember.assert_not_awaited()
+
+
+def test_direct_interrupted_write_is_not_replayed(hub):
+    _gate(hub, True)
+    remember = _review_vector(hub)
+    remember.side_effect = RuntimeError("ambiguous result")
+    pid = hub.client.post("/api/memory/remember", headers=ADMIN, json={"text": "hold"}).json()["proposal_id"]
+    reply = hub.client.post(f"/api/memory/proposals/{pid}/decide", headers=ADMIN, json={"approved": True}).json()
+    assert reply["status"] == "failed" and reply["proposal"]["operations"][0]["outcome"] == "uncertain"
+    hub.orch.memory_proposals = MemoryProposalStore(hub.ledger)
+    assert not hub.client.get("/api/memory/proposals", headers=ADMIN).json()["pending"]
+    remember.assert_awaited_once()
+
+
+def test_changed_direct_record_cannot_apply_with_original_card(hub):
+    _gate(hub, True)
+    remember = _review_vector(hub)
+    pid = hub.client.post("/api/memory/remember", headers=ADMIN, json={"text": "hold"}).json()["proposal_id"]
+    raw = json.loads(hub.ledger.read_text(encoding="utf8"))
+    raw["proposals"][pid]["operations"][0]["text"] = "different"
+    hub.ledger.write_text(json.dumps(raw), encoding="utf8")
+    hub.orch.memory_proposals = MemoryProposalStore(hub.ledger)
+    assert hub.client.post(f"/api/memory/proposals/{pid}/decide", headers=ADMIN,
+                           json={"approved": True}).status_code == 409
+    remember.assert_not_awaited()
+
+
+@pytest.mark.parametrize("disable", [False, True])
+def test_mcp_remember_waits_and_rechecks_the_enabled_adapter(hub, monkeypatch, disable):
+    from unittest.mock import Mock
+
+    from agents import web
+    from agents.core.kernel import Verdict, binding
+
+    _gate(hub, True)
+    for name in ("JARVIS_MCP_ROUTE_TOOLS", "JARVIS_MCP_MUTATING_TOOLS", "JARVIS_ACTION_KERNEL"):
+        monkeypatch.setenv(name, "1")
+    monkeypatch.setattr(binding, "make_action_kernel", lambda _: lambda action: SimpleNamespace(verdict=Verdict.GRANT))
+    hub.orch.audit = Mock()
+    remember = _review_vector(hub)
+    (tool,) = web._build_mcp_mutating_route_tools()
+    result = asyncio.run(tool.call({"text": "synthetic note"}, token=ADMIN["X-Admin-Token"]))
+    assert result["pending"] and result["id"] is None
+    remember.assert_not_awaited()
+    if disable:
+        monkeypatch.setenv("JARVIS_MCP_MUTATING_TOOLS", "0")
+    decision = hub.client.post(f"/api/memory/proposals/{result['proposal_id']}/decide",
+                               headers=ADMIN, json={"approved": True}).json()
+    assert decision["proposal"]["origin"] == "remember_mcp"
+    assert decision["applied"] is not disable
+    assert remember.await_count == int(not disable)
+
+
+def test_started_vector_write_without_receipt_is_never_replayed_after_restart(hub):
+    _gate(hub, True)
+    remember = _review_vector(hub)
+    pid = hub.client.post("/api/memory/remember", headers=ADMIN, json={"text": "hold"}).json()["proposal_id"]
+    hub.queue.decide(hub.store.get(pid)["card"], True, by="owner")
+    hub.store._mark(pid, mp.STATUS_APPLYING, attempted=True)
+    hub.orch.memory_proposals = MemoryProposalStore(hub.ledger)
+    listing = hub.client.get("/api/memory/proposals", headers=ADMIN).json()
+    assert listing["decided"][0]["operations"][0]["outcome"] == "uncertain"
+    remember.assert_not_awaited()
+
+
+@pytest.mark.parametrize("change", ["destination", "dropped"])
+def test_direct_vector_rechecks_destination_and_reads_back_before_reporting_success(hub, change):
+    _gate(hub, True)
+    remember = _review_vector(hub)
+    pid = hub.client.post("/api/memory/remember", headers=ADMIN, json={"text": "hold"}).json()["proposal_id"]
+    if change == "destination":
+        hub.orch.memory._embedder.model = "different"
+    else:
+        hub.orch.memory.vectors.add = lambda *args: None
+    result = hub.client.post(f"/api/memory/proposals/{pid}/decide", headers=ADMIN, json={"approved": True}).json()
+    assert not result["applied"]
+    expected = "stale" if change == "destination" else "uncertain"
+    assert result["proposal"]["operations"][0]["outcome"] == expected
+    assert remember.await_count == int(change == "dropped")

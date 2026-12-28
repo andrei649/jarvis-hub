@@ -3,8 +3,8 @@
 This is the "24/7" half, and waking is not a licence, so the tests are about
 restraint:
 
-  · a terminal, stopping or budget-spent run is never ticked — waking it would
-    burn the supervisor's failure streak against a wall;
+  · a terminal or budget-spent run is never ticked; a stopping run is settled
+    by the supervisor without dispatching more work;
   · a blocked run is not poked: it waits on the owner, and a tick changes nothing;
   · a run that ticked recently is not due again;
   · concurrency is bounded, so enabling company mode with ten open goals does not
@@ -120,13 +120,77 @@ async def test_a_finished_run_is_never_woken(ledger, clock):
     assert result.entries == ()
 
 
-async def test_a_stopping_run_is_left_to_the_supervisor(ledger, clock):
+@pytest.mark.parametrize("state", ["ordinary", "blocked", "parked", "spent"])
+async def test_a_scheduled_owner_stop_settles_without_dispatch(ledger, clock, state):
+    from agents.core.autonomy.company_supervisor import CompanySupervisor, SupervisorConfig
+
+    run = ledger.open_run(_goal(), budget=Budget(max_steps=1) if state == "spent" else None)
+    if state == "blocked":
+        ledger.record_step(run.id, kind="ask", summary="waiting", outcome="queued", task_id=1)
+    elif state == "parked":
+        _parked(ledger, clock).request(
+            run.id, {"kind": "deadline", "target": clock.now + 600}, source="planner"
+        )
+    elif state == "spent":
+        ledger.record_step(run.id, kind="research", summary="done", outcome="ok", task_id=1)
+    ledger.request_stop(run.id, reason="owner")
+    assert ledger.get(run.id).status == "stopping"
+
+    def no_dispatch(*_args, **_kwargs):
+        raise AssertionError("stop dispatched new work")
+
+    supervisor = CompanySupervisor(
+        ledger, enqueue=no_dispatch, plan_next=no_dispatch,
+        config=SupervisorConfig(enabled=True),
+    )
+    result = await _runtime(ledger, supervisor.tick, clock).sweep()
+    assert result.skipped == {run.id: "stopping"}
+    assert result.entries[0].outcome == "stopped"
+    assert ledger.get(run.id).status == "stopped"
+    assert ledger.get(run.id).steps_used == (1 if state in {"blocked", "spent"} else 0)
+    assert (await _runtime(ledger, supervisor.tick, clock).sweep()).entries == ()
+
+
+@pytest.mark.parametrize("disabled", ["scheduler", "supervisor"])
+async def test_a_disabled_component_does_not_settle_a_stop(ledger, clock, disabled):
+    from agents.core.autonomy.company_supervisor import CompanySupervisor, SupervisorConfig
+
     run = ledger.open_run(_goal())
     ledger.request_stop(run.id)
-    tick = _Tick()
+    supervisor = CompanySupervisor(
+        ledger, enqueue=lambda **_kw: None, plan_next=lambda _ctx: None,
+        config=SupervisorConfig(enabled=disabled != "supervisor"),
+    )
+    config = ON if disabled == "supervisor" else ScheduleConfig(enabled=False)
+    result = await _runtime(ledger, supervisor.tick, clock, config=config).sweep()
+    assert ledger.get(run.id).status == "stopping"
+    if disabled == "scheduler":
+        assert result.entries == ()
+    else:
+        assert result.skipped == {run.id: "stopping"}
+        assert result.entries[0].outcome == "disabled"
+
+
+async def test_stop_settlement_does_not_use_work_capacity(ledger, clock):
+    from agents.core.autonomy.company_supervisor import CompanySupervisor, SupervisorConfig
+
+    working = ledger.open_run(_goal("working"))
+    stopping = ledger.open_run(_goal("stopping"))
+    ledger.request_stop(stopping.id)
+    supervisor = CompanySupervisor(
+        ledger, enqueue=lambda **_kw: None, plan_next=lambda _ctx: None,
+        config=SupervisorConfig(enabled=True),
+    )
+
+    async def tick(run_id):
+        if run_id == stopping.id:
+            return await supervisor.tick(run_id)
+        return types.SimpleNamespace(outcome="stepped")
+
     result = await _runtime(ledger, tick, clock).sweep()
-    assert tick.calls == []
-    assert result.skipped == {run.id: "stopping"}
+    assert result.ticked == (working.id,)
+    assert result.skipped == {stopping.id: "stopping"}
+    assert ledger.get(stopping.id).status == "stopped"
 
 
 async def test_a_blocked_run_is_not_poked(ledger, clock):

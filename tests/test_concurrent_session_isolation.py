@@ -179,6 +179,7 @@ async def test_two_concurrent_stream_turns_keep_separate_histories(orch):
             return f"stream reply for {marker}"
 
     class _FakeAgent:
+        id = "jarvis"
         name = "Jarvis"
         soul = {"content": ""}
         config = {"model": "stub"}

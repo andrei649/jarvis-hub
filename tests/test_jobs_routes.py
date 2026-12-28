@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import pytest
@@ -9,9 +11,95 @@ from fastapi.testclient import TestClient
 
 from agents import web
 from agents.core import estop
-from agents.core.autonomy.jobs import JobRunner, JobStore
+from agents.core.autonomy.jobs import JobCreateReplay, JobRunner, JobStore
 
 ADMIN = {"x-admin-token": "secret"}
+
+
+def test_create_key_replays_across_connections_and_rejects_changes(hub):
+    client, orch, _telegram = hub
+    body = {"name": "water", "schedule_text": "every day at 10",
+            "action": {"type": "remind", "message": "drink water"}}
+    headers = {**ADMIN, "Idempotency-Key": "create-water"}
+    first = client.post("/api/jobs", json=body, headers=headers)
+    assert first.status_code == 201
+    other = JobStore(orch.jobs.store._path)
+    original_runner = orch.jobs
+    try:
+        orch.jobs = JobRunner(other, orch=orch, scheduler=lambda: _Scheduler(), quiet=lambda: False)
+        replay = client.post("/api/jobs", json=body, headers=headers)
+        assert replay.status_code == 200 and replay.json()["replayed"] is True
+        assert replay.json()["job"]["id"] == first.json()["job"]["id"]
+        assert len(other.list()) == 1
+        changed = client.post("/api/jobs", json={**body, "name": "tea"}, headers=headers)
+        assert changed.status_code == 409 and changed.json()["error"] == "idempotency_key_reused"
+        assert len(other.list()) == 1
+    finally:
+        orch.jobs = original_runner
+        other.close()
+
+
+def test_create_key_deleted_job_is_not_recreated(hub):
+    client, orch, _telegram = hub
+    body = {"name": "water", "schedule_text": "every day at 10",
+            "action": {"type": "remind", "message": "drink water"}}
+    headers = {**ADMIN, "Idempotency-Key": "create-delete"}
+    created = client.post("/api/jobs", json=body, headers=headers)
+    job_id = created.json()["job"]["id"]
+    assert client.delete(f"/api/jobs/{job_id}", headers=ADMIN).status_code == 200
+    replay = client.post("/api/jobs", json=body, headers=headers)
+    assert replay.status_code == 409 and replay.json()["error"] == "job_creation_deleted"
+    assert replay.json()["job_id"] == job_id and not orch.jobs.store.list()
+
+
+def test_create_key_ignores_one_time_consent_flags_on_retry(hub):
+    client, orch, _telegram = hub
+    body = {"name": "water", "schedule_text": "every day at 10",
+            "action": {"type": "remind", "message": "drink water"}}
+    headers = {**ADMIN, "Idempotency-Key": "create-consented"}
+    created = client.post("/api/jobs", json={**body, "confirm_expensive": True,
+                                              "acknowledge_training": True}, headers=headers)
+    assert created.status_code == 201
+    retry = client.post("/api/jobs", json=body, headers=headers)
+    assert retry.status_code == 200 and retry.json()["job"]["id"] == created.json()["job"]["id"]
+    assert len(orch.jobs.store.list()) == 1
+
+
+def test_create_key_rejects_malformed_header_after_admin_guard(hub):
+    client, orch, _telegram = hub
+    body = {"name": "water", "schedule_text": "every day at 10",
+            "action": {"type": "remind", "message": "water"}}
+    bad = {"Idempotency-Key": "bad key"}
+    assert client.post("/api/jobs", json=body, headers=bad).status_code == 401
+    refused = client.post("/api/jobs", json=body, headers={**ADMIN, **bad})
+    assert refused.status_code == 400 and refused.json()["error"] == "invalid_idempotency_key"
+    assert orch.jobs.store.list() == []
+
+
+def test_create_key_is_atomic_across_store_connections(tmp_path):
+    path = tmp_path / "jobs.db"
+    stores = [JobStore(path), JobStore(path)]
+    barrier = threading.Barrier(2)
+
+    def create(store):
+        barrier.wait()
+        try:
+            return store.create(name="water", schedule_text="every day at 10",
+                                action={"type": "remind", "message": "water"},
+                                create_key="simultaneous", payload_hash="canonical").id
+        except JobCreateReplay as replay:
+            return replay.receipt["job_id"]
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ids = list(pool.map(create, stores))
+        assert ids[0] == ids[1] and len(stores[0].list()) == 1
+        receipt = stores[1].create_receipt("simultaneous")
+        assert receipt["job_id"] == ids[0] and receipt["state"] == "pending"
+        assert "simultaneous" not in str(receipt) and "water" not in str(receipt)
+    finally:
+        for store in stores:
+            store.close()
 
 
 class _Scheduler:
@@ -72,6 +160,181 @@ def test_every_jobs_route_is_owner_only(hub):
     assert client.post("/api/jobs", json={}).status_code == 401
     assert client.get("/api/jobs/blueprints").status_code == 401
     assert client.delete("/api/jobs/x").status_code == 401
+    assert client.get("/api/jobs/deliveries").status_code == 401
+    assert client.get("/api/jobs/deliveries/1").status_code == 401
+    assert client.post("/api/jobs/deliveries/1", json={"action": "retry", "revision": "old"}).status_code == 401
+    assert client.post("/api/jobs/proposals/x", json={"decision": "accept"}).status_code == 401
+
+
+def test_approved_prompt_reaches_only_the_named_agent_and_result_stays_local(hub):
+    import asyncio
+
+    client, orch, telegram = hub
+    seen = []
+
+    async def process_detailed(prompt, *, agent, channel):
+        seen.append((prompt, agent, channel))
+        return "Synthetic daily summary", None
+
+    orch.agents = {"friday": object(), "jarvis": object()}
+    orch.process_detailed = process_detailed
+    runner = orch.jobs
+    create = runner.propose("ask_agent", {"agent": "friday", "prompt": "Summarize yesterday"},
+                            agent="jarvis")
+    path = "/api/jobs/proposals/" + create["id"]
+    job = client.post(path, headers=ADMIN, json={"decision": "accept"}).json()["job"]
+    edit = runner.propose_change("edit", job["id"], {"prompt": "Summarize today"}, agent="jarvis")
+    assert edit["before"]["delivery"] == []
+    path = "/api/jobs/proposals/" + edit["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "edit"}).status_code == 200
+    assert not seen and not telegram.sent
+    run = asyncio.run(runner.fire(job["id"], force=True))
+    assert run.status == "ok" and len(seen) == 1
+    prompt, agent, channel = seen[0]
+    assert (agent, channel) == ("friday", "job")
+    assert "Summarize today" in prompt and "Summarize yesterday" not in prompt
+    assert not telegram.sent and runner.store.outputs.unread_count() == 1
+    assert runner.store.outputs.list_inbox()[0]["content"] == "Synthetic daily summary"
+
+
+def test_review_changes_the_trigger_and_keeps_only_the_existing_delivery(hub):
+    import asyncio
+
+    client, orch, telegram = hub
+    runner = orch.jobs
+    scheduler = _Scheduler()
+    runner._scheduler = lambda: scheduler
+    job, _, _ = runner.arm(name="Break", schedule_text="every day at 9", first_run=False,
+                           action={"type": "remind", "message": "Read"}, options={"deliver": ["telegram"]})
+    key = "job-" + job.id
+    edit = runner.propose_change("edit", job.id, {"message": "Walk", "schedule_text": "every day at 11"},
+                                 agent="friday")
+    assert scheduler.jobs[key]["hour"] == "9"
+    assert not telegram.sent
+    path = "/api/jobs/proposals/" + edit["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "edit"}).status_code == 200
+    assert scheduler.jobs[key]["hour"] == "11" and not telegram.sent
+    assert asyncio.run(runner.fire(job.id, force=True)).status == "ok"
+    assert telegram.sent == [("Walk", 5)]
+    pause = runner.propose_change("pause", job.id, {}, agent="friday")
+    assert key in scheduler.jobs
+    path = "/api/jobs/proposals/" + pause["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "pause"}).status_code == 200
+    assert key not in scheduler.jobs
+    assert telegram.sent == [("Walk", 5)]
+
+
+def test_review_change_conflicts_and_retries_never_reapply(hub):
+    client, orch, _ = hub
+    runner = orch.jobs
+    job = runner.store.create(name="Break", schedule_text="every day at 9",
+                              action={"type": "remind", "message": "Read"})
+
+    def accept(p):
+        return client.post("/api/jobs/proposals/" + p["id"], headers=ADMIN, json={"decision": p["operation"]})
+
+    edit = runner.propose_change("edit", job.id, {"message": "Walk"}, agent="friday")
+    pause = runner.propose_change("pause", job.id, {}, agent="friday")
+    pending = client.get("/api/jobs", headers=ADMIN).json()
+    assert pending["proposals"] == [] and len(pending["change_proposals"]) == 2
+    path = "/api/jobs/proposals/" + edit["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "accept"}).status_code == 404
+    assert client.post(path, headers=ADMIN, json={"decision": "pause"}).status_code == 409
+    assert runner.store.get(job.id).action["message"] == "Read"
+    result = accept(edit).json()
+    assert client.post(path, headers=ADMIN, json={"decision": "pause"}).status_code == 409
+    assert result["operation"] == "edit" and result["job"]["action"]["message"] == "Walk"
+    assert accept(pause).status_code == 409
+    runner.edit(job.id, name="New name")
+    assert accept(edit).json()["replayed"] and runner.store.get(job.id).name == "New name"
+    pause = runner.propose_change("pause", job.id, {}, agent="friday")
+    assert accept(pause).json()["operation"] == "pause"
+    assert not runner.store.get(job.id).runnable
+    runner.delete(job.id)
+    assert accept(pause).status_code == 409
+    assert not runner.store.list()
+    assert not runner.store.proposals.list()
+
+
+def test_review_dismiss_and_accept_exact_proposals_from_two_clients(hub):
+    import asyncio
+
+    client, orch, telegram = hub
+    runner = orch.jobs
+    proposal = runner.propose("reminder", {"message": "Stretch"}, agent="jarvis")
+    other = runner.propose("morning_brief", {}, agent="jarvis")
+    pending = client.get("/api/jobs", headers=ADMIN).json()
+    assert not pending["jobs"] and {p["id"] for p in pending["proposals"]} == {proposal["id"], other["id"]}
+    assert proposal["action"] == {"type": "remind", "message": "Stretch"}
+    assert proposal["agent"] == "jarvis" and proposal["timezone"]
+    path = "/api/jobs/proposals/" + other["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "dismiss"}).json()["dismissed"]
+    assert client.post(path, headers=ADMIN, json={"decision": "accept"}).status_code == 404
+    path = "/api/jobs/proposals/" + proposal["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "accept", "action": {}}).status_code == 422
+    assert not runner.store.list()
+    accepted = client.post(path, headers=ADMIN, json={"decision": "accept"})
+    assert accepted.status_code == 201 and accepted.json()["first_run"] is None
+    job = accepted.json()["job"]
+    assert job["cron"] == proposal["cron"] and job["options"]["deliver"] == []
+    replay = client.post(path, headers=ADMIN, json={"decision": "accept"})
+    assert replay.status_code == 200 and replay.json()["replayed"] and replay.json()["job"]["id"] == job["id"]
+    assert client.post(path, headers=ADMIN, json={"decision": "dismiss"}).status_code == 404
+    assert len(runner.store.list()) == 1 and not runner.store.dispatch.outstanding()
+    assert client.get("/api/jobs", headers=ADMIN).json()["proposals"] == []
+    run = asyncio.run(runner.fire(job["id"], force=True))
+    assert run.status == "ok" and run.summary == "Stretch"
+    assert not telegram.sent
+    assert runner.store.outputs.unread_count() == 1
+    client.delete("/api/jobs/" + job["id"], headers=ADMIN)
+    assert client.post(path, headers=ADMIN, json={"decision": "accept"}).status_code == 409
+    assert not runner.store.list()
+
+
+def test_review_only_one_saved_destination_over_http(hub, monkeypatch):
+    import asyncio
+
+    from agents.core.channels.delivery_ledger import note_send_failure
+
+    client, orch, telegram = hub
+    original = telegram.send
+
+    async def refused(*args, **kwargs):
+        note_send_failure(status=429)
+        return False
+
+    monkeypatch.setattr(telegram, "send", refused)
+    runner = orch.jobs
+    job = runner.create(name="review", schedule_text="0 9 * * *",
+                        action={"type": "remind", "message": "private reminder"})
+    for _ in range(2):
+        asyncio.run(runner.fire(job.id))
+    path = "/api/jobs/deliveries"
+    first = client.get(path, params={"limit": 1}, headers=ADMIN)
+    assert "private reminder" not in first.text and "binding" not in first.text
+    [latest] = first.json()["deliveries"]
+    assert first.json()["next_before"] == latest["id"]
+    [older] = client.get(path, params={"before": latest["id"], "job_id": job.id}, headers=ADMIN).json()["deliveries"]
+    assert older["id"] < latest["id"] and older["can_retry"]
+    monkeypatch.setattr(telegram, "send", original)
+    url = f"{path}/{older['id']}"
+    preview = client.get(url, headers=ADMIN)
+    assert preview.json() == {"revision": older["revision"], "text": "private reminder"}
+    assert "no-store" in preview.headers["cache-control"]
+    body = {"action": "retry", "revision": older["revision"]}
+    assert client.post(url, json={**body, "target": "other"}, headers=ADMIN).status_code == 422
+    assert client.post(url, json=body, headers=ADMIN).json()["delivery"]["status"] == "sent"
+    assert client.post(url, json=body, headers=ADMIN).status_code == 409
+    assert client.get(url, headers=ADMIN).status_code == 409
+    assert telegram.sent == [("private reminder", 5)]
+    assert client.get(path, headers=ADMIN).json()["deliveries"] == [latest]
+    assert runner.store.get(job.id).last_delivery_status == "failed"
+    answer = client.post(f"{path}/{latest['id']}", headers=ADMIN,
+                         json={"action": "acknowledge", "revision": latest["revision"]})
+    assert answer.json()["delivery"]["status"] == "acknowledged"
+    assert client.get(path, headers=ADMIN).json()["deliveries"] == []
+    assert len(client.get(path + "?open_only=false", headers=ADMIN).json()["deliveries"]) == 2
+    assert len(telegram.sent) == 1
 
 
 def test_jobs_lifecycle_over_http(hub):

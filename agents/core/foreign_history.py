@@ -69,6 +69,18 @@ def initialize(conn: sqlite3.Connection) -> None:
                 FROM session_imports_previous""")
             conn.execute("DROP TABLE session_imports_previous")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_session_import_lookup ON session_imports(source,external_id,content_sha256)")
+        # A long offline chat has one native receipt per independently resumable part.
+        # Keep the original grouping even if the user later renames or deletes a part.
+        conn.execute("""CREATE TABLE IF NOT EXISTS hermes_import_parts (
+            session_id TEXT PRIMARY KEY, group_sha256 TEXT,
+            part INTEGER NOT NULL, parts INTEGER NOT NULL, metadata_sha256 TEXT NOT NULL,
+            CHECK (part BETWEEN 1 AND parts AND ((parts = 1 AND group_sha256 IS NULL) OR
+                   (parts > 1 AND group_sha256 IS NOT NULL)))
+        )""")
+        conn.execute("""CREATE TRIGGER IF NOT EXISTS forget_hermes_import_part
+            AFTER DELETE ON session_imports BEGIN
+                DELETE FROM hermes_import_parts WHERE session_id=OLD.session_id;
+            END""")
     except Exception:
         conn.execute("ROLLBACK TO import_schema")
         raise

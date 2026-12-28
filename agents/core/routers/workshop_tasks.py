@@ -8,6 +8,7 @@ import json
 import re
 import sqlite3
 import threading
+from asyncio import sleep
 from contextlib import closing, suppress
 from typing import Any, Literal
 
@@ -17,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from agents.core.app_state import get_orch
 from agents.core.autonomy.missions import MissionError
-from agents.core.llm.auxiliary_text import MAX_ONESHOT_CHARS
+from agents.core.llm.auxiliary_text import MAX_ONESHOT_CHARS, AuxiliaryBackendFailure
 from agents.core.routers._deps import user_guard
 from agents.core.routers.workshop_studio import _generate_revision, _validate_generated_content
 from agents.core.web_helpers import nocache_json
@@ -30,6 +31,9 @@ from agents.core.workshop_studio import (
 router = APIRouter(tags=["workshop"], dependencies=[Depends(user_guard)])
 _active: dict[int, asyncio.Task] = {}
 _active_boards: dict[int, str] = {}
+_retry_pending: set[int] = set()
+_RETRY_DELAY = 4.0
+_GENERATION_DEADLINE = 90.0
 _launch_lock = asyncio.Lock()
 _schema_lock = threading.Lock()
 _plan_lock = threading.Lock()
@@ -59,6 +63,8 @@ def _ensure_schema(missions) -> None:
             cols = {row[1] for row in db.execute("PRAGMA table_info(board_task_results)").fetchall()}
             if "plan_state" not in cols:
                 db.execute("ALTER TABLE board_task_results ADD COLUMN plan_state TEXT NOT NULL DEFAULT ''")
+            if "correction_state" not in cols:
+                db.execute("ALTER TABLE board_task_results ADD COLUMN correction_state TEXT NOT NULL DEFAULT ''")
             db.execute(
                 "CREATE INDEX IF NOT EXISTS board_task_results_board "
                 "ON board_task_results(board_id, task_id DESC)"
@@ -72,6 +78,7 @@ def _save_result(
     binding: dict[str, Any],
     content: str,
     receipt: dict[str, Any],
+    correction_revision: int | None = None,
 ) -> None:
     _ensure_schema(missions)
     with closing(_result_db(missions)) as db, db:
@@ -87,6 +94,15 @@ def _save_result(
         ).rowcount
         if changed != 1:
             raise WorkshopStudioError("board_task_record_changed", 409)
+        if correction_revision is not None:
+            row = db.execute("SELECT correction_state FROM board_task_results WHERE task_id=?", (task_id,)).fetchone()
+            current = _parse_correction(row[0])
+            if current["revision"] == correction_revision and current["status"] == "held":
+                current.update(revision=correction_revision + 1, status="used")
+                used = db.execute("UPDATE board_task_results SET correction_state=? WHERE task_id=? AND correction_state=?",
+                                  (json.dumps(current, ensure_ascii=False), task_id, row[0])).rowcount
+                if used != 1:
+                    raise WorkshopStudioError("correction_revision_conflict", 409)
 
 
 def _register_task(
@@ -122,11 +138,52 @@ def _parse_plan_state(raw: str | None) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _parse_correction(raw: str | None) -> dict[str, Any]:
+    return json.loads(raw) if raw else {"revision": 0, "text": "", "status": "empty"}
+
+
+def _correction(missions, task_id: int) -> dict[str, Any]:
+    _ensure_schema(missions)
+    with closing(_result_db(missions)) as db:
+        row = db.execute("SELECT correction_state FROM board_task_results WHERE task_id=?", (task_id,)).fetchone()
+    if row is None:
+        raise WorkshopStudioError("board_task_not_found", 404)
+    return _parse_correction(row[0])
+
+
+def _change_correction(missions, task_id: int, body: CorrectionBody, returnable: bool, key: str | None) -> dict[str, Any]:
+    _ensure_schema(missions)
+    with closing(_result_db(missions)) as db, db:
+        row = db.execute("SELECT correction_state FROM board_task_results WHERE task_id=?", (task_id,)).fetchone()
+        if row is None:
+            raise WorkshopStudioError("board_task_not_found", 404)
+        current = _parse_correction(row[0])
+        if current["revision"] != body.expected_revision:
+            raise WorkshopStudioError("correction_revision_conflict", 409)
+        updated = {**current, "revision": current["revision"] + 1}
+        if body.action == "save":
+            text = (body.text or "").strip()
+            if not 1 <= len(text) <= 2000:
+                raise WorkshopStudioError("invalid_correction_text", 400)
+            updated.update(text=text, status="held")
+        elif body.action == "return":
+            if not returnable or not key or body.return_key != key or current["status"] != "held":
+                raise WorkshopStudioError("correction_not_returnable", 409)
+            updated["status"] = "returned"
+        else:
+            updated.update(text="", status="discarded")
+        changed = db.execute("UPDATE board_task_results SET correction_state=? WHERE task_id=? AND correction_state=?",
+                             (json.dumps(updated, ensure_ascii=False), task_id, row[0])).rowcount
+        if changed != 1:
+            raise WorkshopStudioError("correction_revision_conflict", 409)
+    return updated
+
+
 def _record(missions, task_id: int):
     _ensure_schema(missions)
     with closing(_result_db(missions)) as db:
         row = db.execute(
-            "SELECT binding, content, source_receipt, plan_state FROM board_task_results WHERE task_id=?",
+            "SELECT binding, content, source_receipt, plan_state, correction_state FROM board_task_results WHERE task_id=?",
             (task_id,),
         ).fetchone()
     if not row:
@@ -136,6 +193,7 @@ def _record(missions, task_id: int):
     plan_state = _parse_plan_state(row[3])
     if plan_state is not None:
         binding = {**binding, "_plan_state": plan_state}
+    binding["_correction"] = _parse_correction(row[4])
     return (binding, result)
 
 
@@ -155,7 +213,7 @@ def _board_records(missions, board_id: str, limit: int):
     _ensure_schema(missions)
     with closing(_result_db(missions)) as db:
         rows = db.execute(
-            "SELECT task_id, binding, content, source_receipt, plan_state "
+            "SELECT task_id, binding, content, source_receipt, plan_state, correction_state "
             "FROM board_task_results WHERE board_id=? ORDER BY task_id DESC LIMIT ?",
             (board_id, limit + 1),
         ).fetchall()
@@ -165,6 +223,7 @@ def _board_records(missions, board_id: str, limit: int):
         plan_state = _parse_plan_state(row[4])
         if plan_state is not None:
             binding = {**binding, "_plan_state": plan_state}
+        binding["_correction"] = _parse_correction(row[5])
         out.append((row[0], binding, _result_from_row(row[2:4])))
     return out
 
@@ -172,6 +231,7 @@ def _board_records(missions, board_id: str, limit: int):
 def _strip_internal_binding(binding: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
     clean = dict(binding)
     plan_state = clean.pop("_plan_state", None)
+    clean.pop("_correction", None)
     return clean, plan_state if isinstance(plan_state, dict) else None
 
 
@@ -363,6 +423,15 @@ class LaunchBody(BaseModel):
     card_id: str = Field(..., min_length=1, max_length=64)
     instruction: str = Field(..., min_length=1, max_length=2000)
     mode: Literal["immediate", "plan_first"] = "immediate"
+    return_key: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+class CorrectionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["save", "return", "discard"]
+    expected_revision: StrictInt = Field(..., ge=0)
+    text: str | None = None
+    return_key: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class PlanStepInput(BaseModel):
@@ -408,6 +477,9 @@ def _public(mission, binding: dict[str, Any], result: dict[str, Any] | None) -> 
         "board_id": clean_binding["board_id"],
         "card_id": clean_binding["card_id"],
         "instruction": clean_binding["instruction"],
+        "return_key": clean_binding.get("return_key"),
+        "retry_pending": mission.id in _retry_pending,
+        "correction": copy.deepcopy(binding.get("_correction", {"revision": 0, "text": "", "status": "empty"})),
         "mode": mode,
         "status": status,
         "plan_revision": int(plan_state.get("plan_revision", 0)) if plan_state else 0,
@@ -438,11 +510,33 @@ async def _generate(mission_id: int, compiled: dict[str, Any], llm_router) -> No
     try:
         if missions:
             await asyncio.to_thread(_mark_plan_step_statuses, missions, mission_id, "running")
-        content = await asyncio.wait_for(_generate_revision(llm_router, compiled), timeout=90)
-        _validate_generated_content(content, compiled["kind"])
-        if compiled.get("interactive"):
-            content = validated_interaction(content, compiled["current_content"])
-        if content == compiled["current_content"]:
+        deadline = asyncio.get_running_loop().time() + _GENERATION_DEADLINE
+        for attempt in range(2):
+            correction = await asyncio.to_thread(_correction, missions, mission_id)
+            used_revision = correction["revision"] if correction["status"] == "held" else None
+            candidate = copy.deepcopy(compiled)
+            if used_revision is not None:
+                candidate["prompt"] += "\n\nOwner correction for this draft:\n" + correction["text"]
+            if len(candidate["prompt"]) > MAX_ONESHOT_CHARS:
+                raise WorkshopStudioError("refinement_context_too_large", 413)
+            try:
+                content = await asyncio.wait_for(
+                    _generate_revision(llm_router, candidate),
+                    timeout=deadline - asyncio.get_running_loop().time(),
+                )
+                break
+            except (AuxiliaryBackendFailure, ConnectionError):
+                if attempt or asyncio.get_running_loop().time() + _RETRY_DELAY >= deadline:
+                    raise
+                _retry_pending.add(mission_id)
+                try:
+                    await sleep(_RETRY_DELAY)
+                finally:
+                    _retry_pending.discard(mission_id)
+        _validate_generated_content(content, candidate["kind"])
+        if candidate.get("interactive"):
+            content = validated_interaction(content, candidate["current_content"])
+        if content == candidate["current_content"]:
             raise WorkshopStudioError("model_output_unchanged", 409)
         mission = await asyncio.to_thread(missions.get, mission_id)
         if mission and mission.status == "active":
@@ -451,7 +545,9 @@ async def _generate(mission_id: int, compiled: dict[str, Any], llm_router) -> No
                 raise WorkshopStudioError("board_task_record_missing", 409)
             raw_binding, _ = record
             clean_binding, plan_state = _strip_internal_binding(raw_binding)
-            receipt = copy.deepcopy(compiled["source_receipt"])
+            receipt = copy.deepcopy(candidate["source_receipt"])
+            if used_revision is not None:
+                receipt["correction_revision"] = used_revision
             if plan_state and plan_state.get("mode") == "plan_first":
                 receipt["approved_plan_revision"] = plan_state.get("approved_revision")
                 receipt["executed_steps"] = [
@@ -463,7 +559,7 @@ async def _generate(mission_id: int, compiled: dict[str, Any], llm_router) -> No
                     for step in plan_state.get("steps", [])
                     if step.get("enabled")
                 ]
-            await asyncio.to_thread(_save_result, missions, mission_id, clean_binding, content, receipt)
+            await asyncio.to_thread(_save_result, missions, mission_id, clean_binding, content, receipt, used_revision)
             await asyncio.to_thread(_mark_plan_step_statuses, missions, mission_id, "completed")
             await asyncio.to_thread(
                 missions.finish_step,
@@ -482,6 +578,7 @@ async def _generate(mission_id: int, compiled: dict[str, Any], llm_router) -> No
             with suppress(MissionError):
                 await asyncio.to_thread(missions.fail, mission_id, reason="local_generation_failed")
     finally:
+        _retry_pending.discard(mission_id)
         _active.pop(mission_id, None)
         _active_boards.pop(mission_id, None)
 
@@ -528,6 +625,7 @@ async def launch_board_task(board_id: str, body: LaunchBody):
         "board_id": board_id,
         "card_id": body.card_id,
         "instruction": clean_instruction,
+        "return_key": body.return_key,
         "base_version": compiled["expected_version"],
         "base_content": compiled["current_content"],
         "board_updated_at": compiled["expected_board_updated_at"],
@@ -610,7 +708,7 @@ async def update_board_task_plan(board_id: str, task_id: int, body: UpdateTaskPl
         )
         clean_binding, _ = _strip_internal_binding(binding)
         return nocache_json(
-            {"ok": True, "task": _public(mission, {**clean_binding, "_plan_state": updated_plan}, result)}
+            {"ok": True, "task": _public(mission, {**binding, "_plan_state": updated_plan}, result)}
         )
     except WorkshopStudioError as exc:
         return _error(exc.reason, exc.status_code)
@@ -684,7 +782,7 @@ async def execute_board_task_plan(
             _active_boards[task_id] = board_id
             _active[task_id] = asyncio.create_task(_generate(task_id, compiled, orch.llm_router))
         return nocache_json(
-            {"ok": True, "task": _public(mission, {**clean_binding, "_plan_state": locked_plan}, result)}
+            {"ok": True, "task": _public(mission, {**binding, "_plan_state": locked_plan}, result)}
         )
     except WorkshopStudioError as exc:
         return _error(exc.reason, exc.status_code)
@@ -695,6 +793,26 @@ async def execute_board_task_plan(
 @router.get("/api/workshop/boards/{board_id}/tasks/{task_id}")
 async def get_board_task(board_id: str, task_id: int):
     try:
+        _, mission, binding, result = await asyncio.to_thread(_get_task, task_id, board_id)
+    except WorkshopStudioError as exc:
+        return _error(exc.reason, exc.status_code)
+    return nocache_json({"ok": True, "task": _public(mission, binding, result)})
+
+
+@router.post("/api/workshop/boards/{board_id}/tasks/{task_id}/correction")
+async def change_board_task_correction(board_id: str, task_id: int, body: CorrectionBody):
+    try:
+        # Serialize return with plan execution and task launch, which can start a worker.
+        async with _launch_lock:
+            missions, mission, binding, _ = await asyncio.to_thread(_get_task, task_id, board_id)
+            returnable = mission.status in {"done", "failed", "cancelled"} or (
+                mission.status == "active" and task_id not in _active
+            )
+            await asyncio.to_thread(
+                _change_correction, missions, task_id, body,
+                returnable and task_id not in _active,
+                binding.get("return_key"),
+            )
         _, mission, binding, result = await asyncio.to_thread(_get_task, task_id, board_id)
     except WorkshopStudioError as exc:
         return _error(exc.reason, exc.status_code)

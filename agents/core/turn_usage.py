@@ -472,6 +472,11 @@ class TurnUsage:
             if pair.estimated_cost_usd > _MAX_COST:
                 pair.unknown_cost = True
 
+    def known_cost_usd(self) -> float:
+        """Admission can count earlier priced requests even while another is pending."""
+        with self._lock:
+            return sum(pair.estimated_cost_usd for pair in self._pairs.values())
+
     def snapshot(self) -> dict:
         with self._lock:
             pairs = list(self._pairs.values())

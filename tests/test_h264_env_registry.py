@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import io
 import json
+import re
+from pathlib import Path
 
 import pytest
 
@@ -170,3 +172,141 @@ def test_a_symlinked_or_oversized_dotenv_is_not_read(tmp_path):
     big = tmp_path / "big.env"
     big.write_text("NERVA_RATE_LIMIT=1\n" + "#" * (ep.MAX_ENV_FILE_BYTES + 10) + "\n", encoding="utf-8")
     assert ep.env_file_keys(big) == []
+
+
+# ── acceptance: a purpose of its own for every public key, and no drift ──────────────────
+
+_WORD = re.compile(r"[A-Za-z][A-Za-z'-]*")
+#: A variable name at the very start of a purpose: the sentence is about that variable.
+_OPENING_NAME = re.compile(r"[\s*`(-]*([A-Z][A-Z0-9]*_[A-Z0-9_]*[A-Z0-9])(?![A-Za-z0-9_])")
+
+
+def _names_itself(name: str, token: str) -> bool:
+    return token == name or env_config.other_spelling(token) == name
+
+
+def test_every_public_key_has_a_purpose_of_its_own():
+    """Every listed variable (the hub's and the other names .env.example asks for) passes
+    three heuristics: no other variable has the same purpose (a comment above a block of
+    names given to each), the purpose has at least four words (not a bare value or label),
+    and it does not open with another variable's name. They do not prove that a purpose
+    describes its variable: a value or a label of four words or more passes, and so does a
+    block comment once only one name still shows it. Those found are pinned below."""
+    entries = env_registry.entries()
+    holders: dict[str, list[str]] = {}
+    for name, entry in entries.items():
+        holders.setdefault(entry["purpose"], []).append(name)
+    shared = sorted(names for names in holders.values() if len(names) > 1)
+    assert not shared, (
+        f"{shared}: each group shares one purpose (a block comment, not a sentence about each "
+        "variable) — add a reviewed sentence to PURPOSES / OTHER_PURPOSES in "
+        "scripts/gen_env_registry.py and run python scripts/gen_env_registry.py")
+    thin = sorted(name for name, entry in entries.items() if len(_WORD.findall(entry["purpose"])) < 4)
+    assert not thin, f"{thin}: the purpose is a value or a label, not a sentence"
+    about_another = sorted(
+        name for name, entry in entries.items()
+        if (match := _OPENING_NAME.match(entry["purpose"])) and not _names_itself(name, match.group(1)))
+    assert not about_another, f"{about_another}: the purpose opens by describing another variable"
+
+
+def test_every_reviewed_purpose_belongs_to_a_listed_variable():
+    """A reviewed sentence for a variable the tree no longer reads is drift too."""
+    assert set(gen_env_registry.PURPOSES) <= env_config.HUB_ENV_SUFFIXES
+    other = {name for name, entry in env_registry.entries().items() if entry["namespace"] == "other"}
+    assert set(gen_env_registry.OTHER_PURPOSES) <= other
+
+
+def test_a_docs_table_gives_its_purpose_column_not_its_default(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "FLAGS.md").write_text(
+        "| Variable | Default | What it changes |\n| --- | --- | --- |\n"
+        "| `JARVIS_UPDATE_MAX_BOOTS` | `3` | How many starts of an unverified update it allows. |\n",
+        encoding="utf-8")
+    flags = gen_env_registry._scan_flags(tmp_path)
+    assert flags["UPDATE_MAX_BOOTS"]["purpose"] == "How many starts of an unverified update it allows."
+    committed = env_registry.entries()["NERVA_UPDATE_MAX_BOOTS"]       # docs/FLAGS.md's own table, read the same way
+    assert committed["purpose"] not in {"3", "`3`"} and "update" in committed["purpose"].lower()
+
+
+def test_a_heading_naming_several_variables_describes_only_the_first(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "FLAGS.md").write_text(
+        "### `NERVA_SERVICE_WRAPPER` · `JARVIS_RESTART_PREDECESSOR_WAIT_SECONDS`\n\n"
+        "`NERVA_SERVICE_WRAPPER=nssm` is set by the service script; only that value is read.\n",
+        encoding="utf-8")
+    flags = gen_env_registry._scan_flags(tmp_path)
+    assert "nssm" in flags["SERVICE_WRAPPER"]["purpose"]
+    assert flags["RESTART_PREDECESSOR_WAIT_SECONDS"] == {"purpose": "", "doc": "docs/FLAGS.md"}   # named there, no sentence
+    entry = env_registry.entries()["NERVA_RESTART_PREDECESSOR_WAIT_SECONDS"]
+    assert "SERVICE_WRAPPER" not in entry["purpose"] and entry["doc"] == "docs/FLAGS.md"
+
+
+def test_an_adopted_provider_key_names_the_providers_that_read_it():
+    from agents.core.llm import hermes_provider_table as table
+
+    entries = env_registry.entries()
+    checked = 0
+    for provider, _directory, keys, _display in table.ADOPTED_MODEL_PROVIDERS:
+        for key in keys:
+            if key in entries:
+                assert provider in entries[key]["purpose"], (key, provider)
+                assert "llm.compatible_provider" in entries[key]["purpose"], key
+                checked += 1
+    assert checked >= 20                            # the .env.example block is in the registry
+
+
+#: Extracted purposes the heuristics above let through, found by a review and by reading
+#: every extracted purpose after it: a recommended-model note, a value fragment, a table
+#: label, a side note, a comment written for two names, a list of values, a pointer to the
+#: file's layout, a value note with no subject. Each name now has a reviewed sentence in
+#: scripts/gen_env_registry.py; the text it showed before must not come back.
+_FOUND_WRONG = {
+    "EMBED_BACKEND": 'H8.4 — Recommended quality model: mxbai-embed-large Load "mxbai-embed-large" in LM Studio '
+                     "(Models tab) for best retrieval quality. It uses the same /v1/embeddings interface as the "
+                     "default nomic model.",
+    "NERVA_EVAL_LIVE_URL": "LM Studio; Ollama: http://127.0.0.1:11434/v1",
+    "NERVA_AUX_SOUL_DESCRIPTION_MODEL": "Local SOUL description proposal",
+    "NERVA_PROVIDER_PLUGINS": "Package installation does not select a model or call a provider. The package-status "
+                              "field selects_model: false describes that installation operation.",
+    "NERVA_BACKUP_MAX_MEMBERS": "Archive-bomb caps when a backup is unpacked (verify drill + restore). A backup over "
+                                "either cap — or over the free space on the destination, counting the files an "
+                                "in-place --force restore replaces — fails loudly instead of filling the disk.",
+    "NERVA_DRIVE_AI_MODE": "copy (non-destructive) | sync (mirror)",
+    "NERVA_ACTION_KERNEL": "set 1 for owner-authorized LM Studio/Ollama lifecycle autonomy",
+    "NERVA_DRIVE_AI_DEST": "override local dest (default: memory_logs/drive_ai)",
+    "NERVA_DRIVE_AI_FLAGS": "extra rclone flags, space-separated",
+    "NERVA_DRIVE_AI_INDEX": "1 = also ingest into memory after sync (0 = sync only)",
+    "NERVA_DRIVE_AI_REMOTE": 'Fast-import an owner-configured Google Drive folder (e.g. the root "AI" folder) into '
+                             "a GITIGNORED local dir, then ingest it into memory (local-docs indexer).",
+    "NERVA_DRIVE_AI_SYNC": "1 = sync at startup (fire-and-forget)",
+    "NERVA_FORGET_ARCHIVE_DIR": "'Forget me' archives (POST /api/admin/forget). The archive is a complete copy of "
+                                "everything you asked to delete, so it is encrypted, kept outside the data root, "
+                                "and pruned. Default keeps only the newest. default: a sibling of the data root",
+    "NERVA_HARDENED": "1 = design-partner/hardened preset (see below)",
+    "NERVA_NOUS_INFERENCE_BASE_URL": "The account owns its inference endpoint; this is an explicit account override.",
+    "NERVA_TERMINAL_TARGETS": "Arms the gated terminal_run ToolRPC tool: post-approval shell commands on named "
+                              "targets through the audit-chained policy plane, docker transport only "
+                              "(environments/execution.py)",
+    "NERVA_VIDEO_ANALYSIS": "Video understanding is separate from video generation and inbound attachments. Gemini "
+                            "uses inline_data with the declared container MIME; Matroska is refused. Its serialized "
+                            "request must be below 20,000,000 bytes, including prompt/base64.",
+}
+
+
+def test_purposes_found_wrong_keep_their_reviewed_sentence():
+    entries = env_registry.entries()
+    for name, extracted in _FOUND_WRONG.items():
+        entry = entries[name]
+        reviewed = (gen_env_registry.OTHER_PURPOSES.get(name) if entry["namespace"] == "other"
+                    else gen_env_registry.PURPOSES.get(name.removeprefix("NERVA_")))
+        assert reviewed and entry["purpose"] == reviewed, f"{name}: its reviewed sentence is gone"
+        assert entry["purpose"] != extracted, f"{name}: the extracted text is back"
+
+
+def test_the_terminal_timeout_purpose_names_both_transports_that_read_it():
+    from agents.core.environments import local_transport, ssh_transport
+
+    for module in (local_transport, ssh_transport):
+        assert 'env_int("JARVIS_TERMINAL_TIMEOUT_S"' in Path(module.__file__).read_text(encoding="utf-8")
+    purpose = env_registry.entries()["NERVA_TERMINAL_TIMEOUT_S"]["purpose"]
+    assert "local host" in purpose and "SSH" in purpose

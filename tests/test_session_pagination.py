@@ -132,6 +132,33 @@ def test_malformed_cursor_fails_closed(cp, monkeypatch, cursor):
     assert response.json()["error"] == "invalid_cursor"
 
 
+def test_project_filter_precedes_pagination_and_binds_the_cursor(cp, monkeypatch):
+    _seed(cp, 6)
+    project = "p" * 128
+    for sid in ("session-00", "session-02", "session-04"):
+        assert cp.set_session_project(sid, project)
+    assert cp.set_session_project("session-05", "other")
+    assert cp.set_archived("session-02", True)
+    client = _client(monkeypatch, cp)
+    params = {"project_id": project, "limit": 1}
+    first = client.get("/sessions/page", params=params).json()
+    assert first["project_id"] == project
+    assert [row["id"] for row in first["sessions"]] == ["session-04"]
+    cursor = first["next_cursor"]
+    second = client.get("/sessions/page", params={**params, "cursor": cursor}).json()
+    assert [row["id"] for row in second["sessions"]] == ["session-00"]
+    assert second["next_cursor"] is None
+    archived = client.get("/sessions/page", params={**params, "archived": True}).json()
+    assert [row["id"] for row in archived["sessions"]] == ["session-02"]
+    for other in ({}, {"project_id": "other"}, {**params, "archived": True}):
+        assert client.get("/sessions/page", params={**other, "cursor": cursor}).status_code == 400
+    all_page = client.get("/sessions/page", params={"limit": 1}).json()
+    assert "project_id" not in all_page
+    assert client.get("/sessions/page", params={**params, "cursor": all_page["next_cursor"]}).status_code == 400
+    for invalid in ("", "a/b", "x" * 129):
+        assert client.get("/sessions/page", params={"project_id": invalid}).status_code == 400
+
+
 def test_cursor_cannot_be_reused_for_different_archive_view(cp, monkeypatch):
     _seed(cp)
     client = _client(monkeypatch, cp)
@@ -153,6 +180,110 @@ def test_page_endpoint_requires_owner_authentication(cp, monkeypatch):
     assert response.status_code in (401, 403)
 
 
+def test_activity_is_opt_in_and_counts_retained_assistant_calls_without_opening_chats(cp, monkeypatch, tmp_path):
+    from uuid import uuid4
+
+    from agents.core.memory import persistence
+    from agents.core.session_import import import_turns
+
+    monkeypatch.setattr(persistence, "MEMORY_DIR", tmp_path)
+    turn = {"role": "assistant", "timestamp": "2026-01-01T00:00:00Z", "content": "private body"}
+    imported = import_turns(cp, source="hermes", external_id="example", request_id=str(uuid4()),
+                            turns=[{**turn, "tools": ["private-tool"]}])["session_id"]
+    cp.create_session_record("local")
+    persistence.save_memory("local", [{**turn, "role": "user", "tools": ["ignore"]},
+                                      {**turn, "tools": ["private-tool", "private-tool"]}],
+                            instance_id=cp.clock_snapshot("local").instance_id)
+    cp.create_session_record("plain")
+    persistence.save_memory("plain", [turn], instance_id=cp.clock_snapshot("plain").instance_id)
+    client = _client(monkeypatch, cp)  # No memory manager or active chat.
+    initial = client.get("/sessions/page", params={"limit": 1}).json()
+    assert "tool_calls" not in initial["sessions"][0] and "source" not in initial["sessions"][0]
+    query = {"activity": True, "limit": 1}
+    seen = {}
+    while True:
+        response = client.get("/sessions/page", params=query)
+        assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+        assert "private-tool" not in response.text and "private body" not in response.text
+        page = response.json()
+        row, = page["sessions"]
+        seen[row["id"]] = row["source"], row["tool_calls"]
+        if not page["next_cursor"]:
+            break
+        query["cursor"] = page["next_cursor"]
+    assert seen == {imported: ("hermes", 1), "local": ("native", 2), "plain": ("native", 0)}
+    assert not (tmp_path / f"{imported}.json").exists()
+
+
+def test_activity_distinguishes_unavailable_history_from_zero(cp, monkeypatch, tmp_path):
+    import json
+
+    from agents.core.memory import persistence
+
+    monkeypatch.setattr(persistence, "MEMORY_DIR", tmp_path)
+    for sid in ("missing", "replaced", "invalid", "broken"):
+        cp.create_session_record(sid)
+    turn = {"role": "assistant", "timestamp": "2026-01-01T00:00:00Z", "content": "ok"}
+    persistence.save_memory("replaced", [turn], instance_id="old")
+    persistence.save_memory("invalid", [{**turn, "tools": "bad"}],
+                            instance_id=cp.clock_snapshot("invalid").instance_id)
+    (tmp_path / "broken.json").write_text(json.dumps([]), encoding="utf8")
+    rows = _client(monkeypatch, cp).get("/sessions/page?activity=true").json()["sessions"]
+    assert len(rows) == 4
+    assert all(row["source"] == "native" and row["tool_calls"] is None for row in rows)
+
+
+def test_archived_import_activity_survives_restart_and_refuses_inconsistent_origin(cp, monkeypatch, tmp_path):
+    from uuid import uuid4
+
+    from agents.core.memory import persistence
+    from agents.core.session_import import import_turns
+
+    monkeypatch.setattr(persistence, "MEMORY_DIR", tmp_path)
+    sid = import_turns(cp, source="codex", external_id="example", request_id=str(uuid4()),
+                       turns=[{"role": "assistant", "timestamp": "2026-01-01T00:00:00Z",
+                               "content": "answer", "tools": ["time"]}])["session_id"]
+    cp.set_archived(sid, True)
+    cp.close()
+    reopened = CheckpointManager(str(tmp_path / "checkpoints.db"))
+    reopened.initialize()
+    try:
+        client = _client(monkeypatch, reopened)
+        url = "/sessions/page?activity=true&archived=true"
+        row, = client.get(url).json()["sessions"]
+        assert (row["source"], row["tool_calls"]) == ("codex", 1)
+        with reopened._lock, reopened._conn as db:
+            db.execute("UPDATE session_imports SET source='hermes' WHERE session_id=?", (sid,))
+        row, = client.get(url).json()["sessions"]
+        assert (row["source"], row["tool_calls"]) == ("unknown", None)
+    finally:
+        reopened.close()
+
+
+def test_activity_does_not_attach_an_old_count_to_a_reused_id(cp, monkeypatch, tmp_path):
+    from agents.core import session_continuation
+    from agents.core.memory import persistence
+
+    monkeypatch.setattr(persistence, "MEMORY_DIR", tmp_path)
+    cp.create_session_record("same")
+    instance = cp.clock_snapshot("same").instance_id
+    persistence.save_memory("same", [{"role": "assistant", "timestamp": "2026-01-01T00:00:00Z",
+                                      "content": "answer", "tools": ["time"]}], instance_id=instance)
+    load = session_continuation._load_locked
+
+    def replace_after_read(*args, **kwargs):
+        turns = load(*args, **kwargs)
+        cp.delete_session_rows("same")
+        cp.create_session_record("same")
+        return turns
+
+    monkeypatch.setattr(session_continuation, "_load_locked", replace_after_read)
+    client = _client(monkeypatch, cp)
+    row, = client.get("/sessions/page?activity=true").json()["sessions"]
+    assert cp.clock_snapshot("same").instance_id != instance
+    assert (row["source"], row["tool_calls"]) == ("unknown", None)
+
+
 def test_user_credential_cannot_read_owner_page_but_admin_can(cp, monkeypatch):
     monkeypatch.setenv("JARVIS_ADMIN_TOKEN", "owner-secret")
     monkeypatch.setenv("JARVIS_USER_TOKEN", "guest-secret")
@@ -164,6 +295,7 @@ def test_user_credential_cannot_read_owner_page_but_admin_can(cp, monkeypatch):
     monkeypatch.setattr(sessions, "get_orch", lambda: SimpleNamespace(checkpoints=cp))
     client = TestClient(web.app, client=("192.0.2.10", 4000))
     denied = client.get("/sessions/page", headers={"X-User-Token": "guest-secret"})
+    assert client.get("/sessions/page?activity=true", headers={"X-User-Token": "guest-secret"}).status_code == denied.status_code
     assert denied.status_code in (401, 403)
     allowed = client.get("/sessions/page", headers={"X-Admin-Token": "owner-secret"})
     assert allowed.status_code == 200

@@ -118,6 +118,92 @@ async def _inventory(
     return result, calls
 
 
+async def test_details_keep_catalog_and_loaded_limits_separate_for_same_id(monkeypatch):
+    responses = _responses(
+        lm_catalog={"data": [{"id": "alpha"}, {"id": "cold"}]},
+        lm_resident={"data": [{"id": "alpha", "state": "loaded"}, {"id": "cold", "state": "not-loaded"}]},
+        ollama_catalog={"models": [{"name": "alpha", "size": 1234, "details": {
+            "parameter_size": "8.0B", "quantization_level": "Q4_K_M", "private": "omit"}}]},
+        ollama_resident={"models": [{"model": "alpha", "context_length": 4096, "size_vram": 0, "size": 9999}]},
+    )
+    responses["http://lm.test/custom/api/v1/models"] = _Response({"models": [
+        {"type": "llm", "key": "parent", "params_string": "26B-A4B", "size_bytes": 9876,
+         "quantization": {"name": "Q5_K_M"}, "max_context_length": 131072,
+         "capabilities": {"vision": False, "trained_for_tool_use": True},
+         "loaded_instances": [{"id": "alpha", "config": {"context_length": 8192}}]},
+        {"type": "llm", "key": "cold", "max_context_length": 16384, "loaded_instances": []},
+        {"type": "llm", "key": "extra", "size_bytes": 9988},
+    ]})
+    inventory, calls = await _inventory(monkeypatch, responses=responses)
+    rows = {(m["provider"], m["id"]): m.get("details") for m in inventory["models"]}
+    assert rows == {
+        ("lm-studio", "alpha"): {"parameters": "26B-A4B", "size_bytes": 9876,
+                                 "quantization": "Q5_K_M", "max_context_tokens": 131072,
+                                 "context_tokens": 8192, "vision": False, "tool_use": True},
+        ("lm-studio", "cold"): {"max_context_tokens": 16384},
+        ("ollama", "alpha"): {"parameters": "8.0B", "size_bytes": 1234,
+                              "quantization": "Q4_K_M", "context_tokens": 4096, "vram_bytes": 0},
+    }
+    assert len(calls) == 5
+    rows[("ollama", "alpha")]["parameters"] = "changed"
+    cached, calls = await _inventory(monkeypatch, responses=responses, force_refresh=False)
+    assert not calls and cached["models"][-1]["details"]["parameters"] == "8.0B"
+
+
+async def test_native_details_survive_missing_legacy_status_without_granting_controls(monkeypatch):
+    responses = _responses(lm_catalog={"data": [{"id": "alpha"}]}, lm_resident=TimeoutError())
+    responses["http://lm.test/custom/api/v1/models"] = _Response({"models": [
+        {"type": "llm", "key": "alpha", "max_context_length": 32768,
+         "loaded_instances": [{"id": "alpha", "config": {"context_length": 4096}}]},
+    ]})
+    inventory, _ = await _inventory(monkeypatch, responses=responses)
+    row = inventory["models"][0]
+    assert row["details"] == {"context_tokens": 4096, "max_context_tokens": 32768}
+    assert row["resident"] is None
+    assert not row["controls"]["can_unload"]
+
+
+async def test_details_omit_ambiguous_instances_and_bad_fields_and_expire(monkeypatch):
+    responses = _responses(
+        lm_catalog={"data": [{"id": "alpha"}]},
+        lm_resident={"data": [{"id": "alpha", "state": "loaded", "max_context_length": 32768,
+                              "quantization": "4bit"}]},
+        ollama_catalog={"models": [{"name": "alpha", "size": True, "details": {"parameter_size": "/private"}}]},
+        ollama_resident={"models": [{"name": "alpha", "context_length": -1, "size_vram": "many"}]},
+    )
+    responses["http://lm.test/custom/api/v1/models"] = _Response({"models": [
+        {"type": "llm", "key": name, "loaded_instances": [{"id": "alpha", "config": {"context_length": n}}]}
+        for name, n in (("one", 512), ("two", 4096))
+    ]})
+    inventory, _ = await _inventory(monkeypatch, responses=responses)
+    lm, ollama = inventory["models"]
+    assert lm["details"] == {"max_context_tokens": 32768, "quantization": "4bit"}
+    assert "details" not in ollama
+    responses["http://lm.test/custom/api/v1/models"] = TimeoutError("private endpoint")
+    responses["http://lm.test/custom/api/v0/models"] = _Response({"data": [{"id": "alpha", "state": "loaded"}]})
+    refreshed, _ = await _inventory(monkeypatch, responses=responses)
+    assert refreshed["models"][0]["resident"] is True
+    assert "details" not in refreshed["models"][0]
+    assert "private" not in str(refreshed)
+
+
+async def test_details_do_not_mix_ollama_revisions_or_conflicting_lm_residency(monkeypatch):
+    responses = _responses(
+        lm_catalog={"data": [{"id": "alpha"}]},
+        lm_resident={"data": [{"id": "alpha", "state": "not-loaded"}]},
+        ollama_catalog={"models": [{"name": "alpha", "digest": "new", "size": 1200}]},
+        ollama_resident={"models": [{"name": "alpha", "digest": "old", "context_length": 1024}]},
+    )
+    responses["http://lm.test/custom/api/v1/models"] = _Response({"models": [
+        {"type": "llm", "key": "alpha", "max_context_length": 4096,
+         "loaded_instances": [{"id": "alpha", "config": {"context_length": 512}}]},
+    ]})
+    inventory, _ = await _inventory(monkeypatch, responses=responses)
+    lm, ollama = inventory["models"]
+    assert lm["details"] == {"max_context_tokens": 4096}
+    assert ollama["details"] == {"size_bytes": 1200}
+
+
 async def test_inventory_preserves_provider_pair_identity_and_exact_ids(monkeypatch):
     module = _module()
     module.invalidate_local_model_inventory_cache()
@@ -144,6 +230,7 @@ async def test_inventory_preserves_provider_pair_identity_and_exact_ids(monkeypa
     assert calls == [
         "http://lm.test/custom/v1/models",
         "http://lm.test/custom/api/v0/models",
+        "http://lm.test/custom/api/v1/models",
         "http://ollama.test/custom/api/tags",
         "http://ollama.test/custom/api/ps",
     ]
@@ -436,7 +523,7 @@ async def test_cache_reuses_raw_probes_but_recomputes_config_and_controls(monkey
         controller=SimpleNamespace(enabled=False),
     )
 
-    assert len(calls) == 4
+    assert len(calls) == 5
     assert next(row for row in first["models"] if row["id"] == "alpha")["configured"] is True
     beta = next(row for row in second["models"] if row["id"] == "beta")
     assert beta["configured"] is True
@@ -447,7 +534,7 @@ async def test_cache_reuses_raw_probes_but_recomputes_config_and_controls(monkey
     await module.get_local_model_inventory(
         router=_router(), controller=SimpleNamespace(enabled=True)
     )
-    assert len(calls) == 8
+    assert len(calls) == 10
 
 
 async def test_cache_expires_and_force_refresh_bypasses_it(monkeypatch):
@@ -460,18 +547,18 @@ async def test_cache_expires_and_force_refresh_bypasses_it(monkeypatch):
     await module.get_local_model_inventory(
         router=_router(), controller=SimpleNamespace(enabled=True)
     )
-    assert len(calls) == 4
+    assert len(calls) == 5
 
     await module.get_local_model_inventory(
         router=_router(), controller=SimpleNamespace(enabled=True), force_refresh=True
     )
-    assert len(calls) == 8
+    assert len(calls) == 10
 
     monkeypatch.setattr(module, "_CACHE_TTL_SECONDS", -1.0)
     await module.get_local_model_inventory(
         router=_router(), controller=SimpleNamespace(enabled=True)
     )
-    assert len(calls) == 12
+    assert len(calls) == 15
 
 
 async def test_concurrent_cold_callers_share_one_probe(monkeypatch):

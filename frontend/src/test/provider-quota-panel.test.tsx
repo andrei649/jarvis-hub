@@ -29,7 +29,7 @@ describe('ProviderQuotaPanel — H373', () => {
   it('shows each provider\'s quota left and a 429 hold', async () => {
     render(<ProviderQuotaPanel />);
     await waitFor(() => expect(screen.getByText('5/100')).toBeTruthy());
-    expect(calls[0].endsWith(QUOTA_PATH)).toBe(true);
+    expect(calls.some((url) => url.endsWith(QUOTA_PATH))).toBe(true);
     expect(screen.getByText('anthropic · key abcdef')).toBeTruthy();
     expect(screen.getByLabelText('5% left')).toBeTruthy();
     expect(screen.getByLabelText('80% left')).toBeTruthy();

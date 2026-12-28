@@ -35,8 +35,8 @@ The app owns the hub it starts, and only that one. On launch it:
    else (group or world; `/tmp` is refused), and the interpreter `.venv/bin/python`
    points to (often the system or a pyenv Python) must pass the same ownership check;
    Windows DACLs are not inspected beyond containment.
-   If nothing qualifies, nothing is started: the app says why (stderr and a
-   notification) and waits for a hub you start. Without a `.venv` it refuses to guess a
+   If nothing qualifies, the app records the reason on stderr, shows setup guidance
+   and waits for a hub you start. Without a `.venv` it refuses to guess a
    system Python (run `install.sh` first). `JARVIS_HUD=v2` is set as `start.sh` does,
    unless you chose a HUD. Output goes to `hub.log` in the app's log directory.
 4. opens the HUD windows only once `GET /readyz` answers 200 (up to two minutes). An
@@ -50,6 +50,43 @@ is gone and nothing is signalled. A hub the app did not start keeps running.
 The app reads no hub credential: the hub reads its own `.env`, readiness is the
 unauthenticated `/readyz`, and the HUD signs in as in a browser. The hub must listen on
 port 8080 (the HUD origin is fixed).
+
+## If the desktop cannot start
+
+The desktop opens a small local window while it checks the service. Choose
+**Română** or **English** there. The window works even if the service never
+answers. In a browser alone, start the service before opening the HUD.
+
+1. Expand **Check local setup**. With automatic startup, the window shows the
+   location of `hub-dir.txt`. Put the full path of a trusted Nerva installation
+   on one line. Changes to that file take effect on retry. If you set
+   `NERVA_DESKTOP_HUB_DIR`, it takes precedence. Restart the app after changing
+   an environment variable.
+2. If you run the service separately, start it on port 8080. External mode
+   always waits for you to start it. Leave other applications running.
+3. If the check fails, choose **Try again**. Each click starts one attempt.
+   While it runs, the button disappears. Each wait for readiness lasts up to
+   two minutes. Replacing a failed, previously owned service can take another
+   wait. Close the startup window to quit.
+4. When ready, the desktop opens the workspace, prepares floating chat and
+   follows any pending accepted link. If the workspace itself failed to open,
+   retry or restart the app.
+
+For launches managed by the app, the setup panel shows the local log location.
+Before launching again the app moves `hub.log` to `hub.previous.log`, replacing
+the older copy. Save any evidence you need before further attempts. A failed
+rotation prevents that launch. Logs can contain private information. The
+startup window never displays their contents.
+
+To check a build, use a disposable profile with the service stopped. Wait for
+the failure screen, switch languages, start the service and retry. Confirm both
+windows work, then quit. An independently started service should still answer.
+Repeat with automatic startup and an installation that exits early. Correct
+the installation and retry. Check the previous log and confirm the app stops
+its own service on quit. Also try closing during the initial wait.
+
+This covers startup in the native desktop shell. For a reply interrupted
+after opening Chat, see [conversation recovery](../docs/chat-reconnect.md).
 
 ## Quick Entry (H179)
 

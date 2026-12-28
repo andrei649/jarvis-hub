@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from agents.core.autonomy.jobs import JobRunner, JobStore
-from tests.platform_marks import scheduled_scripts_posix
+from tests.platform_marks import linked_test_file, scheduled_scripts_posix
 
 
 @pytest.fixture
@@ -58,6 +58,45 @@ def complete(task, stdout='ready\n', ok=True):
                                                  'byte_count': len(raw), 'complete': ok,
                                                  'utf8_valid': True,
                                                  'snapshot_complete': ok and len(raw) <= 16000}}}
+
+
+@scheduled_scripts_posix
+@pytest.mark.asyncio
+async def test_preflight_precedes_new_script_approval_but_preserves_pending_work(tmp_path, scripts, monkeypatch):
+    from agents.core.autonomy import error_logger
+
+    monkeypatch.setattr(error_logger, 'persist_problem', lambda alert: True)
+    store, runner, job, tasks, _, prompts = make_runtime(tmp_path, scripts, no_agent=False)
+    try:
+        adapter = runner._orch.channels.pop('ntfy')
+        assert (await runner.fire(job.id)).status == 'failed'
+        assert not tasks and not prompts and store.get(job.id).attempts == 0
+        runner._orch.channels['ntfy'] = adapter
+        runner.resume(job.id)
+        pending = await runner.fire(job.id)
+        assert pending.status == 'pending' and len(tasks) == 1
+        runner._orch.channels.clear()
+        assert (await runner.fire(job.id)).id == pending.id
+        assert not store.get(job.id).paused_reason and len(tasks) == 1
+    finally:
+        store.close()
+
+
+@scheduled_scripts_posix
+@pytest.mark.asyncio
+async def test_missing_secondary_script_destination_preserves_partial_delivery(tmp_path, scripts):
+    store, runner, job, tasks, outputs, prompts = make_runtime(
+        tmp_path, scripts, no_agent=False, delivery=['absent', 'ntfy'])
+    try:
+        codes = {p['code'] for p in runner.doctor()['problems']}
+        assert 'channel_unavailable' in codes and 'delivery_unavailable' not in codes
+        assert (await runner.fire(job.id)).status == 'pending'
+        complete(tasks[1])
+        await runner.reconcile_scripts()
+        assert len(prompts) == 1 and outputs == ['agent answer']
+        assert store.runs(job.id)[0].status == 'failed'
+    finally:
+        store.close()
 
 
 @scheduled_scripts_posix
@@ -124,14 +163,15 @@ def test_script_source_refuses_unsafe_or_unsupported_files(tmp_path, scripts, ki
         target = '../outside.py'
         (tmp_path / 'outside.py').write_text('print(1)')
     elif kind == 'symlink':
-        (scripts / 'link.py').symlink_to(scripts / 'watch.py')
-        target = 'link.py'
+        linked = linked_test_file(scripts / 'link.py', scripts / 'watch.py')
+        assert linked.read_bytes() == (scripts / 'watch.py').read_bytes()
+        target = linked.relative_to(scripts).as_posix()
     elif kind == 'oversized':
         (scripts / 'watch.py').write_text('a' * 2001)
     else:
         target = 'watch.sh'
         (scripts / target).write_text('echo no')
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='symlinks are not supported' if kind == 'symlink' else None):
         snapshot_script(target)
 
 
@@ -415,6 +455,39 @@ async def test_approved_literal_source_runs_after_original_file_changes(tmp_path
 
 @scheduled_scripts_posix
 @pytest.mark.asyncio
+async def test_retry_uses_complete_script_output_without_another_task(tmp_path, scripts):
+    from agents.core.channels.delivery_ledger import note_send_failure
+
+    store, runner, job, tasks, outputs, prompts = make_runtime(
+        tmp_path, scripts, delivery=['ntfy', 'second'])
+    attempted = []
+
+    async def second(text):
+        attempted.append(text)
+        if len(attempted) == 1:
+            note_send_failure(status=429)
+            return False
+        return True
+
+    runner._orch.channels['second'] = SimpleNamespace(send=second)
+    original = 'daily report ' + 'x' * 3100 + ' final line'
+    try:
+        run = await runner.fire(job.id)
+        complete(tasks[1], stdout=original)
+        await runner.reconcile_scripts()
+        [row] = store.deliveries.list(open_only=True)
+        assert row['run_id'] == run.id and row['target'] == 'second'
+        assert store.deliveries.preview(row['id'])['text'] == original
+        assert (await runner.text_delivery.review(row['id'], row['revision'], 'retry'))['status'] == 'sent'
+        await runner.reconcile_scripts()
+        assert outputs == [original] and attempted == [original, original]
+        assert len(tasks) == 1 and not prompts and store.get(job.id).attempts == 1
+    finally:
+        store.close()
+
+
+@scheduled_scripts_posix
+@pytest.mark.asyncio
 @pytest.mark.parametrize('change', ['delete', 'stop'])
 async def test_model_wait_rechecks_job_and_estop_before_delivery(tmp_path, scripts, monkeypatch, change):
     from agents.core import estop
@@ -433,7 +506,7 @@ async def test_model_wait_rechecks_job_and_estop_before_delivery(tmp_path, scrip
         await runner.fire(job.id)
         complete(tasks[1])
         running = asyncio.create_task(runner.reconcile_scripts())
-        await entered.wait()
+        await asyncio.wait_for(entered.wait(), 10)
         if change == 'delete':
             runner.delete(job.id)
         else:
@@ -460,7 +533,7 @@ async def test_fanout_rechecks_after_each_await_without_retry(tmp_path, scripts,
     stopped = False
     monkeypatch.setattr(estop, 'check_paused', lambda *a: stopped)
 
-    async def blocked_send(text, target, job_id):
+    async def blocked_send(text, target, job_id, **kwargs):
         outputs.append(target)
         entered.set()
         await release.wait()

@@ -124,11 +124,11 @@ def test_the_cap_does_not_apply_when_cloud_is_unavailable_anyway():
     assert _Router(cap=1.0, available=False)._cloud_permitted() is False
 
 
-def test_an_unreadable_meter_does_not_silently_disable_cloud(monkeypatch):
-    """Failing closed here would take the box offline over a bookkeeping error."""
-    monkeypatch.setattr(cost_tracker, "spend_today_usd",
+def test_an_unreadable_meter_holds_only_capped_cloud_requests(monkeypatch):
+    monkeypatch.setattr(cost_tracker, "daily_report",
                         lambda: (_ for _ in ()).throw(RuntimeError("store gone")))
-    assert _Router(cap=1.0)._cloud_permitted() is True
+    assert _Router(cap=1.0)._cloud_permitted() is False
+    assert _Router(cap=0)._cloud_permitted() is True
 
 
 def test_the_cap_setting_exists_and_defaults_to_off():
@@ -269,12 +269,15 @@ def test_both_agent_running_paths_publish_the_routed_model_to_the_meter():
         "the cost meter is no longer fed from the routed-model map"
     )
     # The streaming loop, beside the route it already publishes.
-    assert 'self._last_models[agent_id] = model or ""' in src, (
+    assert 'self._last_models[agent_id] = alternatives.get(agent_id, model or "")' in src, (
         "the streaming turn does not publish the model it streamed on"
     )
     # The parallel fan-out (Telegram, Discord, voice, /chat, MCP, rooms, eval).
     assert 'self._last_models[agent_id] = model if route_name else ""' in src, (
         "the non-streaming turn does not publish the model the router bound"
+    )
+    assert 'self._last_models[agent_id] = alternatives[agent_id]' in src, (
+        "the non-streaming meter must follow a successful local retry"
     )
     # Re-inserted after the fan-out clears the maps, like route and latency.
     assert "self._last_models[agent_id] = primary_model" in src, (

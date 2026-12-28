@@ -28,6 +28,12 @@ A ``${NAME}`` or ``${env:NAME}`` reference inside a pinned setting value is expa
 against the process environment and the managed ``.env`` only, never against a value a
 ``.env`` file supplied, so a reference the owner controls cannot shadow a pinned literal.
 
+H498 — a setting whose readers take an environment variable before the stored value
+(:data:`ENV_BACKED`, and each plain channel value under ``channels.config``) would lose
+its pin to the owner's own ``.env`` or shell at those readers, so its pin also pins that
+variable, as a managed ``.env`` line would. A managed ``.env`` line that pins the same
+variable to another value fails closed.
+
 Fail closed: a managed file that exists but cannot be read or parsed (and a managed
 directory named by ``NERVA_MANAGED_DIR`` that does not exist) makes every configuration
 writer refuse, naming the file, instead of silently unpinning. The hub refuses to start
@@ -519,6 +525,19 @@ def scope(environ: Mapping[str, str] | None = None) -> Scope:
         lock, lock_source = _env_lock(env)
     schema, details, warnings = _schema_problems(settings, setting_sources, pinned_env)
     problems.extend(schema)
+    # H498 — a pin of a setting whose readers take a variable first pins the variable too;
+    # a managed .env line for the same variable must agree with it
+    derived, derived_sources, more_problems, more_details, more_warnings = _env_backed(
+        settings, setting_sources, pinned_env)
+    for name, value in derived.items():
+        if name not in pinned_env:
+            pinned_env[name] = value
+            env_sources[name] = derived_sources[name]
+        elif pinned_env[name] != value:
+            problems.append(f"{env_sources[name]} and {derived_sources[name]}: {name} is pinned twice, differently")
+    problems.extend(more_problems)
+    details.extend(more_details)
+    warnings.extend(more_warnings)
     return Scope(directory=directory, explicit=explicit, profile=profile, files=tuple(files),
                  settings=settings, setting_sources=setting_sources, env=pinned_env, env_sources=env_sources,
                  lock=lock, lock_source=lock_source, problems=tuple(problems),
@@ -580,6 +599,80 @@ def _schema_problems(settings: dict, sources: dict, pinned_env: dict) -> tuple[l
     _SCHEMA_MEMO.clear()
     _SCHEMA_MEMO[memo_key] = (problems, details, warnings)
     return list(problems), list(details), list(warnings)
+
+
+# ── settings whose readers take an environment variable first (H498) ─────────
+
+#: H498 — settings whose readers take an environment variable before the stored value (a
+#: host points the hub elsewhere without a database write). A pin of one would lose to the
+#: owner's ``.env`` or shell at those readers, so it pins the variable too, to the pinned
+#: value: like a managed ``.env`` line, that beats the process environment and every
+#: ``.env`` file, and a write of the variable is refused naming the file. Only settings
+#: whose variable holds the same value: a text setting's string, or the digits of a
+#: setting its declaration keeps to whole numbers. ``(category, key) -> variable``.
+ENV_BACKED: dict[tuple[str, str], str] = {
+    ("llm", "lm_studio_url"): "JARVIS_LM_STUDIO_URL",          # llm/hybrid_router.py
+    ("llm", "ollama_url"): "JARVIS_OLLAMA_URL",                # llm/hybrid_router.py
+    # channels/outbound.py, autonomy/jobs_text.py, autonomy/jobs_media.py, scheduler_service.py
+    ("autonomy", "owner_chat_id"): "AUTONOMY_OWNER_CHAT_ID",
+    ("autonomy", "task_max_seconds"): "JARVIS_TASK_MAX_SECONDS",   # autonomy/executor.py
+}
+#: H498 — the Channels panel's values (``{NAME: value}``), which the start places in the
+#: environment only where it left the name unset (``channel_config.apply_stored``): a pinned
+#: leaf naming a plain channel field pins that variable, written as its field writes it.
+CHANNEL_VALUES = ("channels", "config")
+
+
+def _env_backed(settings: dict, sources: dict, pinned_env: dict) -> tuple[dict, dict, list, list, list]:
+    """``(variables, the file pinning each, problems, details, warnings)``: what the pins
+    of :data:`ENV_BACKED` settings and of :data:`CHANNEL_VALUES` leaves pin in the
+    environment. A ``${NAME}`` expands from what :func:`_schema_problems` judges with. A pin
+    its declaration refuses pins nothing (it is a problem there already); a channel value
+    its field refuses is a problem, its reason (which can quote the value) in ``details``;
+    a channel leaf that is a secret, or no channel field, pins nothing and is warned about."""
+    from . import settings_db
+
+    base = dict(_CAPTURED["env"] if _CAPTURED is not None and _CAPTURED["env"] is not None else os.environ)
+    base.update(pinned_env)
+    pins: dict[str, str] = {}
+    where: dict[str, str] = {}
+    problems: list[str] = []
+    details: list[str] = []
+    warnings: list[str] = []
+    for (category, key), variable in ENV_BACKED.items():
+        values = settings.get(category)
+        if not isinstance(values, dict) or key not in values:
+            continue
+        value = expand(values[key], base)
+        text = value if isinstance(value, str) else str(value) if type(value) is int else None
+        if text is not None and not settings_db.validate_category(category, {key: value}, references=False):
+            pins[variable] = text
+            where[variable] = sources.get((category, key), "")
+    category, key = CHANNEL_VALUES
+    values = settings.get(category)
+    pinned = values.get(key) if isinstance(values, dict) else None
+    if isinstance(pinned, dict) and pinned:
+        from .channel_config import CHANNELS, InvalidValue, normalise
+
+        source = sources.get(CHANNEL_VALUES, "")
+        fields = {f.name: f for channel in CHANNELS for f in channel.fields}
+        for name, value in pinned.items():
+            field = fields.get(name)
+            dotted = _dotted(category, key, (name,))
+            if field is None:
+                warnings.append(f"{source}: {dotted} is not a channel setting; it pins nothing")
+            elif field.secret:
+                warnings.append(f"{source}: {dotted} is a secret: pin it in the managed .env; here it pins nothing")
+            else:
+                try:
+                    pins[name] = normalise(field, expand(value, base))
+                    where[name] = source
+                except InvalidValue:
+                    problems.append(f"{source}: {dotted} is refused by its channel field")
+                    details.append(f"{source}: {dotted}: not a valid {field.kind} value")
+    for warning in warnings:
+        _warn_once(f"managed configuration: {warning}")
+    return pins, where, problems, details, warnings
 
 
 # ── reading a pinned value ───────────────────────────────────────────────────
@@ -853,8 +946,8 @@ def describe(environ: Mapping[str, str] | None = None) -> dict[str, Any]:
 
 
 __all__ = [
-    "ADMINISTRATOR", "ANY", "CONFIG_FILE", "DIR_ENV", "ENV_FILE", "MARKER_FILE", "ManagedRefused",
-    "ManagedUnreadable", "PROFILES_DIR", "Scope", "canonical_env", "check_env_write", "check_setting_write",
+    "ADMINISTRATOR", "ANY", "CHANNEL_VALUES", "CONFIG_FILE", "DIR_ENV", "ENV_BACKED", "ENV_FILE", "MARKER_FILE",
+    "ManagedRefused", "ManagedUnreadable", "PROFILES_DIR", "Scope", "canonical_env", "check_env_write", "check_setting_write",
     "check_writable", "describe", "env_pins", "expand", "invalidate", "is_env_managed", "leaves",
     "managed_dir", "overlay", "pinned_setting_names", "process_environ", "same", "scope", "setting_pin",
     "split_setting_write", "strip_settings",

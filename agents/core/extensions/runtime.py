@@ -46,7 +46,7 @@ from pathlib import Path
 
 from ..capability_manifests import RollbackContract
 from .command_bindings import CommandBindingError, ExtensionCommandBindings
-from .consent import CHANGED, ExtensionConsentStore
+from .consent import CHANGED, ExtensionConsentStore, granted_surface
 from .manifest import MAX_EXTENSIONS, ExtensionManifest, ManifestError, validate_registration
 from .manifest_catalog import ExtensionManifestCatalog
 
@@ -86,14 +86,24 @@ class Activation:
     package_hash: str
     version: str
     grant_revision: str
+    #: H570 — the declared capabilities the owner granted; ``None`` is all of them.
+    granted_capabilities: tuple[str, ...] | None = None
+
+    @property
+    def surface(self) -> ExtensionManifest:
+        """What the host exposes: the proved declaration narrowed to what was granted."""
+        if self.granted_capabilities is None:
+            return self.manifest
+        return granted_surface(self.manifest, self.granted_capabilities)
 
     def as_dict(self) -> dict:
+        surface = self.surface
         return {"id": self.manifest.id, "version": self.version,
                 "package_hash": self.package_hash,
-                "callable_tools": list(self.manifest.qualified_tools),
-                "callable_commands": list(self.manifest.commands),
-                "command_requires_args": list(self.manifest.command_requires_args),
-                "observed_events": list(self.manifest.events)}
+                "callable_tools": list(surface.qualified_tools),
+                "callable_commands": list(surface.commands),
+                "command_requires_args": list(surface.command_requires_args),
+                "observed_events": list(surface.events)}
 
 
 def _register_source() -> str:
@@ -253,7 +263,7 @@ class ExtensionRuntime:
         return tuple(self._active[name] for name in sorted(self._active))
 
     def callable_tools(self) -> tuple[str, ...]:
-        return tuple(sorted(tool for row in self._active.values() for tool in row.manifest.qualified_tools))
+        return tuple(sorted(tool for row in self._active.values() for tool in row.surface.qualified_tools))
 
     def restoration_status(self, extension_id: str) -> dict[str, str]:
         """Report only bounded persistence state, never store paths or exceptions."""
@@ -361,6 +371,11 @@ class ExtensionRuntime:
         """
         if self.rpc is None:
             return
+        # H570: tools come off the surface when the owner left them off. Read from the
+        # grant record rather than ``surface`` so a duck-typed activation keeps working.
+        granted = getattr(activation, "granted_capabilities", None)
+        if granted is not None and "tools" not in granted:
+            return
         for tool in activation.manifest.qualified_tools:
             async def handler(args, _tool=tool):
                 return await self.dispatch(_tool, args, expected_activation=activation)
@@ -397,18 +412,27 @@ class ExtensionRuntime:
             raise ExtensionRuntimeError(exc.reason) from None
 
     def _expose_commands(self, activation) -> None:
-        if not activation.manifest.commands:
+        if not activation.surface.commands:
             return
 
         async def invoke(name, ctx):
             return await self.dispatch_command(name, ctx.args, expected_activation=activation)
 
         try:
-            self.command_bindings.install(activation.manifest, invoke)
+            self.command_bindings.install(activation.surface, invoke)
         except CommandBindingError as exc:
             raise ExtensionRuntimeError(exc.reason) from None
 
     def _require_consent(self, manifest: ExtensionManifest, revision: str | None = None) -> str:
+        return self._require_grant(manifest, revision)[0]
+
+    def _require_grant(self, manifest: ExtensionManifest,
+                       revision: str | None = None) -> tuple[str, tuple[str, ...] | None]:
+        """The current grant revision, and which declared capabilities it covers.
+
+        A change to the granted capabilities is always a new revision, so a caller that
+        pins the revision also pins what was granted.
+        """
         try:
             decision = self.consent.check(manifest)
         except Exception:
@@ -420,7 +444,13 @@ class ExtensionRuntime:
             raise ExtensionRuntimeError("consent_unavailable")
         if revision is not None and current != revision:
             raise ExtensionRuntimeError("consent_changed")
-        return current
+        granted = getattr(decision, "granted_capabilities", None)
+        if granted is not None and (
+                not isinstance(granted, tuple) or not granted
+                or any(not isinstance(name, str) or name not in manifest.capabilities for name in granted)):
+            # A grant that does not fit the declaration it was checked against grants nothing.
+            raise ExtensionRuntimeError("consent_unavailable")
+        return current, granted
 
     def _require_package(self, manifest: ExtensionManifest):
         from ..acquisition.package_store import PackageStoreError
@@ -525,7 +555,13 @@ class ExtensionRuntime:
         grant_revision = self._require_consent(manifest)
         if expected_grant_revision is not None and grant_revision != expected_grant_revision:
             raise ExtensionRuntimeError("consent_changed")
-        self._check_commands(manifest)
+        # H570: what the pinned grant covers. A manifest with fewer than two
+        # capabilities cannot be granted in part. register() below must still prove
+        # the whole declaration; only the granted part is checked and exposed.
+        granted = (self._require_grant(manifest, grant_revision)[1]
+                   if len(manifest.capabilities) > 1 else None)
+        surface = manifest if granted is None else granted_surface(manifest, granted)
+        self._check_commands(surface)
         record = self._require_package(manifest)
         current_epoch = self._activation_epochs.get(manifest.id, 0)
         if expected_package_hash is not None and record.package_hash != expected_package_hash:
@@ -545,7 +581,7 @@ class ExtensionRuntime:
         self._require_consent(manifest, grant_revision)
         if self._activation_epochs.get(manifest.id) != epoch:
             raise ExtensionRuntimeError("activation_superseded")
-        self._check_commands(manifest)
+        self._check_commands(surface)
         current = self._require_package(manifest)
         if current.package_hash != record.package_hash:
             raise ExtensionRuntimeError("package_changed")
@@ -557,7 +593,7 @@ class ExtensionRuntime:
         except Exception:
             raise ExtensionRuntimeError("manifest_catalog_unavailable") from None
         async with self._mutation_locks.setdefault(manifest.id, asyncio.Lock()):
-            activation = Activation(manifest, record.package_hash, record.version, grant_revision)
+            activation = Activation(manifest, record.package_hash, record.version, grant_revision, granted)
             if self._activation_epochs.get(manifest.id) != epoch:
                 raise ExtensionRuntimeError("activation_superseded")
             if len(self._active) >= MAX_EXTENSIONS and manifest.id not in self._active:
@@ -567,7 +603,7 @@ class ExtensionRuntime:
             self._require_consent(manifest, grant_revision)
             if self._activation_epochs.get(manifest.id) != epoch:
                 raise ExtensionRuntimeError("activation_superseded")
-            self._check_commands(manifest)
+            self._check_commands(surface)
             if self._require_package(manifest).package_hash != record.package_hash:
                 raise ExtensionRuntimeError("package_changed")
             self._active[manifest.id] = activation
@@ -588,12 +624,12 @@ class ExtensionRuntime:
             raise ExtensionRuntimeError("invalid_call")
         self._require_enabled()
         activation = next((row for row in self._active.values()
-                           if command in row.manifest.commands), None)
+                           if command in row.surface.commands), None)
         if activation is None:
             raise ExtensionRuntimeError("command_not_activated")
         if expected_activation is not None and activation is not expected_activation:
             raise ExtensionRuntimeError("command_not_activated")
-        self._check_commands(activation.manifest)
+        self._check_commands(activation.surface)
         self._require_consent(activation.manifest, activation.grant_revision)
         record = self._require_package(activation.manifest)
         if record.package_hash != activation.package_hash:
@@ -616,7 +652,7 @@ class ExtensionRuntime:
     def observers(self, event: str) -> tuple[str, ...]:
         """Activated extensions that declared this event. Consent is checked at delivery."""
         return tuple(sorted(row.manifest.id for row in self._active.values()
-                            if event in row.manifest.events))
+                            if event in row.surface.events))
 
     async def observe(self, extension_id: str, event: str, payload: dict) -> None:
         """Hand one event to one activated observer. Returns nothing, ever.
@@ -631,7 +667,7 @@ class ExtensionRuntime:
             raise ExtensionRuntimeError("invalid_event")
         self._require_enabled()
         activation = self._active.get(extension_id)
-        if activation is None or event not in activation.manifest.events:
+        if activation is None or event not in activation.surface.events:
             raise ExtensionRuntimeError("event_not_observed")
         self._require_consent(activation.manifest, activation.grant_revision)
         record = self._require_package(activation.manifest)
@@ -654,7 +690,7 @@ class ExtensionRuntime:
             raise ExtensionRuntimeError("invalid_call")
         self._require_enabled()
         activation = next((row for row in self._active.values()
-                           if tool in row.manifest.qualified_tools), None)
+                           if tool in row.surface.qualified_tools), None)
         if activation is None:
             raise ExtensionRuntimeError("tool_not_activated")
         if expected_activation is not None and activation is not expected_activation:

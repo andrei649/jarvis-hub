@@ -10,7 +10,10 @@ malformed request cannot echo a key either.
 * ``PUT  /api/admin/integrations/{entry_id}/key`` — store a key (encrypted secret store)
   and put it in effect now; the LLM router re-detects when the key is one it holds.
 * ``DELETE /api/admin/integrations/{entry_id}/key`` — remove it, in effect now.
-  A key set in ``.env`` is refused on both (409 ``env_managed``): ``.env`` wins.
+  A key set in ``.env`` is refused on both (409 ``env_managed``): ``.env`` wins. A key
+  name on the shared denylist for persistent environment writes (H499,
+  ``code_env.persistent_write_refusal``) is refused before any consent is recorded (409
+  ``env_write_refused``, naming the variable, audited).
 * ``POST /api/admin/integrations/{entry_id}/test`` — a model provider: ``provider_probe``
   for that provider only (an adopted one through its pinned client); a search backend:
   one search through the ``websearch`` egress client, that backend only, no rescue.
@@ -136,6 +139,21 @@ async def _managed_refused(exc: Exception) -> JSONResponse:
     return nocache_json(exc.payload(), status_code=409)
 
 
+async def _denied_env(name: str) -> JSONResponse | None:
+    """H499 — 409 naming the variable when *name* is on the shared denylist for persistent
+    environment writes (``code_env.persistent_write_refusal``), audited; None when the write
+    may go on. The rows come from provider profiles and catalog data, so the panel's own
+    list of key names is not what keeps such a name out of the hub's environment."""
+    from agents.core.code_env import EnvWriteRefused, check_persistent_write
+
+    try:
+        check_persistent_write(name)
+    except EnvWriteRefused as exc:
+        await _audit(f"integrations: write refused: {exc}", "settings_env_write_refused")
+        return nocache_json(exc.payload(), status_code=409)
+    return None
+
+
 async def _audit(preview: str, action: str, *, required: bool = False) -> None:
     from agents.core.security.types import SecurityEvent, SecurityEventType
 
@@ -218,6 +236,9 @@ async def integration_key_put(body: KeyBody, entry_id: str = Path(pattern=ENTRY_
     # Always the entry's OWN primary name: never a sibling's name that happens to be set.
     name = entry.keys[0]
     refused = await _managed_env(name)            # G1: pinned by the administrator
+    if refused is not None:
+        return refused
+    refused = await _denied_env(name)             # H499: never stored, whatever the row says
     if refused is not None:
         return refused
     if integration_keys.env_owned(name):

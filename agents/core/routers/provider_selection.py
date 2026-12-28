@@ -103,8 +103,8 @@ async def _call(request, method, kwargs):
 
 
 @router.get('/api/admin/llm/provider-selection', dependencies=[Depends(admin_guard)])
-async def selection_status(request: Request):
-    return await _call(request, 'selection_status', {})
+async def selection_status(request: Request, choices: bool = False):
+    return await _call(request, 'selection_choices' if choices else 'selection_status', {})
 
 
 @router.put('/api/admin/llm/provider-selection', dependencies=[Depends(admin_guard)])

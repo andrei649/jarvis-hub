@@ -719,15 +719,20 @@ def test_a_log_during_the_audit_vacuum_waits_and_lands(tmp_path):
 
 
 def test_the_checkpoints_database_is_vacuumed(env):
+    # Leave enough deleted payload to outweigh the fixed schema even as new
+    # tables are added. Check the freed pages directly as well as file size.
     for i in range(300):
-        env.cp.create_session_record(f"s{i}", "jarvis", {"title": "x" * 400})
+        env.cp.create_session_record(f"s{i}", "jarvis", {"title": "x" * 2048})
     with env.cp._lock:
         env.cp._conn.execute("DELETE FROM sessions")
         env.cp._conn.commit()
+        assert env.cp._conn.execute("PRAGMA freelist_count").fetchone()[0] > 0
     path = Path(env.cp.db_path)
     _checkpointed(path)
     before = _size(path)
     assert env.cp.vacuum() is True
+    with env.cp._lock:
+        assert env.cp._conn.execute("PRAGMA freelist_count").fetchone()[0] == 0
     assert _size(path) < before / 2
     assert CheckpointManager(str(env.tmp / "cold.db")).vacuum() is False
 

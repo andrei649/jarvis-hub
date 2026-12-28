@@ -201,6 +201,126 @@ def _record_ticks(runtime):
     return seen
 
 
+@pytest.mark.parametrize("case", ["done", "prose", "extra", "subgoal", "wrong_task", "approved"])
+async def test_default_grading_checks_the_approved_plan_against_the_queue(world, case):
+    from agents.core.autonomy.goal_intake import draft_from_text
+
+    check = "the brief is accurate" if case == "prose" else "plan tasks completed"
+    text = f"Prepare brief\nstep: research: gather notes\nverify: {check}"
+    if case == "extra":
+        text += "\nverify: an editor signed off"
+    draft = draft_from_text(text, now=T0)
+    tid = _goal_task(world.q, draft)
+    run = _open(world, tid)
+    _finish(world.q, tid)
+    await _runtime(world, use_default_graders=True).sweep()
+    step, = world.ledger.steps(run.id)
+    _approve(world.q, step.task_id)
+    if case != "approved":
+        _finish(world.q, step.task_id)
+    if case == "subgoal":
+        world.ledger.add_subgoal(run.id, "Confirm the total")
+    if case == "wrong_task":
+        with sqlite3.connect(world.path / "tasks.db") as db:
+            db.execute("UPDATE tasks SET title = 'Other work' WHERE id = ?", (step.task_id,))
+    world.clock[0] += 300
+    runtime = _runtime(world, use_default_graders=True)
+    await runtime.sweep()
+    if case == "approved":
+        # Even if the wait expires, approval alone can never certify completion.
+        from agents.core.autonomy.company_runtime import _default_graders
+
+        verify, judge = _default_graders(world.ledger, world.q.get)
+        assert not (await verify(run.id)).passed
+        await judge(run.id)
+    assert world.ledger.get(run.id).status == ("succeeded" if case == "done" else "failed")
+    verdicts = {v.role: v for v in world.ledger.verdicts(run.id)}
+    assert verdicts["verifier"].passed == (case == "done")
+    assert "verify-1" in " ".join(verdicts["verifier"].evidence)
+    assert world.ledger.budget_state(run.id)["exceeded"] is None
+
+
+@pytest.mark.parametrize("result", [
+    {"status": "failed"}, {"status": "noop"}, {"status": "refused"}, {},
+    {"status": "ok", "ok": False}, {"ok": True, "data": {"_degraded": True}},
+])
+async def test_done_without_a_successful_handler_result_cannot_pass(world, result):
+    from agents.core.autonomy.goal_intake import draft_from_text
+
+    text = "Prepare brief\nstep: research: gather notes\nverify: plan tasks completed"
+    tid = _goal_task(world.q, draft_from_text(text, now=T0))
+    run = _open(world, tid)
+    _finish(world.q, tid)
+    runtime = _runtime(world, use_default_graders=True)
+    await runtime.sweep()
+    step, = world.ledger.steps(run.id)
+    _approve(world.q, step.task_id)
+    world.q.transition(step.task_id, TaskStatus.RUNNING)
+    world.q.transition(step.task_id, TaskStatus.DONE, result=result)
+    world.clock[0] += 300
+    await runtime.sweep()
+    assert world.ledger.get(run.id).status == "failed"
+
+
+async def test_long_opt_in_plan_keeps_room_for_grading(world):
+    from agents.core.autonomy.goal_intake import draft_from_text
+
+    rows = "\n".join(f"step: research: gather note {i}" for i in range(20))
+    draft = draft_from_text(f"Gather notes\n{rows}\nverify: plan tasks completed", now=T0)
+    tid = _goal_task(world.q, draft)
+    run = _open(world, tid)
+    _finish(world.q, tid)
+    runtime = _runtime(world, use_default_graders=True)
+    for i in range(20):
+        await runtime.sweep()
+        steps = world.ledger.steps(run.id)
+        assert len(steps) == i + 1
+        _approve(world.q, steps[-1].task_id)
+        _finish(world.q, steps[-1].task_id)
+        world.clock[0] += 300
+    await runtime.sweep()
+    assert world.ledger.get(run.id).status == "succeeded"
+
+
+@pytest.mark.parametrize("change", ["none", "approval", "task", "legacy"])
+async def test_default_judge_rechecks_evidence_after_reopening_the_ledger(world, change):
+    from agents.core.autonomy.company_runtime import _default_graders
+    from agents.core.autonomy.goal_intake import draft_from_text
+
+    text = "Prepare brief\nstep: research: gather notes\nverify: "
+    check = "editor signed off" if change == "legacy" else "plan tasks completed"
+    tid = _goal_task(world.q, draft_from_text(text + check, now=T0))
+    run = _open(world, tid)
+    _finish(world.q, tid)
+    await _runtime(world, use_default_graders=True).sweep()
+    step, = world.ledger.steps(run.id)
+    _approve(world.q, step.task_id)
+    _finish(world.q, step.task_id)
+    PendingRequests(world.ledger, read_task=world.q.get).sweep()
+    verify, _ = _default_graders(world.ledger, world.q.get)
+    if change == "legacy":
+        world.ledger.record_verdict(run.id, role="verifier", passed=True, reason="steps:1")
+    else:
+        assert (await verify(run.id)).passed
+    if change == "approval":
+        edited = draft_from_text(text + "different requirement", now=T0)
+        world.q.update_payload(tid, {**edited.as_payload(), "fingerprint": edited.fingerprint()})
+    elif change == "task":
+        with sqlite3.connect(world.path / "tasks.db") as db:
+            db.execute("UPDATE tasks SET result = ? WHERE id = ?", ('{"status":"noop"}', step.task_id))
+    reopened = WorkRunLedger(world.path / "work.db", clock=lambda: world.clock[0])
+    try:
+        verify, judge = _default_graders(reopened, world.q.get)
+        await verify(run.id)
+        verdict = await judge(run.id)
+        assert verdict.passed == (change == "none")
+        assert len(reopened.verdicts(run.id)) == 2
+        if change == "approval":
+            assert verdict.reason == "approved_goal_changed"
+    finally:
+        reopened.close()
+
+
 def _hold_events(ledger, run_id):
     return [(e["kind"], e["detail"].get("reason")) for e in reversed(ledger.events(run_id, limit=500))
             if e["kind"].startswith("hold.")]

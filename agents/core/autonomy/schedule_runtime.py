@@ -7,9 +7,9 @@ keeps going.
 
 Waking is not a licence, so the rules are about restraint, not throughput:
 
-* **Never wake a run that should not be running.** A terminal run, a stopping one,
-  and a run whose budget is spent are all skipped without a tick. Waking them
-  would burn the supervisor's own failure streak against a wall.
+* **Never advance a run that should not be running.** A terminal run and a run
+  whose budget is spent are skipped without a tick. A stopping run gets only the
+  supervisor's stop settlement; it cannot dispatch another step.
 * **A blocked run does not get poked.** It is waiting on the owner's decision;
   ticking it changes nothing and adds noise. It becomes due again only once the
   decision lands and something resumes it.
@@ -323,7 +323,10 @@ class ScheduleRuntime:
             reason = self.due(run, now=now)
             if reason:
                 outcome = ""
-                if reason == "budget_spent":
+                if reason == "stopping":
+                    # The supervisor checks stop before budgets, barriers or planning.
+                    outcome = (await self._advance(run.id, now)).outcome
+                elif reason == "budget_spent":
                     # Only the sweep writes this, never a status read (snapshot).
                     self._clear_spent_barrier(run)
                     outcome = self._settle(run)

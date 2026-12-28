@@ -199,7 +199,7 @@ async def test_search_memory_taints_a_hit_from_a_conversation_known_unclean(hub)
     assert (await server.handler({"query": "IBAN"}))["tainted"] is False
     # The hub wires both tools to its ledger's standing.
     source = (repo_root / "agents" / "core" / "autonomy_coordinator.py").read_text(encoding="utf-8")
-    assert "register_session_search(server, trust=self._session_trust_check())" in source
+    assert "register_session_search(server, trust=self._session_trust_check(), orch=self._orch)" in source
     assert source.count("trust=self._session_trust_check()") == 2
 
 
@@ -298,6 +298,19 @@ async def test_memory_approve_and_reject_use_the_same_settle_path_exactly_once(h
     assert "Only the owner" in await _memory_cmd(hub, f"approve {third['id']}", principal=GUEST_WEB)
     assert "no such held write" in await _memory_cmd(hub, "approve mp-nope")
     assert "group" in await _memory_cmd(hub, "approve all", principal=OWNER_GROUP)
+
+
+async def test_direct_writes_need_individual_approval_and_keep_remote_previews_private(hub):
+    result = mp.stage_direct(hub.orch, origin="remember_api", operations=[
+        {"target": "vector", "action": "add", "text": "private example", "metadata": {"source": "fixture"}}
+    ])
+    pid = result["proposal_id"]
+    assert "private example" in await _memory_cmd(hub, "pending")
+    remote = await _memory_cmd(hub, "pending", principal=OWNER_TELEGRAM, sid="tg-1")
+    assert pid in remote and "private example" not in remote
+    assert "individually" in await _memory_cmd(hub, "approve all")
+    assert hub.store.get(pid)["status"] == mp.STATUS_PENDING
+    assert "rejected" in await _memory_cmd(hub, f"reject {pid}")
 
 
 async def test_memory_approval_switches_through_the_audited_writer(hub):

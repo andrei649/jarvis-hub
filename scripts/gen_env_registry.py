@@ -10,7 +10,14 @@ Every variable the hub reads, measured rather than remembered:
   ``serve.py`` (``env_flag("JARVIS_X", False)`` is a flag that defaults off); a name read
   without a typed getter is ``text`` (or ``path`` / ``credential`` from ``env_alias``);
 * what it is for: the comment above the name in ``.env.example`` (its section heading and
-  the first sentences), and whether that comment calls it REQUIRED for some setup.
+  the first sentences), and whether that comment calls it REQUIRED for some setup; else
+  ``docs/FLAGS.md``. A cloud provider key's purpose comes from ``hermes_provider_table``
+  (the providers that read it), and a reviewed sentence in ``PURPOSES`` / ``OTHER_PURPOSES``
+  wins over both. Every variable needs a purpose of its own, but extraction cannot tell a
+  comment written for several names, a list of values or a side note from a sentence about
+  the name under it, and ``tests/test_h264_env_registry.py`` checks heuristics only (no
+  shared purpose, at least four words, no opening with another variable's name): read a new
+  name's purpose and give it a reviewed sentence when it is not about that name.
 
 Values are never read. ``--check`` exits 1 when the file on disk is not what this script
 would write (``tests/test_h264_env_registry.py`` runs the same comparison).
@@ -180,6 +187,10 @@ PURPOSES = {
     "TASK_MAX_SECONDS": "Hard wall-clock timeout in seconds for a single queued autonomy task.",
     "TASK_MEDIATION": "Persistence mode ('off', 'shadow', 'hold', 'enforce') for Ultron task mediation receipts.",
     "TERMINAL_CHECKPOINTS": "Capture H011 file checkpoints around governed local terminal commands.",
+    "TERMINAL_TARGETS": "Arms the gated terminal_run tool: after an approval, a command runs on a docker target, on "
+                        "the local host when NERVA_TERMINAL_LOCAL_HOST is on, or on an SSH target when "
+                        "NERVA_TERMINAL_SSH_HOST is on; the local host and SSH also need the Action Kernel "
+                        "(default off).",
     "TESTING": "Test-suite isolation flag disabling background network pollers and timers.",
     "TRUSTED_PROXY": "Single trusted reverse-proxy IP allowed to supply X-Forwarded-For headers.",
     "TZ": "IANA timezone name used for schedules, digests, and prompt timestamps.",
@@ -191,7 +202,248 @@ PURPOSES = {
     "WEB_PROVIDER_TIER": "Allowed cost/privacy tier for web search backends ('local', 'free', 'paid').",
     "WEB_RESCUE": "Fallback web extraction rescue mode when primary reader parsing fails.",
     "WORKFLOW_PERSIST": "Persist workflow run history and durable pending-run queues on disk.",
+    # H264: variables whose only documentation was a comment shared by a block of names (or a
+    # docs paragraph about another variable); each sentence was read against its reader.
+    "A2A_ENABLED": "Expose the Agent-to-Agent surface (/.well-known/agent-card and POST /api/a2a/task); "
+                   "inbound tasks land in an approval inbox and never auto-execute.",
+    "A2A_KEY": "Secret that HMAC-signs the hub's advertised A2A Agent Card; without it the card is advisory.",
+    "ACP_PERMISSION_TIMEOUT": "Seconds an ACP editor has to answer one permission request (default 300); "
+                              "no answer rejects the approval card.",
+    "AUTO_DEEP": "Complexity-based escalation: heavy requests (long context or reasoning cues) go to the deep "
+                 "model slot; 0 keeps every request on the fast model.",
+    "AUX_ACQUISITION_CAPABILITY_MODEL": "Local model for governed capability generation in acquisition (unset: "
+                                        "the active local model); captured once for both JSON attempts.",
+    "AUX_ACQUISITION_DRAFT_MODEL": "Local model that drafts grounded acquisition plans (unset: the active local "
+                                   "model); captured once for both JSON attempts.",
+    "AUX_COMPRESSION_MODEL": "Local model that writes the context-compression summary (unset: the active local "
+                             "model, then qwen3:7b).",
+    "AUX_ONESHOT_MODEL": "Local model for run_oneshot side calls such as /btw and the plugin LLM facade (unset: "
+                         "the active local model, then qwen3:7b).",
+    "AUX_QUERY_REWRITE_MODEL": "Local model that rewrites recall queries (unset: the active local model, then "
+                               "qwen3:7b).",
+    "AUX_REVIEW_MODEL": "Local model for the background or on-demand conversation review (unset: the active local "
+                        "model, then google/gemma-4-31b-a4b).",
+    "AUX_SESSION_TITLE_MODEL": "Local model that generates session titles (unset: a dedicated qwen3:7b; an "
+                               "unavailable model keeps the instant title).",
+    "BACKUP_KEY": "Key that encrypts backups and the pre-forget archive (else NERVA_SECRET_KEY, else a key "
+                  "generated under NERVA_KEY_DIR, outside the data root).",
+    "BACKUP_MAX_BYTES": "Archive-bomb cap: the most uncompressed bytes a backup may unpack during a verify drill or "
+                        "restore (default 64 GiB).",
+    "CALL_LIVE": "Live phone-call rail: approved calls are really dialled through Twilio or Telnyx within the "
+                 "interrupt budget (needs NERVA_CALL_CONFIG); off, a Null client defers them.",
+    "CHANNEL_OPEN": "Acknowledge an open chat bot (pairing off, no allowlist) so the hub starts anyway, with a "
+                    "[SECURITY] line in the boot log.",
+    "CHANNEL_PAIRING": "Inbound pairing (default on): a sender the bot does not know is held until you pair them; "
+                       "0 admits every sender.",
+    "DEEP_MODEL": "Model name of the deep slot that heavy requests escalate to (NERVA_ROLE_DEEP_MODEL wins when "
+                  "set).",
+    "EVAL_LIVE": "Also run the golden eval suite through your real local backend in the companion eval gate; it "
+                 "fails closed if the lane cannot run.",
+    "EVAL_LIVE_MIN_SCORE": "Score floor of the live eval lane; 0.0 gates on regressions only.",
+    "EVAL_LIVE_MODEL": "Model id the live eval lane runs (no default on purpose: the recorded baseline is per "
+                       "model).",
+    "FILE_MAX_BYTES": "Largest file in bytes the file tools read or write (default 2000000, minimum 1).",
+    "FILE_ROOTS": "Comma-separated absolute roots the file tools may touch (default <data root>/workspace); a root "
+                  "that overlaps the Workspace's company data is dropped.",
+    "FILE_TOOLS": "Register the file tools: file_read, file_list and file_search inside NERVA_FILE_ROOTS, plus "
+                  "approval-gated file_write and file_delete (default off).",
+    "FORGET_ARCHIVE_KEEP": "How many encrypted 'forget me' archives are kept (default 1, the newest; 0 keeps "
+                           "none).",
+    "MCP_HTTP_CLIENT": "Let MCP servers configured with transport streamable-http connect over HTTP (default off: "
+                       "connect refuses them); unsetting it revokes a saved HTTP server at its next call.",
+    "MCP_STDIO_ENV_BASELINE": "Hand stdio MCP servers only a baseline of host variables (plus "
+                              "NERVA_MCP_STDIO_ALLOWED_ENV and the server's own env), never the hub's API keys, "
+                              "tokens or proxies (default on; 0 hands them the full environment).",
+    "KEY_DIR": "Directory for generated keys such as the backup key and the Workspace audit key; keep it outside "
+               "the data root (default ~/.config/jarvis).",
+    "NOUS_CLIENT_ID": "Registered public OAuth client ID for Nous account login (nerva auth nous login); no Nerva "
+                      "client registration is assumed.",
+    "NOUS_PORTAL_URL": "Nous Portal address for account login (default https://portal.nousresearch.com).",
+    "OS_ALLOW_HARDLINKS": "Index vault files that have more than one hard link in the /os interface (off by "
+                          "default; useful for folders synced by Google Drive).",
+    "OS_INBOX_SUBDIR": "Vault folder that receives notes captured in the /os interface (wins over "
+                       "NERVA_OS_VAULT_INBOX; default '08 Inbox').",
+    "OS_INDEX_DB": "SQLite file of the /os vault index (in the hub, default <data root>/vault_os_index.sqlite).",
+    "OS_MASK_VAULT_PATH": "Hide the vault's and the checkout's absolute paths in /os answers (only a folder name "
+                          "is shown).",
+    "OS_PROJECT_INDEX": "Read project records from the vault's compact project index in the /os interface "
+                        "(default off).",
+    "OS_PROJECT_INDEX_PATH": "Vault-relative path of the compact project index (default Projects/index.json).",
+    "OS_PROJECT_INDEX_SCHEMA": "Schema id the vault's project index must declare (default project-index/v1).",
+    "OS_PROJECT_REGISTER_DIR": "Vault-relative folder of the project register notes (default Projects/Register).",
+    "OS_VAULT_EXCLUDE": "Semicolon-separated vault-relative folders the /os index leaves out.",
+    "OS_VAULT_INCLUDE": "Semicolon-separated vault-relative folders the /os index is limited to (empty: the whole "
+                        "vault).",
+    "OS_VAULT_MAP_PATH": "Vault-relative path of an optional JSON map that places notes in /os galaxy zones; it "
+                         "must declare NERVA_OS_VAULT_MAP_SCHEMA.",
+    "OS_VAULT_MAP_SCHEMA": "Schema id the /os vault map must declare; a map with any other schema is refused.",
+    "OS_VAULT_PATH": "Obsidian or Markdown vault the /os interface indexes (unset: auto-detected); setting it also "
+                     "counts as a configured second-brain source.",
+    "REQUIRE_REVIEWED_SKILLS": "Install only marketplace skills moderated to 'approved' (publish, then pending, "
+                               "then your approval).",
+    "REQUIRE_SIGNED_SKILLS": "Refuse installing or loading an unsigned or tampered skill package; without "
+                             "NERVA_SKILL_SIGNING_KEY the gate fails closed.",
+    "RESTART_PREDECESSOR_WAIT_SECONDS": "Seconds a self-restart's successor waits for the old hub process to exit "
+                                        "in an interactive Windows session (default 60).",
+    "SKILL_SIGNING_KEY": "HMAC key for skill package signatures (without it a signature is a plain content hash); "
+                         "keep it off the published machine.",
+    "SMART_APPROVALS": "Smart guardian for terminal_run tasks (default off): the approval judge may approve one "
+                       "exact operation; DENY or ESCALATE keeps the owner's card.",
+    "SMART_APPROVAL_DENY": "JSON list of terminal command globs that are always denied, even with smart approvals "
+                           "off; a malformed list refuses execution.",
+    "SMART_APPROVAL_POLICY": "Owner-written review rules (free text, at most 4 KB) added to the smart guardian's "
+                             "prompt as trusted rules; never supplied by a task or a model.",
+    "SOCIAL_LIVE": "Live social rail: approved posts, replies and DMs on X are really sent (needs the x_api_token "
+                   "secret); off, a Null client defers them.",
+    "TERMINAL_LOCAL_HOST": "Make the local host a terminal_run target: argv-only, working directory jailed to "
+                           "NERVA_TERMINAL_LOCAL_ROOTS, output capped, killed on timeout (default off).",
+    "TERMINAL_LOCAL_ROOTS": "Directories the local-host terminal target may use as its working directory "
+                            "(default <data root>/workspace); absolute paths in an approved command are not jailed.",
+    "TERMINAL_TIMEOUT_S": "Default timeout in seconds of a terminal_run command on the local host or an SSH target "
+                          "(60, capped at 600).",
+    "VIDEO_PROVIDER": "Video provider of the video_generate tool (for example fal), normally set by the HUD's "
+                      "consented choice; off until chosen and its key is set.",
+    "VOICE_COMMANDS": "Let the TTS/STT command provider a human approved under Settings, Voice, Command providers "
+                      "run (argv only, never a shell).",
+    "VOICE_COMMAND_TIMEOUT_S": "Timeout in seconds for an approved voice command provider, clamped to 1-600 "
+                               "(defaults: 30 s TTS, 120 s STT).",
+    "WRITEBACK_LIVE": "Live write-back rail: an approved writeback.* task really writes to Notion, GitHub, "
+                      "Calendar and the other connectors; off, a Null client defers it.",
+    # H264 review: the extracted text was a value or a list of values, a table label, a side
+    # note, a pointer ("see below") or a comment written for several names; each sentence was
+    # read against its reader. tests/test_h264_env_registry.py keeps them.
+    "ACTION_KERNEL": "The Action Kernel (default off): privileged actions cross kernel.authorize, and a GRANT lets "
+                     "a broker task run instead of waiting in your decision inbox (money, taint and owner floors "
+                     "still ask).",
+    "AUX_SOUL_DESCRIPTION_MODEL": "Local model that proposes an assistant's one-line description from its SOUL "
+                                  "persona (unset: the active local model, then qwen3:7b); never a cloud call.",
+    "BACKUP_MAX_MEMBERS": "Archive-bomb cap: the most members (files and folders) a backup may hold when a verify "
+                          "drill or restore unpacks it (default 1000000).",
+    "DRIVE_AI_DEST": "Local folder the personal Drive import writes into (default <data root>/drive_ai); keep it "
+                     "out of git.",
+    "DRIVE_AI_FLAGS": "Flags the personal Drive import passes to rclone, space-separated; set, they replace the "
+                      "defaults --fast-list --drive-acknowledge-abuse.",
+    "DRIVE_AI_INDEX": "After the Drive import a hub start runs, also index the imported files into memory (default "
+                      "on; 0 imports the files only).",
+    "DRIVE_AI_MODE": "How the personal Drive import runs rclone: copy (the default, never deletes) or sync (a "
+                     "mirror that deletes local files the Drive folder no longer has); any other value means copy.",
+    "DRIVE_AI_REMOTE": "The rclone remote:folder the personal Drive import copies from (for example gdrive:AI; "
+                       "empty turns the import off); the Drive sign-in stays in your own rclone.conf.",
+    "DRIVE_AI_SYNC": "Run the personal Drive import in the background at every hub start (default off; needs "
+                     "NERVA_DRIVE_AI_REMOTE and rclone on PATH).",
+    "EVAL_LIVE_URL": "OpenAI-compatible base URL the live eval lane sends chat completions to (default "
+                     "http://127.0.0.1:1234/v1, LM Studio; Ollama is http://127.0.0.1:11434/v1).",
+    "FORGET_ARCHIVE_DIR": "Folder for the encrypted 'forget me' archives and a permanent delete's session backups "
+                          "(default: a folder beside the data root, never inside it).",
+    "HARDENED": "Hardened preset for design-partner boxes (default off): forces strict egress and plugin "
+                "least-privilege, keeps mutating MCP tools off, defaults guardrails to REDACT and refuses to start "
+                "without NERVA_AUDIT_KEY.",
+    "NOUS_INFERENCE_BASE_URL": "Nous inference address that replaces the one your Nous account names (an invalid "
+                               "URL is refused as a configuration error).",
+    "PROVIDER_PLUGINS": "Signed model-provider package installation (default off): on, the owner may stage, review, "
+                        "promote or revoke a signed provider package (promotion also needs the Action Kernel); off, "
+                        "every lifecycle call is refused.",
+    "VIDEO_ANALYSIS": "Register the video_analyze tool (default off): each run needs owner approval and signed task "
+                      "mediation (NERVA_TASK_MEDIATION=enforce); remote video models also need role opt-in, per-call "
+                      "allow_remote and the Video analysis consent.",
 }
+
+#: Full name → a reviewed one-line purpose for the names outside the hub's namespace that
+#: ``.env.example`` asks for, where its comment covers a block of names rather than each.
+OTHER_PURPOSES = {
+    "ANTHROPIC_API_KEY": "Anthropic API key: Claude for heavy agents in the hybrid router (unset, they fall back) "
+                         "and the Anthropic provider profile.",
+    "APPLE_HEALTH_BRIDGE_URL": "Address of the Apple Health bridge on your LAN that the health plugin reads.",
+    "BRAVE_SEARCH_API_KEY": "Brave Search API key: adds Brave as a web search backend adopted from Hermes (free "
+                            "tier 2,000 queries a month); off until set.",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "Stops Claude Code's non-essential traffic when it runs here as a "
+                                                "local coding agent; the hub does not read it.",
+    "DEEPINFRA_API_KEY": "DeepInfra API key for its vision role, video generation and provider profile; the ambient "
+                         "key is sent only to https://api.deepinfra.com.",
+    "DEEPINFRA_BASE_URL": "Custom DeepInfra API address; a vision role on it needs NERVA_ROLE_VISION_KEY (the "
+                          "ambient DeepInfra key is not sent there).",
+    "DISABLE_TELEMETRY": "Generic telemetry opt-out honoured by local coding-agent harnesses; the hub does not "
+                         "read it.",
+    "EMBED_BACKEND": "Engine that turns text into recall vectors: lmstudio (the default; LM Studio /v1/embeddings "
+                     "at EMBED_BASE_URL) or ollama (a dedicated Ollama embedding model).",
+    "EMBED_BASE_URL": "Address of the embedding server for recall (default http://localhost:1234, LM Studio).",
+    "EMBED_MODEL": "Embedding model that turns text into recall vectors (keep its output at 768 dimensions or set "
+                   "VECTOR_DIMENSION).",
+    "EXA_API_KEY": "Exa API key: adds Exa as a web search backend adopted from Hermes; off until set.",
+    "FAL_KEY": "FAL API key for the video_generate tool, used once FAL is the chosen video provider.",
+    "GMAIL_ACCESS_TOKEN": "OAuth 2.0 access token for Gmail (refreshed automatically when GOOGLE_CLIENT_ID and "  # nosec B105
+                          "GOOGLE_CLIENT_SECRET are set).",
+    "GOOGLE_CALENDAR_TOKEN": "OAuth 2.0 access token for Google Calendar (refreshed automatically when "  # nosec B105
+                             "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are set).",
+    "GOOGLE_CLIENT_ID": "OAuth 2.0 client ID of your Google Cloud project, used to authorize and refresh Gmail and "
+                        "Calendar access.",
+    "GOOGLE_CLIENT_SECRET": "OAuth 2.0 client secret of your Google Cloud project, paired with GOOGLE_CLIENT_ID.",  # nosec B105
+    "HOMEBRIDGE_TOKEN": "API token for the Homebridge server at HOMEBRIDGE_URL.",  # nosec B105
+    "HOMEBRIDGE_URL": "Address of the Homebridge server on your LAN that the home-control plugin talks to.",
+    "KNOWLEDGE_GRAPH_BACKEND": "Knowledge graph store: memory (in-process, the default) or neo4j (the server at "
+                               "NEO4J_URL).",
+    "NEO4J_PASSWORD": "Password of the Neo4j user NEO4J_USER for the knowledge graph.",  # nosec B105
+    "NEO4J_URL": "Address of the Neo4j server the knowledge graph uses when KNOWLEDGE_GRAPH_BACKEND=neo4j (point "
+                 "it at a database Nerva owns).",
+    "NEO4J_USER": "User name the knowledge graph signs in to Neo4j with.",
+    "NERVA_AI_KB_FTS_DB": "Path of the AI knowledge-base FTS5 database the second-brain search reads read-only.",
+    "NERVA_AUTO_BUILD_VAULT_INDEX": "Rebuild the verified vault full-text database with the external builder when "
+                                    "the vault changes (default off).",
+    "NERVA_AUTOSTART_MEMORY_COPILOT": "Start the local memory copilot when it is not running (only for the URL "
+                                      "http://127.0.0.1:8765 or localhost:8765).",
+    "NERVA_MEMORY_COPILOT_SCRIPT": "Path to the memory_copilot_server.py that autostart launches (default: next to "
+                                   "NERVA_SECOND_BRAIN_MCP_SCRIPT).",
+    "NERVA_MEMORY_COPILOT_SERVICE": "Service name the memory copilot must report on /api/health before the hub "
+                                    "counts it as connected.",
+    "NERVA_MEMORY_COPILOT_TOKEN": "Bearer token for the local memory copilot; when set, the copilot must report "  # nosec B105
+                                  "that it enforces auth.",
+    "NERVA_MEMORY_COPILOT_URL": "Loopback address (http://127.0.0.1:<port>) of the local read-only memory "
+                                "copilot; any other address is refused.",
+    "NERVA_SECOND_BRAIN_MCP_SCRIPT": "Path to the local memory_mcp_server.py the second-brain search runs (any "
+                                     "other file name is refused).",
+    "NERVA_SECOND_BRAIN_PYTHON": "Python interpreter for the second-brain scripts and the vault index builder "
+                                 "(default: the hub's own).",
+    "NERVA_VAULT_BUILD_SOURCE_DIRS": "Semicolon-separated vault-relative folders the vault index watches as the "
+                                     "external builder's sources.",
+    "NERVA_VAULT_BUILDER_ROOT_SETTING": "Setting name through which the external vault builder receives the vault "
+                                        "root (default VAULT_ROOT).",
+    "NERVA_VAULT_FTS_BUILD_SCRIPT": "Path to the external builder that writes the verified vault full-text "
+                                    "database (nothing is built without it).",
+    "NERVA_VAULT_FTS_DB": "Path of an external vault full-text database; the hub only reports it as configured "
+                          "and never searches it.",
+    "NERVA_VAULT_NODE": "Node.js executable that runs NERVA_VAULT_PROJECTS_SCRIPT before a vault index build.",
+    "NERVA_VAULT_PROJECTS_SCRIPT": "Path to the external project-index generator run with NERVA_VAULT_NODE before "
+                                   "a vault index build.",
+    "OPENAI_API_KEY": "OpenAI API key for the OpenAI provider profiles and the hybrid router's OpenAI Responses "
+                      "route.",
+    "PARALLEL_API_KEY": "Parallel API key: adds Parallel as a web search backend adopted from Hermes; off until "
+                        "set.",
+    "QDRANT_URL": "Address of the Qdrant service used when the vector backend is qdrant (default "
+                  "http://localhost:6333).",
+    "SEARXNG_URL": "Address of a SearXNG instance for web search (self-hosted keeps queries on the LAN).",
+    "SPOTIFY_ACCESS_TOKEN": "Spotify OAuth access token (else the one stored by the Spotify sign-in).",  # nosec B105
+    "SPOTIFY_CLIENT_ID": "Client ID of your Spotify Developer app.",
+    "SPOTIFY_CLIENT_SECRET": "Client secret of your Spotify Developer app.",  # nosec B105
+    "SPOTIFY_REFRESH_TOKEN": "Spotify OAuth refresh token that renews the access token (else the stored one).",  # nosec B105
+    "SUPERPOWERS_DISABLE_TELEMETRY": "Turns off telemetry of the Superpowers methodology plugin in local "
+                                     "coding-agent harnesses; the hub does not read it.",
+    "TAVILY_API_KEY": "Tavily API key: web search through Tavily instead of the DuckDuckGo fallback.",
+    "TELEGRAM_ALLOWED_CHAT_IDS": "Groups the Telegram bot answers in: comma-separated chat ids, or "
+                                 "chat_id:thread_id for one forum topic (empty: any group it is in).",
+    "TELEGRAM_GROUP_OBSERVE": "Record unaddressed messages in allowed Telegram groups as context without "
+                              "answering (1), or drop them (0).",
+    "TELEGRAM_GROUP_REQUIRE_MENTION": "In a Telegram group, answer only when @mentioned or replied to (1, the "
+                                      "default).",
+    "VECTOR_BACKEND": "Search-memory vector store when memory.vector_backend is environment: memory, sqlite, off "
+                      "or qdrant (restart after a change).",
+}
+
+
+def _provider_purpose(providers: list[str]) -> str:
+    """The purpose of a cloud provider key, from ``hermes_provider_table`` (which providers read it)."""
+    which = ("profiles " if len(providers) > 1 else "profile ") + ", ".join(providers)
+    return (f"Cloud model provider key read by the Hermes provider {which}; such a provider stays off until a "
+            "key is set and it is chosen with llm.compatible_provider.")
 
 
 def _scan_sources(root: Path) -> dict[str, dict]:
@@ -289,6 +541,7 @@ def _scan_example(root: Path) -> dict[str, dict]:
 
 
 _FLAG_HEADING = re.compile(r"^#{2,4}\s+(.*)$")
+_TABLE_RULE = re.compile(r"^\|(?:\s*:?-{3,}:?\s*\|)+\s*$")
 _BACKTICKED = re.compile(r"`((?:JARVIS|NERVA)_[A-Z0-9_]+)`")
 _CODE_REF = re.compile(r"\(?`?[\w./-]+\.(?:py|tsx?|md|json|ya?ml):\d+(?:-\d+)?`?\)?")
 
@@ -303,19 +556,29 @@ def _clean_markdown(text: str) -> str:
 
 def _scan_flags(root: Path) -> dict[str, dict]:
     """``{<X>: {"purpose", "doc"}}`` from ``docs/FLAGS.md``: a heading that names variables
-    gives each the first paragraph under it; a table row that starts with one gives it the
-    row's second cell."""
+    gives the first of them the first paragraph under it (under a heading that names several,
+    that paragraph is about the first, never a sentence about each: the others are listed as
+    documented there, with no purpose); a table row that starts with one gives it the row's
+    first cell after the name whose column is not the default."""
     try:
         lines = (root / "docs" / "FLAGS.md").read_text(encoding="utf-8").splitlines()
     except OSError:
         return {}
     out: dict[str, dict] = {}
+    header: list[str] = []
+
+    def note(suffix: str, purpose: str) -> None:
+        if purpose and not out.get(suffix, {}).get("purpose"):
+            out[suffix] = {"purpose": purpose, "doc": "docs/FLAGS.md"}
+        else:
+            out.setdefault(suffix, {"purpose": "", "doc": "docs/FLAGS.md"})
+
     i = 0
     while i < len(lines):
         line = lines[i]
         heading = _FLAG_HEADING.match(line)
         if heading:
-            names = [_HUB.match(n).group(1) for n in _BACKTICKED.findall(heading.group(1))]
+            names = list(dict.fromkeys(_HUB.match(n).group(1) for n in _BACKTICKED.findall(heading.group(1))))
             j, para = i + 1, []
             while j < len(lines) and not lines[j].strip():
                 j += 1
@@ -329,22 +592,26 @@ def _scan_flags(root: Path) -> dict[str, dict]:
                 while j < len(lines) and not lines[j].strip():    # a defaults line: take the next paragraph
                     j += 1
             purpose = _purpose([_clean_markdown(" ".join(para))])
-            for suffix in names:
-                if purpose:
-                    out.setdefault(suffix, {"purpose": purpose, "doc": "docs/FLAGS.md"})
+            for position, suffix in enumerate(names):
+                note(suffix, purpose if position == 0 else "")
+        elif line.startswith("|") and i + 1 < len(lines) and _TABLE_RULE.match(lines[i + 1].strip()):
+            header = [c.strip().lower() for c in line.strip().strip("|").split("|")]
         elif line.startswith("| `"):
             cells = [c.strip() for c in line.strip().strip("|").split("|")]
             first = _BACKTICKED.findall(cells[0]) if cells else []
-            if len(first) == 1 and len(cells) > 1:
-                purpose = _purpose([_clean_markdown(cells[1])])
+            # "| Variable | Default | What it changes |": the default is not what it is for
+            column = next((k for k in range(1, len(cells)) if k >= len(header) or "default" not in header[k]), 0)
+            if len(first) == 1 and column:
+                purpose = _purpose([_clean_markdown(cells[column])])
                 if purpose:
-                    out.setdefault(_HUB.match(first[0]).group(1), {"purpose": purpose, "doc": "docs/FLAGS.md"})
+                    note(_HUB.match(first[0]).group(1), purpose)
         i += 1
     return out
 
 
 def build(root: Path = REPO) -> dict:
     from agents.core import env_alias, env_config, env_provenance
+    from agents.core.llm.hermes_provider_table import ADOPTED_MODEL_PROVIDERS
 
     scanned = _scan_sources(root)
     example = _scan_example(root)
@@ -382,10 +649,19 @@ def build(root: Path = REPO) -> dict:
         for prefix in (env_config.PREFERRED_PREFIX, env_config.DEPRECATED_PREFIX)
         for family in env_config.HUB_ENV_FAMILIES
     )
+    readers: dict[str, list[str]] = {}               # a cloud provider key → the profiles that read it
+    for provider, _directory, keys, display in ADOPTED_MODEL_PROVIDERS:
+        label = f"{provider} ({display.replace('(', '').replace(')', '')})" if display else provider
+        for key in keys:
+            readers.setdefault(key, []).append(label)
     for name in sorted(example):
         if name in entries or env_config.other_spelling(name) is not None or name.startswith(hub_family_prefixes):
             continue                         # a hub name: listed above under its preferred spelling
         doc = dict(example[name], doc=".env.example")
+        if name in readers:                  # measured from the provider table, not the id in a comment
+            doc["purpose"] = _provider_purpose(readers[name])
+        if name in OTHER_PURPOSES:           # a reviewed sentence beats an extracted one
+            doc["purpose"] = OTHER_PURPOSES[name]
         secret = env_provenance.masked(name)          # the same name test the env views mask by
         entries[name] = {"aliases": [], "namespace": "other", "type": "credential" if secret else "text",
                          "default": None, "default_varies": False, **doc}

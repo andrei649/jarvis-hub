@@ -71,6 +71,18 @@ def _env_refused(name: str) -> bool:
     upper = name.upper()
     return upper in _REFUSED_ENV or upper.startswith(_REFUSED_ENV_PREFIXES)
 
+
+def _write_refused(name: str) -> bool:
+    """H270 — a name an install may not have the hub store as a server's environment (a
+    manifest's static setting or input, a link's name): the names above, and every name the
+    hub's one environment-write policy refuses (``code_env.persistent_write_refusal``: what
+    programs load, launch or trust, where traffic and packages come from, the hub's own
+    configuration), in either case. The launch validator (``guard``) applies it again to a
+    stored server's names before every spawn."""
+    from agents.core.code_env import persistent_write_refusal
+
+    return _env_refused(name) or persistent_write_refusal(name.upper()) is not None
+
 STATUS_OK = "ok"
 STATUS_FUTURE = "future_manifest"
 STATUS_INVALID = "invalid"
@@ -257,7 +269,7 @@ def _env_spec(raw: Any) -> SecretSpec:
     if not isinstance(raw, dict):
         raise CatalogError(STATUS_INVALID, "auth.env entries must be mappings")
     name = str(raw.get("name") or "")
-    if not ENV_NAME_RE.match(name) or _env_refused(name):
+    if not ENV_NAME_RE.match(name) or _write_refused(name):
         raise CatalogError(STATUS_INVALID, f"auth.env name {name!r} is not allowed")
     return SecretSpec(name=name, prompt=str(raw.get("prompt") or name)[:200],
                       required=bool(raw.get("required", True)), secret=bool(raw.get("secret", True)),
@@ -336,7 +348,7 @@ def parse_manifest(data: bytes, rel: str = "manifest.yaml") -> Entry:
         entry.transport, entry.command, entry.args = "stdio", command.strip(), [str(a) for a in args]
         env = _mapping(transport.get("env"), "transport.env")
         for key, value in env.items():
-            if not isinstance(key, str) or not ENV_NAME_RE.match(key) or _env_refused(key) \
+            if not isinstance(key, str) or not ENV_NAME_RE.match(key) or _write_refused(key) \
                     or not isinstance(value, str):
                 raise CatalogError(STATUS_INVALID, f"transport.env {key!r} is not allowed")
         entry.env = dict(env)
@@ -428,7 +440,7 @@ def parse_link_config(name: str, config_b64: str) -> Entry:
     if not isinstance(env, dict):
         raise CatalogError("invalid_link", "env must be an object")
     for key in env:
-        if not isinstance(key, str) or not ENV_NAME_RE.match(key) or _env_refused(key):
+        if not isinstance(key, str) or not ENV_NAME_RE.match(key) or _write_refused(key):
             raise CatalogError("invalid_link", f"env name {key!r} is not allowed")
         entry.inputs.append(SecretSpec(name=key, prompt=key, required=True, secret=True))
     if entry.transport == "streamable-http" and entry.inputs:

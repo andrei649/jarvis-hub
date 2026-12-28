@@ -25,6 +25,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -319,6 +320,13 @@ class WorkshopStudioStore:
             "open_comments": open_comments,
             "updated_at": board.get("updated_at", 0.0),
         }
+
+    @contextmanager
+    def project_choices(self):
+        """Keep board identities stable during a local session placement transaction."""
+        with self._lock:
+            yield [(b["id"], b["title"], b.get("created_at")) for b in self._load_unlocked()["boards"]
+                   if not self._is_pristine_starter(b)]
 
     def list_boards(self) -> list[dict[str, Any]]:
         with self._lock:

@@ -29,6 +29,7 @@
   "action:mcp.mutating": "wired",
   "action:media.present": "wired",
   "action:media.restore": "wired",
+  "action:memory.forget": "wired",
   "action:memory_write": "wired",
   "action:message": "wired",
   "action:model.pull": "wired",

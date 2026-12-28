@@ -178,7 +178,7 @@ async def test_soul_draft_uses_ollama_native_generate_route(draft_route):
         assert await soul_edit.draft_description(orch, "jarvis") == "A local Ollama assistant."
         assert len(sent) == 1
         assert sent[0][0] == "http://127.0.0.1:11434/api/generate"
-        assert sent[0][1]["model"] == "active-local"
+        assert sent[0][1]["model"] == "active-local:latest:local"
         assert sent[0][1]["options"]["num_predict"] == soul_edit.DRAFT_MAX_TOKENS
     finally:
         await backend.aclose()

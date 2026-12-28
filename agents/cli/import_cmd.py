@@ -58,12 +58,16 @@ def register_parser(verbs):
     preview.add_argument("--json", action="store_true")
 
     transfer = ops.add_parser("transfer-hermes", help="review, import, recover receipts or undo selected text conversations from an offline Hermes copy")
-    transfer.add_argument("action", choices=("review", "apply", "receipts", "undo"))
+    transfer.add_argument("action", choices=("review", "apply", "receipts", "repair-project", "undo"))
     transfer.add_argument("--source-root", type=Path, help="absolute offline Hermes profile directory")
     transfer.add_argument("--destination-root", required=True, type=Path, help="absolute selected Nerva profile data directory")
-    transfer.add_argument("--session", action="append", default=[], help="Hermes ID to review/apply, or imported Nerva ID to undo")
+    transfer.add_argument("--session", action="append", default=[], help="Hermes ID to review/apply/repair, or imported Nerva ID to undo")
     transfer.add_argument("--page", type=int, default=1, help="recent-first review or receipt page (50 chats per page; default 1)")
-    transfer.add_argument("--confirm", help="review SHA-256 for apply; imported content SHA-256 for undo")
+    transfer.add_argument("--confirm", help="review SHA-256 for apply or repair; imported content SHA-256 for undo")
+    transfer.add_argument("--with-projects", action="store_true",
+                          help="include Workshop choices in review or flag missing boards in receipts")
+    transfer.add_argument("--project", help="choose this reviewed destination Workshop project ID")
+    transfer.add_argument("--detach", action="store_true", help="remove a missing board link during confirmed repair")
     transfer.add_argument("--json", action="store_true")
 
     plan_p = ops.add_parser("plan", help="dry-run migration plan (writes nothing)")
@@ -176,20 +180,31 @@ def run(ns: argparse.Namespace, ctx) -> int:
             destination = _preview_root(ns.destination_root)
             if destination != data_root(ctx.environ).absolute():
                 raise ValueError("destination must be the selected Nerva profile data root")
+            if ns.with_projects and ns.action not in {"review", "receipts"}:
+                raise ValueError("--with-projects is only for review or receipts")
+            if ns.project is not None and ns.action not in {"apply", "repair-project"}:
+                raise ValueError("--project is only for apply or repair-project")
+            if ns.detach and ns.action != "repair-project":
+                raise ValueError("--detach is only for repair-project")
             if ns.action == "review":
                 if ns.source_root is None or ns.confirm:
                     raise ValueError("review needs --source-root and --destination-root without --confirm")
                 report = hermes_transfer.review(ns.source_root, destination, page=ns.page,
-                                                external_ids=ns.session)
+                                                external_ids=ns.session, with_projects=ns.with_projects)
             elif ns.action == "receipts":
                 if ns.source_root is not None or ns.session or ns.confirm:
                     raise ValueError("receipts needs only the destination and an optional page")
-                report = hermes_transfer.receipts(destination, page=ns.page)
+                report = hermes_transfer.receipts(destination, page=ns.page, with_projects=ns.with_projects)
+            elif ns.action == "repair-project":
+                if ns.source_root is not None or len(ns.session) != 1 or ns.page != 1:
+                    raise ValueError("repair-project needs one original Hermes --session and no source or page")
+                report = hermes_transfer.repair_project(destination, ns.session[0], ns.confirm,
+                                                        project_id=ns.project, detach=ns.detach)
             elif ns.action == "apply":
                 if ns.source_root is None or not ns.session or not ns.confirm:
                     raise ValueError("apply needs --source-root, --session and the review --confirm value")
                 report = hermes_transfer.apply(ns.source_root, destination, ns.session, ns.confirm,
-                                               page=ns.page)
+                                               page=ns.page, project_id=ns.project)
             else:
                 if ns.source_root is not None or len(ns.session) != 1 or not ns.confirm or ns.page != 1:
                     raise ValueError("undo needs one imported --session and its content SHA-256 as --confirm")
@@ -204,10 +219,19 @@ def run(ns: argparse.Namespace, ctx) -> int:
                     + (f" (page {report['page']} of {report['total_pages']})" if report['page'] else " (selected IDs)"))
             ctx.say("  " + "  ".join(f"{name}={count}" for name, count in report["counts"].items()))
             ctx.say(f"Review SHA-256: {report['review_sha256']}")
+            if "projects" in report:
+                ctx.say("The hash above keeps chats outside a project. To file them, use one option below.")
+                for project in report["projects"]:
+                    ctx.say(f"  {project['title']}  --project={project['id']} --confirm {project['review_sha256']}")
             for item in report["sessions"]:
                 ctx.say(f"{item.get('id', '?')}  {item['status']}  "
                         f"text={item.get('text_turns', 0)}  omitted={item.get('omitted_rows', 0)}"
                         f"  stripped_tool_rows={item.get('rows_with_tool_metadata_removed', 0)}"
+                        + (f"  {item['parts']} separate chats ({item['imported_parts']} already imported)"
+                           if item.get("parts", 0) > 1 else "")
+                        + (f"  {item['conflict']}" if item.get("conflict") else "")
+                        + (f"  existing project={item['existing_project_id'] or 'none'}"
+                           if "existing_project_id" in item and item.get("conflict") != "project_conflict" else "")
                         + (f"  title={item['title']}" if item.get('title') else "")
                         + (f"  reason={item['reason']}" if item.get('reason') else ""))
             if report["truncated"]:
@@ -215,13 +239,31 @@ def run(ns: argparse.Namespace, ctx) -> int:
         elif ns.action == "receipts":
             ctx.say(f"Hermes receipts, page {report['page']}. Undo checks for edits separately.")
             for item in report["sessions"]:
-                ctx.say(f"{item['external_id']}  {item['session_id']}  {item['content_sha256']}")
+                part = f" (part {item['part']}/{item['parts']})" if "part" in item else ""
+                project = f"  project={item['project_id']}" if item.get("project_id") else ""
+                if item.get("project_missing"):
+                    project += " (missing, review with repair-project --session=" + item["external_id"] + ")"
+                ctx.say(f"{item['external_id']}{part}  {item['session_id']}  {item['content_sha256']}{project}")
             if report["truncated"]:
                 ctx.say("Use --page N for older receipts.")
         elif ns.action == "apply":
             for item in report["sessions"]:
-                ctx.say(f"Imported {item['external_id']} as {item['session_id']} "
-                        f"(content SHA-256 {item['content_sha256']})")
+                part = f" (part {item['part']}/{item['parts']})" if "part" in item else ""
+                ctx.say(f"Imported {item['external_id']}{part} as {item['session_id']} "
+                        f"(content SHA-256 {item['content_sha256']})"
+                        + (f"  project={item['project_id']}" if item.get("project_id") else ""))
+        elif ns.action == "repair-project":
+            ctx.say(f"Hermes conversation {report['external_id']}")
+            for sid in report["session_ids"] + report["continuation_ids"]:
+                ctx.say(f"  {sid}")
+            if report["mode"] == "repair_review":
+                ctx.say(f"Missing project {report['missing_project_id']}. No changes made.")
+                ctx.say("To update every session above, repeat the command with one choice:")
+                ctx.say(f"  --detach --confirm {report['review_sha256']}")
+                for project in report["projects"]:
+                    ctx.say(f"  {project['title']}  --project={project['id']} --confirm {project['review_sha256']}")
+            else:
+                ctx.say("Updated project: " + (report["project_id"] or "none"))
         else:
             ctx.say("Removed untouched import." if report["undone"] else "Import already absent.")
         return 0

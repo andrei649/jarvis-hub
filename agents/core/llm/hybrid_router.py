@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Optional
 
 from ..env_config import env_flag, env_str
-from . import model_config
+from . import cloud_spend, model_config
 from .base import (
     CLOUD_SELECTION_UNAVAILABLE_REPLY,
     LOCAL_SELECTION_UNAVAILABLE_REPLY,
@@ -971,7 +971,7 @@ class HybridRouter(LLMRouter):
             )
 
         if policy == POLICY_CLAUDE:
-            if self._claude_available:
+            if self._claude_available and not cloud_spend.refusal(self):
                 return self._claude_backend, self._claude_model, "claude"
             logger.warning(f"Claude unavailable for {agent_id}, falling back to cloud")
             if self._cloud_permitted() and self._cloud_fallback_mode != "never":
@@ -994,7 +994,7 @@ class HybridRouter(LLMRouter):
             raise RuntimeError(f"No LLM backend available for {agent_id}")
 
         # POLICY_AUTO: prefer Claude for heavy agents, local for light
-        if agent_id in CLAUDE_AGENTS and self._claude_available:
+        if agent_id in CLAUDE_AGENTS and self._claude_available and not cloud_spend.refusal(self):
             # A CLAUDE_AGENTS agent always routes to Claude — the token count
             # does not change the backend, model, or route name.
             return self._claude_backend, self._claude_model, "claude"
@@ -1076,36 +1076,13 @@ class HybridRouter(LLMRouter):
         self._daily_cost_cap = cap
 
     def _cloud_permitted(self) -> bool:
-        """Is a cloud route allowed right now — available AND within the daily cap?
-
-        ADV-078: an unattended night-shift loop on a cloud key had no ceiling anywhere and
-        produced no signal, so the first sign of a problem was the provider's invoice.
-        The cap is checked HERE, before a cloud backend is selected, rather than after the
-        call — the point is not to bill and then complain.
-
-        Default is 0 (no cap), so behaviour is unchanged until the owner sets one. Over
-        the cap, routing degrades to local rather than failing: a capped box should get
-        slower and more private, not stop answering.
-        """
+        """Check automatic cloud selection. Dispatch rechecks the actual destination."""
         if not self._cloud_available:
             return False
-        if not self._daily_cost_cap:
-            return True
-        try:
-            from agents.core import cost_tracker
-            spent = cost_tracker.spend_today_usd()
-        except Exception:
-            # A meter we cannot read must not silently disable the cap OR the cloud;
-            # allowing through is the pre-cap behaviour and the honest default here.
-            logger.debug("daily cost cap: spend unreadable", exc_info=True)
-            return True
-        if spent >= self._daily_cost_cap:
-            logger.warning(
-                "Daily cloud spend cap reached ($%.2f of $%.2f) — routing local",
-                spent, self._daily_cost_cap,
-            )
-            return False
-        return True
+        reason = cloud_spend.refusal(self)
+        if reason:
+            logger.warning("%s", reason)
+        return not reason
 
     def set_local_max(self, value) -> None:
         """Live update from /admin → llm.hybrid_local_max. Prompts up to this many
@@ -1140,7 +1117,7 @@ class HybridRouter(LLMRouter):
         """Return the appropriate model name for this agent."""
         if agent_id == "howard":
             return HOWARD_OLLAMA_MODEL if self._ollama_available else self._local_model
-        if agent_id in CLAUDE_AGENTS and self._claude_available:
+        if agent_id in CLAUDE_AGENTS and self._claude_available and not cloud_spend.refusal(self):
             return self._claude_model
         if agent_id in DEEP_THINK_AGENTS and self._local_available:
             return self._configured_deep_model()

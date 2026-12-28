@@ -291,7 +291,7 @@ class Embedder:
 
     # ── public API ────────────────────────────────────────────────────────────
 
-    def embed(self, text: str) -> list[float]:
+    def embed(self, text: str, *, required_namespace: str | None = None) -> list[float]:
         """Embed one text (in-process cache → disk cache → backend).
 
         Checks the bounded in-process LRU first (keyed by target/source+text)
@@ -300,6 +300,8 @@ class Embedder:
         if not text or not text.strip():
             return [0.0] * EMBEDDING_DIM
         namespace = self._cache_identity()
+        if required_namespace is not None and namespace != required_namespace:
+            raise ValueError("embedding destination changed")
         proc_key = (namespace, text)
         cached_proc = _proc_cache_get(proc_key) if namespace is not None else None
         if cached_proc is not None:
@@ -311,7 +313,11 @@ class Embedder:
             if cached_disk is not None:
                 _proc_cache_put(proc_key, cached_disk)
                 return cached_disk
-        produced = self._embed_resilient(text)
+        produced = (self._embed_resilient(text) if required_namespace is None else
+                    self._embed_resilient(text, required_namespace=required_namespace))
+        if required_namespace is not None and produced.namespace != required_namespace:
+            # A temporary hash fallback cannot be compared to the stored model vectors.
+            raise ValueError("the configured embedding model did not produce this vector")
         self._cache_produced(text, produced)
         return produced.vector
 
@@ -412,7 +418,7 @@ class Embedder:
         with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
             return list(pool.map(self._embed_resilient, texts))
 
-    def _embed_resilient(self, text: str) -> _ProducedEmbedding:
+    def _embed_resilient(self, text: str, *, required_namespace: str | None = None) -> _ProducedEmbedding:
         """Call the primary backend with retry+backoff; degrade to hash on failure.
 
         Log-noise discipline: retry attempts log at DEBUG (transient plumbing);
@@ -435,6 +441,8 @@ class Embedder:
                 else:
                     if expected_target is None:
                         expected_target = embedding_policy.describe(wire_client, provider, model)
+                        if required_namespace is not None and expected_target.namespace != required_namespace:
+                            raise DataHandlingRefused("embedding destination changed")
                     with embedding_policy.request_scope(wire_client, provider, model, expected=expected_target) as target:
                         vec = self._embed_primary(text, backend=backend, model=model, client=client)
                     namespace = target.namespace

@@ -4,9 +4,9 @@ import { csrfToken, isNetworkedOrigin, onOwnerSession, ownerSession } from './ap
 import { isLocalOnlyAgent } from './signals/agents-policy';
 import './chat-history-search.css';
 
-type Hit = { session_id: string; turn: number; role: 'user' | 'assistant'; timestamp: string | null;
+export type Hit = { session_id: string; turn: number; role: 'user' | 'assistant'; timestamp: string | null;
   agent_id: string | null; snippet: string; injection_flagged?: boolean };
-type Search = { hits: Hit[]; truncated: boolean; stopped_by: string | null };
+export type HistoryPage = { hits: Hit[]; incomplete: boolean; next_cursor: string | null };
 type Turn = { turn: number; role: 'user' | 'assistant'; timestamp: string; agent_id: string | null; content: string; reference_revision?: string };
 type Transcript = { schema_version: 1; session_id: string; scope: 'retained_current_history';
   redacted: true; turns: Turn[] };
@@ -42,6 +42,7 @@ const copy = {
     disclosure: 'The selected agent receives only the passage you choose when you send your next message. The current conversation stays open.',
     local: 'This selected agent is strictly local.', staged: 'The passage is attached to your current draft. Review it before sending.',
     limited: 'Results are limited; this is not a complete archive search.',
+    previousPage: 'Previous page', nextPage: 'Next page', page: 'Page', searchChanged: 'Search results changed. Search again.',
   },
   ro: { title: 'Caută în conversații', query: 'Caută în mesajele salvate', search: 'Caută', close: 'Închide',
     hint: 'Caută în mesajele salvate. Deschide un rezultat pentru a vedea sursa actuală, cu datele sensibile mascate.',
@@ -56,6 +57,8 @@ const copy = {
     attachment: 'Trimite sau elimină atașamentul înainte de continuare. Poți căuta și verifica sursa.',
     agent: 'Este posibil să fie nevoie să alegi din nou agentul pentru această conversație.',
     limited: 'Rezultatele sunt limitate; aceasta nu este o căutare completă în arhivă.',
+    previousPage: 'Pagina anterioară', nextPage: 'Pagina următoare', page: 'Pagina',
+    searchChanged: 'Rezultatele căutării s-au schimbat. Caută din nou.',
     use: 'Folosește în acest chat', selection: 'Selectează textul exact din mesajul verificat', full: 'Folosește mesajul complet',
     useUnavailable: 'Acest mesaj nu poate fi citat în alt chat. Îl poți vedea sau continua.',
     tooLong: 'Selectează un pasaj de cel mult 8.000 de octeți UTF-8.', noSelection: 'Selectează mai întâi un pasaj.',
@@ -72,6 +75,18 @@ function validHit(value: any): value is Hit {
     && (value.agent_id === null || typeof value.agent_id === 'string')
     && typeof value.snippet === 'string' && value.snippet.length <= 484
     && Array.from(value.snippet).length <= 242;
+}
+
+export async function searchHistory(query: string, cursor?: string, timeoutMs?: number): Promise<HistoryPage> {
+  const data = await apiPost<any>('/sessions/search', { query, limit: 20, ...(cursor ? { cursor } : {}) },
+    { admin: true, ...(timeoutMs ? { timeoutMs } : {}) });
+  if (!Array.isArray(data?.hits) || data.hits.length > 20 || !data.hits.every(validHit)
+    || (data.next_cursor != null && (typeof data.next_cursor !== 'string' || !data.next_cursor))) throw Error('invalid_search');
+  return {
+    hits: data.hits, next_cursor: data.next_cursor ?? null,
+    incomplete: (data.truncated === true && !data.next_cursor)
+      || (!!data.stopped_by && !['limit', 'page_budget'].includes(data.stopped_by)),
+  };
 }
 
 function sourceTurn(value: any, hit: Hit): Turn | null {
@@ -91,12 +106,16 @@ export function ChatHistorySearch({ lang, opener, onClose, hasDraft, hasAttachme
 }) {
   const k = lang === 'ro' ? copy.ro : copy.en;
   const dialog = useRef<HTMLDialogElement>(null);
+  const resultStart = useRef<HTMLDivElement>(null);
   const generation = useRef(0);
   const busy = useRef(false);
   const initialOwnerDiscovery = useRef(isNetworkedOrigin() && !getToken() && !getAdminToken() && !ownerSession());
   const titleId = useId();
   const [query, setQuery] = useState('');
-  const [results, setResults] = useState<Search | null>(null);
+  const [pages, setPages] = useState<HistoryPage[]>([]);
+  const [page, setPage] = useState(0);
+  const results = pages[page] || null;
+  useEffect(() => { resultStart.current?.focus(); }, [page]);
   const [review, setReview] = useState<{ hit: Hit; turn: Turn } | null>(null);
   const [state, setState] = useState<'idle' | 'search' | 'review' | 'continue' | 'use'>('idle');
   const [error, setError] = useState('');
@@ -114,7 +133,7 @@ export function ChatHistorySearch({ lang, opener, onClose, hasDraft, hasAttachme
     const off = onOwnerSession(session => {
       if (initialOwnerDiscovery.current && session?.signed_in) { initialOwnerDiscovery.current = false; return; }
       initialOwnerDiscovery.current = false;
-      ++generation.current; busy.current = false; setQuery(''); setResults(null); setReview(null); setChosen(''); setAllowCloud(false);
+      ++generation.current; busy.current = false; setQuery(''); setPages([]); setPage(0); setReview(null); setChosen(''); setAllowCloud(false);
       setError(session?.signed_in ? '' : k.ownerOnly); setState('idle');
     });
     return () => { ++generation.current; off(); node.close(); opener?.focus(); };
@@ -122,20 +141,31 @@ export function ChatHistorySearch({ lang, opener, onClose, hasDraft, hasAttachme
 
   const change = (value: string) => {
     ++generation.current; busy.current = false;
-    setQuery(value); setResults(null); setReview(null); setChosen(''); setAllowCloud(false); setError(''); setState('idle');
+    setQuery(value); setPages([]); setPage(0); setReview(null); setChosen(''); setAllowCloud(false); setError(''); setState('idle');
   };
-  const search = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const search = async (cursor?: string) => {
     if (!query.trim() || busy.current) return;
     const current = ++generation.current;
-    busy.current = true; setState('search'); setError(''); setResults(null); setReview(null);
+    const owner = historyOwnerKey();
+    busy.current = true; setState('search'); setError(''); setReview(null); setChosen(''); setAllowCloud(false);
+    if (!cursor) { setPages([]); setPage(0); }
     try {
-      const data: any = await apiPost('/sessions/search', { query: query.trim(), limit: 20 }, { admin: true });
-      if (current !== generation.current) return;
-      if (!data || !Array.isArray(data.hits) || data.hits.length > 20 || !data.hits.every(validHit)) throw Error('invalid_search');
-      setResults({ hits: data.hits, truncated: data.truncated === true, stopped_by: typeof data.stopped_by === 'string' ? data.stopped_by : null });
-    } catch (error: any) { if (current === generation.current) setError([401, 403].includes(error?.status) ? k.ownerOnly : k.failed); }
+      const data = await searchHistory(query.trim(), cursor);
+      if (current !== generation.current || owner !== historyOwnerKey()) return;
+      setPages(value => cursor ? [...value, data] : [data]);
+      if (cursor) setPage(value => value + 1);
+    } catch (error: any) { if (current === generation.current && owner === historyOwnerKey()) {
+      if (error?.status === 409) { setPages([]); setPage(0); setError(k.searchChanged); }
+      else if ([401, 403].includes(error?.status)) { setPages([]); setPage(0); setError(k.ownerOnly); }
+      else setError(k.failed);
+    } }
     finally { if (current === generation.current) { busy.current = false; setState('idle'); } }
+  };
+  const next = () => {
+    if (busy.current || !results) return;
+    setReview(null); setChosen(''); setAllowCloud(false); setError('');
+    if (pages[page + 1]) setPage(page + 1);
+    else if (results.next_cursor) void search(results.next_cursor);
   };
   const verify = async (hit: Hit, action: 'review' | 'continue' | 'use') => {
     if (busy.current) return;
@@ -151,10 +181,10 @@ export function ChatHistorySearch({ lang, opener, onClose, hasDraft, hasAttachme
       const data = await apiGet(`/sessions/${encodeURIComponent(hit.session_id)}/transcript?references=true`, { admin: true });
       if (current !== generation.current || owner !== historyOwnerKey()) return;
       const turn = sourceTurn(data, hit);
-      if (!turn) { setReview(null); setResults(null); setError(k.changed); return; }
+      if (!turn) { setReview(null); setPages([]); setPage(0); setError(k.changed); return; }
       if (action === 'review') { setReview({ hit, turn }); setChosen(''); setAllowCloud(false); return; }
       if (review?.hit !== hit || review.turn.content !== turn.content) {
-        setReview(null); setResults(null); setError(k.changed); return;
+        setReview(null); setPages([]); setPage(0); setError(k.changed); return;
       }
       if (action === 'use') {
         if (!onUse || (canUse && !canUse()) || !turn.reference_revision || !/^[0-9a-f]{64}$/.test(turn.reference_revision)
@@ -172,11 +202,15 @@ export function ChatHistorySearch({ lang, opener, onClose, hasDraft, hasAttachme
       if (current !== generation.current) return;
       if (resumed?.session !== hit.session_id || !Array.isArray(resumed.turns)) throw Error('invalid_resume');
       window.dispatchEvent(new CustomEvent('nerva:session-selected', {
-        detail: { sessionId: hit.session_id, turns: resumed.turns },
+        detail: { sessionId: hit.session_id, sessionInstance: resumed.session_instance, turns: resumed.turns },
       }));
       onClose();
-    } catch (error: any) { if (current === generation.current) setError([401, 403].includes(error?.status)
-      ? k.ownerOnly : action === 'review' ? k.sourceFailed : k.resumeFailed); }
+    } catch (error: any) {
+      if (current !== generation.current) return;
+      if ([401, 403].includes(error?.status)) {
+        change(''); setError(k.ownerOnly);
+      } else setError(action === 'review' ? k.sourceFailed : k.resumeFailed);
+    }
     finally { if (current === generation.current) { busy.current = false; setState('idle'); } }
   };
 
@@ -184,21 +218,31 @@ export function ChatHistorySearch({ lang, opener, onClose, hasDraft, hasAttachme
     onCancel={event => { event.preventDefault(); onClose(); }}>
     <div className="chat-history-head"><h2 id={titleId}>{k.title}</h2><button type="button" onClick={onClose}>{k.close}</button></div>
     <p>{k.hint}</p>
-    <form onSubmit={search}>
+    <form onSubmit={event => { event.preventDefault(); void search(); }}>
       <label htmlFor={`${titleId}-query`}>{k.query}</label>
       <div className="chat-history-form"><input id={`${titleId}-query`} type="search" maxLength={256} value={query}
         onChange={event => change(event.target.value)} />
         <button type="submit" disabled={!query.trim() || state !== 'idle'}>{state === 'search' ? k.searching : k.search}</button></div>
     </form>
     {error && <p role="alert">{error}</p>}
-    {results && <div className="chat-history-results" role="region" aria-label={k.title}>
-      {results.hits.length === 0 && <p role="status">{k.empty}</p>}
-      {results.truncated && <p role="status">{k.limited}</p>}
+    {results && <div ref={resultStart} tabIndex={-1} className="chat-history-results" role="region" aria-label={k.title}>
+      {results.hits.length === 0 && !results.next_cursor && <p role="status">{k.empty}</p>}
+      {results.incomplete
+        && <p role="status">{k.limited}</p>}
       <ol>{results.hits.map(hit => <li key={`${hit.session_id}:${hit.turn}`}>
         <div className="chat-history-meta">{hit.role} · {hit.agent_id || hit.session_id} · {hit.timestamp || ''}</div>
         <div className="chat-history-text">{hit.snippet}</div>
         <button type="button" disabled={state !== 'idle'} onClick={() => void verify(hit, 'review')}>{k.review}</button>
       </li>)}</ol>
+      {(page > 0 || results.next_cursor)
+        && <nav aria-label={`${k.title} ${k.page.toLowerCase()}`}>
+          <span role="status">{k.page} {page + 1}</span>{' '}
+          {page > 0 && <button type="button" disabled={state !== 'idle'} onClick={() => {
+            setPage(page - 1); setReview(null); setChosen(''); setAllowCloud(false); setError('');
+          }}>{k.previousPage}</button>}{' '}
+          {results.next_cursor
+            && <button type="button" disabled={state !== 'idle'} onClick={next}>{k.nextPage}</button>}
+        </nav>}
     </div>}
     {state === 'review' && <p role="status">{k.reviewing}</p>}
     {state === 'continue' && <p role="status">{k.continuing}</p>}

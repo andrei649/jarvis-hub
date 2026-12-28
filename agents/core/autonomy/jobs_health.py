@@ -3,8 +3,75 @@
 from datetime import UTC, datetime
 
 
+def diagnostics(runner, scheduler) -> dict:
+    from ..scheduler_health import read_pulse
+
+    try:
+        recovery = runner.recovery_report()
+    except Exception:
+        # A failed history read must not hide the job controls or imply an empty scan.
+        recovery = {"scan": "unavailable", "checked_at": None, "failures": 0, "recent": [], "more": False}
+    return {"pulse": read_pulse(scheduler), "recovery": recovery}
+
+
+BLOCKING = {"model_unavailable", "delivery_unavailable"}
+
+
+def readiness(runner, job):
+    """Local configuration only. Keep the final route and send checks at point of use."""
+    from .jobs_text import text_targets
+
+    kind = job.action.get("type")
+    if kind == "ask" and not job.options.get("no_agent"):
+        orch = runner._orch
+        try:
+            agent = runner._scheduled_agent(job.action)
+        except ValueError:
+            yield "model_unavailable", "Restore the scheduled agent or select an available agent."
+        else:
+            if not any(callable(getattr(orch, name, None)) for name in ("process_detailed", "process")):
+                yield "model_unavailable", "No model path is available for ask jobs. Restore the model service."
+            else:
+                from ..llm.job_selection import model_problem
+                issue = model_problem(getattr(orch, "llm_router", None), agent, job.options)
+                if issue:
+                    yield "model_unavailable", issue
+
+    if kind == "task" or (kind == "ask" and not job.action.get("deliver", True)):
+        return
+    if job.action.get("media_ids"):
+        # Media has its own adapter contract and checks account binding when it sends.
+        if "telegram" not in (getattr(runner._orch, "channels", None) or {}):
+            yield "channel_unavailable", "Telegram media delivery is not connected."
+        return
+    targets = text_targets(job.options, job.action.get("channel"))
+    delivery = runner.text_delivery
+    missing = []
+    for target in targets:
+        try:
+            destination = delivery.destination(target)
+        except Exception:
+            # A temporary settings read failure does not establish a missing destination.
+            yield "channel_unavailable", "Could not read delivery settings. Check again before running."
+            continue
+        issue = delivery.destination_problem(target, destination)
+        if issue:
+            missing.append(issue)
+    if not missing:
+        return
+    # Direct sends require every destination. Script output can reach the remaining ones.
+    scripted = any(job.options.get(key) for key in ("script", "monitor_script", "monitor_url"))
+    if ((not scripted or len(missing) == len(targets)) and kind in {"ask", "brief"}
+            and not job.options.get("no_agent") and not runner.quiet_hours()):
+        yield "delivery_unavailable", "Repair the required delivery configuration. " + ". ".join(missing)
+    else:
+        for issue in missing:
+            yield "channel_unavailable", issue
+
+
 def inspect_jobs(runner) -> dict:
     from ..job_toolsets import catalog, resolve_job_policy
+    from ..scheduler_health import PULSE_ID
     from ..settings_db import SettingsUnreadable, read_job_tool_policy
     server = getattr(runner._orch, "tool_rpc", None)
     now = datetime.fromtimestamp(runner._now(), UTC)
@@ -37,6 +104,14 @@ def inspect_jobs(runner) -> dict:
         problem(None, "scheduler_not_running", "Scheduler is stopped or paused")
     if getattr(scheduler, "_nerva_health_error", False):
         problem(None, "health_recording_failed", "Scheduler outcomes could not be persisted")
+    evidence = diagnostics(runner, scheduler)
+    # Keep the public codes explicit so the troubleshooting guide can check their spelling.
+    pulse = f"scheduler_pulse_{evidence['pulse']['state']}"
+    if pulse in {"scheduler_pulse_waiting", "scheduler_pulse_stale", "scheduler_pulse_unavailable"}:
+        problem(None, pulse, "No recent scheduler callback confirmed in this hub process")
+    scan = f"recovery_{evidence['recovery']['scan']}"
+    if scan in {"recovery_failed", "recovery_incomplete", "recovery_unavailable", "recovery_skipped"}:
+        problem(None, scan, "Check missed slots and request history before repeating work")
 
     def next_run(job_id, entry):
         value = getattr(entry, "next_run_time", None)
@@ -75,6 +150,9 @@ def inspect_jobs(runner) -> dict:
             problem(job.id, "last_run_failed", "Last execution failed")
         if job.last_delivery_status == "failed":
             problem(job.id, "last_delivery_failed", "Last delivery failed")
+        count = runner.store.deliveries.open_count(job.id)
+        if count:
+            problem(job.id, "delivery_needs_review", f"{count} text deliveries need review in Jobs")
         attempt = script_attempts.get(job.id)
         if attempt:
             row['script_state'] = attempt['state']
@@ -92,6 +170,9 @@ def inspect_jobs(runner) -> dict:
                 validate_workdir(job.options['workdir'])
             except ValueError as exc:
                 problem(job.id, 'workdir_unavailable', str(exc))
+        if job.has_attempt and (job.runnable or job.paused_reason):
+            for code, reason in readiness(runner, job):
+                problem(job.id, code, reason)
         if not job.runnable:
             continue
         entry = registered.get(f"job-{job.id}")
@@ -99,15 +180,8 @@ def inspect_jobs(runner) -> dict:
             problem(job.id, "not_registered", "Active job is not registered with the scheduler")
         else:
             row["next_run_at"] = next_run(job.id, entry)
-        kind = job.action.get("type")
-        if kind == "task" or (kind == "ask" and not job.action.get("deliver", True)):
-            continue
-        targets = job.options.get("deliver", [job.action.get("channel") or "telegram"])
-        for target in targets:
-            if target not in channels:
-                problem(job.id, "channel_unavailable", f"channel {target!r} is not connected")
     for job_id, entry in registered.items():
-        if job_id not in owner_ids:
+        if job_id not in owner_ids and job_id != PULSE_ID:
             outcome = outcomes.get(job_id)
             rows.append({"job_id": job_id, "active": True, "next_run_at": next_run(job_id, entry),
                          "last_outcome": outcome})
@@ -117,6 +191,7 @@ def inspect_jobs(runner) -> dict:
     return {
         "ok": not problems, "checked_at": now.isoformat(), "jobs": rows,
         "scheduler": {
+            **evidence,
             "alive": alive, "timezone": str(getattr(scheduler, "timezone", "unknown")),
             "registered": sorted(key[4:] for key in registered if key.startswith("job-")),
             "jobs": len(jobs), "runnable": sum(bool(job.runnable) for job in jobs),

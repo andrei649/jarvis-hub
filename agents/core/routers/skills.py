@@ -8,6 +8,7 @@ agent-marketplace endpoints (H5.8 / H12.12).
 admin-gated and binds its own live kernel and governed egress for each request.
 """
 
+import asyncio
 import hashlib
 import json
 import os
@@ -18,7 +19,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator, model_validator
 
 from agents.core.routers._deps import user_guard, admin_guard
 from agents.core.routers._component import component_unavailable, require_component
@@ -27,7 +28,7 @@ from agents.core.web_helpers import error_json, logger, nocache_json
 from agents.core import app_state
 from agents.core.app_state import get_orch
 from agents.core.skills import hermes_catalog
-from agents.core.skills.marketplace import BrokerOnlyInstall
+from agents.core.skills.marketplace import BrokerOnlyInstall, StaleMarketplaceRevision
 from agents.core.skills.bundles import MAX_MEMBER_PATH_CHARS
 from agents.core.skills.signing import SkillSourceSnapshotError
 from agents.core.skills.validate import SkillDocumentInvalid
@@ -1189,7 +1190,17 @@ class PublishSkillBody(BaseModel):
 
 
 class InstallSkillBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str
+    expected_revision: StrictStr | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    expected_source: StrictStr | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def require_guard_pair(self):
+        if ("expected_revision" in self.model_fields_set or "expected_source" in self.model_fields_set) and (
+                not self.expected_revision or not self.expected_source):
+            raise ValueError("expected_revision and expected_source are required together")
+        return self
 
 
 class InstallZipBody(BaseModel):
@@ -1218,15 +1229,65 @@ async def marketplace_history(name: str | None = None):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     try:
-        return orch.marketplace.history_view(name)
+        return await asyncio.to_thread(orch.marketplace.history_view, name)
     except Exception:
         logger.exception("Failed to read marketplace history")
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
 
 
+@router.get("/api/skills/marketplace/{name}/versions", dependencies=[Depends(admin_guard)])
+async def marketplace_versions(name: str):
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    try:
+        return await asyncio.to_thread(orch.marketplace.versions_view, name)
+    except FileNotFoundError:
+        return JSONResponse({"error": "skill not found in registry"}, status_code=404)
+    except Exception:
+        logger.exception("Failed to list marketplace versions")
+        return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
+
+
+@router.get("/api/skills/marketplace/{name}/install-preview", dependencies=[Depends(admin_guard)])
+async def marketplace_install_preview(name: str, expected_revision: str = Query(..., pattern=r"^[0-9a-f]{64}$")):
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    try:
+        from agents.core.skills import install_preview
+        def inspect():
+            zip_data = orch.marketplace.preview_package(name, expected_revision)
+            return install_preview.preview(orch.marketplace, name, zip_data)
+        return await asyncio.to_thread(inspect)
+    except StaleMarketplaceRevision:
+        return JSONResponse({"error": "marketplace revision changed"}, status_code=409)
+    except BrokerOnlyInstall:
+        return JSONResponse({"error": "acquired packages deploy via the sandbox broker"}, status_code=403)
+    except FileNotFoundError:
+        return JSONResponse({"error": "skill not found in registry"}, status_code=404)
+    except ValueError:
+        return JSONResponse({"error": "skill preview could not be completed"}, status_code=422)
+    except Exception:
+        logger.exception("Failed to preview marketplace install")
+        return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
+
+
+class RollbackSkillBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: StrictStr | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    target_revision: StrictStr | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def require_guard_pair(self):
+        if self.model_fields_set and (not self.expected_revision or not self.target_revision):
+            raise ValueError("expected_revision and target_revision are required together")
+        return self
+
+
 @router.post("/api/skills/marketplace/{name}/rollback", dependencies=[Depends(admin_guard)])
-async def marketplace_rollback(name: str):
-    """0.58 — roll a marketplace skill's package back to its most recent prior version
+async def marketplace_rollback(name: str, body: RollbackSkillBody | None = None):
+    """Restore a reviewed catalog revision, or the latest archive for legacy callers
     (reversible; the current package is archived first). The restored package replaces
     the registry row but is not installed — ``install_skill`` re-deploys it through the
     moderation gate. 422 when there's nothing to restore."""
@@ -1234,8 +1295,14 @@ async def marketplace_rollback(name: str):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     try:
-        result = orch.marketplace.restore_prior_package(name)
+        result = (await asyncio.to_thread(
+            orch.marketplace.restore_prior_package, name,
+            expected_revision=body.expected_revision, target_revision=body.target_revision)
+            if body is not None and body.model_fields_set
+            else await asyncio.to_thread(orch.marketplace.restore_prior_package, name))
         return JSONResponse(result, status_code=200 if result.get("ok") else 422)
+    except StaleMarketplaceRevision:
+        return JSONResponse({"error": "marketplace revision changed"}, status_code=409)
     except Exception:
         logger.exception("Failed to roll back marketplace skill")
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
@@ -1273,7 +1340,11 @@ async def marketplace_install(body: InstallSkillBody):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     try:
-        ok = orch.marketplace.install_skill(body.name)
+        ok = (await asyncio.to_thread(
+            orch.marketplace.install_skill, body.name,
+            expected_revision=body.expected_revision, expected_source=body.expected_source)
+            if body.expected_revision is not None else
+            await asyncio.to_thread(orch.marketplace.install_skill, body.name))
         if ok:
             orch.skills.discover()
             return {"ok": True, "installed": body.name, **_install_warnings(orch)}
@@ -1281,6 +1352,8 @@ async def marketplace_install(body: InstallSkillBody):
     except SkillDocumentInvalid as e:
         # Before the ValueError below: the package was found, its SKILL.md is the problem.
         return _invalid_skill_md(e, f"skill '{body.name}' has a SKILL.md that is not valid, and was not installed")
+    except StaleMarketplaceRevision:
+        return JSONResponse({"error": "marketplace package or local skill changed"}, status_code=409)
     except BrokerOnlyInstall:
         # Not a moderation verdict: an acquired package's code never lands in
         # skills/, so this endpoint is simply the wrong path for it. Reported
@@ -1343,8 +1416,16 @@ async def marketplace_install_zip(body: InstallZipBody):
 
 
 class ReviewSkillBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str
     status: str = Field(..., pattern="^(pending|approved|rejected)$")
+    expected_revision: StrictStr | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def reject_null_guard(self):
+        if "expected_revision" in self.model_fields_set and self.expected_revision is None:
+            raise ValueError("expected_revision cannot be null")
+        return self
 
 
 @router.post("/api/skills/marketplace/review", dependencies=[Depends(admin_guard)])
@@ -1354,8 +1435,14 @@ async def marketplace_review(body: ReviewSkillBody):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     try:
-        orch.marketplace.set_review_status(body.name, body.status)
+        if body.expected_revision is None:
+            await asyncio.to_thread(orch.marketplace.set_review_status, body.name, body.status)
+        else:
+            await asyncio.to_thread(orch.marketplace.set_review_status, body.name, body.status,
+                                    expected_revision=body.expected_revision)
         return {"ok": True, "name": body.name, "review_status": body.status}
+    except StaleMarketplaceRevision:
+        return JSONResponse({"error": "marketplace revision changed"}, status_code=409)
     except ValueError:
         return JSONResponse({"error": f"skill '{body.name}' not found in registry"}, status_code=404)
     except Exception:

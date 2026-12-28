@@ -140,8 +140,8 @@ describe('the fixed visible set', () => {
     expect((within(attach).getByRole('button', { name: 'Find vault notes' }) as HTMLButtonElement).disabled).toBe(true);
     expect(within(attach).getByRole('button', { name: 'Attach board result' })).toBeTruthy();
     const options = openComposerMenu('options');
-    expect(names(within(options).getAllByRole('button')).slice(1)).toEqual(['Direct reply', 'Search chat history', 'Compare agents',
-      'Make editable Blender model', 'Skills', 'Voice settings…', 'Use previous image']);
+    expect(names(within(options).getAllByRole('button')).slice(1)).toEqual(['Open a saved chat', 'Direct reply', 'Search chat history', 'Compare agents',
+      'Make editable Blender model', 'Recover unsent text', 'Skills', 'Voice settings…', 'Use previous image']);
     fireEvent.click(within(options).getByRole('button', { name: 'Voice settings…' }));
     expect(within(options).getByText('MODE')).toBeTruthy();
     // Escape closes the menu and returns focus to its button

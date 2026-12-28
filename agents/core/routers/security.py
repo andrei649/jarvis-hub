@@ -155,18 +155,20 @@ class CredentialShare(BaseModel):
 @router.post("/api/security/credential-shares", dependencies=[Depends(admin_guard)])
 async def credential_share(body: CredentialShare):
     from agents.core.security import credential_scope
+    # H496: ``integration`` is the grant's text — ``<kind>:<name>`` for every guest, or
+    # ``<kind>:<name>@<channel>:<sender>`` for one guest (what the posture lists back).
     try:
-        kind, name = credential_scope.parse_integration(body.integration)
+        kind, name, guest = credential_scope.parse_grant(body.integration)
     except ValueError as exc:
         return nocache_json({"error": str(exc)}, status_code=422)
     audit = getattr(get_orch(), "audit", None)
     try:
         if body.shared:
-            result = await asyncio.to_thread(credential_scope.share, kind, name, by="owner",
-                                             note=body.note, audit=audit)
+            result = await asyncio.to_thread(credential_scope.share, kind, name, guest=guest,
+                                             by="owner", note=body.note, audit=audit)
         else:
-            result = await asyncio.to_thread(credential_scope.unshare, kind, name, by="owner",
-                                             audit=audit)
+            result = await asyncio.to_thread(credential_scope.unshare, kind, name, guest=guest,
+                                             by="owner", audit=audit)
     except ValueError as exc:
         return nocache_json({"error": str(exc)}, status_code=422)
     except Exception:
@@ -524,6 +526,8 @@ async def security_posture():
         "safe_mode": _safe_mode_status(),
         # H501: the host's own posture (root, sshd passwords, container storage), read now.
         "host": await asyncio.to_thread(_host_posture),
+        # H500: known-compromised releases installed in this interpreter, acknowledged or not.
+        "advisories": await asyncio.to_thread(_advisory_posture),
     })
 
 
@@ -551,6 +555,20 @@ def _host_posture() -> dict:
     from agents.core import host_posture
 
     return host_posture.report()
+
+
+def _advisory_posture() -> dict:
+    """H500: a check that could not run is ``unknown``, never an empty (clean-looking) list,
+    and never fails the whole posture read: its module failing to import (it needs
+    ``packaging``) included."""
+    try:
+        from agents.core.security import dep_audit
+
+        return dep_audit.advisory_posture()
+    except Exception as exc:
+        logger.warning("known-compromised release check unavailable", exc_info=True)
+        return {"status": "unknown", "reason": "advisories_unavailable", "detail": type(exc).__name__,
+                "checked": [], "hits": [], "unacknowledged": None, "errors": []}
 
 
 def _safe_mode_status() -> dict:

@@ -539,7 +539,7 @@ MUTATING_ROUTE_ALLOWLIST: tuple[MutatingRouteSpec, ...] = (
     MutatingRouteSpec(
         name="memory_remember",
         path="/api/memory/remember",
-        summary="Store a single text fact in long-term memory (append-only write).",
+        summary="Request a vector memory write. A pending proposal needs owner approval before storage.",
         input_schema={
             "type": "object",
             "properties": {
@@ -673,6 +673,12 @@ class MutatingRouteTool:
         if decision.verdict is Verdict.QUEUE:
             return f"approval required: {decision.reason or 'kernel queued action'}"
         return decision.reason or "kernel denied action"
+
+    def allow_reviewed_write(self, arguments: dict) -> bool:
+        """Recheck current policy after the owner accepts a previously staged call."""
+        if self._contract_denial(arguments) is not None or self._kernel_denial(arguments) is not None:
+            return False
+        return self._audit(arguments, outcome="authorized", required=True)
 
     def _contract_payload(self, arguments: dict | None) -> dict:
         keys = sorted(self.filtered_kwargs(arguments).keys())

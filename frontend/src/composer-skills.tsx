@@ -27,11 +27,14 @@ async function loadCatalog(agent: string, signal: AbortSignal): Promise<Catalog>
   const body = await response.json();
   if (body?.ok !== true || !Array.isArray(body.commands) || !Array.isArray(body.shortcuts) ||
       body.commands.length > 256 || body.shortcuts.length > 256) throw new Error('invalid catalog');
+  const taken = new Set(body.commands.map((item: any) => item?.command));
+  const seen = new Set<string>();
   const skills = body.shortcuts.filter((item: any): item is Shortcut =>
     item?.kind === 'skill' && item.tier === 'admin' &&
     typeof item.name === 'string' && typeof item.command === 'string' &&
     SAFE_SKILL.test(item.command) && item.command === '/' + item.name &&
-    typeof item.description === 'string');
+    typeof item.description === 'string' && !taken.has(item.command) &&
+    !seen.has(item.command) && !!seen.add(item.command));
   const refine = body.commands.some((item: any) =>
     item?.name === 'refine' && item.command === '/refine' && item.tier === 'admin');
   return { skills, refine, truncated: body.truncated === true,
@@ -44,8 +47,15 @@ export function skillDraftWarning(command: string, args: string, lang: string) {
     : 'Shorten the instructions to 2,000 characters and the full message to 4,096 characters.';
 }
 
-export function ComposerSkills({ agent, draft, lang, onInsert }: {
-  agent: string; draft: string; lang: string; onInsert: (command: string, isSkill: boolean) => void;
+export function selectedSkillInstruction(draft: string, commands: string[]): string | null {
+  if (!commands.length) return null;
+  const prefix = commands.map(command => command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+');
+  const match = new RegExp('^' + prefix + '(?=\\s|$)').exec(draft);
+  return match ? draft.slice(match[0].length).replace(/^\s/, '') : null;
+}
+
+export function ComposerSkills({ agent, draft, selected, lang, onInsert }: {
+  agent: string; draft: string; selected: string[]; lang: string; onInsert: (command: string, isSkill: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [catalog, setCatalog] = useState<Catalog | null>(null);
@@ -221,13 +231,28 @@ export function ComposerSkills({ agent, draft, lang, onInsert }: {
   }, [open, agent]);
 
   function choose(command: string, review = false) {
-    if (draft.trimStart().startsWith('/') || (review && draft.trim())) {
+    if (review ? !!draft.trim() : selected.length === 0 && /^\/[a-z][a-z0-9_-]{0,63}(?=\s|$)/i.test(draft.trimStart())) {
       setNotice(review
         ? (ro ? 'Trimite sau șterge ciorna înainte să pregătești revizuirea conversației.' : 'Send or clear your draft before preparing a conversation review.')
         : (ro ? 'Ai deja o comandă în ciornă. Trimite-o sau șterge-o înainte să alegi altă abilitate.' : 'A slash command is already drafted. Send or clear it before choosing another skill.'));
       return;
     }
-    const warning = !review && skillDraftWarning(command, ' ' + draft, lang);
+    if (!review && (selected.includes(command) || selected.length >= 5 || !catalog?.skills.some(skill => skill.command === command)
+      || selected.some(value => !catalog.skills.some(skill => skill.command === value)))) {
+      setNotice(selected.includes(command)
+        ? (ro ? 'Abilitatea este deja selectată.' : 'This skill is already selected.')
+        : selected.length >= 5 ? (ro ? 'Poți selecta cel mult cinci abilități.' : 'Select up to five skills.')
+          : (ro ? 'Lista de abilități s-a schimbat. Redeschide-o.' : 'The skill list changed. Reopen it.'));
+      return;
+    }
+    const instruction = selected.length ? selectedSkillInstruction(draft, selected) : draft;
+    if (!review && instruction === null) { setNotice(ro ? 'Ciorna s-a schimbat. Redeschide abilitățile.' : 'Draft changed. Reopen skills.'); return; }
+    if (!review && /^\s*\/[a-z][a-z0-9_-]{0,63}(?=\s|$)/i.test(instruction)) {
+      setNotice(ro ? 'Ai deja o comandă în instrucțiuni. Trimite-o sau șterge-o înainte să alegi altă abilitate.'
+        : 'A slash command is already in the instructions. Send or clear it before choosing another skill.');
+      return;
+    }
+    const warning = !review && skillDraftWarning([...selected, command].join(' '), ' ' + instruction, lang);
     if (warning) { setNotice(warning); return; }
     onInsert(command, !review);
     setOpen(false); setNotice('');

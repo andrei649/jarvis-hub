@@ -9,8 +9,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+if __package__ in (None, ""):
+    sys.path.insert(0, str(ROOT))
 
+from agents.cli.profiles import valid_port  # noqa: E402
 from agents.core.paths import data_root, profile_name  # noqa: E402
 
 # The chosen profile supplies provider settings and credentials through its own .env.
@@ -38,23 +40,22 @@ def profile_environment(profile: Path) -> dict[str, str]:
     return env
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", type=Path, help="absolute path to <installation>-profiles/<name>")
-    parser.add_argument("--check", action="store_true", help="show the selected checkout and profile, then exit")
-    parser.add_argument("--safe-mode", action="store_true", help="use the hub's recovery mode")
-    args = parser.parse_args(argv)
-    try:
-        env = profile_environment(args.profile)
-    except (OSError, ValueError) as exc:
-        parser.error(str(exc))
-    print(f"Checkout: {ROOT}\nProfile:  {data_root(env)}", flush=True)
-    if args.check:
+def launch(profile: Path, *, port: int | None = None, safe_mode: bool = False,
+           check: bool = False, out=None) -> int:
+    env = profile_environment(profile)
+    if port is not None:
+        env["JARVIS_PORT"] = str(port)
+    stream = out or sys.stdout
+    stream.write(f"Checkout: {ROOT}\nProfile:  {data_root(env)}\n")
+    if port is not None:
+        stream.write(f"URL:      http://127.0.0.1:{port}\n")
+    stream.flush()
+    if check:
         return 0
     if not sys.executable or not Path(sys.executable).is_absolute():
-        parser.error("An absolute path to the running Python interpreter is required.")
+        raise ValueError("An absolute path to the running Python interpreter is required.")
     command = [sys.executable, "-s", str(ROOT / "serve.py")]
-    if args.safe_mode:
+    if safe_mode:
         command.append("--safe-mode")
     if os.name != "nt":
         os.chdir(ROOT)
@@ -66,6 +67,19 @@ def main(argv: list[str] | None = None) -> int:
                 return hub.wait()
             except KeyboardInterrupt:
                 continue
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("profile", type=Path, help="absolute path to <installation>-profiles/<name>")
+    parser.add_argument("--check", action="store_true", help="show the selected checkout and profile, then exit")
+    parser.add_argument("--safe-mode", action="store_true", help="use the hub's recovery mode")
+    parser.add_argument("--port", type=valid_port, help="override the profile's loopback port")
+    args = parser.parse_args(argv)
+    try:
+        return launch(args.profile, port=args.port, safe_mode=args.safe_mode, check=args.check)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":

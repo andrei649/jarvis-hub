@@ -459,19 +459,19 @@ def test_refusal_vocabulary_is_per_kind_and_names_refusals_only():
     for kind, reasons in REFUSAL_REASONS_BY_KIND.items():
         for reason in reasons:
             kinds_by_reason.setdefault(reason, set()).add(kind)
-    voice_grant_update = {"settings.voice_command", "permission.grant", "hub.update"}
+    human_approval = {"settings.voice_command", "permission.grant", "hub.update", "memory.forget"}
     assert {reason: kinds for reason, kinds in kinds_by_reason.items() if len(kinds) > 1} == {
         # round 6, item 6: plugin.egress's execution guards report a missing credential
         # and an approval record that no longer binds the task, before any attempt.
         "credential_not_configured": {"call.outbound", "social.*", "writeback.*",
                                       "plugin.egress"},
         "approved_payload_changed": {"tool.rpc", "plugin.egress"},
-        "human_decision_required": voice_grant_update,
-        "decision_not_approval": voice_grant_update,
-        "payload_required": voice_grant_update,
+        "human_decision_required": human_approval,
+        "decision_not_approval": human_approval,
+        "payload_required": human_approval,
         "edit_not_supported": {"settings.voice_command", "hub.update"},
         "not_requested": {"settings.voice_command", "hub.update"},
-        "payload_changed": {"settings.voice_command", "hub.update"},
+        "payload_changed": {"settings.voice_command", "hub.update", "memory.forget"},
     }
     # A withheld reason is never also a refusal, for any kind.
     for kind, reasons in WITHHELD_REASONS_BY_KIND.items():

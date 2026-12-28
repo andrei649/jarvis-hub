@@ -37,6 +37,38 @@ from agents.core import settings_db
 from tests.private_file_permissions import assert_private_file
 
 
+def test_jobs_runs_follows_retained_ids_and_keeps_raw_json_separate():
+    row = {"id": 19, "job_id": "demo", "started_at": "start", "finished_at": "finish",
+           "status": "failed", "summary": "attempt", "error": "details\x1b[31m"}
+    older = {"runs": [row], "next_before": 19}
+    hub = _FakeHub({"GET /api/jobs/runs?limit=1&before=27": older,
+                    "GET /api/jobs/demo/runs?before=19": {"runs": [], "next_before": None}})
+    args = ["jobs", "runs", "--limit", "1", "--before", "27"]
+    code, out, _, _ = _run(args, hub)
+    assert code == EXIT_OK and "#19" in out and "finish" in out and "--before 19" in out
+    assert "details" in out and "\x1b" not in out
+    assert json.loads(_run([*args, "--json"], hub)[1]) == older
+    code, out, _, _ = _run(["jobs", "runs", "demo", "--before", "19"], hub)
+    assert code == EXIT_OK and "no older" in out and "--before" not in out
+    for bad in ("0", "-1", str(2**63)):
+        code, _, err, unused = _run(["jobs", "runs", "--before", bad], _FakeHub())
+        assert code == EXIT_USAGE and "--before" in err and not unused.calls
+
+
+def test_jobs_list_distinguishes_paused_engine_and_merged_catch_up():
+    scheduler = {"alive": True, "pulse": {"state": "paused", "pid": 42, "last_at": "2026-03-04T10:00:00Z",
+                                          "age_s": 62, "observed_at": "2026-03-04T10:01:02Z"},
+                 "recovery": {"scan": "incomplete", "failures": 1, "recent": [
+                     {"job_id": "demo", "slot": "2026-03-04T09:00:00Z", "action": "merged",
+                      "request_id": "req1", "status": "completed", "run_id": "7", "run_status": "failed"}]}}
+    hub = _FakeHub({"GET /api/jobs": {"scheduler": scheduler, "jobs": []}})
+    code, out, _, _ = _run(["jobs", "list"], hub)
+    assert code == EXIT_OK and "scheduler paused" in out and "scheduler alive" not in out
+    assert "PID 42" in out and "62s" in out and "incomplete" in out
+    assert "demo" in out and "merged" in out and "completed" in out and "req1" in out
+    assert "run 7 · failed" in out
+
+
 class _FakeHub:
     """Records every request; answers from a route table; raises what it is told to."""
 
@@ -90,7 +122,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     assert set(tree) == {
         "doctor", "extensions", "status", "config", "approvals", "kernel", "tools", "inspect", "logs", "estop", "jobs", "sessions", "chat", "acp", "send", "completion",
         "prompt-size", "desktop", "security", "todo", "skills", "company", "auth", "checkpoints", "kanban", "project", "secrets", "support",
-        "uninstall", "backup", "pairing", "hooks", "webhook", "provider", "goal", "memory", "agents",
+        "uninstall", "backup", "pairing", "hooks", "webhook", "provider", "model", "goal", "memory", "agents", "profile",
         "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "sync", "pets", "skin", "import", "update", "service",
     }
     # H040: cross-device E2E config & skills sync.
@@ -118,6 +150,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H202: Hermes's profile create/rename/delete beside the SOUL editor; retire deletes
     # nothing and restore brings an agent back.
     assert tree["agents"] == ["create", "list", "rename", "restore", "retire"]
+    assert tree["profile"] == ["create", "list", "start", "status"]
     # H422: Hermes's `hermes memory status|reset|off` for the two core rings; reset is the
     # only verb that erases, after a typed `yes`.
     assert tree["memory"] == ["off", "on", "reset", "status"]
@@ -144,8 +177,8 @@ def test_the_command_tree_is_discoverable_and_complete():
     assert tree["security"] == ["audit"]
     # H006: edit opens $VISUAL/$EDITOR on the declared settings; path / env-path name the
     # files; migrate writes this build's defaults and retired-model rewrites into a store.
-    assert tree["config"] == ["check", "edit", "env", "env-path", "get", "list", "managed", "migrate", "path", "retired", "set",
-                              "unset"]
+    assert tree["config"] == ["check", "edit", "env", "env-path", "fallbacks", "get", "list", "managed", "migrate", "path", "retired", "set",
+                              "task-models", "unset"]
     # H484: `mode` shows or sets the approval dial (auto|ask|off) through the admin route.
     assert tree["approvals"] == ["accept", "consent", "defer", "edit", "list", "mode", "reject"]
     assert tree["checkpoints"] == [
@@ -1020,7 +1053,7 @@ def test_jobs_verbs_ride_the_admin_routes():
 
 
 def test_jobs_is_in_the_tree_and_the_completion():
-    assert command_tree()["jobs"] == ["blueprints", "create", "delete", "doctor", "edit", "incidents", "list", "notepad", "pause", "remove", "resume", "run", "runs", "status", "tick"]
+    assert command_tree()["jobs"] == ["blueprints", "create", "delete", "deliveries", "doctor", "edit", "incidents", "list", "notepad", "pause", "remove", "resume", "run", "runs", "status", "tick"]
     assert "jobs) COMPREPLY" in completion_script("bash")
 
 

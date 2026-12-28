@@ -2,8 +2,7 @@
 /* H443 — the Long-Term Memory panel lists the memory writes the post-turn review holds for
    the owner (GET /api/memory/proposals, as the admin), with each fact and why it waits,
    approves or rejects one (POST /api/memory/proposals/{id}/decide) and reports what the
-   hub answered, and switches memory.write_approval (POST /api/memory/approval) while
-   saying what the gate does not hold. */
+   hub answered, and switches memory.write_approval (POST /api/memory/approval). */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, waitFor, fireEvent, cleanup } from '@testing-library/react';
@@ -62,11 +61,9 @@ describe('LongTermMemoryPanel — H443 held memory writes', () => {
     expect(read.admin).toBe('adm');
     expect(screen.getByText('HELD MEMORY WRITES · 1')).toBeTruthy();
     expect(screen.getByText('the repo builds with uv')).toBeTruthy();
-    expect(screen.getByText(/background review · the conversation read untrusted content, or was not watched from its start/)).toBeTruthy();
+    expect(screen.getByText(/source: background review · session tg-1 · the conversation read untrusted content, or was not watched from its start/)).toBeTruthy();
     expect(screen.getByText(/read each fact as a claim, not as yours/)).toBeTruthy();
-    // The gate's state, and what it does not hold, in so many words.
-    expect(screen.getByText(/write approval is off: the post-turn review and \/refine write on their own, except from a conversation that read untrusted content or was not watched from its start\./)).toBeTruthy();
-    expect(screen.getByText(/The model's memory tool and \/api\/memory\/remember are not held by it\./)).toBeTruthy();
+    expect(screen.getByText(/write approval is off: model memory writes, remember requests and clean reviews write immediately; untrusted or unwatched reviews still wait/)).toBeTruthy();
   });
 
   it('approves one and says what landed and what a ring refused, never just "approved"', async () => {
@@ -97,7 +94,7 @@ describe('LongTermMemoryPanel — H443 held memory writes', () => {
     await waitFor(() => expect(screen.getByLabelText('approve mp-1')).toBeTruthy());
     fireEvent.click(screen.getByLabelText('approve mp-1'));
     await waitFor(() => expect(screen.getByRole('status').textContent)
-      .toBe('approved, nothing written · not written yet · not written yet'));
+      .toBe('approved, applying · not written yet · not written yet'));
   });
 
   it('switches the gate through its own route and reports what the hub then reads', async () => {
@@ -106,7 +103,7 @@ describe('LongTermMemoryPanel — H443 held memory writes', () => {
     fireEvent.click(screen.getByText('switch write approval on'));
     fireEvent.click(screen.getByText('confirm on'));
     await waitFor(() => expect(screen.getByRole('status').textContent)
-      .toBe("write approval on · the review's and /refine's memory writes now wait for you"));
+      .toBe('write approval on · reviews, model memory writes and remember requests now wait for you'));
     const post = calls.find((c) => c.url.endsWith(APPROVAL_PATH));
     expect(post.body).toEqual({ enabled: true });
     expect(post.admin).toBe('adm');
@@ -131,8 +128,47 @@ describe('LongTermMemoryPanel — H443 held memory writes', () => {
 
   it('words a decision from the reply alone', () => {
     expect(decisionMessage({ applied: false, status: 'failed', proposal: { operations: [{ outcome: 'memory_off' }] } }, true))
-      .toBe('approved, nothing written · not written: memory is off');
+      .toBe('approved, nothing applied · not written: memory is off');
     expect(decisionMessage({ reason: 'not_pending:applied' }, false)).toBe('not rejected · not_pending:applied');
+  });
+
+  it('previews direct replacement, removal and vector metadata before approval', async () => {
+    held = () => reply(200, { available: true, write_approval: true, pending: [proposal({
+      origin: 'memory_tool', session_id: 'owner-1', reason: 'write_approval', tainted: false,
+      operations: [
+        { target: 'user', action: 'replace', old_text: 'old preference', text: 'new preference' },
+        { target: 'memory', action: 'remove', old_text: 'obsolete instruction', text: '' },
+        { target: 'vector', action: 'add', text: 'fact from API', metadata: { source: 'owner', detail: 'exact' } },
+      ],
+    })], decided: [] });
+    render(<LongTermMemoryPanel />);
+
+    await waitFor(() => expect(screen.getByText('Before: old preference')).toBeTruthy());
+    expect(screen.getByText('After: new preference')).toBeTruthy();
+    expect(screen.getByText('Before: obsolete instruction')).toBeTruthy();
+    expect(screen.queryByText('After: ')).toBeNull();
+    expect(screen.getByText(/Metadata:.*"source": "owner"/s)).toBeTruthy();
+    expect(screen.getByText(/"detail": "exact"/)).toBeTruthy();
+    expect(screen.getByText(/source: model memory tool · session owner-1 · memory write approval is on/)).toBeTruthy();
+    expect(screen.getByLabelText('approve mp-1')).toBeTruthy();
+  });
+
+  it('reports direct apply, drift and uncertain outcomes without claiming a write', () => {
+    const changed = { applied: true, status: 'applied', proposal: {
+      operations: [{ target: 'user', action: 'replace', outcome: 'changed' }], undo_ref: 'u1' } };
+    expect(decisionMessage(changed, true)).toBe('approved · change applied · undo u1');
+    const stale = { applied: false, status: 'failed', proposal: {
+      operations: [{ target: 'memory', action: 'remove', outcome: 'stale' }] } };
+    expect(decisionMessage(stale, true)).toBe('approved, nothing applied · not applied: the original changed');
+    const uncertain = { applied: false, status: 'applying', proposal: {
+      operations: [{ target: 'vector', action: 'add', outcome: 'uncertain' }] } };
+    expect(decisionMessage(uncertain, true)).toBe('approved, applying · outcome uncertain: check the store before retrying');
+    expect(decisionMessage({ ...uncertain, status: 'failed' }, true))
+      .toBe('approved, outcome uncertain · outcome uncertain: check the store before retrying');
+    expect(decisionMessage({ applied: false, status: 'failed', proposal: { operations: [
+      { target: 'user', action: 'replace', outcome: 'changed' },
+      { target: 'memory', action: 'remove', outcome: 'stale' },
+    ] } }, true)).toBe('approved, partially applied · change applied · not applied: the original changed');
   });
 
   it('shows the oldest held write and how many a full list dropped (review-H443 M2)', async () => {

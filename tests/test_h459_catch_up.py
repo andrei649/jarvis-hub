@@ -1,6 +1,7 @@
 """H459 — slots the hub was down for are caught up once at boot, within a grace window
 that scales with the job's cadence; older slots are recorded as missed, never replayed
 in a burst, and a slot is never run twice."""
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -183,6 +184,63 @@ def test_a_clock_ahead_of_the_wall_clock_catches_nothing_up(env):
 
 
 # Review repro r6(b): an enqueue refusal must not consume the slot.
+@pytest.mark.parametrize(("hour", "expected"), [(10, "queued"), (16, "missed")])
+def test_interrupted_catch_up_can_finish_once_after_reopen(env, monkeypatch, hour, expected):
+    store, runner, _ = env
+    job = _job(store, "0 9 * * *", at=DAY0 + timedelta(hours=8))
+    now = DAY0 + timedelta(hours=hour)
+    if expected == "queued":
+        def interrupted(*args):
+            raise RuntimeError("interrupted before queue commit")
+
+        monkeypatch.setattr(store.dispatch, "_get_unlocked", interrupted)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            runner.fire_overdue_jobs(now=now)
+    else:
+        store._conn.execute("""CREATE TEMP TRIGGER fail_history BEFORE INSERT ON job_runs
+            BEGIN SELECT RAISE(ABORT, 'interrupted before history commit'); END""")
+        with pytest.raises(sqlite3.IntegrityError, match="interrupted"):
+            runner.fire_overdue_jobs(now=now)
+
+    reopened = JobStore(store._path)
+    try:
+        retry = JobRunner(reopened, orch=SimpleNamespace(), scheduler=lambda: None, quiet=lambda: False)
+        retry._pinned_timezone = ZoneInfo("UTC")
+        assert [o["action"] for o in retry.fire_overdue_jobs(now=now)] == [expected]
+        assert retry.fire_overdue_jobs(now=now) == []
+        assert len(reopened.dispatch.outstanding()) == int(expected == "queued")
+        assert len(reopened.runs(job.id, limit=3)) == int(expected == "missed")
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize(("hour", "minute", "slot_hour", "late_minutes", "action"), [
+    (0, 40, 0, 10, "queued"),
+    (1, 15, 0, 45, "missed"),
+    (1, 40, 1, 10, "queued"),
+])
+def test_bucharest_restart_uses_elapsed_time_across_the_repeated_hour(
+    env, hour, minute, slot_hour, late_minutes, action,
+):
+    store, runner, _ = env
+    runner._pinned_timezone = ZoneInfo("Europe/Bucharest")
+    day = datetime(2026, 10, 25, tzinfo=UTC)
+    _job(store, "30 3 * * *", at=day - timedelta(hours=12))
+    result = runner.fire_overdue_jobs(now=day + timedelta(hours=hour, minutes=minute))
+    assert [(r["slot"], r["late_s"], r["action"]) for r in result] == [
+        ((day + timedelta(hours=slot_hour, minutes=30)).isoformat(), late_minutes * 60, action)
+    ]
+
+
+def test_time_until_first_and_second_bucharest_slots_counts_real_seconds(env):
+    store, runner, _ = env
+    runner._pinned_timezone = ZoneInfo("Europe/Bucharest")
+    day = datetime(2026, 10, 25, tzinfo=UTC)
+    job = _job(store, "30 3 * * *", at=day - timedelta(hours=12))
+    assert runner.slot_timing(job, now=day) == (1800, 3600)
+    assert runner.slot_timing(job, now=day + timedelta(minutes=45)) == (2700, 86400)
+
+
 def test_enqueue_refusal_does_not_consume_the_slot(env, monkeypatch):
     store, runner, _ = env
     _job(store, "0 9 * * *", at=DAY0 + timedelta(hours=8))

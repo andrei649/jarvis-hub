@@ -316,6 +316,7 @@ def clear_recent_runs() -> None:
 
 def resolve_member_spec(router: Any, spec: str) -> tuple[LLMBackend, str, str]:
     """Resolve one member spec against *router* into ``(backend, model, route)``."""
+    from .cloud_spend import refusal
     from .hybrid_router import LocalBackendUnavailableError
 
     s = spec.strip()
@@ -356,6 +357,8 @@ def resolve_member_spec(router: Any, spec: str) -> tuple[LLMBackend, str, str]:
         claude = getattr(router, "_claude_backend", None)
         if env_flag("JARVIS_STRICT_LOCAL", False) or not getattr(router, "_claude_available", False) or claude is None:
             raise LocalBackendUnavailableError(f"Claude backend is unavailable or disallowed for '{s}'")
+        if reason := refusal(router):
+            raise LocalBackendUnavailableError(reason)
         return claude, (explicit or router._claude_model), "claude"
 
     if low == "compatible" or low.startswith("compatible:"):
@@ -364,6 +367,8 @@ def resolve_member_spec(router: Any, spec: str) -> tuple[LLMBackend, str, str]:
         if env_flag("JARVIS_STRICT_LOCAL", False) or comp is None:
             raise LocalBackendUnavailableError(f"compatible cloud backend is unavailable for '{s}'")
         model = explicit or getattr(router, "_compatible_model", "")
+        if reason := refusal(router):
+            raise LocalBackendUnavailableError(reason)
         router._check_selected_cloud_route(comp, model, "cloud-compatible")
         return comp, model, "cloud-compatible"
 
