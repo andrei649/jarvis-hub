@@ -9,7 +9,8 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from contextlib import asynccontextmanager
+import sqlite3
+from contextlib import asynccontextmanager, closing
 
 import pytest
 
@@ -168,3 +169,25 @@ async def test_clear_legacy_says_that_it_is_obsolete(flag, monkeypatch, tmp_path
         assert orch.autonomy_queue.pending_decisions() == []
         outcome, notices = await command(orch, "/checkpoints clear-legacy", Principal(channel="telegram", admin=False))
         assert outcome.status == "refused" and not notices
+
+
+@pytest.mark.asyncio
+async def test_undo_and_prune_still_work_past_the_five_hundredth_checkpoint(tmp_path, monkeypatch):
+    async with hub(tmp_path, monkeypatch) as (orch, root, _sid):
+        (root / "a.txt").write_bytes(b"before")
+        _turn, cards = await ask(orch, root, [("file_write", {"path": "a.txt", "content": "after"})])
+        await approve(orch, *cards)
+        with closing(sqlite3.connect(SnapshotStore().directory / "history.sqlite3")) as db, db:      # 600 older ones like it
+            names = [row[1] for row in db.execute("PRAGMA table_info(entries)") if row[1] not in ("id", "created_at")]
+            for number in range(1, 601):
+                db.execute(f"INSERT INTO entries (created_at, {', '.join(names)}) "       # noqa: S608
+                           f"SELECT created_at - ?, {', '.join(names)} FROM entries WHERE id=1", (number,))
+        [result] = await approve(orch, await request(orch, "/rollback 1 --execute"))
+        assert result["status"] == "ok" and content(root) == {"a.txt": b"before"}, result
+
+        for left in (101, 50):                                      # 551 to clear: the oldest 500 first, then the rest
+            [result] = await approve(orch, await request(orch, "/checkpoints prune --keep-last 50 --execute"))
+            assert result["status"] == "ok", result
+            with closing(sqlite3.connect(SnapshotStore().directory / "history.sqlite3")) as db:
+                kept = [ident for (ident,) in db.execute("SELECT id FROM entries ORDER BY id")]
+            assert kept == list(range(1, left + 1))                               # the higher the id, the older here

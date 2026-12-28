@@ -39,6 +39,11 @@ MAX_RETENTION_BYTES = 1 << 40
 MAX_GC_CANDIDATES = 500
 
 
+def indexed_row(row: sqlite3.Row) -> dict:
+    """A row of the index. One from before H643 reads the same before and after the two columns are added."""
+    return {"branch": None, "tree_mark": None, **dict(row)}
+
+
 def stored_file_ids(dev: int, ino: int) -> tuple:
     """File ids as a checkpoint index can hold them.
 
@@ -190,8 +195,8 @@ class CheckpointInventory:
             if len(file_rows) > MAX_INDEX_ROWS:
                 complete = False
             for row in file_rows[:MAX_INDEX_ROWS]:
-                item = dict(row)
-                item["_generation"] = dict(row)
+                item = indexed_row(row)
+                item["_generation"] = indexed_row(row)
                 item["id"] = f"file:{item['id']}"
                 item["type"] = "file"
                 item["observed_post_bytes"] = (
@@ -236,8 +241,8 @@ class CheckpointInventory:
                         elif size_row["post_existed"] != 0:
                             bytes_exact = False
                 for row in group_rows[:MAX_INDEX_ROWS]:
-                    item = dict(row)
-                    item["_generation"] = {"group": dict(row),
+                    item = indexed_row(row)
+                    item["_generation"] = {"group": indexed_row(row),
                                             "files": group_metadata.get(row["id"], [])}
                     item["id"] = "group:" + str(item["id"])
                     item["type"] = "group"
@@ -597,9 +602,10 @@ class CheckpointInventory:
         if action != "prune":
             budget_unknown = False
         remaining_eligible_rows = 0
-        if action == "clear" and len(selected) > MAX_LIMIT:
+        if action in {"clear", "prune"} and len(selected) > MAX_LIMIT:
+            # One approval takes one batch; a prune takes the oldest first, so what stays is always the newest.
             remaining_eligible_rows = len(selected) - MAX_LIMIT
-            selected = selected[:MAX_LIMIT]
+            selected = selected[:MAX_LIMIT] if action == "clear" else selected[-MAX_LIMIT:]
         selected_ids = {row["id"] for row in selected}
         remaining = [row for row in all_rows if row["id"] not in selected_ids]
         owned = view["owned"]

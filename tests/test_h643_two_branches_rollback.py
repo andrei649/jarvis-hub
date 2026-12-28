@@ -369,3 +369,24 @@ def test_an_index_from_before_this_version_still_lists_and_restores(tmp_path):
     [row] = CheckpointInventory(store, FileScope([root])).list(Principal(channel="web", admin=True))["items"]
     assert row["root_state"] == "live" and row["files"] == 1
     assert history.restore_group(group["id"])["status"] == "restored" and content(root) == {"a.txt": b"old"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["file", "group"])
+async def test_the_first_undo_after_the_update_works_on_the_index_from_before_it(project, kind):
+    orch, root, *_trees = project
+    (root / "scratch.txt").write_bytes(b"notes\n")
+    before = content(root)
+    _turn_id, cards = await ask(orch, root, [
+        ("file_write", {"path": "app.py", "content": "changed\n"}),
+        ("terminal_run", {"target": "local-host", "cwd": str(root), "command": "git clean -f scratch.txt"})])
+    await approve(orch, *cards)
+    [chosen] = [row["id"] for row in await listed(orch, root) if row["type"] == kind]
+    with closing(sqlite3.connect(SnapshotStore().directory / "history.sqlite3")) as db, db:
+        for table in ("entries", "groups"):
+            for column in ("branch", "tree_mark"):
+                db.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    [result] = await approve(orch, await request(orch, f"/rollback {chosen} --execute"))
+    assert result["filesystem"]["ok"] is True, result
+    name = "app.py" if kind == "file" else "scratch.txt"
+    assert content(root)[name] == before[name]

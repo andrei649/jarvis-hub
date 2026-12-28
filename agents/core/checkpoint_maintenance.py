@@ -18,7 +18,7 @@ from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 
-from .checkpoint_inventory import MAX_INDEX_ROWS, CheckpointInventory
+from .checkpoint_inventory import MAX_INDEX_ROWS, CheckpointInventory, indexed_row
 from .checkpoint_payloads import CheckpointPayloadStore
 from .checkpoint_windows_write import is_reparse_or_link
 from .commands import Principal
@@ -148,7 +148,7 @@ class CheckpointMaintenance:
             raise RuntimeError("index_truncated")
         rows = []
         for source in files:
-            raw = dict(source)
+            raw = indexed_row(source)
             rows.append({"id": f"file:{raw['id']}", "root": raw["root"],
                          "root_state": inventory._root_state(
                              raw["root"], raw["root_dev"], raw["root_ino"], raw.get("tree_mark")),
@@ -176,7 +176,7 @@ class CheckpointMaintenance:
                 group_files.setdefault(member["group_id"], []).append(dict(member))
                 raw_group_files.append(dict(member))
             for source in groups:
-                raw = dict(source)
+                raw = indexed_row(source)
                 rows.append({"id": "group:" + str(raw["id"]), "root": raw["root"],
                              "root_state": inventory._root_state(
                                  raw["root"], raw["root_dev"], raw["root_ino"], raw.get("tree_mark")),

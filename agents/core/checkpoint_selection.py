@@ -15,7 +15,7 @@ import stat
 from contextlib import closing
 from pathlib import Path
 
-from .checkpoint_inventory import CheckpointInventory
+from .checkpoint_inventory import MAX_LIMIT, CheckpointInventory
 from .checkpoint_windows_write import is_reparse_or_link, sqlite_ro_uri
 from .commands import Principal
 from .file_checkpoint_history import FileCheckpointHistory
@@ -117,17 +117,19 @@ class CheckpointSelection:
         if typed is None and ordinal is None:
             return None, None, "invalid_identifier"
         inventory = CheckpointInventory(self.snapshots, self.configured_scope)
-        listed = inventory.list(principal, limit=500)
+        listed = inventory.list(principal, limit=MAX_LIMIT)
         if listed["index_state"] == "absent":
             return None, None, "unknown_checkpoint"
-        if (listed.get("ok") is not True or listed.get("truncated") is not False
-                or listed.get("omitted") != 0 or listed["index_state"] != "ready"):
+        if listed.get("ok") is not True or listed["index_state"] != "ready":
             return None, None, "inventory_incomplete"
         view = inventory._inventory(None)
         rows = view["rows"]
+        # The list shows the newest MAX_LIMIT; the whole index is read and signed below. Refusing
+        # a longer one ended every undo at the 501st checkpoint.
+        if listed.get("omitted") != max(0, len(rows) - MAX_LIMIT):
+            return None, None, "inventory_incomplete"
         if (not view["complete"] or view["index_state"] != "ready"
-                or len(rows) != len(listed["items"])
-                or [inventory._public_row(row) for row in rows] != listed["items"]):
+                or [inventory._public_row(row) for row in rows[:MAX_LIMIT]] != listed["items"]):
             return None, None, "inventory_changed"
         visible = [row for row in rows if project is None or row["root"] == project]
         if ordinal is not None:
@@ -159,7 +161,6 @@ class CheckpointSelection:
         inventory = context["inventory"]
         view = inventory._inventory(None)
         if (not view["complete"] or view["index_state"] != "ready"
-                or len(view["rows"]) > 500
                 or self._view_signature(view["rows"]) != context["view_signature"]):
             return False
         current = next((item for item in view["rows"] if item["id"] == row["id"]), None)
