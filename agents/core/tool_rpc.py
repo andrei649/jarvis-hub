@@ -1707,6 +1707,10 @@ class ToolRPCServer:
         if decided is not None:
             from .llm.auxiliary_routes import note_tool_answer
 
+            decided = strip_invisible_deep(decided)      # as the answer of a call that needs no card
+            ran = decided.get("result")
+            if decided.get("ok") is not True and spec.get("untrusted_output") and isinstance(ran, dict):
+                ran["tainted"] = True                    # a run that failed: no refusal of the hub's own words
             note_tool_answer(name, decided)
         return decided
 

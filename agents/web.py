@@ -1746,7 +1746,7 @@ class HistoryReference(BaseModel):
 
 
 from agents.core import chat_cloud_history
-from agents.core.routers._deps import same_profile as _same_profile
+from agents.core.routers._deps import noted_client as _noted_client, same_profile as _same_profile
 
 
 class WorkshopChatSource(BaseModel):
@@ -2224,7 +2224,7 @@ async def _bind_status_scope(collector, orchestrator, session_id: str | None) ->
         logger.warning('status cache scope unavailable', exc_info=True)
 
 
-@app.post("/chat", response_model=ChatResponse, dependencies=[Depends(_user_guard), Depends(_same_profile)])
+@app.post("/chat", response_model=ChatResponse, dependencies=[Depends(_user_guard), Depends(_same_profile), Depends(_noted_client)])
 async def chat(req: ChatRequest, request: Request):
     _validate_strict_attachment_request(req)
     if not orch:
@@ -3255,7 +3255,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
             logger.exception("chat stream runner cleanup failed")
 
 
-@app.post("/chat/stream", dependencies=[Depends(_user_guard), Depends(_same_profile)])
+@app.post("/chat/stream", dependencies=[Depends(_user_guard), Depends(_same_profile), Depends(_noted_client)])
 async def chat_stream(req: ChatRequest, request: Request):
     return await _stream_turn(req, request)
 

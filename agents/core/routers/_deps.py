@@ -44,6 +44,11 @@ _READS = frozenset({"GET", "HEAD", "OPTIONS"})
 CLIENT_HEADER = "x-nerva-client"
 
 
+async def noted_client(request: Request) -> None:
+    """For a route that does not go through the two guards below (the chat routes of ``web.py``)."""
+    note_client(request.headers.get(CLIENT_HEADER))
+
+
 async def user_guard(request: Request):
     note_client(request.headers.get(CLIENT_HEADER))
     admitted = await _web()._user_guard(request)

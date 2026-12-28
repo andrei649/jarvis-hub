@@ -1,5 +1,6 @@
 """Credit only live, delivered native human waits to one tool-runtime run.
 
+The run of what the owner approved in such a wait is credited too (H226): it has limits of its own.
 The prompt adapter owns proof of delivery and the exact request binding. This
 module only accounts time: it cannot authorize an action. A scope is inherited
 by child tasks, then closed when its run ends so detached work cannot revive it.

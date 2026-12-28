@@ -3060,7 +3060,8 @@ for; after that the turn goes on without an answer, and a line typed later is no
 | the `sudo` password | `POST /autonomy/tasks/{id}/sudo-password`, just before the yes | kept 2 minutes |
 
 After a yes the approved action runs at once, with every check it always has, and the same turn reads
-the result. Enter, or no answer in time, leaves the card in the queue and the turn ends. A request of
+the result. Its time is its own and not that of the answer; after ten and a half minutes the turn goes on and
+the action runs to its end. If you stop the turn, the action ends with it. Enter, or no answer in time, leaves the card in the queue and the turn ends. A request of
 a sub-agent, a board worker or a scheduled job is not waited for in this way. A client takes part by
 sending `X-Nerva-Answers: approval,confirmation`; one that does not send it sees neither prompt.
 
@@ -3074,7 +3075,7 @@ while `sudo` asks, as it could watch you type it in a shell.
 The signed audit log names the surface of each decision in `surface`: `web`, `terminal`, `editor`,
 `telegram` or `chat`. A client says which it is in `X-Nerva-Client`; the credential decides what it may
 do, never that name. How a prompt ended is a row of its own, `chat.prompt.<kind>`, with `answered`,
-`declined` or `expired` and none of the words.
+`declined` or `expired` and none of the words. For an approval, `declined` means that the card was left in the queue.
 
 ### `autonomy.telegram_tool_cards`
 
@@ -3405,7 +3406,8 @@ the chat you are in, and **Settings → Inspector** has a field for it. It is on
   message. Its history is counted and not printed. What is looked up for one message, such as recalled
   memories or live data, is not there.
 
-A chat of a channel is looked at as you on that channel, unless `--as` names another view. Looking
+A chat of a channel is looked at as you in a direct chat there, unless `--as` names another view. A saved
+chat does not say that it is a group: for one, add `--as group-owner --channel telegram`. Looking
 changes nothing: no message is stored, no model is asked, and a next-message choice is not used up.
 
 ## H076 — the model, effort and instructions of a conversation or a channel

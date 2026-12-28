@@ -16,10 +16,12 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from ..autonomy.queue import TaskStatus
 from ..native_human_wait import native_human_wait_window
 from ..turn_runtime import note_turn_progress
 from . import pending_input_runtime as pending
@@ -30,7 +32,10 @@ logger = logging.getLogger("jarvis.channels.pending_owner")
 #: How often a waiting turn looks at its card: it may be decided on another surface.
 LOOK_SECONDS = 0.5
 #: How long the turn waits for an approved action to finish before it goes on without its result.
-RUN_SECONDS = 600.0
+#: A terminal command may take 600 seconds.
+RUN_SECONDS = 630.0
+#: The approved actions no turn waits for any more: they run to their end.
+_LEFT: set[asyncio.Task] = set()
 #: How long a yes to a conversation change is waited for.
 CONFIRM_SECONDS = 300.0
 CONFIRM_SETTING = "channels.confirm_conversation_changes"
@@ -152,19 +157,31 @@ async def _run(worker: Any, tool: str, task_id: int, decision: str) -> dict | No
     """Run the approved task now, as the scheduler would a moment later, and read what came of it.
 
     It gets a context of its own: what an approved task may do comes from its card and never from
-    the turn that asked. The turn's end ends it too, like any tool call."""
+    the turn that asked. Its own limits end it, never the time limit of a tool call or of the
+    answer: those clocks rest meanwhile. A turn that is stopped ends it too."""
     from ..autonomy.chat_edits import run_permitted
+
+    until = time.monotonic() + RUN_SECONDS
 
     run = asyncio.create_task(run_permitted(worker, tool, task_id, decision, RUN_SECONDS),
                               name=f"approved-in-turn-{task_id}", context=contextvars.Context())
     try:
-        while not run.done():
-            note_turn_progress()
-            await asyncio.wait({run}, timeout=LOOK_SECONDS)
+        with native_human_wait_window(deadline=until, current=lambda: not run.done()):
+            while not run.done() and (left := until - time.monotonic()) > 0:
+                note_turn_progress()
+                await asyncio.wait({run}, timeout=min(left, LOOK_SECONDS))
+        if not run.done():
+            _LEFT.add(run)
+            run.add_done_callback(_LEFT.discard)
+            return {"ok": False, "reason": "execution_pending", "tool": tool, "task_id": task_id,
+                    "approval_outcome": "approved", "notice": "It was approved and still runs. Do not start it again."}
         ran = await run
     except asyncio.CancelledError:
         run.cancel()
         await asyncio.gather(run, return_exceptions=True)
+        if getattr(worker.queue.get(task_id), "status", None) == "running":
+            worker.queue.transition(task_id, TaskStatus.FAILED,       # not left as running for an hour
+                                    result={"error": "stopped with the turn that waited for it"})
         raise
     if ran is None:
         return None

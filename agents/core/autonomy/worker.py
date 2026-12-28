@@ -3397,6 +3397,8 @@ class AutonomyWorker:
     ) -> Task:
         from .queue import TaskApprovalExpired, approval_is_pending
 
+        if action != "accept" and self.sudo_passwords is not None:
+            self.sudo_passwords.forget(task_id)         # H226: typed for a yes that is not given
         try:
             current = self.queue.get(task_id)
             if (action in {"accept", "edit", "reject", "defer"} and current is not None
