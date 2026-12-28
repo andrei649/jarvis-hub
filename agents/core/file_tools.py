@@ -1118,15 +1118,17 @@ _V4A_REFUSED = {
 
 
 def _patch_files(patch_text: str) -> list[str]:
-    """The files a patch text names: V4A ``*** Update File:`` lines, or the ``+++`` line above
-    the first hunk of a unified diff."""
+    """The files a patch text names: V4A ``*** Update File:`` lines, or the ``+++`` lines above
+    the hunks of each file of a unified diff."""
     named: list[str] = []
     in_hunk = False
-    for raw in patch_text.splitlines():
+    lines = patch_text.splitlines()
+    for i, raw in enumerate(lines):
+        raw = raw if in_hunk else raw.lstrip()      # an indented header is one; in a hunk it is a line of the file
         in_hunk = in_hunk or raw.startswith(("@@", "*** Begin Patch"))
         if raw.startswith("*** Update File:"):
             named.append(raw.removeprefix("*** Update File:").strip())
-        elif not in_hunk and raw.startswith("+++ "):
+        elif raw.startswith("+++ ") and (not in_hunk or lines[i - 1].startswith("--- ") and "".join(lines[i + 1:i + 2]).startswith("@@")):
             named.append(re.sub(r"^b/", "", raw[4:].split("\t", 1)[0].strip()))
     return named
 
@@ -1157,12 +1159,13 @@ def _parse_v4a_hunks(patch_text: str) -> list[dict[str, Any]]:
     in_hunk = False
 
     def _flush() -> None:
-        if cur_old or cur_new:
+        if cur_old != cur_new or any(cur_old):      # else only empty lines, between two places or after the end
             hunks.append({"old_text": "\n".join(cur_old), "new_text": "\n".join(cur_new)})
-            cur_old.clear()
-            cur_new.clear()
+        cur_old.clear()
+        cur_new.clear()
 
     for raw in lines:
+        raw = raw if in_hunk else raw.lstrip()
         refused = next((said for mark, said in _V4A_REFUSED.items() if raw.startswith(mark)), None)
         if refused is not None:
             raise PatchRefused(*refused)
@@ -1192,6 +1195,9 @@ def _parse_v4a_hunks(patch_text: str) -> list[dict[str, Any]]:
     _flush()
     if not hunks:
         raise ValueError("invalid_v4a_patch")
+    if not all(hunk["old_text"] for hunk in hunks):
+        raise PatchRefused("invalid_v4a_patch", "A place has no text of the file in it, so nothing says where it is. Add an "
+                                                "unchanged line beside the change.")
     return hunks
 
 

@@ -8,12 +8,12 @@ version, for an execution model where an edit runs only after the owner approved
 * **When.** The model is ending its turn with a text answer, and this session has *applied*
   edits to code (not prose: ``.md``, ``.txt``, ``LICENSE`` …). The owner chooses
   (``/verify on-stop``): ``failed`` (default), a check of that project failed, did not pass
-  since, and this conversation was not told about it yet; ``on``, also when no full check
+  since, and this conversation was not told about it since its last edit; ``on``, also when no full check
   passed since the edit; ``off``, never. A check that fails after the owner approved it runs
   outside a turn, so the next turn takes it up.
 * **How.** The tool loop keeps the answer, appends it and the nudge to the transcript and
   gives the model another round (``agent_runtime``). In one turn it is held again only for a
-  check that failed after the last nudge, and at most :data:`.evidence.MAX_NUDGES` times per
+  check that failed, or a repair that was made, after the last nudge, and at most :data:`.evidence.MAX_NUDGES` times per
   generation of edits, inside the loop's own budget: so a model that keeps repairing and
   checking goes on, and one that does nothing ends. If the budget runs out, the held answer
   is the turn's reply.
@@ -59,7 +59,9 @@ def _due(session: str, mode: str, again: bool) -> dict | None:
 
     for item in evidence.pending(session):
         failure = item["failure"]
-        item["news"] = failure is not None and failure["id"] > item["heard"]
+        # A repair made after the failure, not asked about yet and not checked, is news too.
+        item["news"] = failure is not None and (
+            failure["id"] > item["heard"] or not item["nudges"] and item["last_edit_at"] > failure["created_at"])
         if item["nudges"] < evidence.MAX_NUDGES and (item["news"] or mode == "on" and not again):
             return item
     return None
@@ -159,7 +161,7 @@ def ended(row: dict) -> str:
 
 def turn_end_nudge(session: str | None, offered: frozenset[str] | None = None, *, again: bool = False) -> str | None:
     """The nudge for a turn about to end, recorded as given; None when the turn may end.
-    *again*: this turn was held already, so only a check that failed since holds it."""
+    *again*: this turn was held already, so only a check that failed or a repair since holds it."""
     try:
         built = build_nudge(session, offered, again=again)
         if built is None:

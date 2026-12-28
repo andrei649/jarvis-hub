@@ -728,9 +728,9 @@ is not evidence.
 **A check that failed keeps the turn open.** When this conversation changed code (not prose), a check
 of that project failed and did not pass since, and the model is about to end its turn, Nerva hands the
 turn back with the command, how it ended and the last lines it printed. The failure is closed only by
-the same check: lint that passes, or one test of a suite that failed, does not close it. (A check that is
+the same check: lint that passes, or a part of a suite that failed (`pytest -k total`), does not close it. (A check that is
 not one of the project's own is also closed when one of the project's own passes.) The model gets
-another round for each new failure, at most twice for the same edits and within the turn's own limit of
+another round for each new failure, and for a repair that it did not check, at most twice for the same edits and within the turn's own limit of
 steps, and then its last answer stands. A check that you approved after the turn ended is taken up by
 the next turn, once. With `/verify on-stop on`, a turn is also handed back once when no full check passed
 since the edit; `/verify on-stop off` never hands one back. The model can only ask to run a command,

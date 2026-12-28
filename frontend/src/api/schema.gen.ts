@@ -30405,6 +30405,7 @@ export interface components {
              * @constant
              */
             file_mutation_attribution?: "unknown";
+            verification?: components["schemas"]["TurnVerification"];
             failure?: components["schemas"]["TurnFailure"];
             /** Recall */
             recall?: components["schemas"]["TurnRecall"][];
@@ -30497,6 +30498,21 @@ export interface components {
              * @enum {string}
              */
             cost_basis: "price_table" | "owner_price" | "local_zero" | "measured_zero" | "unknown";
+        };
+        /**
+         * TurnVerification
+         * @description The answer stands over code whose checks did not all pass (H405).
+         */
+        TurnVerification: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "unverified" | "failed" | "error" | "targeted" | "adhoc" | "stale" | "held";
+            /** Check */
+            check?: string;
+            /** Exit Code */
+            exit_code?: number;
         };
         /** UninstallBody */
         UninstallBody: {

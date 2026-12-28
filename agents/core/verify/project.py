@@ -212,6 +212,11 @@ def _admit(path: object, scope) -> Path | None:
         return None
 
 
+def folder_of(path: object, scope=None) -> str:
+    """The one name of the folder *path* is, however it was written (a link, a slash at the end)."""
+    return str(_admit(path, scope or file_scope()) or path)
+
+
 def workspace_root(path: object, scope=None) -> tuple[Path, bool] | None:
     """``(root, is_git)`` for the project *path* is in, or None. Git root first, then the
     nearest marker folder; never above the file root *path* sits in."""
@@ -354,6 +359,6 @@ def verify_commands(facts: ProjectFacts, recipe=None) -> list[str]:
 
 __all__ = [
     "CONTEXT_FILES", "ConfinedFS", "MANIFEST_RELPATH", "PROJECT_MARKERS", "ProjectFacts", "VERIFY_TARGETS",
-    "app_root", "detect_facts", "detect_recipe", "facts_for", "file_scope", "load_recipe", "manifest_path",
+    "app_root", "detect_facts", "detect_recipe", "facts_for", "file_scope", "folder_of", "load_recipe", "manifest_path",
     "save_recipe", "verify_commands", "workspace_root",
 ]

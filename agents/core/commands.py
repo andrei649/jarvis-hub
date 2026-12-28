@@ -2498,7 +2498,7 @@ def build_default_registry() -> CommandRegistry:
                                    _compress, tier=ADMIN, usage="[--preview] [--keep N]"))
     registry.register(SlashCommand("verify", "detect, save and run a project's test/build recipe; its evidence",
                                    verify_command, tier=ADMIN,
-                                   usage="[status|detect|save|run [phases]|start|stop|ledger] [path] | on-stop on|off | coding auto|on|off"))
+                                   usage="[status|detect|save|run [phases]|start|stop|ledger] [path] | on-stop failed|on|off | coding auto|on|off"))
     # G18 — worktrees (H474), the read-only reviewer (H404), durable delegation results (H401).
     registry.register(SlashCommand("worktree", "work in a git worktree of your own; list or reclaim the project's trees",
                                    worktree_command, tier=ADMIN,

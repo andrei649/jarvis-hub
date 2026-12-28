@@ -293,6 +293,28 @@ def _looks_like_target(arg: str) -> bool:
         or arg.startswith(_TARGET_PREFIXES))
 
 
+#: Options that choose a part of the tests: a pass of such a run says nothing about the rest.
+PART_ARGS = frozenset({"-k", "-m", "--lf", "--last-failed", "--sw", "--stepwise", "--ignore", "--ignore-glob", "--deselect", "-t",
+                       "--testNamePattern", "--testPathPattern", "--testPathPatterns", "--testPathIgnorePatterns", "--related",
+                       "--findRelatedTests", "--changed", "--changedSince", "--onlyChanged", "--onlyFailures", "-g", "--grep",
+                       "--fgrep", "-run", "-skip", "-short", "--skip", "--filter", "--exclude", "--shard"})
+#: Options without a value: a bare word after one of them is a name, not its value.
+_NO_VALUE = frozenset({"--", "-q", "-v", "-vv", "-x", "-s", "--quiet", "--verbose", "--release"})
+
+
+def _is_part(spelled: list[str], trailing: list[str]) -> bool:
+    """Whether the arguments after a verify command make it check a part of the project."""
+    if any(map(_looks_like_target, trailing)):
+        return True
+    if spelled[:1] == ["make"]:         # its options choose no tests, and a word is one more target
+        return False
+    for before, arg in zip(["--", *trailing], trailing, strict=False):
+        if (arg.split("=", 1)[0] in PART_ARGS or "pytest" in spelled and re.match(r"-[km]\w", arg)
+                or before in _NO_VALUE and arg != "." and "=" not in arg and not arg.startswith("-")):
+            return True
+    return False
+
+
 def kind_for(canonical: str) -> str:
     words = set(re.split(r"[\s:/._-]+", canonical.lower()))
     kind = next((k for group, k in _KIND_WORDS if words & group), None)
@@ -315,7 +337,8 @@ def classify(command: str, canonical_commands: list[str]) -> tuple[str, str, str
     candidate = _normalize(_strip_prefix(_tokens(command)))
     if not candidate:
         return None
-    for canonical in canonical_commands:
+    # The longest first: a command that is one of them as a whole is not a part of a shorter one.
+    for canonical in sorted(canonical_commands, key=lambda c: -len(_tokens(c))):
         needle = [re.sub(r"^(?:\./)+", "", t) for t in _tokens(canonical)]
         if not needle:
             continue
@@ -328,7 +351,7 @@ def classify(command: str, canonical_commands: list[str]) -> tuple[str, str, str
                 checked = candidate[1:] if spelled[:1] == ["make"] else trailing
                 if any(arg in weak or arg.split("=", 1)[0] in weak for arg in checked):
                     return None
-                scope = "targeted" if any(map(_looks_like_target, trailing)) else "full"
+                scope = "targeted" if _is_part(spelled, trailing) else "full"
                 return canonical, kind_for(canonical), scope
     return None
 
@@ -357,8 +380,22 @@ _SCRIPT_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun"})
 _LAUNCHERS = (("uv", "run"), ("poetry", "run"), ("pipenv", "run"), ("hatch", "run"), ("pdm", "run"), ("bundle", "exec"),
               ("pnpm", "exec"), ("yarn", "exec"), ("npx",), ("bunx",), ("python", "-m"))
 _LAUNCHER_FLAGS = frozenset({"--yes", "-y", "--no-install"})
-_RUNS_A_SCRIPT = frozenset({"python", "node", "bash", "sh", "ruby", "perl", "tsx", "ts-node", "php"})
-_SHELL_RUN_FLAG_RE = re.compile(r"-[eux]+")
+_RUNS_A_SCRIPT = frozenset({"python", "node", "bash", "sh", "zsh", "ruby", "perl", "tsx", "ts-node", "php", "bun", "deno", "go",
+                            "pwsh", "powershell"})
+#: Options before a script: these take the next word, and these run other code or only parse the script.
+_SCRIPT_OPTION_VALUE = re.compile(r"-[XWr]|-[eux]*o|--(?:import|require|loader|env-file)|-ExecutionPolicy")
+_NO_SCRIPT_RUN = re.compile(r"-[a-z]*[cmnlp]|-e|--(?:check|eval|print)|-Command", re.IGNORECASE)
+
+
+def _script_run(program: str, rest: list[str]) -> str:
+    """The script that *program* runs with these arguments, or ''."""
+    if program in {"bun", "deno", "go"} and rest[:1] == ["run"]:
+        rest = rest[1:]
+    while rest and rest[0].startswith("-"):
+        if _NO_SCRIPT_RUN.fullmatch(rest[0]) and not (program in {"bash", "sh", "zsh"} and rest[0] == "-e"):
+            return ""
+        rest = rest[2 if _SCRIPT_OPTION_VALUE.fullmatch(rest[0]) else 1:]
+    return rest[0] if rest else ""
 
 
 def _program(token: str) -> str:
@@ -385,11 +422,8 @@ def classify_other(command: str) -> tuple[str, str] | None:
     if not tokens:
         return None
     script = tokens[0]
-    if script in _RUNS_A_SCRIPT:
-        rest = tokens[1:]
-        while script in {"bash", "sh"} and rest and _SHELL_RUN_FLAG_RE.fullmatch(rest[0]):
-            rest = rest[1:]
-        script = rest[0] if rest else ""
+    if _program(script) in _RUNS_A_SCRIPT:
+        script = _script_run(_program(script), tokens[1:])
     if _SCRIPT_RE.fullmatch(script.replace("\\", "/").rsplit("/", 1)[-1]):
         return called, "check"
     program, rest = _program(tokens[0]), tokens[1:]
@@ -484,7 +518,7 @@ def record_terminal(task_id: object, args: dict, result: dict, *, audit=None, no
                     scope=None) -> dict[str, Any] | None:
     """Record an approved ``terminal_run`` that finished, or could not start, when its command
     is a check. Returns the row, or None (not a check / nothing was tried)."""
-    from .project import facts_for, load_recipe, verify_commands
+    from .project import facts_for, folder_of, load_recipe, verify_commands
 
     if not isinstance(args, dict) or not isinstance(result, dict):
         return None
@@ -522,7 +556,7 @@ def record_terminal(task_id: object, args: dict, result: dict, *, audit=None, no
     row = {
         "created_at": float(now if now is not None else time.time()), "session_id": session,
         "task_id": task_id if isinstance(task_id, int) and not isinstance(task_id, bool) else None,
-        "root": facts.root, "cwd": str(cwd), "command": command[:1000], "canonical": canonical,
+        "root": facts.root, "cwd": folder_of(cwd, scope), "command": command[:1000], "canonical": canonical,
         "kind": kind, "scope": scope_name, "status": status or ("passed" if exit_code == 0 else "failed"),
         "exit_code": exit_code, "output_tail": said, "tree": tree_fingerprint(facts.root),
     }

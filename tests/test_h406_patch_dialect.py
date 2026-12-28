@@ -178,6 +178,9 @@ BODY = "@@\n-    return sum(items)\n+    return 0\n"
     (f"*** Begin Patch\n*** Update File: shop.py\n{BODY}*** Delete File: changed.py\n*** End Patch", "patch_deletes_file", "file_delete"),
     (f"*** Begin Patch\n*** Update File: shop.py\n*** Move to: store.py\n{BODY}*** End Patch", "patch_moves_file", "file_write"),
     (f"--- a/changed.py\n+++ b/changed.py\n{BODY}", "patch_names_other_file", "changed.py"),
+    (f"--- a/shop.py\n+++ b/shop.py\n{BODY}--- a/changed.py\n+++ b/changed.py\n@@\n-a = 2\n+a = 3\n", "patch_names_other_file", "changed.py"),
+    (f" *** Update File: changed.py\n{BODY}", "patch_names_other_file", "changed.py"),
+    ("*** Begin Patch\n@@\n+x = 1\n*** End Patch", "invalid_v4a_patch", "where"),
     ("*** Begin Patch\n@@\ndef total(items):\n-    return sum(items)\n+    return 0\n*** End Patch", "invalid_v4a_patch", "begin"),
 ])
 def test_a_patch_that_would_not_do_what_it_says_is_refused_before_a_card(repo, tmp_path, patch, reason, says):
@@ -187,10 +190,10 @@ def test_a_patch_that_would_not_do_what_it_says_is_refused_before_a_card(repo, t
     assert {p.name: p.read_bytes() for p in repo.iterdir() if p.is_file()} == before
 
 
-@pytest.mark.parametrize("header", ["shop.py", "./shop.py", "shop/shop.py", "SAME", "a unified diff"])
+@pytest.mark.parametrize("header", ["shop.py", "./shop.py", "shop/shop.py", "SAME", "shop.py\n", "a unified diff"])
 def test_a_patch_that_names_its_own_file_is_taken_however_it_is_written(repo, tmp_path, header):
     named = str(repo / "shop.py") if header == "SAME" else header
-    patch = (f"*** Begin Patch\n*** Update File: {named}\n{BODY}*** End of File\n*** End Patch" if header != "a unified diff"
+    patch = (f"*** Begin Patch\n*** Update File: {named}\n{BODY}*** End of File\n*** End Patch\n\n" if header != "a unified diff"
              else "diff --git a/shop.py b/shop.py\n--- a/shop.py\n+++ b/shop.py\n@@ -1,3 +1,3 @@\n def total(items):\n"
                   "-    return sum(items)\n+    return 0\n \n")
     hub = Hub(repo, tmp_path)

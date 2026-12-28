@@ -235,6 +235,36 @@ def test_one_test_that_passes_does_not_close_the_suite_that_failed(hub):
     assert said["reply"] == "All of them pass." and "'pytest' exited 1" in hub.notes()[0]
 
 
+def test_a_chosen_part_of_the_tests_that_passes_does_not_close_the_suite_that_failed(hub):
+    hub.edit()
+    hub.exits(1, 0, 0)
+    said = hub.turn("$pytest", "$pytest -k total", "Those pass.", "$pytest", "All of them pass.")
+    assert said["reply"] == "All of them pass." and "'pytest' exited 1" in hub.notes()[0]
+    assert [scope for _command, scope, _status in hub.kept()] == ["full", "targeted", "full"]
+
+
+def test_the_folder_of_a_check_is_the_same_however_it_is_written(hub):
+    hub.edit()
+    hub.exits(1, 0, 1, 0)
+    link = hub.root / f"link-{hub.number}"
+    link.symlink_to(hub.project)
+    for folder in (f"{hub.project}/", str(link)):
+        _checks(hub, "pytest")
+        _checks(hub, "pytest", cwd=folder)
+        assert evidence.pending(hub.chat) == []
+        hub.edit("total = 3\n")
+
+
+def test_a_repair_that_was_not_checked_is_asked_for_the_check_once(hub):
+    hub.edit()
+    hub.exits(1)
+    assert len(hub.turn("$pytest", "Done.", "It fails.") and hub.notes()) == 1
+    hub.edit("total = 3\n")
+    said = hub.turn("Repaired, all tests pass.", "I did not run them again.")
+    assert said["reply"] == "I did not run them again." and "'pytest' exited 1" in hub.notes()[0]
+    assert hub.turn("Good night.")["reply"] == "Good night." and hub.notes() == []
+
+
 def test_the_owner_can_switch_it_off_and_the_answer_is_still_marked(hub):
     assert hub.say("/verify on-stop off") == "Verify-on-stop is now off."
     hub.edit()
@@ -447,12 +477,34 @@ def test_a_ledger_of_an_earlier_version_keeps_its_rows_and_its_chain(tmp_path, m
     ("cargo clippy", "lint"), ("go vet ./...", "lint"), (".venv/bin/ruff check .", "lint"), ("npm run test:unit", "test"),
     ("node --test", "test"), ("./gradlew check", "check"), ("bash -e ./hermes-verify-x.sh", "check"), ("./nerva-verify-x.sh", "check"),
     ("CI=1 timeout 60 python nerva-verify-x.py --fast", "check"), ("uv run nerva-verify-x.py", "check"), ("ruff format --check", "format"),
+    ("python -X dev -W error nerva-verify-x.py", "check"), ("node --import tsx nerva-verify-x.ts", "check"), ("bun run nerva-verify-x.ts", "check"),
+    ("node --experimental-strip-types nerva-verify-x.ts", "check"), ("deno run -A nerva-verify-x.ts", "check"),
+    ("go run nerva-verify-x.go", "check"), ("bash -euo pipefail nerva-verify-x.sh", "check"),
+    ("powershell -ExecutionPolicy Bypass -File nerva-verify-x.ps1", "check"),
     # not a check: it reads, removes, only parses or only names one, or changes the files
     ("rm nerva-verify-x.py", None), ("cat nerva-verify-x.py", None), ("bash -n nerva-verify-x.sh", None),
-    ("python -m py_compile nerva-verify-x.py", None), ("python make.py pytest", None), ("git test", None), ("ruff format", None),
+    ("python -m py_compile nerva-verify-x.py", None), ("node --check nerva-verify-x.js", None), ("bash -en nerva-verify-x.sh", None),
+    ("python make.py nerva-verify-x.py", None), ("deno fmt nerva-verify-x.ts", None), ("python make.py pytest", None), ("git test", None), ("ruff format", None),
     ("npm run dev", None), ("npm install jest", None), ("cargo run", None), ("pytest --version", None), ("echo pytest", None),
     ("go", None), ("npx", None), ("python -c pytest", None), ("", None), ("'", None),
 ])
 def test_which_commands_are_checks_beside_the_projects_own(command, found):
     match = evidence.classify_other(command)
     assert (match[1] if match else None) == found
+
+
+@pytest.mark.parametrize("command, scope", [
+    ("pytest -n 4 --tb short", "full"), ("pytest -q -x .", "full"), ("make test -k", "full"), ("npm test -- --run", "full"),
+    ("go test -mod=mod ./...", None), ("go test ./... -v", "full"),
+    ("pytest -k total", "targeted"), ("python -m pytest -q -ktotal", "targeted"), ("pytest -m 'not slow'", "targeted"),
+    ("pytest --ignore=tests/test_b.py", "targeted"), ("pytest --lf", "targeted"), ("pytest shop", "targeted"), ("pytest -q shop", "targeted"),
+    ("npm test -- -t total", "targeted"), ("npm run test -- --testNamePattern=x", "targeted"), ("npm test -- total", "targeted"),
+    ("go test ./... -run TestX", "targeted"), ("cargo test total", "targeted"),
+])
+def test_a_run_of_a_part_of_the_tests_is_not_the_suite(command, scope):
+    match = evidence.classify(command, ["pytest", "make test", "npm run test", "go test ./...", "cargo test"])
+    assert (match[2] if match else None) == scope
+
+
+def test_a_part_that_the_owner_named_as_the_projects_check_is_that_check_as_a_whole():
+    assert evidence.classify("pytest -m unit", ["pytest", "pytest -m unit"]) == ("pytest -m unit", "test", "full")
