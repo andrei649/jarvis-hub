@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from agents.core.live_tool_text import LiveToolText
 from agents.core.voice import mic, pipeline, wake_word
 from tests.golden_harness import FAKE_MODEL, FakeBackend
 from tests.support.host_sound import Room, heard_in, speech, write_clip
@@ -143,6 +144,39 @@ def test_the_first_sentence_is_heard_while_the_rest_is_still_being_written_and_e
     assert host.spoken == ["The harbour opened in 1909.", "It grew for forty years.", "Then the last crane was sold."]
     clips = host.room.played
     assert all(after["from"] >= before["to"] for before, after in zip(clips, clips[1:], strict=False))
+
+
+def test_an_answer_after_a_tool_is_said_once_though_its_final_text_leaves_out_what_was_said_before(host, monkeypatch):
+    """A turn with tools streams the words before each tool too; its reply is only the last of them (H362)."""
+    async def with_a_tool(model, prompt, on_token=None, **_):
+        live = LiveToolText(on_token)
+        for written in ("I look in the register:", "The harbour opened in 1909. It grew for forty years."):
+            live.next_round()
+            for word in written.split(" "):
+                await live.feed(word + " ")
+        await live.finish(written)
+        host.model.ended.append("finished")
+        return written
+
+    monkeypatch.setattr(host.model, "generate_stream", with_a_tool)
+    ask(host)
+    until(lambda: host.model.ended)
+    until(lambda: not host.channel.pipeline._exchanges)
+    said = [" ".join(words.split()) for words in host.spoken]
+    assert said == ["I look in the register: The harbour opened in 1909.", "It grew for forty years."]
+
+
+def test_talk_in_the_room_while_nerva_works_in_silence_between_two_sentences_stops_nothing(host):
+    ask(host)
+    until(lambda: host.room.played)
+    until(lambda: not host.room.busy())
+    wait(host, 1.5)
+    host.room.talk(speech(3.0, pitch=210, loudness=0.6, seed=62))          # to somebody else, or the television
+    wait(host, 5.0)
+    assert host.model.ended == [] and len(host.recordings) == 1
+    host.model.go_on.set()
+    until(lambda: not host.channel.pipeline._exchanges)
+    assert host.spoken == ["The harbour opened in 1909.", "It grew for forty years.", "Then the last crane was sold."]
 
 
 @pytest.mark.parametrize("echo, delay_s, loudness, within", [(0.5, 0.12, 0.5, 1.2), (1.5, 0.4, 0.95, 2.4)])

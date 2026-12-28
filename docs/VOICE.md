@@ -172,8 +172,9 @@ so a headless deploy is unaffected.
 A reply is said while the model writes it (`agents/core/voice/early_speech.py`): each closed sentence becomes a clip
 while the one before it plays, and what was said is not said again. `channels.streaming_replies` off, or
 `streaming: false` for `voice` in `llm.channel_overrides`, makes it wait for the whole reply. The hub's microphone has one
-listener at a time (`pipeline.py`): the recorder while somebody speaks, `echo_guard.py` while Nerva does, the wake word
-otherwise, so "Jarvis" from the loudspeaker wakes nobody. Talking over an answer stops its turn
+listener at a time (`pipeline.py`): the recorder while somebody speaks, `echo_guard.py` while Nerva is heard and for 0.6 s
+after it, the wake word otherwise, so "Jarvis" from the loudspeaker wakes nobody and talk in the room while Nerva works in
+silence between two sentences stops nothing. Talking over an answer stops its turn
 (`Orchestrator.stop_spoken_turn`, recorded as `chat.stop`), and what was said, with the second before it, is the next
 question. `voice.talk_over` set to `quiet` stops only the voice, `off` nothing. An announcement can be talked over too. `echo_guard.py` is the twin of `barge-detector.ts` and both are held to `frontend/src/test/barge-cases.json`.
 

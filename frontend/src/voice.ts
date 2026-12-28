@@ -747,7 +747,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
 
   const stop = useCallback(() => {
     startGenRef.current++;               // invalidate any start still awaiting permission
-    activeRef.current = false; setActive(false); setBargeInterrupted(false); setBusy(false);
+    activeRef.current = false; setActive(false); setBargeInterrupted(false); setBusy(false); setWaiting(false);
     if (cancelSpeakRef.current) cancelSpeakRef.current();
     releaseStream(); setStat('off'); setLevel(0);
   }, []);

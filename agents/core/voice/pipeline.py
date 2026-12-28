@@ -176,9 +176,12 @@ class VoicePipeline:
             if self._recording.done.is_set():
                 self._recording = None
             return True
-        if self._speaking:
+        if self._speaking and (self._playing is not None or now() < self._rings_until):
             self._beside_own_voice(pcm)
             return True
+        if self._speaking and self._guard is not None:      # it works in silence: talk in the room stops nothing
+            self._guard.rest()
+            self._before.clear()
         return now() < self._rings_until
 
     def _beside_own_voice(self, pcm: bytes) -> None:

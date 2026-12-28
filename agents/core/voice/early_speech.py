@@ -31,9 +31,14 @@ _OPEN = re.compile(r"(?:```|~~~|<(?:think|thinking|reasoning)\b[^>]*>)[\s\S]*$|(
                    re.IGNORECASE)
 
 
+def _sayable(text: str) -> str:
+    """*text* without code and reasoning."""
+    return _OPEN.sub("", _CLOSED.sub("\n", text))
+
+
 def sayable_so_far(text: str) -> str:
     """The part of *text* that can be said whatever comes next: no code or reasoning, whole words."""
-    text = _OPEN.sub("", _CLOSED.sub("\n", text))
+    text = _sayable(text)
     end = max(text.rfind(" "), text.rfind("\n"), text.rfind("\t")) + 1
     return text[:end]
 
@@ -124,16 +129,23 @@ class SpokenDraft:
                     self.cut = True
                     self._to_say.put_nowait(None)
 
-    def _rest(self, final: str) -> str:
-        """What of the *final* text has not been handed on. The text can have changed since it was
-        streamed: when what was said is not in it, all of it is said."""
-        at = 0
-        for sentence in self._said:
-            found = final.find(sentence, at)
-            if found < 0:
-                return final
-            at = found + len(sentence)
-        return final[at:]
+    def _rest(self, final: str) -> list[str]:
+        """The sentences that have not been handed on yet. The *final* text of a turn with tools is only
+        the last of what was written (``live_tool_text``). It can also have changed since it was
+        streamed: when nothing of what was said last begins it, all of it is said."""
+        written = _sayable(self._text)
+        if written.rstrip().endswith(final.strip()):
+            return [*self._sentences.push(written[self._fed:]), *self._sentences.flush()]
+        for first in range(len(self._said)):
+            at = 0
+            for sentence in self._said[first:]:
+                found = final.find(sentence, at)
+                if found < 0:
+                    break
+                at = found + len(sentence)
+            else:
+                return split_sentences(final[at:])
+        return split_sentences(final)
 
     async def finish(self, final: Any) -> SendResult:
         """Say what is left of *final* and wait until all of it was heard, or somebody talked over it."""
@@ -141,7 +153,7 @@ class SpokenDraft:
             return SendResult.sent()
         self.finished = True
         if not self.cut and not is_silence(final):
-            for sentence in split_sentences(self._rest(_OPEN.sub("", _CLOSED.sub("\n", str(final or ""))))):
+            for sentence in self._rest(_sayable(str(final or ""))):
                 self._say(sentence)
         self._to_say.put_nowait(None)
         try:

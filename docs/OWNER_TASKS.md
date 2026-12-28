@@ -1494,7 +1494,7 @@ Unblocks: FB1, and the macOS part of packets P4 and P7.
   Feeds S1/S2; publish the table **including the losses**.
 - [ ] **Live-mic validation** — the voice loop and interrupting it are tested with synthetic voices in a browser that
   hears itself, not in your room. Install the speech engines first: [Optional engines](#step-speech). Then, in a chat:
-  1. Open **Options**, **Voice settings…**: MODE **HANDS-FREE**, SPEAK **SERVER**, BARGE-IN **ON**. Press **Voice** and ask
+  1. Open **Options**, **Voice settings…**: MODE **HANDS-FREE**, SPEAK **SERVER**, BARGE-IN **STOP**. Press **Voice** and ask
      for something long, such as "Tell me about the history of the lighthouse".
   2. Say nothing. The answer must be read to its end; if it stops by itself, that is the fault to report.
   3. Ask again and talk over the answer in your normal voice. The reading must stop within about a second.

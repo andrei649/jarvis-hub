@@ -93,6 +93,14 @@ describe('talking over an answer that is still being written', () => {
     expect(room.clips).toHaveLength(1);           // what was talked over is not taken up again
   });
 
+  it('waits no longer once listening is switched off, though the old answer is still being written', async () => {
+    await answering();
+    await talkOver(1500);
+    expect(voice.waiting).toBe(true);
+    act(() => voice.stop());
+    expect(voice.waiting).toBe(false);
+  });
+
   it('hears a question over the reading of an answer that is already written', async () => {
     const stopped = vi.fn();
     await answering({ onInterrupt: stopped });
