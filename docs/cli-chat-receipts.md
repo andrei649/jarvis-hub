@@ -267,7 +267,8 @@ a chat here ended without closing: /switch web_1a2b goes on with it
 - **A message that waited behind that reply was not sent.** The chat says how many there were. Press
   Up to find them. A line you had not sent with Enter is gone.
 - **It is offered until you go on with it or close a later chat** with `/exit`, Ctrl+D or Ctrl+C
-  twice. Three are named at most, the newest first, and only those of the same hub.
+  twice. Three are named at most, the newest first, and only those of the same hub; the next start
+  names the others.
 - SIGTERM and a closed terminal end the program with the resume line where it can still be read,
   the terminal's settings put back, and exit code 128 plus the signal's number.
 

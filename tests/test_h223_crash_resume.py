@@ -309,6 +309,35 @@ def test_an_internal_error_keeps_the_chat_to_be_offered_and_a_clean_end_does_not
     assert files(tmp_path / "config") == []
 
 
+def test_only_the_chats_that_were_named_are_forgotten_when_a_later_one_closes(tmp_path, monkeypatch, ended):
+    """A power cut can end more chats at once than one start names."""
+    for number in range(5):
+        left(tmp_path / "config" / "nerva" / open_chats.FOLDER, ended, number, f"web_{number}",
+             hub=FakeHub.base_url, at=number)
+    for named in (["web_4", "web_3", "web_2"], ["web_1", "web_0"], []):
+        chat, _hub, _out, err = _repl(tmp_path, monkeypatch, lines=[])
+        assert chat.run() == 0
+        assert [line.split()[7] for line in err.getvalue().splitlines() if LEFT in line] == named
+
+
+def test_a_turn_that_ends_while_the_chat_closes_notes_nothing_and_does_not_fail(tmp_path, monkeypatch):
+    chat, *_ = _repl(tmp_path, monkeypatch, session_id="web_abc")
+    chat.offer_left_open()
+
+    class Closing:
+        def __enter__(self):
+            if chat.open_file is not None:
+                chat.open_file.close()
+                chat.open_file = None
+
+        def __exit__(self, *_):
+            pass
+
+    monkeypatch.setattr(chat, "_lock", Closing())
+    chat._note_open()
+    assert files(tmp_path / "config") == []
+
+
 def test_a_reply_another_window_reads_is_left_to_it(tmp_path, monkeypatch):
     turn = {"turn_id": "a" * 32, "session_instance": "i", "question": "q", "attached": True, "done": False}
     hub = FakeHub({("GET", "/chat/stream/live"): {"turns": [turn]}})

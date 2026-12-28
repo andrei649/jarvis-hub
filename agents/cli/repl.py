@@ -447,10 +447,12 @@ class Repl:
     secrets) and approval cards it queued are answered on the main thread."""
 
     #: H223: this chat's file while it is open (``open_chats``), the conversation the hub named
-    #: for a turn whose end has not come, and the chats that were offered at the start.
+    #: for a turn whose end has not come, the chats that ended without closing, and those of them
+    #: the person was told of.
     open_file: OpenChat | None = None
     _named: str | None = None
     offered: list[dict[str, Any]] | tuple[()] = ()
+    told: list[dict[str, Any]] | tuple[()] = ()
     _told_to_end = 0
     _modes_at_start: Any = None
     _leaving = False
@@ -1144,13 +1146,14 @@ class Repl:
     # after a crash (H223) ----------------------------------------------------
     def _note_open(self) -> None:
         """Keep this chat's file as it is now: where the conversation is, and what waits here."""
-        if self.open_file is None:
+        file = self.open_file                          # the chat may close while a turn ends
+        if file is None:
             return
         with self._lock:
             here = (self.inflight or {}).get("generation") == self._generation
             session = None if self.gone else (self._named if here else None) or self.session_id
             waiting = sum(1 for item in self.queue if item.reattach is None)
-        self.open_file.note(session, waiting)
+        file.note(session, waiting)
 
     def offer_left_open(self) -> bool:
         """Say which chats on this computer ended without closing. True when this one is such a
@@ -1164,7 +1167,8 @@ class Repl:
         self.offered = left_open(folder, hub)
         self.open_file = OpenChat(folder, hub)
         crashed = bool(self.session_id) and self._came_back(self.session_id)
-        for row in self.offered[:3]:
+        self.told = self.offered[:3]
+        for row in self.told:
             self.say(f"a chat here ended without closing: /switch {row['session']} goes on with it"
                      + _unsent(row["waiting"]))
         return crashed
@@ -1908,7 +1912,7 @@ class Repl:
 
                 self.open_file.close()
                 self.open_file = None
-                forget(self.offered)
+                forget(self.told)              # one that was not named waits for the next start
             self.say_resume_hint()
             for step in undo:
                 step()
