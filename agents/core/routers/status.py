@@ -330,6 +330,7 @@ async def status():
         "model_state": ready["model_state"],
         "model_loaded": ready["model_loaded"],
         "loaded_model": ready["loaded_model"],
+        "loaded_on": ready["loaded_on"],             # the server that holds it, which may not be the main one
         "resident_models": ready["resident_models"],
         "residency_state": ready["residency_state"],
         "configured_model": inventory.get("configured_model"),

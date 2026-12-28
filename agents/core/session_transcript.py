@@ -7,6 +7,7 @@ Loading uses the existing identity/import/rewind fences and never resumes a sess
 import asyncio
 import hashlib
 import json
+import logging
 from contextlib import asynccontextmanager
 
 from .memory import earlier_turns, persistence
@@ -21,6 +22,8 @@ from .session_continuation import (
     prepare_session,
 )
 from .validation import is_valid_session_id
+
+logger = logging.getLogger("jarvis.session_transcript")
 
 MAX_TRANSCRIPT_TURNS = MAX_TURNS
 MAX_TRANSCRIPT_BYTES = 2 * 1024 * 1024
@@ -126,6 +129,26 @@ async def _mark_cut_off(cp, session_id, instance, history, turns):
         cut = shown[row["turn"]].get("interrupted_reply")
         if cut and not cut.get("live"):
             row["interrupted_reply"] = dict(cut)
+
+
+def reader_scanner(checkpoints):
+    """The scanner for text that the owner reads: the IDs of this hub's own conversations stay as they
+    are, as in the answer of /title. The IDs are read once, when a text has something like one."""
+    held = None
+
+    def ours(session_id):
+        nonlocal held
+        if held is None:
+            try:
+                held = checkpoints.session_ids()
+            except Exception:        # noqa: BLE001 - unknown IDs stay masked
+                logger.debug("the IDs of the conversations could not be read", exc_info=True)
+                held = frozenset()
+        return session_id in held
+
+    scanner = SecretScanner()
+    scanner.own_ids = ours
+    return scanner
 
 
 def redact_row(scanner, row):
@@ -253,7 +276,8 @@ async def reviewed_transcript(orch, session_id, *, references=False, transfer=Fa
             document["next_turn"] = after
         # Refuse a large projection before running the scanner, and again after it.
         _encode(document)
-        scanner = SecretScanner()
+        # Another hub, where a copy may go, does not know the IDs of this one, and checks the text.
+        scanner = SecretScanner() if transfer else reader_scanner(cp)
         for row, can_reference in zip(turns, eligible, strict=True):
             redact_row(scanner, row)
             if "interrupted_reply" in row:

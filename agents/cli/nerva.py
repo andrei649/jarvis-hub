@@ -2550,6 +2550,16 @@ def _local_hub_line(ctx: Context) -> str | None:
         return None
 
 
+def _model_line(status: Mapping[str, Any]) -> str:
+    """The model of the server named beside ``backend``. One that the other server holds is named with it."""
+    state = str(status.get("model_state", "unknown"))
+    loaded, holder, backend = (status.get(key) for key in ("loaded_model", "loaded_on", "llm_backend"))
+    if loaded and holder and backend not in (None, "none", holder):
+        return (f"{status.get('configured_model') or '—'} ({backend} does not say that it is loaded; "
+                f"{holder} has {loaded} loaded)")
+    return f"{loaded or status.get('configured_model') or '—'} ({_MODEL_STATE_WORDS.get(state, state)})"
+
+
 def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
     client = None
     try:
@@ -2617,11 +2627,7 @@ def cmd_status(ns: argparse.Namespace, ctx: Context) -> int:
     if banner:   # H019: a paused hub says so at the top (Hermes' pause banner)
         ctx.say(banner)
     ctx.say(f"  backend:     {status.get('llm_backend', 'none')}")
-    state = str(status.get("model_state", "unknown"))
-    ctx.say(
-        f"  model:       {status.get('loaded_model') or status.get('configured_model') or '—'}"
-        f" ({_MODEL_STATE_WORDS.get(state, state)})"
-    )
+    ctx.say(f"  model:       {_model_line(status)}")
     ctx.say(f"  runnable:    {_runnable_line(runnable, client)}")
     ctx.say(f"  agents:      {status.get('agents_online', 0)}/{status.get('agents_total', len(agents))} busy")
     channels = status.get("channels") or []
@@ -3296,6 +3302,8 @@ def _config_explain(ns: argparse.Namespace, ctx: Context, settings: Any) -> int:
     else:
         ctx.say(f"{view['name']} = {json.dumps(view['value'], ensure_ascii=False)}  "
                 f"(supplied by: {view['supplied_by']})")
+        if view.get("purpose"):
+            ctx.say(f"  → {_plain(view['purpose'], 440)}")
     for layer in view["layers"]:
         marker = "←" if layer["plane"] == view["supplied_by"] else " "
         bits = [f"  {marker} {layer['plane']:<22}"]
@@ -4489,6 +4497,11 @@ def cmd_inspect(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def _held_elsewhere(status: Mapping[str, Any]) -> str:
+    holder = status.get("loaded_on")
+    return f" on {holder}" if holder and holder != status.get("backend") else ""
+
+
 def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> list[str]:
     """The inspector payload as text, in the payload's section order (*only*: one section)."""
     if only is not None:
@@ -4500,7 +4513,7 @@ def render_inspector(payload: Mapping[str, Any], *, only: str | None = None) -> 
         lines.append(
             f"status   nerva {status.get('version', '?')} · backend {status.get('backend', 'none')} · "
             f"model {status.get('model') or '?'} · {status.get('model_state', 'unknown')}"
-            + (f" ({loaded})" if loaded else "")
+            + (f" ({loaded}{_held_elsewhere(status)})" if loaded else "")
             + f" · context budget {status.get('context_tokens') or '75% of the model window'}"
             + f" · tool loop {'on' if status.get('tool_loop') else 'off'}"
             + (" · SAFE MODE" if status.get("safe_mode") else ""))
@@ -9655,6 +9668,23 @@ def _context_lines(reply: Any) -> list[str]:
             if isinstance(notice, Mapping) and notice.get("code") in ("context_refused", "context_digest")]
 
 
+def _notice_lines(reply: Any) -> list[str]:
+    """What the hub says beside the reply, as the app shows it: that a limit moved the answer to a model
+    here, that a provider's handling of data is unknown. A person or a script reads it on stderr. What
+    another line says already (:func:`_context_lines`, the files that were not attached, a command's own
+    answer) is not said twice."""
+    notices = reply.get("notices") if isinstance(reply, dict) else None
+    said = _plain(reply.get("reply"), 4000) if isinstance(reply, dict) else ""
+    lines = []
+    for notice in notices if isinstance(notices, list) else []:
+        if (isinstance(notice, Mapping) and isinstance(notice.get("text"), str)
+                and notice.get("code") not in ("context_refused", "context_digest", "attachment_refused")):
+            line = _plain(notice["text"], 1000)
+            if line.strip() and line not in said and line not in lines:
+                lines.append(line)
+    return lines
+
+
 def _no_model_answer(reply: Any) -> str | None:
     """Why no model answered at all (H394), for a script: a failed call's fixed text is not an
     answer. None when some of the turn was answered, and for a hub that does not say."""
@@ -10240,10 +10270,9 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 ctx.say(str(raw))
                 for line in [*_failure_lines(reply), *_context_lines(reply)]:      # H394: on stderr, like the notices
                     _write_answer(ctx, line, stream=ctx.err)
-                # H064: /retry moved the conversation; a script that goes on with the old id would not know.
-                for notice in reply.get("notices") or [] if isinstance(reply, dict) else []:
-                    if isinstance(notice, Mapping) and notice.get("code") == "session.retry":
-                        ctx.err.write(f"{notice.get('text')}\n")
+                # H064: also that /retry moved the conversation; a script that goes on with the old id would not know.
+                for line in _notice_lines(reply):
+                    _write_answer(ctx, line, stream=ctx.err)
             if interactive and pending:
                 from .chat_prompts import decide_queued
 
@@ -10280,14 +10309,14 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 ctx.err.write(f"{reason}; this hub did not report the id — run `nerva approvals` to find it\n")
             else:
                 ctx.err.write(f"{reason}\n")
-            for line in _context_lines(reply):
-                ctx.err.write(f"{line}\n")
+            for line in [*_context_lines(reply), *_notice_lines(reply)]:
+                _write_answer(ctx, line, stream=ctx.err)
             status = "queued_for_approval" if queued else "refused"
             return finish(EXIT_FAILED, status=status, reason=reason, pending=pending)
 
         _write_answer(ctx, answer)
-        for line in _context_lines(reply):
-            ctx.err.write(f"{line}\n")
+        for line in [*_context_lines(reply), *_notice_lines(reply)]:
+            _write_answer(ctx, line, stream=ctx.err)
         if unsaved:
             return finish(EXIT_FAILED, status="failed", reason=unsaved, pending=pending)
         return finish(EXIT_OK, status="completed", pending=pending)

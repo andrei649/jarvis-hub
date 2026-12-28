@@ -1039,7 +1039,7 @@ recall(query_text, top_k)
 |-------------|---------|--------|
 | `MEMORY_EMBED_TURNS` env | `false` | Auto-embed every turn into vector store |
 | `EMBED_BACKEND` env | `lmstudio` | `lmstudio` or `ollama` |
-| `EMBED_MODEL` env | `mxbai-embed-large` | Embedding model (H8.4: recommended quality model for LM Studio) |
+| `EMBED_MODEL` env | `text-embedding-nomic-embed-text-v1.5` (LM Studio), `nomic-embed-text` (Ollama) | Embedding model (H8.4 recommends `mxbai-embed-large` once it is loaded) |
 | `memory.vector_backend` | `environment` | Restart-required `environment`, `memory`, `sqlite`, `qdrant` or `off`; no automatic migration. `nerva memory provider` checks the store first; `nerva memory move` (`POST /api/memory/provider/move`, H432) changes it live and takes the texts along |
 | `VECTOR_BACKEND` env | `sqlite` | Used when the setting is `environment`: `sqlite`, `memory`, `off` or `qdrant` |
 | `memory.provider_consent` | empty | The one address (`name:port`) on another computer that may receive search memory (H600) |
@@ -1096,7 +1096,7 @@ Returns `True` if:
 | Var | Default | Effect |
 |-----|---------|--------|
 | `JARVIS_AUTO_DEEP` | `1` | `0` disables complexity escalation |
-| `JARVIS_DEEP_MODEL` | `deepseek-r1-distill-qwen-32b` | Overrides deep-slot model |
+| `JARVIS_DEEP_MODEL` | `deepseek-r1-distill-qwen-32b` | Overrides the deep-slot model. The default name is used only where the server lists it |
 | `ANTHROPIC_API_KEY` | — | Enables Claude tiering |
 | `GEMINI_API_KEY` | — | Enables cloud (Gemini) fallback |
 

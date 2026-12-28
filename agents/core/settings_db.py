@@ -289,7 +289,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm",     key="temperature",      value=0.7,                   label="Temperature",        kind="slider"),
     dict(category="llm",     key="max_tokens",       value=0,                     label="Max tokens (0 = auto: use the model's loaded context)", kind="number"),
     dict(category="llm",     key="deep_max_tokens",  value=0,                     label="Deep-slot max tokens (0 = auto)", kind="number"),
-    dict(category="llm",     key="cloud_fallback",   value="on-demand",           label="Cloud LLM fallback", kind="select",  opts=["never","on-demand","always"]),
+    dict(category="llm",     key="cloud_fallback",   value="on-demand",           label="Cloud LLM fallback (never: the agents made for a provider, as shipped Vision, Steve and Athena, still use theirs when it has a key; only NERVA_STRICT_LOCAL=1 stops those too)", kind="select",  opts=["never","on-demand","always"]),
     dict(category="llm",     key="gemini_model",     value=DEFAULT_GEMINI_FLASH_MODEL, label="Gemini model",   kind="select",  opts=[DEFAULT_GEMINI_FLASH_MODEL,DEFAULT_GEMINI_PRO_MODEL,"gemini-3.1-pro"]),
     dict(category="llm",     key="claude_model",     value=DEFAULT_CLAUDE_MODEL,      label="Claude model",   kind="text"),
     # H364 — one ladder rung for cloud reasoning, clamped per model at send time.

@@ -13,7 +13,7 @@ Without a key for a provider, every answer is written on this computer. With a k
 ## What it does
 
 - **Stays here until you save a key.** Nerva has no servers of its own and reports nothing to anybody. Conversations, memory and settings are files on this computer.
-- **Asks the model on this computer first**, for most agents. With a provider set up, it answers instead when no local model is running, or when a message is longer than 131,072 tokens, about 100,000 words. Nerva looks for local models when it starts and then every five minutes, and does not ask you when it changes over.
+- **Asks the model on this computer first**, for most agents. With a provider set up, it answers instead when no local model is running, or when a message is longer than 131,072 tokens, about 100,000 words. Nerva looks for local models when it starts and then every five minutes, and does not ask you when it changes over. It says so once in the conversation, with the setting that stops it.
 - **Shows the rule before you send.** In the list under **To**, beside the name of each agent, stands **Local**, **Auto**, **Claude preferred** or **Cloud only**. Jarvis says **Orchestrated**, and works like **Auto**. Vision and Steve prefer Claude, and take another provider when you have no key for it. Athena uses only a provider.
 - **Keeps some agents here always.** Frigga (family), Ultron (security) and Howard (your archive) never use a provider, whatever the settings say. Without a local model they do not answer.
 - **Sends the message, not the conversation.** In the app and the terminal, a provider gets what you wrote now, together with the agent's instructions. The line above the message box says "Current message only."
@@ -47,7 +47,7 @@ Look at the result. In a chat, `/egress` counts the requests that left. **Home â
 - The agent's instructions that go along can hold your name, the date and the facts it carries. An attached passage, a picture and what a tool found go to the model that reads them; for pictures the message box names it first.
 - Answers about bank balances and spending stay on this computer until you switch on `llm.bank_figures_cloud_ok`.
 - Nerva sees where it sent a request, not where the model ran. LM Studio or Ollama may pass a message on themselves. When the name of a model says "cloud", the answer carries a warning.
-- Web search, Telegram, mail and other connections send what they need to their own services. This page is about the models. Nerva itself fetches one public file, a list of word parts for counting tokens, when it starts and has none; it sends nothing of yours. The network monitor counts what Nerva sends, not what other programs on this computer do.
+- Web search, Telegram, mail and other connections send what they need to their own services. This page is about the models. Nerva itself fetches one public file, a list of word parts for counting tokens, when it starts and has none; it sends nothing of yours ([where from, and how to do without](../PRIVACY.md#one-public-file)). The network monitor counts what Nerva sends, not what other programs on this computer do.
 - The tests use stand-ins for the providers. What a provider keeps, and whether it trains on it, is its own rule. Nerva asks you before you choose one that is known to train on messages. Where it does not know, it lets you choose, and says "data handling is unknown" under the answer.
 
 ## More

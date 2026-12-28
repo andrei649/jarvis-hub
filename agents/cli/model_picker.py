@@ -627,6 +627,9 @@ def run(ns, ctx):
         writing = True
         if _select_builtin(client, item, ctx) if item["kind"] == "builtin" else _select(client, item):
             ctx.say("Hub confirmed the selection.")
+            if item["kind"] == "local":
+                ctx.say(f"{_plain(item['provider'])} is the only main model server from now on, also when another one runs. "
+                        "To let Nerva choose again: nerva config set llm.backend_type auto")
             writing = False
             if item["kind"] == "builtin":
                 _check(client, item, ctx)

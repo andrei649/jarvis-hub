@@ -47,7 +47,10 @@ def deep_model_name() -> str:
 
 def deep_model_override_configured() -> bool:
     """True when the owner explicitly pinned the deep-slot model via env
-    (``JARVIS_ROLE_DEEP_MODEL`` or ``JARVIS_DEEP_MODEL``), never the default."""
+    (``JARVIS_ROLE_DEEP_MODEL`` or ``JARVIS_DEEP_MODEL``), never the default. The shipped name is no
+    pin: the ``.env.example`` that the first start copies named it until December 2026, so on many
+    computers nobody chose it. It is used where the server lists it, like the default."""
     from . import model_roles
 
-    return model_roles.resolve("deep").source["model"] != "default"
+    deep = model_roles.resolve("deep")
+    return deep.source["model"] != "default" and deep.model != DEFAULT_DEEP_MODEL

@@ -643,6 +643,19 @@ def _layer(name: str, environ: Mapping[str, str]) -> tuple[str, str] | None:
     return None
 
 
+def _supplier(name: str, environ: Mapping[str, str]) -> tuple[str, str] | None:
+    """:func:`_layer` for a name that a store can hold too. There an empty line supplies nothing: the
+    store's value is what the hub uses then (``integration_keys.env_owned``,
+    ``channel_config.plain_env_owned``), and ``.env`` as it is first copied is full of such lines."""
+    from .env_provenance import values_after_files
+
+    found = _layer(name, environ)
+    if found is None:
+        return None
+    value = values_after_files(environ).get(name)
+    return None if value is not None and not value.strip() else found
+
+
 EXTERNAL = {"onepassword": "1Password", "vault": "your vault", "command": "your password manager",
             "bitwarden": "Bitwarden Secrets Manager"}
 
@@ -690,7 +703,7 @@ def _refuse_owned(target: Target, environ: Mapping[str, str], *, files: bool) ->
 
     if files:
         _refuse_external(target)
-    found = _layer(target.name, environ)
+    found = (_supplier if files else _layer)(target.name, environ)
     if found is None:
         return
     if found[0] == PROCESS:
@@ -710,12 +723,13 @@ def _start_environ(environ: Mapping[str, str]) -> dict[str, str]:
     from .env_provenance import values_after_files
 
     merged = values_after_files(environ)
-    for name, value in channel_config.stored_plain().items():
-        merged.setdefault(name, value)
+    found = dict(channel_config.stored_plain())
     external = external_sources()
-    for name in channel_config.secret_names():
-        if name in external or integration_keys.stored_copy(name):
-            merged.setdefault(name, "stored")
+    found.update((name, "stored") for name in channel_config.secret_names()
+                 if name in external or integration_keys.stored_copy(name))
+    for name, value in found.items():
+        if not (merged.get(name) or "").strip():        # an empty line is no value for these
+            merged[name] = value
     merged.update(managed_scope.env_pins(environ, strict=False))
     return merged
 
@@ -792,7 +806,7 @@ def _has_key(entry, environ: Mapping[str, str]) -> bool:
     from . import integration_keys
 
     external = external_sources()
-    return any(_layer(name, environ) is not None or integration_keys.status(name)["set"] or name in external
+    return any(_supplier(name, environ) is not None or integration_keys.status(name)["set"] or name in external
                or integration_keys.stored_copy(name) for name in entry.keys)
 
 
@@ -844,7 +858,7 @@ def _set_key(target: Target, value: Any, *, same_key: bool, given: Mapping[str, 
 def key_pool(name: str, environ: Mapping[str, str]) -> str:
     """The set variable whose several keys chats use instead of *name*, or ""."""
     several = f"{name}S"
-    return several if _several_keys_of(several) and _layer(several, environ) is not None else ""
+    return several if _several_keys_of(several) and _supplier(several, environ) is not None else ""
 
 
 def _set_choice(target: Target, value: Any, environ: Mapping[str, str], *, given: Mapping[str, bool],
@@ -1272,7 +1286,7 @@ def listing(environ: Mapping[str, str]) -> list[dict]:
                catalog.VIDEO_CHOICE: [entry.name for entry in catalog.video_entries()]}
     rows = []
     for target in variables():
-        found = _layer(target.name, environ)
+        found = (_layer if target.lane == ENV_FILE else _supplier)(target.name, environ)
         value = start.get(target.name)
         if target.name in pins:
             source, value = "your administrator", pins[target.name]

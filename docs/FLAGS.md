@@ -711,7 +711,8 @@ record and can be purged with a forget.
 
 ### `JARVIS_MODEL_PULL`
 
-**Default: OFF** (`routers/model_setup.py` `_enabled`, `env_flag`).
+**Default: OFF** (`routers/model_setup.py` `_switches`, `env_flag`). The page and the route name every
+one of the three switches below that is not on.
 
 **ON:** `POST /api/onboarding/model-pull` may reach the unified action facade
 (`action:model.pull`). It still needs `JARVIS_UNIFIED_ACTION_API` **and**

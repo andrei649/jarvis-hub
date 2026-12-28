@@ -537,14 +537,19 @@ def project_llm_status(inventory: dict[str, Any]) -> dict[str, Any]:
         ),
         None,
     )
-    loaded_model = configured_resident
+    # Of what is in memory: the configured model, else one of the server that answers here, else one of the
+    # other server. ``loaded_on`` says whose it is, so that nobody reads it as the main server's.
+    backend = inventory.get("backend")
+    loaded_model, loaded_on = configured_resident, backend if configured_resident else None
     if loaded_model is None and resident_models:
-        loaded_model = resident_models[0].get("id")
+        first = min(resident_models, key=lambda row: row.get("provider") != backend)
+        loaded_model, loaded_on = first.get("id"), first.get("provider")
 
     return {
         "model_state": model_state,
         "model_loaded": bool(resident_models),
         "loaded_model": loaded_model,
+        "loaded_on": loaded_on,
         "resident_models": resident_models,
         "residency_state": residency_state,
         # Compatibility aliases consumed by web._llm_ready().

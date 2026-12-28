@@ -9,7 +9,7 @@ import { SoulEditor } from './soul-edit';
 import { AgentProfileControls, NewAgentDialog, RetiredAgents } from './agent-roster';
 import { AgentCard, AgentPicture } from './agent-card';
 import { AgentConfig } from './agent-config';
-import { AgentReadinessLine, mayAnswer, readinessDot } from './agent-readiness';
+import { AgentReadinessLine, mayAnswer, modelNow, readinessDot } from './agent-readiness';
 import { LABEL } from './theme/type';
 import { PageSection } from './pages/PageSection';
 import { fmt } from './frame/strings';
@@ -86,7 +86,8 @@ function AgentsMode({ agents, onOpen, t, onChanged = undefined }) {
                     </div>
                     <AgentReadinessLine readiness={a.readiness}/>
                     <div className="ameta">
-                      <span className={'am '+(a.policy==='local'?'local':a.policy==='auto'?'':'cloud')}>{a.model}</span>
+                      <span className={'am '+(a.answers ? (a.answers.local ? 'local' : 'cloud') : a.policy==='local' ? 'local' : '')}
+                        title={a.answers ? `${a.answers.provider}: ${a.answers.model}` : undefined}>{modelNow(a) || '—'}</span>
                       <span className={'am '+(a.policy==='local'?'local':a.policy==='cloud'||a.policy==='claude'?'cloud':'')}>{a.policy}</span>
                     </div>
                   </div>
@@ -169,7 +170,7 @@ function Dossier({ id, onClose, onOpen, agents = undefined, onChanged = undefine
           {d.personality && <div className="dsec"><div className="dl">Personality</div><div className="dtx">{d.personality}</div></div>}
           <div className="dsec"><div className="dl">Runtime</div>
             <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'10px 16px'}}>
-              {[['Model',d.model||a.model],['Channel',d.channel],['Heartbeat',d.heartbeat],['Policy',d.policy||a.policy],['Skills',a.skill_count ?? d.skills],['Memory facts',d.memory_facts]].map(([k,v])=>(
+              {[['Model',a.answers===undefined ? d.model||a.model : modelNow(a)],['Channel',d.channel],['Heartbeat',d.heartbeat],['Policy',d.policy||a.policy],['Skills',a.skill_count ?? d.skills],['Memory facts',d.memory_facts]].map(([k,v])=>(
                 <div key={k} style={{fontFamily:'var(--font-mono)',fontSize:'var(--n-fs-label)'}}>
                   <span style={{...LABEL, color:'var(--ink-2)',fontSize:'var(--n-fs-meta)',display:'block'}}>{k}</span>
                   <span style={{color:'var(--accent-light)'}}>{v != null && v !== '' ? v : '—'}</span>

@@ -139,6 +139,10 @@ _KEPT_AS_A_PASSWORD = re.compile(
     r"""(?:(?<!com)(?<!by)pass(?:word|phrase|code|wd)?s?|(?<![A-Za-z])(?:pin|pwd?|secrets?|keys?|tokens?)|parol[a\u0103])(?![A-Za-z])""", re.IGNORECASE)
 
 
+#: The ID of a conversation as the hub writes it, not as a part of a longer word.
+_SESSION_ID = re.compile(r"(?<![A-Za-z0-9_-])session_[0-9a-f]{32}(?![A-Za-z0-9_-])")
+
+
 def shannon_entropy(value: str) -> float:
     """Shannon entropy of `value` in bits per character (0 for empty)."""
     if not value:
@@ -528,6 +532,10 @@ class SecretScanner(BaseScanner):
     }
 
     def __init__(self, extra_patterns: dict | None = None):
+        #: Whether the hub gave an ID in the form ``session_<32 hex digits>`` to a conversation of its own
+        #: (``session_transcript.reader_scanner``). Such an ID stays readable where the text does not call it
+        #: a key or a password. With None, as in the log, it is masked like any long random text.
+        self.own_ids: Callable[[str], bool] | None = None
         self._compiled: list[tuple[str, re.Pattern, ThreatLevel, str]] = []
         for name, (pattern, threat, desc) in self.PATTERNS.items():
             flags = 0 if name in self.CASE_SENSITIVE else re.IGNORECASE
@@ -548,9 +556,16 @@ class SecretScanner(BaseScanner):
             except re.error:
                 logger.debug("ignoring invalid custom scanner pattern %r", name)
 
-    @staticmethod
-    def _counts(validator: Callable[[str], bool], match: re.Match) -> bool:
-        return validator(match.group()) or _is_a_stated_value(match.string, match.start(), match.group())
+    def _counts(self, validator: Callable[[str], bool], match: re.Match) -> bool:
+        run = match.group()
+        if _is_a_stated_value(match.string, match.start(), run):
+            return True
+        if not validator(run):
+            return False
+        if self.own_ids is None:
+            return True
+        rest = _SESSION_ID.sub(lambda found: "conversation" if self.own_ids(found.group()) else found.group(), run)
+        return rest == run or validator(rest)
 
     def _masked(self, name: str, validator: Callable[[str], bool], match: re.Match) -> str:
         if not self._counts(validator, match):

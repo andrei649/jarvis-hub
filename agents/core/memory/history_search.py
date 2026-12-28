@@ -26,9 +26,8 @@ from agents.core.memory import earlier_turns, persistence
 from agents.core.memory.local_hold import held_turns
 from agents.core.security.quarantine import detect_injection_normalized
 from agents.core.security.rag_guard import REDACTION
-from agents.core.security.scanner import SecretScanner
 from agents.core.session_continuation import ContinuationRefused
-from agents.core.session_transcript import read_page_rows, redact_row
+from agents.core.session_transcript import read_page_rows, reader_scanner, redact_row
 
 logger = logging.getLogger("jarvis.history_search")
 
@@ -187,7 +186,7 @@ async def search_page(orch, query, *, limit, cursor=None, session_id=None, role=
         return _search_cursor(terms, combined, position, session_id, role, saved_only)
 
     start = _start(cursor, len(combined), cursor_at)
-    scanner = SecretScanner()
+    scanner = reader_scanner(orch.checkpoints)
     read = {}  # one read, and at most one wait, per conversation on the page
     hits = []
     unavailable = False
@@ -265,7 +264,7 @@ async def read_page(orch, session_id, *, limit, cursor=None, around_turn=None, a
                 raise TurnNotFound
             found = min(named, key=lambda i: abs(rows[i]["turn"] - around_turn))
             start = max(0, min(found - limit // 2, len(rows) - limit))
-        scanner = SecretScanner()
+        scanner = reader_scanner(orch.checkpoints)
         result = {"session_id": session_id, "total_messages": len(rows),
                   "messages": [_message(scanner, session_id, row) for row in rows[start:start + limit]]}
         if start + limit < len(rows):
@@ -345,7 +344,7 @@ async def list_page(orch, *, limit, cursor=None, saved_only=False, local_reader=
         return _cursor(at, ["list", saved_only, [(row["id"], archived) for row, archived in rows[:at + 1]]])
 
     start = _start(cursor, len(rows), cursor_at)
-    scanner = SecretScanner()
+    scanner = reader_scanner(orch.checkpoints)
     result = {"sessions": []}
     for row, archived in rows[start:start + limit]:
         try:

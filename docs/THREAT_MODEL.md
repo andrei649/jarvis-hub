@@ -8,7 +8,8 @@
 ## 1. System & trust boundaries
 
 Nerva is **local-first and single-user**: it runs on the owner's machine, binds to
-**loopback by default**, and treats the cloud as **opt-in per agent/plugin**. The trust
+**loopback by default**, and sends nothing to a cloud **before the owner saves a key or connects an account** for it; a saved
+model key can then be enough ([PRIVACY.md](PRIVACY.md#what-can-leave-the-machine-and-when)). The trust
 boundaries, from most to least trusted:
 
 ```

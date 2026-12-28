@@ -3,6 +3,7 @@ router.py — Auto-detect which LLM backend is available.
 Tries LM Studio first (GPU), falls back to Ollama (CPU).
 """
 
+import asyncio
 import logging
 import ssl
 import time
@@ -23,6 +24,9 @@ logger = logging.getLogger("jarvis.llm.router")
 #: costs tens of milliseconds per client and three probes run on every start. It trusts nobody,
 #: so a TLS connection made with it by mistake fails; it never goes unverified.
 _TRUSTS_NOBODY = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+
+#: How long a message waits for each model server when none was known to run.
+LOOK_SECONDS = 2.0
 
 
 class LLMRouter:
@@ -157,6 +161,35 @@ class LLMRouter:
         )
         await self.detect()
         return True
+
+    async def look_again(self) -> bool:
+        """For a message that no model can take: ask once, briefly, whether a model server runs by now.
+
+        The scheduled pass comes every five minutes, and "start LM Studio, then try again" is an
+        advice for the next one. Messages that arrive together share one look. True when the router
+        works with another server, or another model, than before."""
+        look = getattr(self, "_look", None)
+        if look is None or look.done():
+            look = self._look = asyncio.create_task(self._look_once())
+        return await asyncio.shield(look)
+
+    async def _look_once(self) -> bool:
+        async def answers(url: str) -> bool:
+            try:
+                return await asyncio.wait_for(self._check(url), LOOK_SECONDS)
+            except TimeoutError:
+                return False
+
+        lm_url = (self.lm_studio_url or "http://localhost:1234").rstrip("/")
+        ol_url = (self.ollama_url or "http://localhost:11434").rstrip("/")
+        if not any(await asyncio.gather(answers(f"{lm_url}/v1/models"), answers(f"{ol_url}/api/tags"))):
+            return False
+        if await self.refresh_availability():
+            return True
+        if self._backend is not None and self._detected_model is None and self._served_models:
+            await self.detect()              # the server ran before, and has its first model now
+            return True
+        return False
 
     def _availability_changed(self, lm_up: bool, ol_up: bool) -> bool:
         """Whether the observed backends disagree with what detect() settled on.
@@ -340,4 +373,4 @@ class LLMRouter:
                 await closer()
             except Exception:
                 # Best-effort close — the backend is being discarded anyway.
-                pass
+                logger.debug("a model client did not close cleanly", exc_info=True)

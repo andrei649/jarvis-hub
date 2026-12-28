@@ -53,7 +53,7 @@ nerva chat -c "/usage"
 
 - There is no limit as shipped. A key that you save can be used until the provider stops it.
 - The amounts of a day, a UTC day, are estimates from the prices that Nerva knows, except at OpenRouter, which reports its own. They are not a bill. The figures of the other providers you compare yourself, under **Compare with**.
-- With a limit set, a model without a known price is refused, and one request of that day without a known price stops all paid models until the next day. Two things count as such a request although they cost nothing: a message that no model could take, for example to Athena without a provider, and an answer from Ollama when you chose its model for a chat or an agent while LM Studio is the main server. Take the limit away, or wait. `nerva chat` with a question on the command line does not tell you that this happened; the app does.
+- With a limit set, a model without a known price is refused, and one request of that day without a known price stops all paid models until the next day. Take the limit away, or wait. A message that no model took, and an answer of a model on this computer, cost nothing and stop nothing.
 - A small limit can refuse the first question, because Nerva sets aside the price of the longest possible answer. The last request of a day can end a little above the limit.
 - Not counted: voices, pictures and videos made by a service, web search, other programs that use the same key, and your other Nerva profiles.
 - One piece of work may use any number of tokens and take any time. `NERVA_BUDGET_MAX_TOKENS` and `NERVA_BUDGET_MAX_WALL_SECONDS` set a limit, but only for work that the Action Kernel supervises (`NERVA_ACTION_KERNEL=1`, off as shipped).

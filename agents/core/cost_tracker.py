@@ -119,7 +119,7 @@ _PAID_FAMILIES = tuple(k for k in MODEL_PRICES if k != "default" and k not in _Z
 # Route names that mean cloud, exactly as `RunHistory.locality` classifies them
 # (`run_history.py`): anything starting "cloud", plus the two legacy scalars. Everything
 # else that is non-blank is a local route — `local`, `local-deep`, `local-fallback`,
-# `ollama-howard`. A BLANK route is "unknowable", never local; that is the same signal
+# `local-ollama`, `ollama-howard`. A BLANK route is "unknowable", never local; that is the same signal
 # `_route_for_agent` reports and the reason it must not price at zero.
 # `test_route_locality_agrees_with_run_history` pins the two readings together.
 _CLOUD_ROUTE_NAMES = frozenset({"claude", "gemini", "hybrid-moa"})
@@ -136,11 +136,19 @@ def route_bills_nothing(route: str) -> bool:
 def _route_locality(route: str) -> str:
     """Classify the measured route, never the model id or its quoted price."""
     name = str(route or "").strip().lower()
-    if name in {"local", "local-deep", "local-fallback", "ollama-howard"}:
+    # Every route to a model server of the owner's begins with "local" (``local-ollama`` is Ollama
+    # beside LM Studio); a new one of that kind is not to read as an unpriced call.
+    if name.startswith("local") or name in {"ollama-howard", "strict-local"}:
         return "local"
     if name.startswith("cloud") or name in _CLOUD_ROUTE_NAMES:
         return "cloud"
     return "unknown"
+
+
+def _ollama_cloud(model: str) -> bool:
+    from agents.core.llm.howard_model import cloud_name
+
+    return cloud_name(str(model or ""))
 
 
 def _valid_locality_slot(slot) -> bool:
@@ -702,7 +710,10 @@ def _price_for(model: str, route: str = "", provider: str = "", prompt_tokens: i
         # The route is the only thing that actually knows whether money moved, and it
         # outranks every id-shaped guess below: `deepseek/deepseek-chat` is a paid
         # OpenRouter model and `deepseek-r1:7b` is an Ollama tag, and no amount of
-        # reading the string tells them apart.
+        # reading the string tells them apart. The one exception: a model that Ollama hands
+        # to its own cloud, chosen beside the main server, has a price that nobody here knows.
+        if str(route).strip().lower() == "local-ollama" and _ollama_cloud(model):
+            return None
         return MODEL_PRICES["local"]
     if provider and model:
         try:

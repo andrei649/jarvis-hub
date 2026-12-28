@@ -295,12 +295,13 @@ def _service(fake, **kw):
 
 async def test_plan_reports_recommendation_presence_and_flag():
     fake = _FakeOllama(models=["qwen2.5:7b"])
-    plan = await _service(fake).plan(enabled=False)
+    plan = await _service(fake).plan(missing=["JARVIS_MODEL_PULL", "JARVIS_UNIFIED_ACTION_API", "JARVIS_ACTION_KERNEL"])
     assert plan["recommendation"]["model"] == "qwen2.5:7b"
     assert plan["recommended_installed"] is True
     assert plan["ollama"]["present"] is True
     assert plan["pull"] == {"enabled": False, "max_gb": 20.0, "job": None,
-                            "hint": "set JARVIS_MODEL_PULL=1 to allow governed pulls"}
+                            "hint": "to allow downloads, write NERVA_MODEL_PULL=1, NERVA_UNIFIED_ACTION_API=1 and "
+                                    "NERVA_ACTION_KERNEL=1 in the hub's .env file and restart it"}
     assert plan["basis"] == "spec-based, not benchmarked"
     assert [t["tier"] for t in plan["tiers"]][0] == "cpu-only"
 
@@ -458,7 +459,7 @@ def test_model_pull_refuses_when_flag_unset(app, monkeypatch):
     body = r.json()
     assert body["ok"] is False and body["enabled"] is False
     assert body["reason"] == "model_pull_disabled"
-    assert "JARVIS_MODEL_PULL" in body["hint"]
+    assert "NERVA_MODEL_PULL" in body["hint"]
     assert app.state.fake.pulls == []
 
 

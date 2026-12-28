@@ -67,6 +67,31 @@ def readiness(orch: Any, agent_id: str, *, enabled: bool = True) -> dict[str, An
         return _is(UNKNOWN, "not_readable", "The hub could not tell whether this agent can answer.", "logs")
 
 
+def answers(orch: Any, agent_id: str) -> dict[str, Any] | None:
+    """The model that a new conversation with *agent_id* on the desktop would run on now, as the line under
+    an answer names it: ``{"provider", "model", "local"}``. None when no model can take it, or it is not known."""
+    from agents.core import session_runtime
+    from agents.core.llm.hybrid_router import quiet_preview
+
+    router = getattr(orch, "llm_router", None)
+    if router is None or not callable(getattr(router, "preview_backend", None)):
+        return None
+    try:
+        with (quiet_preview(), session_runtime.surface_scope(SURFACE),
+              session_runtime.peek(orch, channel=SURFACE, session=None)):
+            backend, model, route = router.preview_backend(agent_id, "")
+    except Exception:  # noqa: BLE001 — a refused route is no model; the readiness beside it says why
+        return None
+    if backend is None or not model:
+        return None
+    if route in ("local-moa", "hybrid-moa"):
+        return {"provider": "moa", "model": model, "local": route == "local-moa"}
+    if route.startswith(("local", "ollama")):
+        on_ollama = backend is router._ollama_backend or router._backend_name == "ollama"
+        return {"provider": "ollama" if on_ollama else "lm-studio", "model": model, "local": True}
+    return {"provider": _provider_of(router, backend), "model": model, "local": False}
+
+
 def _route_state(router: Any, agent_id: str, enabled: bool) -> dict[str, Any]:
     from agents.core import agent_overrides
     from agents.core.llm.hybrid_router import quiet_preview

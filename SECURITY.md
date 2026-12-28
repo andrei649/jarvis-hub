@@ -1,7 +1,7 @@
 # Security Policy
 
 Nerva is a **local-first, self-hosted** personal AI cabinet: it runs on your
-own machine, binds to loopback by default, and treats cloud as opt-in per agent.
+own machine, binds to loopback by default, and sends nothing to a cloud model before you save a key for one.
 Most of the threat surface is therefore local — but the project still ships real
 defenses (PII/secret scanning, SSRF-safe fetch, a containerized sandbox, an
 HMAC-able audit chain, encrypted secrets at rest) and takes vulnerabilities seriously.

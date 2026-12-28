@@ -1,8 +1,10 @@
 # Privacy Policy — Nerva
 
 > How Nerva handles your data. The short version: **it's your machine, your data, and
-> nothing leaves it unless you opt a specific agent or channel into the cloud.** Grounded
-> in the code; pair with [`THREAT_MODEL.md`](THREAT_MODEL.md). Last reviewed: 2026-06.
+> your conversations go nowhere before you connect something: a key for a model provider, a channel, or
+> an account.** A saved key can be enough: see
+> [What can leave the machine](#what-can-leave-the-machine-and-when). Grounded in the code; pair with
+> [`THREAT_MODEL.md`](THREAT_MODEL.md). Last reviewed: 2026-12.
 
 ## The principle: local-first
 
@@ -32,9 +34,10 @@ attempt — TCP connect, connected **and unconnected UDP**, and raw sends. It co
 than raises, because a best-effort caller would swallow a blocked connect and hide the
 beacon. It also instruments `subprocess.Popen`, `os.system` and `os.popen` and **refuses a
 recognised network tool before it runs** (including via `sh -c`, `env`, `shell=True`,
-`cmd /c`, and PowerShell web cmdlets). Measured result: **zero** egress attempts.
+`cmd /c`, and PowerShell web cmdlets). Measured result: **zero** egress attempts, but for the one
+public file below, which the first start asks for.
 
-The regular suite runs the authenticated turn twice. One run points both local providers at a reserved port with no listener. The other starts a loopback HTTP server, answers Ollama discovery and generation, and checks the exact reply and model receipt. This exercises the app's HTTP path without depending on the speed of an installed model. The same attempt recorder covers startup, the request and shutdown in both runs.
+The regular suite runs the authenticated turn three times. The first start of a new installation asks for the public file and for nothing else. A hub with `NERVA_STRICT_LOCAL=1`, and both local providers at a reserved port with no listener, asks for nothing. The third run starts a loopback HTTP server, answers Ollama discovery and generation, and checks the exact reply and model receipt. This exercises the app's HTTP path without depending on the speed of an installed model. The same attempt recorder covers startup, the request and shutdown in all of them.
 
 A CPU reasoning model can take several minutes. A local alias with a recognized Ollama catalog family now receives the configured reasoning budget on the selected backend. See the [measured alias trial](benchmarks/2026-12-02-workshop-comparison.md#reasoning-budgets-for-a-local-alias).
 
@@ -54,8 +57,21 @@ What it does **not** prove, stated plainly rather than implied:
   `os.execv`, `multiprocessing`) would not be caught. Nerva does spawn `docker info`,
   `wasmtime --version` and `uname -p` at boot — the claim is "no recognised network tool
   ran", not "no child ran";
-- owner-configured cloud agents and plugins are opt-in by design, disclosed above, and
+- cloud agents and plugins need a key or an account of yours, are disclosed below, and are
   governed by the egress monitor — they are out of scope for this gate.
+
+## One public file
+
+To count tokens Nerva reads a public list of word parts,
+`https://openaipublic.blob.core.windows.net/encodings/cl100k_base.tiktoken` (1.7 MB). While it has no
+copy, each start asks for it once with a plain download that carries nothing of yours; the server sees
+your internet address, as with any web page. The copy is kept in the data folder as
+`token_vocabulary.tiktoken` and is not fetched again. The request is in the network monitor as
+`download:vocabulary`.
+
+To do without: with `NERVA_STRICT_LOCAL=1` it is never fetched, and without the Python package
+`tiktoken` it is not needed. Nerva then estimates the number of tokens. Or put the file into the data
+folder yourself, under that name, before the first start.
 
 ## What's stored, and where
 
@@ -99,17 +115,29 @@ hands to another hub (that hub checks it word for word), the owner's own files a
 what the hub wrote on disk of a conversation before December 24, 2026 (the screen and the model get it
 masked), and Nerva Workspace, which has its own store.
 
-## What can leave the machine — and only when you opt in
+## What can leave the machine, and when
 
-Nothing leaves unless you enable an agent/plugin that talks to the cloud. Each plugin
-declares a **data scope** and **network policy** enforced at the egress choke point, and
-the **network monitor** (`GET /api/admin/network/calls`) lets you *prove* that local-only
-agents make zero outbound calls:
+A new installation sends your messages to nobody. When you ask about the weather, the news or a share
+price, a public service gets the place, the subject or the symbol, and no more of your message. More can
+leave once you connect something that is elsewhere. Each plugin declares a **data scope** and **network
+policy** enforced at the egress choke point, and the **network monitor**
+(`GET /api/admin/network/calls`) lets you *prove* that local-only agents make zero outbound calls.
+
+**A saved key for a model provider can be enough.** You are not asked again for each agent or message:
+
+- With a key for Anthropic, the agents made for Claude (as shipped Vision and Steve) ask Claude first.
+- With a key for Gemini, or once you chose another provider with **use this provider**, Athena asks it
+  at once, and so do Vision and Steve without a key for Anthropic. Most other agents do when no local model runs, or when a message is too long for it. That is
+  the setting `llm.cloud_fallback` as shipped, `on-demand`.
+- `llm.cloud_fallback` set to `never` keeps those other agents here. It does not hold Athena, nor
+  Vision and Steve with a key for Anthropic. `NERVA_STRICT_LOCAL=1` holds every agent.
+- `frigga`, `ultron` and `howard` never use a provider, whatever is set.
 
 | What leaves | When | Where |
 | --- | --- | --- |
-| Your prompt + context | Only if you route a turn to a **cloud LLM** | The provider you configured (Anthropic/OpenAI/Google) |
+| Your prompt + context | Once a key is saved, by the rules above, or when you name a cloud model yourself | The provider you configured (Anthropic/OpenAI/Google) |
 | Message contents | Only via a **channel** you enable | Telegram / Gmail APIs |
+| A place, a news subject, a share's symbol | When you ask about the weather, the news or a share price | The public service for it |
 | OSINT queries | Only in **WorldView** flows | The providers you configure |
 | LAN-only data (family/home) | Stays on your **local network** | Pi / homebridge (`LAN`-scoped, never cloud) |
 

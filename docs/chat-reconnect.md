@@ -705,8 +705,14 @@ same holds when a tool already ran for the question, or a step of it waits for
 your approval: the chat then asks you to check what was done first. The offer
 is for the newest question and goes away when the page is reloaded.
 
-A cloud model takes over only as [your settings](model-fallbacks.md) allow it.
-Having a cloud key on the hub is not enough.
+While the hub believes that the local server runs, a question that fails there is
+answered by a cloud model only if you made [a list of stand-ins](model-fallbacks.md).
+That changes within five minutes: the hub then knows that no local model runs, and
+a saved key can be enough. With one for Gemini, or with a provider you chose, most
+agents send their next question there, and the first answer in the conversation says
+so. To keep them here, set `llm.cloud_fallback` to `never`. Vision, Steve and Athena
+are made for a provider and use theirs all the same; `NERVA_STRICT_LOCAL=1` stops
+every agent.
 
 ### When a conversation is replaced
 

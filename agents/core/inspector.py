@@ -229,7 +229,7 @@ async def _status(orch, inventory: Inventory | None) -> dict:
         try:
             projected = project_llm_status(await inventory())
             state = {"model_state": projected.get("model_state") or "unknown",
-                     "loaded_model": projected.get("loaded_model")}
+                     "loaded_model": projected.get("loaded_model"), "loaded_on": projected.get("loaded_on")}
         except Exception:
             logger.debug("local model inventory unavailable for the inspector", exc_info=True)
     try:

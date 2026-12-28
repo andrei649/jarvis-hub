@@ -3598,6 +3598,9 @@ export function LMStudioPanel() {
         ? `${vlmD.backend} · ${vlmD.default_model || (ro ? 'fără model implicit' : 'no default model')} · ${vlmD.local ? 'local' : ro ? 'la distanță' : 'remote'} · ${ro ? 'conexiune neverificată' : 'reachable not probed'}`
         : `${ro ? 'oprit' : 'off'} · ${vlmD.reason || (ro ? 'neconfigurat' : 'not configured')}`}
     </div>}
+    {models.length > 0 && <div data-testid="set-default-scope" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>{ro
+      ? 'Butonul „Alege ca implicit” setează două lucruri: modelul și serverul lui ca server principal. Nerva pornește apoi numai cu acel server, chiar dacă rulează și celălalt. Ca să aleagă din nou singură (întâi LM Studio, apoi Ollama), pune llm.backend_type pe auto în Setări sau scrie nerva config set llm.backend_type auto.'
+      : 'The button "set default" sets two things: the model, and its server as the main one. From then on Nerva uses that server alone as the main one, also when the other runs. To let it choose again (LM Studio first, then Ollama), set llm.backend_type to auto in Settings, or type nerva config set llm.backend_type auto.'}</div>}
     <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>{ro
       ? 'Modelul implicit poate fi diferit de cel încărcat în memorie. Butoanele disponibile depind de furnizor.'
       : 'configured routing is independent from provider-reported residency · lifecycle actions follow backend capabilities'}</div>

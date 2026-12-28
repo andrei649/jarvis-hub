@@ -22,8 +22,9 @@ Three honesty boundaries, stated once here and echoed in every payload:
   accepted the card a kernel QUEUE put in the approval queue. Rollback is honest ``compensate`` — the
   pulled blobs are deleted through `ollama_delete` (``ollama rm`` over HTTP).
 
-Runtime posture is default-off: the HTTP route refuses ``model_pull_disabled``
-unless ``JARVIS_MODEL_PULL`` is set (see routers/model_setup.py). The size cap
+Runtime posture is default-off: the HTTP route refuses unless ``JARVIS_MODEL_PULL``,
+``JARVIS_UNIFIED_ACTION_API`` and ``JARVIS_ACTION_KERNEL`` are on, and names those that are
+not (see routers/model_setup.py). The size cap
 (``llm.model_pull_max_gb``, default 20) is enforced from the pull stream's own
 layer totals — Ollama exposes no size for a model that is not yet local, so the
 first layer whose cumulative total exceeds the cap aborts the pull.
@@ -411,6 +412,15 @@ async def _default_spawn(coro: Awaitable[Any]) -> Any:
     return asyncio.create_task(coro)
 
 
+def how_to_allow(missing: list[str]) -> str:
+    """All that a download still needs, in one sentence."""
+    from agents.core.owner_config import shown_name
+
+    lines = [f"{shown_name(name)}=1" for name in missing]
+    names = " and ".join([", ".join(lines[:-1]), lines[-1]] if len(lines) > 1 else lines)
+    return f"to allow downloads, write {names} in the hub's .env file and restart it"
+
+
 class ModelSetupService:
     """Plan + governed pull. Every I/O seam is injected; the kernel is NOT.
 
@@ -463,7 +473,8 @@ class ModelSetupService:
         return hardware.detect_hardware()
 
     # ── the plan (read-only) ──
-    async def plan(self, *, enabled: bool) -> dict:
+    async def plan(self, *, missing: list[str]) -> dict:
+        """*missing*: the variables that are not on and that a download needs."""
         hw = self.hardware()
         rec = recommend_model(hw)
         presence = await self._present_fn(self.ollama_url())
@@ -475,10 +486,10 @@ class ModelSetupService:
             "ollama": presence,
             "recommended_installed": _installed(rec["model"], installed),
             "pull": {
-                "enabled": bool(enabled),
+                "enabled": not missing,
                 "max_gb": round(self.max_bytes() / _GB, 2),
                 "job": self.job_snapshot(),
-                "hint": None if enabled else f"set {MODEL_PULL_ENV}=1 to allow governed pulls",
+                "hint": how_to_allow(missing) if missing else None,
             },
             "basis": RECOMMENDATION_BASIS,
         }

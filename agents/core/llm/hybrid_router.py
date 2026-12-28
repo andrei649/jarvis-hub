@@ -66,6 +66,21 @@ def quiet_preview():
         _QUIET.reset(held)
 
 
+#: What the person wrote in the turn under way. The prompt that a route is asked for holds the
+#: hub's words too, and they ask no deep question.
+_ASKED: ContextVar[str | None] = ContextVar("asked_by_the_person", default=None)
+
+
+@contextlib.contextmanager
+def judged_by(question: str | None):
+    """Until this ends, whether a request is a deep one is read in *question* (None: in the prompt)."""
+    held = _ASKED.set(question)
+    try:
+        yield
+    finally:
+        _ASKED.reset(held)
+
+
 # A settings writer's exclusive lease lasts one SQLite transaction (an admin save, a reset,
 # a fresh process's init): a cloud route waits that out instead of refusing the turn
 # (review of #1321). The wait is bounded; a lease held longer still refuses.
@@ -160,19 +175,22 @@ CLAUDE_AGENTS = {"vision", "steve"}
 DEEP_THINK_AGENTS = {"frigga", "hephaestus", "hercules"}
 
 
-def is_heavy_request(prompt: str, *, token_threshold: int = HEAVY_TOKEN_THRESHOLD) -> bool:
+def is_heavy_request(prompt: str, *, token_threshold: int = HEAVY_TOKEN_THRESHOLD,
+                     question: str | None = None) -> bool:
     """Return True if a prompt is considered heavy/complex.
 
     A prompt is heavy when:
     - Its estimated token count exceeds *token_threshold* (default HEAVY_TOKEN_THRESHOLD), OR
-    - It contains at least one keyword from HEAVY_KEYWORDS (case-insensitive substring match).
+    - *question*, what the person asked (without one: the prompt), contains at least one keyword
+      from HEAVY_KEYWORDS (case-insensitive substring match). The words that the hub puts around a
+      question, as in "synthesize the following responses", are not the person's.
 
     This drives complexity-based escalation in select_backend() for POLICY_AUTO agents.
     Note: get_model() is NOT escalated because it has no prompt argument.
     """
     if estimate_tokens(prompt) > token_threshold:
         return True
-    lower = prompt.lower()
+    lower = (prompt if question is None else question).lower()
     return any(kw in lower for kw in HEAVY_KEYWORDS)
 
 
@@ -588,6 +606,7 @@ class HybridRouter(LLMRouter):
         self._howard_model = str(setting("howard_model", HOWARD_OLLAMA_MODEL)).strip() or HOWARD_OLLAMA_MODEL
         await super().detect()
         self._local_available = self._backend is not None
+        self.had_local_model = self._local_available or getattr(self, "had_local_model", False)
         if isinstance(self._backend, OllamaBackend):
             self._backend.num_ctx = max(0, int(setting("ollama_num_ctx", 0) or 0))
         if isinstance(self._backend, LMStudioBackend):        # H415, clamped per model at send time
@@ -918,6 +937,29 @@ class HybridRouter(LLMRouter):
             return True
         await self.refresh_howard_models(max_age=0.0)
         return False
+
+    def without_a_model(self, agents) -> bool:
+        """Whether a model server that the hub has not seen yet could be what a message to *agents*
+        lacks: none can be found for one of them, or the main server had no model when it was read."""
+        if self._backend is not None and self._served_models_known and not self._served_models:
+            return True
+        with quiet_preview():
+            for agent in agents:
+                try:
+                    self.preview_backend(agent, "")
+                except CloudBackendUnavailableError:
+                    continue                 # a provider is what this one lacks
+                except RuntimeError:
+                    return True
+                except PermissionError:
+                    continue
+        return False
+
+    def stands_in_for_a_local_model(self, agent_id: str, route: str) -> bool:
+        """Whether a provider got a message to *agent_id* only because no model server runs on this
+        computer: with one, this agent would have asked it first."""
+        return (route in ("cloud-flash", "cloud-pro", "cloud-compatible") and not self._local_available
+                and self._cloud_fallback_mode == "on-demand" and self.get_agent_policy(agent_id) == POLICY_AUTO)
 
     async def refresh_howard_models(self, max_age: float = 2.0) -> None:
         """Read what Ollama has installed, unless that was done less than *max_age* seconds
@@ -1282,7 +1324,8 @@ class HybridRouter(LLMRouter):
         # This only applies here (token_count <= local threshold path) because
         # oversized prompts already spill to cloud via the branches below.
         if token_count <= self._local_max and self._local_available:
-            if _auto_deep() and self._deep_model_available() and is_heavy_request(prompt):
+            if _auto_deep() and self._deep_model_available() and is_heavy_request(
+                    prompt, question=_ASKED.get()):
                 logger.debug(
                     "Complexity escalation: routing %s to deep slot (local-deep)", agent_id
                 )

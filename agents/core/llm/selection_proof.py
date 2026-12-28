@@ -373,11 +373,14 @@ logging.getLogger("jarvis.llm.hybrid").addFilter(lambda _record: not _ASKING.get
 
 
 def _where(router: Any, agents: frozenset[str], message: str) -> dict[str, list]:
+    from .hybrid_router import judged_by
+
     out, asking = {}, _ASKING.set(True)
     try:
         for agent in agents:
             try:
-                backend, model, _route = router.preview_backend(agent, message)
+                with judged_by(None):
+                    backend, model, _route = router.preview_backend(agent, message)
             except Exception:  # noqa: BLE001  # nosec B112 — the router refuses this agent's chat: it goes nowhere
                 continue
             out[agent] = _members(backend, model)

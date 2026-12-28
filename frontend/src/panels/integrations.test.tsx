@@ -285,6 +285,19 @@ describe('Integrations panel', () => {
     expect(document.body.textContent).not.toContain(SECRET);
   });
 
+  it.each([
+    ['gemini', false, /^A key here is enough for messages to leave this computer: Athena, and Vision and Steve when they have no Claude, ask this provider at once/],
+    ['anthropic', false, /^A key here is enough for messages to leave this computer: .* Vision and Steve, ask it first/],
+    ['openrouter', true, /^A key alone sends no message there\. Once you press "use this provider", Athena, and Vision and Steve when they have no Claude, ask it at once/],
+  ])('says beside the field what a saved key of %s sends by itself', async (name, selectable, words) => {
+    hub(() => ({ status: 200, body: listing([row({ id: `model.${name}`, kind: 'model', name, display_name: 'The provider', selectable,
+      key: { names: ['A_KEY'], name: 'A_KEY', set: false, source: null, hint: null, editable: true, own: false, shared_with: [] } })]) }));
+    render(<IntegrationsPanel />);
+    fireEvent.click(await screen.findByRole('button', { name: 'set up The provider' }));
+    expect(screen.getByTestId('what-a-key-sends').textContent).toMatch(words);
+    expect(screen.getByLabelText(/for The provider/)).toBeTruthy();
+  });
+
   it('offers to remove an older stored copy when .env took the key over', async () => {
     const calls = hub(() => ({ status: 200, body: listing([{ ...ENV, key: { ...ENV.key, stored_copy: true } }]) }));
     render(<IntegrationsPanel />);

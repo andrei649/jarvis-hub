@@ -17,7 +17,7 @@ The official download and support addresses, and how to check a download:
 - **A local model runtime** for local-first replies: [Ollama](https://ollama.com)
   (`:11434`) or [LM Studio](https://lmstudio.ai) (`:1234`). The installer *detects*
   them on loopback and tells you; it never installs or starts one. Nerva boots
-  without a runtime — cloud providers stay opt-in per agent.
+  without a runtime; no message goes to a cloud provider before you save a key for one.
 - `git` only for the hosted one-liner (it clones the checkout for you).
 - *Optional, opt-in:* Node 20+ and Docker only for the WorldView companion.
 

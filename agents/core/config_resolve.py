@@ -122,7 +122,7 @@ def explain_setting(category: str, key: str) -> dict[str, Any] | None:
     # (readers get them expanded; ``expands`` says so)
     shown = (row.get("in_effect") if overlay else row.get("value")) if row is not None else (spec or {}).get("value")
     result = {"name": f"{category}.{key}", "kind": "setting", "value": _masked(shown, secret),
-              "supplied_by": supplied, "layers": layers, "secret": secret}
+              "supplied_by": supplied, "layers": layers, "secret": secret, "purpose": (spec or {}).get("label") or ""}
     if expands and supplied != "posture":
         result["expands"] = True
     if overlay:                         # what the owner saved, back in effect with the posture off

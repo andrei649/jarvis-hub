@@ -236,6 +236,9 @@ export function IntegrationDetail({ item, route, wanted, onChanged }: { item: In
           )}
         </form>
       )}
+      {item.kind === 'model' && item.key.source !== 'managed' && (
+        <div data-testid="what-a-key-sends" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>{whatAKeySends(item)}</div>
+      )}
       {item.key_page && item.key.source !== 'managed' && (
         <div style={{ fontSize: 'var(--n-fs-meta)', marginTop: 4 }}>
           <a href={item.key_page} target="_blank" rel="noopener noreferrer">get or end a key at {item.display_name}</a>
@@ -335,6 +338,18 @@ function TryChoice({ item, model }: { item: Integration; model: string }) {
 const KINDS = [['all', 'all'], ['account', 'accounts'], ['model', 'models'], ['search', 'search'], ['image', 'images'],
   ['video', 'video'], ['voice', 'voice']] as const;
 type Kind = typeof KINDS[number][0];
+/** What saving a key does by itself, as shipped (`hybrid_router._select_backend_inner`): for a provider that no
+    one has to choose, the key alone is enough for a message to leave this computer. */
+function whatAKeySends(item: Pick<Integration, 'name' | 'selectable'>): string {
+  if (item.name === 'anthropic') {
+    return 'A key here is enough for messages to leave this computer: the agents made for Claude, as shipped Vision and Steve, ask it first.';
+  }
+  if (!item.selectable) {
+    return 'A key here is enough for messages to leave this computer: Athena, and Vision and Steve when they have no Claude, ask this provider at once, and most other agents do when no local model runs or a message is too long for it. Cloud LLM fallback set to never, in Settings, stops all of them but Athena.';
+  }
+  return 'A key alone sends no message there. Once you press "use this provider", Athena, and Vision and Steve when they have no Claude, ask it at once, and most other agents do when no local model runs or a message is too long for it. Cloud LLM fallback set to never, in Settings, stops all of them but Athena.';
+}
+
 /** The heading of each group of keys; the hub sends the rows group by group. */
 const GROUPS: Record<Integration['kind'], string> = {
   search: 'Web search', model: 'Model providers', video: 'Video services', image: 'Image services', voice: 'Voice services' };

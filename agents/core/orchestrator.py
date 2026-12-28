@@ -37,7 +37,7 @@ from .llm.custom_endpoint_options import billed_by
 from .llm.gemini import GeminiBackend
 from .llm.providers.admitted_profiles import AdmittedProviderProfile
 from .llm.howard_model import refresh_for
-from .llm.hybrid_router import HybridRouter, LocalBackendUnavailableError
+from .llm.hybrid_router import HybridRouter, LocalBackendUnavailableError, judged_by
 from .llm.data_handling import DailyLimitRefused, DataHandlingRefused, PortalRefused
 from .llm.reasoning_effort import ReasoningEffortRefused
 from .llm.gemini_cache import ContextCache
@@ -615,6 +615,12 @@ def _uncounted_cloud_call(call) -> bool:
 
     return _route_locality(call.route) == "cloud" and not call.answered and not (
         call.usage is not None and call.usage.reported)
+
+
+def _never_asked(call) -> bool:
+    """A row that names no route and holds no answer: the router refused, so no model was asked. It
+    cost nothing, and a call "without a known price" in its place would hold every paid request of the day."""
+    return not call.route and not call.answered and not (call.usage is not None and call.usage.reported)
 
 
 def _unmetered_call(inputs: int, outputs: int) -> dict:
@@ -4458,7 +4464,7 @@ class Orchestrator:
         inner_origin = current_action_origin()
         try:
             await Orchestrator._guard_media_history(self, getattr(self, "session_id", None) or "default")
-            with session_runtime.surface_scope(channel):
+            with session_runtime.surface_scope(channel), judged_by(prompt):
                 async with Orchestrator._own_bill(self, prompt, channel):
                     responses = await self._call_agents_parallel([agent_id], prompt, {}, {})
             inner_origin = current_action_origin()
@@ -4895,6 +4901,7 @@ class Orchestrator:
             )
             # H676: a webhook, a visitor or an API client is a door nobody answers at.
             with (compaction_scope(state), steer_scope, receipt_scope(), through_channel(channel),
+                  judged_by(own_words(text) if isinstance(text, str) else None),
                   session_runtime.turn_scope(channel) as choices):
                 async with subagent_delivery.turn_scope():       # H401: what this turn received of its sub-agents
                     reply = await turn()
@@ -5115,7 +5122,9 @@ class Orchestrator:
         elif not agent_override and (writer := Orchestrator._committee_agent(self, intent)):
             agent_override = writer
             intent.context = {**(intent.context or {}), "_answers_alone": True}
-        await refresh_for(self.llm_router, [agent_override] if agent_override else intent.target_agents or [])
+        asked = [agent_override] if agent_override else intent.target_agents or []
+        await Orchestrator._find_a_model(self, asked or ["jarvis"])
+        await refresh_for(self.llm_router, asked)
         # H412: the pages the owner named with @url:, once it is sure that a model answers.
         from .context_pages import read_pages
 
@@ -6583,7 +6592,7 @@ class Orchestrator:
             logger.debug("persona prompt block skipped for %s", agent_id, exc_info=True)
             return ""
 
-    async def _begin_runtime_choices(self, channel: str, agent: str | None) -> str | None:
+    async def _begin_runtime_choices(self, channel: str, agent: str | None, *, looked: bool = False) -> str | None:
         """H076 — bind the model, effort, voice and channel instructions chosen for this turn.
 
         The refusal to give instead of a turn, when the chosen model cannot answer: nothing
@@ -6601,8 +6610,67 @@ class Orchestrator:
                                   owner=principal.admin is True,
                                   private=principal.scope == "dm", agent=agent)
         except RuntimeChoiceRefused as exc:
-            return await self._refuse_turn(exc.public_reply)
+            router = self.llm_router
+            unseen = not (getattr(router, "_local_available", True) and getattr(router, "_ollama_available", True))
+            if looked or not unseen or not await Orchestrator._look_for_a_model(self):
+                return await self._refuse_turn(exc.public_reply)
+            return await self._begin_runtime_choices(channel, agent, looked=True)
         return None
+
+    async def _look_for_a_model(self) -> bool:
+        """Whether a model server was started that the hub had not seen yet. Never fails a turn."""
+        look = getattr(self.llm_router, "look_again", None)
+        try:
+            return inspect.iscoroutinefunction(look) and await look()
+        except Exception:
+            logger.warning("the model servers could not be asked again", exc_info=True)
+            return False
+
+    async def _find_a_model(self, agents) -> None:
+        """Before a message is answered "start LM Studio, then try again": it may be running by now."""
+        lacks = getattr(getattr(self, "llm_router", None), "without_a_model", None)
+        try:
+            missing = callable(lacks) and lacks(agents) is True
+        except Exception:
+            logger.debug("whether a model is missing could not be told", exc_info=True)
+            return
+        if missing:
+            await Orchestrator._look_for_a_model(self)
+
+    def _say_what_left_for_want_of_a_model(self, responses) -> None:
+        """Once in a conversation, and again after a local model was back: a provider answers here now
+        because no model runs on this computer, and how to stop that. A hub that never had a local
+        model is told nothing: there the provider is what the owner set up."""
+        router = getattr(self, "llm_router", None)
+        told = self.__dict__.setdefault("_told_that_it_left", {})
+        if getattr(router, "_local_available", False):
+            told.clear()
+            return
+        stands_in = getattr(router, "stands_in_for_a_local_model", None)
+        sid = getattr(self, "session_id", None) or "default"
+        if sid in told or not callable(stands_in):
+            return
+        routes, history = getattr(self, "_last_routes", {}), getattr(self, "run_history", None)
+        left = [agent for agent, reply in (responses or {}).items()
+                if reply and not is_failed_turn_reply(agent, reply) and stands_in(agent, routes.get(agent, "")) is True
+                and session_runtime.choice_for(router, agent) is None]
+        if not left or not (getattr(router, "had_local_model", False)
+                            or history is not None and history.locality()["local"]):
+            return
+        from .owner_language import say
+        from .turn_notices import record_turn_notice
+
+        model = str(self._last_models.get(left[0]) or "")
+        if record_turn_notice("left_for_want_of_a_local_model", say(
+                f"No model runs on this computer now, so this message went to your provider{f' ({model})' if model else ''}, and so "
+                "do the next ones until a local model runs again. To stop that, set Cloud LLM fallback to never in Settings, or type "
+                "nerva config set llm.cloud_fallback never.",
+                f"Niciun model nu rulează acum pe acest calculator, așa că mesajul a mers la furnizorul tău{f' ({model})' if model else ''}, "
+                "iar următoarele merg tot acolo până când un model local rulează din nou. Ca să oprești asta, pune „Rezervă la "
+                "un model din cloud” pe never în Setări sau scrie nerva config set llm.cloud_fallback never.")):
+            told[sid] = True
+            while len(told) > 256:
+                told.pop(next(iter(told)))
 
     async def _refuse_turn(self, reply: str) -> str:
         """End a turn no model was asked for with the hub's own words."""
@@ -7699,6 +7767,7 @@ class Orchestrator:
             }
         from .memory.second_brain import private_context_active
 
+        Orchestrator._say_what_left_for_want_of_a_model(self, responses)
         if private_context_active():
             # A raw-derived answer is shown only in this owner turn; it cannot enter
             # chat history, embeddings, checkpoints, logs, reviews or later cloud prompts.
@@ -9307,6 +9376,8 @@ class Orchestrator:
 
         served = getattr(self, "_last_model_calls", {}).pop(agent_id, None) or ()
         failed = _is_failed_agent_reply(agent_id, resp)
+        if served and all(_never_asked(row) for row in served):
+            return []
         unanswered = [row for row in served if failed and _uncounted_cloud_call(row)]
         bill = []
         if unanswered:
@@ -9314,7 +9385,7 @@ class Orchestrator:
             # have cost is set aside per request (``llm/cloud_ledger``).
             served = [row for row in served if row not in unanswered]
             bill.append({"agent_name": agent_id, "unanswered": len(unanswered), "model": unanswered[-1].model,
-                         "held": resp.startswith(DailyLimitRefused.PREFIX), "purpose": "turn",
+                         "held": resp.startswith((DailyLimitRefused.PREFIX, "[data handling error:")), "purpose": "turn",
                          "session_id": Orchestrator._review_key(getattr(self, "session_id", None))})
         if served:
             # H374: several models may have served this agent; a free one that

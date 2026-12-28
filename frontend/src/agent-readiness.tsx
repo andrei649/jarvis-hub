@@ -17,6 +17,13 @@ const WORDS: Record<string, string> = {
 /** False only when the hub says the agent cannot answer, or cannot tell. */
 export const mayAnswer = (readiness?: AgentReadiness | null): boolean => !readiness || readiness.state === 'ready';
 
+/** The model that would answer this agent's next new conversation, as the hub says it: "" when none can. A
+    row without that fact (a sample, an older hub) shows the model it is listed with. */
+export function modelNow(agent: { model?: unknown; answers?: { model?: unknown; local?: unknown } | null }): string {
+  if (agent.answers === undefined) return String(agent.model || '');
+  return agent.answers ? String(agent.answers.model || '') : '';
+}
+
 /** The dot of a card: red for a known problem, grey for an unknown state, else *shown*. */
 export function readinessDot(readiness: AgentReadiness | null | undefined, shown: string): string {
   if (mayAnswer(readiness)) return shown;

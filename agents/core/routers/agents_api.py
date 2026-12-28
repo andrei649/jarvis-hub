@@ -76,7 +76,7 @@ def _agent_settings():
 
 @router.get("/api/agents", dependencies=[Depends(user_guard)])
 async def api_agents():
-    from agents.core.agent_readiness import readiness
+    from agents.core.agent_readiness import LAST_TURN, READY, UNKNOWN, answers, readiness
 
     roster = _enrich_agents()
     orch = get_orch()
@@ -105,11 +105,16 @@ async def api_agents():
     states = await asyncio.to_thread(
         lambda: [readiness(orch, row["id"], enabled=row.get("enabled") is not False) for row in agents])
     cards = await asyncio.to_thread(lambda: [agent_card.card(orch, row["id"], row.get("role") or "") for row in agents])  # H244
+    # The model that answers now, not the one of the shipped list; none where the state says that none can.
+    models = await asyncio.to_thread(lambda: [
+        answers(orch, row["id"]) if state["state"] in (READY, LAST_TURN, UNKNOWN) else None
+        for row, state in zip(agents, states, strict=True)])
     if kept_apart():        # a guest learns the state, not the owner's servers, settings, folders or admin pages
+        models = [None] * len(agents)
         states = [{**state, "detail": "", "fix": None} for state in states]
         cards = [{**row, "path": ""} for row in cards]
-    agents = [{**row, "readiness": state, **card}
-              for row, state, card in zip(agents, states, cards, strict=True)]
+    agents = [{**row, "readiness": state, "answers": model, **card}
+              for row, state, model, card in zip(agents, states, models, cards, strict=True)]
     return shown_json({"agents": agents})
 
 
