@@ -364,8 +364,9 @@ def test_typing_into_a_program_must_be_asked_for_and_stands_on_the_card(hub):
     card = hub.asked(ident, f"{RUN} tty ask")                         # not asked for: it finds nobody at its input
     assert hub.on_the_card(card)["typed input"].startswith("not allowed.")
     hub.decide(card)
-    page.shows("tty ")
+    page.shows("xterm-256color")                                      # its own words: the command's line says "tty" too
     if os.name == "nt":
+        page.shows("name? ")
         page.send(type="interrupt")                                   # there it waits for what nobody can type
     else:
         page.shows("no more")
