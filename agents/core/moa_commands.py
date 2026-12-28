@@ -21,11 +21,14 @@ _MAKE_ONE = "Make one in Admin → MoA Committees, or with `nerva moa set <name>
 
 
 def _row(preset: Any, active: str | None) -> str:
+    from .llm.committee_budget import limit_words
+
     where = "local-only" if preset.local_only else "local" if preset.is_pure_local else "asks cloud models"
     said = f" — {preset.description}" if preset.description else ""
     return (f"- {preset.name}{' (active for the whole hub)' if preset.name == active else ''}{said}: "
             f"{', '.join(preset.proposers)} advise, {preset.aggregator} writes; {where}, "
-            f"{preset.timeout_s:g} s for each model")
+            f"{preset.timeout_s:g} s for each model, and "
+            f"{limit_words(preset.max_seconds, preset.max_output_tokens, preset.max_cost_usd)}")
 
 
 def _last(session: str) -> str:

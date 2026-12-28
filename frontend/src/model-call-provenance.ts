@@ -8,13 +8,20 @@ export type ReplyUsage = {
   estimated_cost_usd: number | null;
   cost_basis: 'price_table' | 'owner_price' | 'local_zero' | 'unknown';
   price_verified_at: string | null;
+  /** H419: the receipt of each committee that worked on the reply, one model a line. */
+  committees?: string[];
 };
 
 const count = (n: unknown): n is number =>
   typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 && n <= 1e12;
 
+const receipts = (value: unknown): value is string[] => Array.isArray(value) && value.length >= 1 && value.length <= 8
+  && value.every(text => typeof text === 'string' && !!text.trim() && text.length <= 4000);
+
 export function replyUsage(value: unknown): ReplyUsage | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 7) return;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  if (Object.keys(value).length !== ('committees' in value ? 8 : 7)) return;
+  if ('committees' in value && !receipts(value.committees)) return;
   const u = value as ReplyUsage;
   if (!count(u.api_calls) || u.api_calls < 1 || u.api_calls > 1e6) return;
   if (u.input_tokens === null) {

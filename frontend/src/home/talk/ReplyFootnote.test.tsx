@@ -4,6 +4,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { replyUsage } from '../../model-call-provenance';
 import { ReplyFootnote } from './ReplyFootnote';
 import type { TalkMessage } from './types';
 
@@ -42,6 +43,17 @@ describe('where it was sent', () => {
     expect(footnote().textContent).toContain('Estimated USD 0.02 · at the price you set for this endpoint');
     view.rerender(<ReplyFootnote message={message('beta')} lang="ro" />);
     expect(where().textContent).toBe('Trimis către endpointul tău custom:beta · shared');
+  });
+
+  it('lists who advised and who wrote when a committee made the reply (H419)', () => {
+    const usage = replyUsage({ api_calls: 3, input_tokens: 33, output_tokens: 21, cache_read_tokens: 0,
+      estimated_cost_usd: 0, cost_basis: 'local_zero', price_verified_at: null,
+      committees: ['Committee moa:trio: 1 of 2 advisors answered\n[M1] ollama:a: 1.0 s, 1 in, 2 out, no charge\n[M2] ollama:b: no answer within 2 s\nwritten by local (c): 2.0 s\nbudget: 3.0 s of 600 s, 21 of 32,768 output tokens.'] });
+    render(<ReplyFootnote message={reply({ prov: { models: [{ provider: 'ollama', model: 'a' }] }, replyUsage: usage })} lang="en" />);
+    const lines = [...screen.getByRole('list', { name: 'Who advised and who wrote this reply', hidden: true }).querySelectorAll('li')];
+    expect(lines.map((line) => line.textContent)).toEqual(['Committee moa:trio: 1 of 2 advisors answered',
+      '[M1] ollama:a: 1.0 s, 1 in, 2 out, no charge', '[M2] ollama:b: no answer within 2 s', 'written by local (c): 2.0 s',
+      'budget: 3.0 s of 600 s, 21 of 32,768 output tokens.']);
   });
 
   it('warns when a local runner\'s model id names a cloud model', () => {

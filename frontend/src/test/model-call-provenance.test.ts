@@ -7,6 +7,8 @@ it('keeps reported zero distinct from an absent cache count and rejects contradi
     cost_basis: 'price_table', estimated_cost_usd: 0.00008, price_verified_at: '2026-08-18' };
   expect(replyUsage(u)).toEqual(u);
   expect(replyUsage({ ...u, cache_read_tokens: null })?.cache_read_tokens).toBeNull();
+  expect(replyUsage({ ...u, committees: ['Committee moa:x'] })?.committees).toEqual(['Committee moa:x']);
+  for (const committees of [[], [''], [7], 'text', Array(9).fill('x'), ['x'.repeat(4001)]]) expect(replyUsage({ ...u, committees })).toBeUndefined();
   for (const change of [{ input_tokens: true }, { cache_read_tokens: 22 }, { api_calls: -1 },
     { price_verified_at: 'arbitrary' }, { estimated_cost_usd: Infinity }, { cost_basis: 'unknown' },
     { cost_basis: 'local_zero', price_verified_at: null }, { extra: 'ignored' }]) {

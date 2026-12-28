@@ -28,6 +28,9 @@ last answer of a conversation (``/moa last``), and never written to disk.
 In a web chat a cloud member gets what any cloud model gets there: this message, not the
 conversation (``chat_cloud_history``). With a cloud aggregator that holds for the local
 proposers too, because it reads what they wrote.
+
+One answer has one budget (H419, ``committee_budget``): the seconds, the output tokens and the
+dollars that the preset gives to its proposers and its aggregator together, over every round.
 """
 
 from __future__ import annotations
@@ -54,8 +57,8 @@ from agents.core.env_config import env_flag, env_str
 from agents.core.paths import data_root
 from agents.core.security.store_seal import open_text, seal_text
 
-from . import local_turn
-from .base import LLMBackend, is_degraded_reply
+from . import committee_budget, local_turn
+from .base import LLMBackend, cloud_cap, is_degraded_reply
 from .physical_local import hard_local_moa_call
 from .tokenizer import estimate_tokens
 
@@ -116,6 +119,10 @@ class MoAPreset:
     proposer_max_tokens: int = 0
     #: Secrets and personal data in a proposal are redacted before the aggregator reads it.
     redact_proposals: bool = False
+    #: What all members together have for one answer; 0: no such limit (H419).
+    max_seconds: float = 0.0
+    max_output_tokens: int = 0
+    max_cost_usd: float = 0.0
 
     @property
     def model_id(self) -> str:
@@ -144,6 +151,9 @@ class MoAPreset:
             "local_only": self.local_only,
             "proposer_max_tokens": self.proposer_max_tokens,
             "redact_proposals": self.redact_proposals,
+            "max_seconds": self.max_seconds,
+            "max_output_tokens": self.max_output_tokens,
+            "max_cost_usd": self.max_cost_usd,
         }
 
 
@@ -209,7 +219,11 @@ def validate_preset(
     local_only: bool = False,
     proposer_max_tokens: int = 0,
     redact_proposals: bool = False,
+    max_seconds: float | None = None,
+    max_output_tokens: int | None = None,
+    max_cost_usd: float = 0.0,
 ) -> MoAPreset:
+    """The preset, or :class:`MoAConfigError`. A budget that is not named is the default one; 0 is none."""
     clean_name = (name or "").strip()
     if not PRESET_NAME_RE.fullmatch(clean_name):
         raise MoAConfigError("preset name must match ^[a-z0-9][a-z0-9_-]{0,47}$")
@@ -236,6 +250,10 @@ def validate_preset(
         raise MoAConfigError("local_only and redact_proposals are true or false")
     if type(proposer_max_tokens) is not int or not (proposer_max_tokens == 0 or 32 <= proposer_max_tokens <= 16384):
         raise MoAConfigError("proposer_max_tokens must be 0 (no limit of its own) or between 32 and 16384")
+    max_seconds = committee_budget.DEFAULT_SECONDS if max_seconds is None else max_seconds
+    max_output_tokens = committee_budget.DEFAULT_OUTPUT_TOKENS if max_output_tokens is None else max_output_tokens
+    if wrong := committee_budget.problem(max_seconds, max_output_tokens, max_cost_usd, len(clean_props)):
+        raise MoAConfigError(wrong)
     return MoAPreset(
         name=clean_name,
         proposers=clean_props,
@@ -247,6 +265,9 @@ def validate_preset(
         local_only=local_only,
         proposer_max_tokens=proposer_max_tokens,
         redact_proposals=redact_proposals,
+        max_seconds=round(float(max_seconds), 2),
+        max_output_tokens=max_output_tokens,
+        max_cost_usd=float(max_cost_usd),
     )
 
 
@@ -313,6 +334,10 @@ def list_presets() -> list[MoAPreset]:
                         local_only=item.get("local_only", False),
                         proposer_max_tokens=item.get("proposer_max_tokens", 0),
                         redact_proposals=item.get("redact_proposals", False),
+                        # Saved before there was a budget: it has none until it is saved again.
+                        max_seconds=item.get("max_seconds", 0.0),
+                        max_output_tokens=item.get("max_output_tokens", 0),
+                        max_cost_usd=item.get("max_cost_usd", 0.0),
                     )
                 )
             except MoAConfigError:
@@ -352,6 +377,8 @@ def save_preset(preset: MoAPreset) -> MoAPreset:
             **({"local_only": True} if preset.local_only else {}),
             **({"proposer_max_tokens": preset.proposer_max_tokens} if preset.proposer_max_tokens else {}),
             **({"redact_proposals": True} if preset.redact_proposals else {}),
+            **{key: getattr(preset, key) for key in ("max_seconds", "max_output_tokens", "max_cost_usd")
+               if getattr(preset, key)},
         }
         raw["presets"] = presets
         _write_raw(raw)
@@ -541,6 +568,7 @@ class _Run:
     proposals: list[_Proposal]
     wall_ms: float
     call: Any                                      # the aggregator's row of the turn's bill
+    budget: committee_budget.CommitteeBudget       # what all of them share, over every round
     written: list[dict[str, Any]] = field(default_factory=list)      # what each of its rounds used
     agg_ms: float = 0.0
     billed: bool = False
@@ -624,15 +652,19 @@ def _member_line(row: dict[str, Any]) -> str:
     return head + row["why"] + asked
 
 
-def describe(entry: dict[str, Any]) -> str:
+def describe(entry: dict[str, Any], *, between: str = "; ") -> str:
     """The receipt of one committee answer, as the owner reads it."""
     writer = entry["aggregator"]
     lines = [f"Committee moa:{entry['preset']}: {entry['succeeded']} of {entry['total_proposers']} advisors answered"]
     lines += [_member_line(row) for row in entry["proposers"]]
-    lines.append(f"written by {member_label(writer['spec'], writer['model'])}: "
-                 f"{writer['latency_ms'] / 1000:.1f} s, {_tokens_and_cost(writer)}")
+    name = member_label(writer["spec"], writer["model"])
+    lines.append(f"{'written by' if entry['ok'] else 'to be written by'} {name}: "
+                 f"{writer['latency_ms'] / 1000:.1f} s, {_tokens_and_cost(writer)}"
+                 if writer.get("asked", True) else f"{name}, who writes the reply, was not asked")
     lines.append("total " + ("cost unknown" if entry["cost_usd"] is None else
                              "no charge" if not entry["cost_usd"] else f"${entry['cost_usd']:.4f}"))
+    if entry.get("budget"):
+        lines.append(committee_budget.used_words(entry["budget"]))
     if entry["disagreements"]:
         count = entry["disagreements"]
         lines.append(f"{count} point{'' if count == 1 else 's'} where the models differ")
@@ -640,7 +672,7 @@ def describe(entry: dict[str, Any]) -> str:
         lines.append("the writer marked no point where the models differ")
     if entry["uncited"]:
         lines.append(f"the reply cites {', '.join(f'[M{mark}]' for mark in entry['uncited'])}, which gave no answer")
-    return "; ".join(lines) + "."
+    return between.join(lines) + "."
 
 
 class MoACommitteeBackend(LLMBackend):
@@ -786,8 +818,9 @@ class MoACommitteeBackend(LLMBackend):
 
     @property
     def longest_answer_seconds(self) -> float:
-        """The proposers together, then the aggregator, each within the preset's limit."""
-        return 2 * self.preset.timeout_s
+        """The proposers together, then the aggregator, each within the preset's limits."""
+        both = 2 * self.preset.timeout_s
+        return min(both, self.preset.max_seconds) if self.preset.max_seconds else both
 
     def _disclosed(self, backend: LLMBackend, model: str, route: str):
         """``(this message alone, its permission to leave)`` for a cloud member in a web chat, else None."""
@@ -801,7 +834,8 @@ class MoACommitteeBackend(LLMBackend):
         return None if shown is None else shown[:2]
 
     async def _ask_member(self, mark: int, member: tuple[str, LLMBackend, str, str], prompt: str, system: str,
-                          max_tokens: int, on_activity: Callable[[], None] | None):
+                          max_tokens: int, on_activity: Callable[[], None] | None,
+                          budget: committee_budget.CommitteeBudget):
         """One proposer's ``(proposal or None, its row, a refusal that ends the turn or None)``."""
         from agents.core.chat_cloud_history import member_dispatch
         from agents.core.security.guardrails import SecurityBlockError, guard_member_input
@@ -809,7 +843,7 @@ class MoACommitteeBackend(LLMBackend):
         from agents.core.turn_usage import note_unseen_call, part_usage_scope
 
         from .custom_endpoint_options import billed_by
-        from .data_handling import DataHandlingRefused
+        from .data_handling import CommitteeBudgetRefused, DataHandlingRefused
         from .local_fallback import ModelCalls
         from .provider_errors import provider_failure_scope
         from .usage_context import text_usage_scope
@@ -818,9 +852,11 @@ class MoACommitteeBackend(LLMBackend):
         t0 = time.perf_counter()
         text, reason, why, refused, failures = "", None, "", None, []
         call = ModelCalls(model, route, endpoint=billed_by(backend))
-        shown, dispatch = prompt, None
+        shown, dispatch, tokens = prompt, None, max_tokens
+        seconds = budget.advisor_seconds(self.preset.timeout_s)
         try:
-            with (part_usage_scope(model=model, route="local" if route.startswith("local") else route) as part,
+            with (committee_budget.asking(budget, advisor=True) as asking,
+                  part_usage_scope(model=model, route="local" if route.startswith("local") else route) as part,
                   text_usage_scope(call.add), provider_failure_scope(failures)):
                 try:
                     disclosed = self._disclosed(backend, model, route)
@@ -829,13 +865,15 @@ class MoACommitteeBackend(LLMBackend):
                         # A cloud aggregator's prompt is that text already, with the agent's own frame.
                         shown = prompt if not self._agg_route.startswith("local") else guard_member_input(words)
 
+                    tokens = self._may_write(budget, member, max_tokens, lambda: f"{shown}{system}{ADVISOR_NOTE}", advisor=True)
+
                     async def send():
                         await self._router.ensure_resident(model, route)
                         return await backend.generate(model, shown, system=f"{system}\n\n{ADVISOR_NOTE}".strip(),
-                                                      max_tokens=max_tokens, temperature=self.preset.temperature)
+                                                      max_tokens=tokens, temperature=self.preset.temperature)
 
                     with member_dispatch(dispatch):
-                        text = await asyncio.wait_for(send(), timeout=self.preset.timeout_s)
+                        text = await asyncio.wait_for(send(), timeout=seconds)
                     if not (text and text.strip()) or is_degraded_reply(text):
                         reason = "degraded_or_empty"
                         why = failures[-1].message() if failures else "an empty or failed answer"
@@ -844,7 +882,9 @@ class MoACommitteeBackend(LLMBackend):
                         if self.preset.redact_proposals:
                             text = _redacted(text)
                 except TimeoutError:
-                    reason, why = "timeout", f"no answer within {self.preset.timeout_s:g} s"
+                    reason, why = "timeout", f"no answer within {seconds:g} s"
+                except CommitteeBudgetRefused:
+                    reason = "budget"
                 except SecurityBlockError:
                     reason, why = "security_block", "its answer was held by the security scan"
                 except DataHandlingRefused as exc:
@@ -853,6 +893,8 @@ class MoACommitteeBackend(LLMBackend):
                     logger.warning("a committee member failed (%s)", type(exc).__name__)
                     reason = type(exc).__name__
                     why = failures[-1].message() if failures else f"failed ({reason})"
+                if asking.refused and reason is not None:       # said by the budget, whatever the adapter made of it
+                    reason, why = "budget", f"not asked: {asking.refused}"
                 if reason is None and not part.snapshot()["api_calls"]:
                     note_unseen_call()
         finally:                      # also when the turn is stopped: what a provider counted is billed
@@ -865,6 +907,7 @@ class MoACommitteeBackend(LLMBackend):
             with contextlib.suppress(Exception):
                 on_activity()
         used = part.snapshot()
+        budget.wrote(part, tokens, finished=reason is None, cut=reason == "timeout" and bool(used["api_calls"]))
         row = {
             "mark": mark, "spec": spec, "model": model, "route": route, "ok": reason is None,
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
@@ -874,6 +917,37 @@ class MoACommitteeBackend(LLMBackend):
             **self._counted(route, [used], seen=bool(used["api_calls"])),
         }
         return (_Proposal(mark, spec, model, text) if reason is None else None), row, refused
+
+    @staticmethod
+    def _asked_for(route: str, tokens: int) -> int:
+        """*tokens*, or what "as much as the model will" comes to at a cloud adapter."""
+        return tokens if route.startswith("local") else cloud_cap(tokens)
+
+    def _may_write(self, budget: committee_budget.CommitteeBudget, member: tuple[str, LLMBackend, str, str],
+                   tokens: int, sent: Callable[[], str], *, advisor: bool) -> int:
+        """How much of *tokens* the budget leaves *member* for a request with the text *sent*."""
+        _spec, backend, model, route = member
+        tokens = self._asked_for(route, tokens)
+        tokens = budget.advisor_tokens(tokens) if advisor else budget.writer_tokens(tokens)
+        if not budget.max_cost_usd or route.startswith("local"):
+            return tokens
+        size = len(sent().encode("utf-8", "replace"))
+        price = self._price(backend, model, size // 4)[1]
+        if price is None:
+            return tokens
+        payers = sum(not one[3].startswith("local") for one in self._proposers)
+        return budget.affordable(tokens, price, size, advisor=advisor, payers=payers)
+
+    @staticmethod
+    def _price(backend: LLMBackend, model: str, prompt_tokens: int = 0) -> tuple[bool, dict | None]:
+        """``(whether it is known who bills, the price)`` of a cloud member."""
+        from .cloud_ledger import price_of
+        from .custom_endpoint_options import billed_by
+
+        biller = billed_by(backend)
+        if isinstance(biller, tuple):
+            return True, biller[1]
+        return (True, price_of(biller, model, prompt_tokens)) if biller else (False, None)
 
     @staticmethod
     def _counted(route: str, parts: list[dict[str, Any]], *, seen: bool) -> dict[str, Any]:
@@ -902,19 +976,23 @@ class MoACommitteeBackend(LLMBackend):
 
         await self._refuse_ollamas_cloud()
         self._authorize_all_members()
+        self._refuse_a_writer_without_a_price()
         started = time.perf_counter()
         own = self.preset.proposer_max_tokens
         limit = min(own, max_tokens) if own and max_tokens > 0 else own or max_tokens
+        budget = committee_budget.CommitteeBudget(
+            self.preset.max_seconds, self.preset.max_output_tokens, self.preset.max_cost_usd, advisors=len(self._proposers))
         asked = await asyncio.gather(*(
-            self._ask_member(mark, member, prompt, system, limit, on_activity)
+            self._ask_member(mark, member, prompt, system, limit, on_activity, budget)
             for mark, member in enumerate(self._proposers, start=1)))
         if refused := next((refusal for _p, _row, refusal in asked if refusal is not None), None):
             raise refused
         wall_ms = round((time.perf_counter() - started) * 1000.0, 2)
+        budget.seconds = wall_ms / 1000.0
         share = self._advice_tokens() // len(self._proposers)
         run = _Run(started, [row for _p, row, _r in asked],
                    [dataclasses.replace(p, text=_fitted(p.text, share)) for p, _row, _r in asked if p is not None],
-                   wall_ms, ModelCalls(self._agg_model, self._agg_route, endpoint=billed_by(self._agg_backend)))
+                   wall_ms, ModelCalls(self._agg_model, self._agg_route, endpoint=billed_by(self._agg_backend)), budget)
         if len(run.proposals) < self.preset.min_quorum:
             self._record(run, ok=False)
             raise self._unanswered(
@@ -922,6 +1000,17 @@ class MoACommitteeBackend(LLMBackend):
                 f"{len(run.proposals)} of {len(self._proposers)} advisors answered and "
                 f"{self.preset.min_quorum} are needed")
         return run
+
+    def _refuse_a_writer_without_a_price(self) -> None:
+        """Known before anybody is paid: under a cost limit no request would go to such a writer."""
+        if not self.preset.max_cost_usd or self._agg_route.startswith("local"):
+            return
+        known, price = self._price(self._agg_backend, self._agg_model)
+        if known and price is None:                   # with an unknown biller, the request itself is held to the limit
+            raise CommitteeUnanswered(
+                self.preset.name, "was not asked",
+                f"{member_label(self._agg_spec, self._agg_model)}, which writes the reply, has no known price, so the "
+                f"preset's budget of {committee_budget.money(self.preset.max_cost_usd)} cannot be kept with it. Nothing was sent")
 
     async def _refuse_ollamas_cloud(self) -> None:
         """Read Ollama's list again: a name that was a local model may since be one of its cloud's."""
@@ -944,11 +1033,16 @@ class MoACommitteeBackend(LLMBackend):
         """What all proposals together may take of the aggregator's window: a quarter."""
         return max(256, self._window_of(self._agg_backend, self._agg_model) // 4)
 
-    async def _write(self, run: _Run, send: Callable[[Any], Any], emit: Callable[[str], Any] | None = None):
-        """One round of the aggregator: ``send(emit)`` within the time limit, counted and billed."""
+    async def _write(self, run: _Run, send: Callable[[Any, int], Any], emit: Callable[[str], Any] | None,
+                     max_tokens: int, sent: Callable[[], str]):
+        """One round of the aggregator: ``send(emit, tokens)`` within what the time limit and the
+        budget leave, counted and billed. *sent* gives the text of the request."""
+        from agents.core.turn_notices import record_turn_notice
         from agents.core.turn_usage import note_unseen_call, part_usage_scope
 
         from .base import is_backend_failure_reply
+        from .data_handling import CommitteeBudgetRefused
+        from .empty_replies import CUT_BY_BUDGET_NOTICE as CUT_NOTICE
         from .provider_errors import provider_failure_scope
         from .tool_protocol import PROVIDER_REJECTED_FINISH
         from .turn_retry import ask
@@ -970,12 +1064,19 @@ class MoACommitteeBackend(LLMBackend):
             began = True
             return emit(piece)                        # an awaitable is the caller's to await
 
-        async def once(to):
-            return await asyncio.wait_for(send(to), timeout=self.preset.timeout_s)
+        seconds, tokens = self.preset.timeout_s, max_tokens
 
+        async def once(to):
+            nonlocal seconds, tokens
+            tokens = self._may_write(budget, self._aggregator_binding, max_tokens, sent, advisor=False)
+            seconds = budget.writer_seconds(self.preset.timeout_s, time.perf_counter() - t0)
+            return await asyncio.wait_for(send(to, tokens), timeout=seconds)
+
+        budget, late, spent = run.budget, False, ""
         t0, reply, failures = time.perf_counter(), None, []
         try:
-            with (part_usage_scope(model=self._agg_model,
+            with (committee_budget.asking(budget, advisor=False) as asking,
+                  part_usage_scope(model=self._agg_model,
                                    route="local" if self._agg_route.startswith("local") else self._agg_route) as part,
                   text_usage_scope(counted), provider_failure_scope(failures, pass_on=True)):
                 try:
@@ -992,13 +1093,28 @@ class MoACommitteeBackend(LLMBackend):
                     if answered and not part.snapshot()["api_calls"]:
                         note_unseen_call()
         except TimeoutError:
-            answered, failures = False, []
-            why = f"{writer} did not finish the reply within {self.preset.timeout_s:g} s"
+            answered, failures, late = False, [], True
+            why = f"{writer} did not finish the reply within {seconds:.3g} s" + (
+                ", all that the preset's budget had left" if seconds < self.preset.timeout_s else "")
+        except committee_budget.BudgetSpent as exc:
+            answered, spent = False, str(exc)
+        except CommitteeBudgetRefused:
+            answered = False
         else:
             why = f"{writer} did not write the reply" + (f" ({failures[-1].message()})" if failures else "")
         finally:
             run.agg_ms = round(run.agg_ms + (time.perf_counter() - t0) * 1000.0, 2)
-            run.written.append(part.snapshot())
+            budget.seconds = (run.wall_ms + run.agg_ms) / 1000.0
+            wrote = budget.wrote(part, tokens, finished=answered, cut=late)
+            if asking.refused and not answered:
+                spent = asking.refused
+            if not spent or part.snapshot()["api_calls"]:
+                run.written.append(part.snapshot())
+            if spent:
+                why = f"{writer} was not asked{' again' if run.written else ''}: {spent}. Raise the preset's budget"
+            if answered and self._cut_by_budget(tokens, self._asked_for(self._agg_route, max_tokens), wrote):
+                record_turn_notice(CUT_NOTICE, f"The reply used everything that the budget of moa:{self.preset.name} "
+                                               "let it write, so it may stop early. Raise that budget.")
             run.call.answered = run.call.answered or answered
             if run.call.usage is None and answered:
                 run.call.unreported = estimate_tokens(text or "")
@@ -1010,6 +1126,11 @@ class MoACommitteeBackend(LLMBackend):
             raise CommitteeUnanswered(self.preset.name, "aggregator failed", why,
                                       "What the advisors said is in /moa last")
         return reply
+
+    @staticmethod
+    def _cut_by_budget(allowed: int, asked: int, wrote: int) -> bool:
+        """The writer used every token it had, and the budget had made that fewer than was asked for."""
+        return wrote >= allowed > 0 and not 0 < asked <= allowed
 
     def _close(self, run: _Run, answer: str) -> str:
         """Note where the reply says the models differ. Returns the line that names each cited mark, or ""."""
@@ -1026,6 +1147,7 @@ class MoACommitteeBackend(LLMBackend):
         from agents.core.memory.second_brain import private_context_active
         from agents.core.orchestrator import current_principal
         from agents.core.turn_notices import drop_turn_notice, record_turn_notice
+        from agents.core.turn_usage import current_turn_usage
 
         from .request_context import current_session
 
@@ -1053,6 +1175,7 @@ class MoACommitteeBackend(LLMBackend):
             "total_ms": round((time.perf_counter() - run.started) * 1000.0, 2),
             "proposers": run.metrics,
             "cost_usd": None if any(cost is None for cost in costs) else round(sum(costs), 8),
+            "budget": run.budget.used(),
             "disagreements": len(run.differences),
             "uncited": run.uncited,
         })
@@ -1064,6 +1187,8 @@ class MoACommitteeBackend(LLMBackend):
             code, whose = (NOTICE, "") if self._agent_id == "jarvis" else (f"{NOTICE}:{self._agent_id}", f"{self._agent_id}: ")
             drop_turn_notice(code)
             record_turn_notice(code, whose + describe(run.entry))
+            if (turn := current_turn_usage()) is not None:      # it stays with the saved reply
+                turn.note_committee(code, whose + describe(run.entry, between="\n"))
         session = str(current_session() or "")
         if session and not local_turn.held() and not private_context_active():
             _LAST_RUNS[session] = self.detail(run)
@@ -1105,19 +1230,20 @@ class MoACommitteeBackend(LLMBackend):
             except (TypeError, ValueError):
                 accepts_activity = False
 
-            async def send(emit):
+            async def send(emit, tokens):
                 await self._router.ensure_resident(self._agg_model, self._agg_route)
                 return await writer(
                     self._agg_model,
                     synth_prompt,
                     system=system,
-                    max_tokens=max_tokens,
+                    max_tokens=tokens,
                     temperature=min(temperature, self.preset.temperature),
                     **({"on_token": emit} if stream else {}),
                     **({"on_activity": on_activity} if accepts_activity else {}),
                 )
 
-            final = await self._write(run, send, on_token if stream else None)
+            final = await self._write(run, send, on_token if stream else None, max_tokens,
+                                      lambda: f"{synth_prompt}{system}")
             names = self._close(run, final)
             if names and stream and on_token is not None:
                 emitted = on_token(names)
@@ -1167,14 +1293,16 @@ class MoACommitteeBackend(LLMBackend):
             run = await self._advice_for(messages, max_tokens)
             rows = _with_advice(messages, run.proposals)
 
-            async def send(emit):
+            async def send(emit, tokens):
                 await self._router.ensure_resident(self._agg_model, self._agg_route)
                 return await self._agg_backend.generate_tool_turn(
-                    model=self._agg_model, messages=rows, tools=tools, max_tokens=max_tokens,
+                    model=self._agg_model, messages=rows, tools=tools, max_tokens=tokens,
                     temperature=min(temperature, self.preset.temperature),
                     **({"on_token": emit} if emit is not None else {}))
 
-            turn = await self._write(run, send, on_token if self.streams_tool_turns else None)
+            turn = await self._write(run, send, on_token if self.streams_tool_turns else None, max_tokens,
+                                     lambda: json.dumps([rows, [tool.as_openai() for tool in tools]], ensure_ascii=False,
+                                                        default=str))
             if turn.tool_calls or not (turn.content or "").strip():
                 return turn
             names = self._close(run, turn.content)

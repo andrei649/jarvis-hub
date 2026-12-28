@@ -45,6 +45,10 @@ class MoAPresetBody(BaseModel):
     local_only: bool = False
     proposer_max_tokens: int = Field(default=0, ge=0, le=16384)
     redact_proposals: bool = False
+    #: What all members share for one answer (H419). Not named: the default budget; 0: no such limit.
+    max_seconds: float | None = Field(default=None, ge=0.0, le=3600.0)
+    max_output_tokens: int | None = Field(default=None, ge=0, le=1_000_000)
+    max_cost_usd: float = Field(default=0.0, ge=0.0, le=1000.0)
 
 
 class MoAActiveBody(BaseModel):
@@ -101,6 +105,9 @@ async def moa_put_preset(name: str, body: MoAPresetBody):
             local_only=body.local_only,
             proposer_max_tokens=body.proposer_max_tokens,
             redact_proposals=body.redact_proposals,
+            max_seconds=body.max_seconds,
+            max_output_tokens=body.max_output_tokens,
+            max_cost_usd=body.max_cost_usd,
         )
         await asyncio.to_thread(lambda: refuse_unsafe_local(choices_from_moa(preset, get_preset(preset.name))))
         saved = await asyncio.to_thread(save_preset, preset)

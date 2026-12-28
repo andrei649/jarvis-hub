@@ -19,7 +19,7 @@ Nerva writes nothing by itself: a language model does. It can run on this comput
 - **Goes on with the next model** when one fails, if you made a list for that: up to four models, asked in your order. A model that failed rests for 30 seconds or longer.
 - **Gives small jobs a model of their own**, such as naming a conversation. You find them under **Settings → Models → Model setup**.
 - **Checks a local model on this computer.** **measure** finds out how much text it really reads, and how fast it is. A model that is known to be too small or too big is refused.
-- **Asks several models at once** and has one of them write the answer. Put the models together under **Agents → Committees**, give the group a name such as `council`, and ask it: `/moa council Which one is cheaper?`
+- **Asks several models at once** and has one of them write the answer. Put the models together under **Agents → Committees**, give the group a name such as `council`, and ask it: `/moa council Which one is cheaper?` The group has one budget for an answer: seconds, output tokens and, if you set it, dollars.
 
 ## Example
 

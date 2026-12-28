@@ -209,8 +209,9 @@ def _committee(name: str, row: Any) -> tuple[Any, str]:
         return None, "is not a committee this version knows"
     try:
         preset = moa.validate_preset(name, proposers=row.get("proposers"), aggregator=row.get("aggregator"),
-                                     **{key: row[key] for key in _COMMITTEE_KEYS - {"proposers", "aggregator"}
-                                        if key in row})
+                                     **{**dict.fromkeys(_COMMITTEE_BUDGET, 0),      # not named: it has none
+                                        **{key: row[key] for key in _COMMITTEE_KEYS - {"proposers", "aggregator"}
+                                           if key in row}})
     except (ValueError, TypeError, AttributeError, OverflowError) as exc:
         return None, str(exc) if isinstance(exc, moa.MoAConfigError) else "holds a value of the wrong kind"
     if preset.name != name:
@@ -220,13 +221,14 @@ def _committee(name: str, row: Any) -> tuple[Any, str]:
     return (None, blocked) if blocked else (preset, "")
 
 
+_COMMITTEE_BUDGET = ("max_seconds", "max_output_tokens", "max_cost_usd")
 _COMMITTEE_KEYS = frozenset({"description", "proposers", "aggregator", "min_quorum", "timeout_s", "temperature",
-                             "local_only", "proposer_max_tokens", "redact_proposals"})
+                             "local_only", "proposer_max_tokens", "redact_proposals", *_COMMITTEE_BUDGET})
 
 
 def _committee_row(preset: Any) -> dict[str, Any]:
     row = {key: getattr(preset, key) for key in _COMMITTEE_KEYS}
-    for key in ("local_only", "proposer_max_tokens", "redact_proposals"):    # an older hub knows no such key
+    for key in ("local_only", "proposer_max_tokens", "redact_proposals", *_COMMITTEE_BUDGET):    # an older hub knows no such key
         if not row[key]:
             del row[key]
     return {**row, "proposers": list(preset.proposers)}

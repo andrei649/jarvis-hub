@@ -17,6 +17,9 @@ type MoAPreset = {
   local_only?: boolean;
   proposer_max_tokens?: number;
   redact_proposals?: boolean;
+  max_seconds?: number;
+  max_output_tokens?: number;
+  max_cost_usd?: number;
 };
 
 /** What one model did in a run. Counts and cost are null when no provider reported them. */
@@ -55,6 +58,18 @@ type MoATelemetry = {
   proposers: ProposerMetric[];
   aggregator?: MemberUse;
   cost_usd?: number | null;
+  budget?: Budget;
+};
+
+/** What all models of one answer shared (H419); a limit of 0 is none. */
+type Budget = {
+  max_seconds: number;
+  max_output_tokens: number;
+  max_cost_usd: number;
+  seconds: number;
+  output_tokens: number;
+  output_basis: string;
+  cost_usd: number;
 };
 
 type MoACatalog = {
@@ -91,6 +106,28 @@ const tokens = (row: MemberUse) =>
     : `${row.input_tokens.toLocaleString('en-US')} in, ${row.output_tokens.toLocaleString('en-US')} out`;
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 
+const dollars = (amount: number) => (amount === 0 ? '$0' : `$${Number(amount.toFixed(4))}`);
+
+/** The budget of a preset, as the list shows it. */
+function budgetWords(p: MoAPreset): string {
+  const parts = [
+    ...(p.max_seconds ? [`${p.max_seconds} s`] : []),
+    ...(p.max_output_tokens ? [`${p.max_output_tokens.toLocaleString('en-US')} tokens`] : []),
+    ...(p.max_cost_usd ? [dollars(p.max_cost_usd)] : []),
+  ];
+  return parts.length ? `budget ${parts.join(', ')}` : 'no budget';
+}
+
+function budgetUsed(b: Budget): string {
+  const of = (used: string, limit: string) => (limit ? `${used} of ${limit}` : used);
+  return [
+    of(`${b.seconds.toFixed(1)} s`, b.max_seconds ? `${b.max_seconds} s` : ''),
+    `${of(`${b.output_basis ? `${b.output_basis} ` : ''}${b.output_tokens.toLocaleString('en-US')}`,
+      b.max_output_tokens ? b.max_output_tokens.toLocaleString('en-US') : '')} output tokens`,
+    ...(b.max_cost_usd ? [of(b.cost_usd ? `up to ${money(b.cost_usd)}` : '$0', dollars(b.max_cost_usd))] : []),
+  ].join(' · ');
+}
+
 /** Each model of a run: who it is, how long it took, what it used and what that cost. */
 function RunMembers({ run }: { run: MoATelemetry }) {
   if (!run.aggregator || run.proposers.length === 0) return null;
@@ -105,6 +142,7 @@ function RunMembers({ run }: { run: MoATelemetry }) {
       ))}
       <li>writer · {run.aggregator.spec} · {seconds(run.aggregator.latency_ms)} · {tokens(run.aggregator)} · {money(run.aggregator.cost_usd)}</li>
       <li>together · {seconds(run.total_ms)} · {money(run.cost_usd)}</li>
+      {run.budget && <li>budget · {budgetUsed(run.budget)}</li>}
     </ul>
   );
 }
@@ -121,6 +159,9 @@ export function MoaPresetsPanel({ seed = null }: { seed?: MoaSeed | null } = {})
   const [timeoutS, setTimeoutS] = useState('45');
   const [temperature, setTemperature] = useState('0.6');
   const [proposerTokens, setProposerTokens] = useState('0');
+  const [maxSeconds, setMaxSeconds] = useState('600');
+  const [maxTokens, setMaxTokens] = useState('65536');
+  const [maxCost, setMaxCost] = useState('0');
   const [localOnly, setLocalOnly] = useState(false);
   const [redact, setRedact] = useState(false);
   const editor = useRef<HTMLDivElement>(null);
@@ -160,6 +201,9 @@ export function MoaPresetsPanel({ seed = null }: { seed?: MoaSeed | null } = {})
     setTimeoutS(String(p.timeout_s));
     setTemperature(String(p.temperature));
     setProposerTokens(String(p.proposer_max_tokens ?? 0));
+    setMaxSeconds(String(p.max_seconds ?? 0));
+    setMaxTokens(String(p.max_output_tokens ?? 0));
+    setMaxCost(String(p.max_cost_usd ?? 0));
     setLocalOnly(!!p.local_only);
     setRedact(!!p.redact_proposals);
     setNote(`editing moa:${p.name}`);
@@ -184,6 +228,11 @@ export function MoaPresetsPanel({ seed = null }: { seed?: MoaSeed | null } = {})
       setNote('proposer tokens is 0 (no limit of its own) or a whole number from 32 to 16384');
       return;
     }
+    const budget = [maxSeconds, maxTokens, maxCost].map((text) => Number(text.trim() || 0));
+    if (budget.some((n) => !Number.isFinite(n) || n < 0) || !Number.isInteger(budget[1])) {
+      setNote('a budget is a number, and 0 is no limit');
+      return;
+    }
     setBusy(true);
     setNote('');
     try {
@@ -199,6 +248,9 @@ export function MoaPresetsPanel({ seed = null }: { seed?: MoaSeed | null } = {})
           ...(localOnly ? { local_only: true } : {}),
           ...(limit ? { proposer_max_tokens: limit } : {}),
           ...(redact ? { redact_proposals: true } : {}),
+          max_seconds: budget[0],
+          max_output_tokens: budget[1],
+          max_cost_usd: budget[2],
         },
         { admin: true },
       );
@@ -316,7 +368,7 @@ export function MoaPresetsPanel({ seed = null }: { seed?: MoaSeed | null } = {})
             </span>
             {!p.pure_local && <span title="The prompt leaves this machine"><Tag c="var(--amber)">EGRESS</Tag></span>}
             <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-              [{p.proposers.join(', ')}] → {p.aggregator} · quorum {p.min_quorum}/{p.proposers.length}
+              [{p.proposers.join(', ')}] → {p.aggregator} · quorum {p.min_quorum}/{p.proposers.length} · {budgetWords(p)}
             </span>
             <span style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
               <button type="button" className="tool-btn" disabled={busy} onClick={() => editPreset(p)}>
@@ -349,6 +401,12 @@ export function MoaPresetsPanel({ seed = null }: { seed?: MoaSeed | null } = {})
           <input aria-label="proposer token limit" placeholder="proposer tokens (0: no limit)" value={proposerTokens} onChange={(e) => setProposerTokens(e.target.value)} />
           <input aria-label="preset description" placeholder="description" value={description} onChange={(e) => setDescription(e.target.value)} />
         </div>
+        <fieldset style={{ display: 'flex', gap: 10, flexWrap: 'wrap', border: 0, padding: 0, margin: '0 0 6px', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
+          <legend style={{ padding: 0 }}>Budget of one answer, shared by all its models. 0 is no limit.</legend>
+          <label>seconds <input aria-label="budget seconds" value={maxSeconds} onChange={(e) => setMaxSeconds(e.target.value)} style={{ width: 80 }} /></label>
+          <label>output tokens <input aria-label="budget output tokens" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} style={{ width: 90 }} /></label>
+          <label>dollars for cloud models <input aria-label="budget dollars" value={maxCost} onChange={(e) => setMaxCost(e.target.value)} style={{ width: 80 }} /></label>
+        </fieldset>
         <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 6 }}>
           <label><input type="checkbox" checked={localOnly} onChange={(e) => setLocalOnly(e.target.checked)} /> only models on this computer</label>
           <label><input type="checkbox" checked={redact} onChange={(e) => setRedact(e.target.checked)} /> hide secrets and personal data in proposals from the aggregator</label>

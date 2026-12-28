@@ -201,6 +201,10 @@ class TurnCostRefused(DailyLimitRefused):
     """H286: the request does not fit in what this one answer may spend; it was not sent."""
 
 
+class CommitteeBudgetRefused(DataHandlingRefused):
+    """H419: the request of one committee member does not fit in the preset's budget; it was not sent."""
+
+
 class PortalRefused(DataHandlingRefused):
     """H385: the owner's Nous Portal account may not be used (now, or any more); nothing was sent."""
 

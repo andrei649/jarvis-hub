@@ -27,6 +27,7 @@ _MAX_BREAKDOWN = 16
 _MAX_PAIRS = 64
 _MAX_PENDING = 64
 _MAX_SEEN_USAGE = 128
+MAX_COMMITTEES, MAX_COMMITTEE_CHARS = 8, 4000
 #: The owner declared this endpoint's rates; no vendor list was consulted, so no check date.
 OWNER_PRICE = "owner_price"
 _IDENTITY = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._:/+\-]*\Z")
@@ -72,8 +73,21 @@ def validated_model_calls(value: Any) -> list[dict[str, str]] | None:
     return calls
 
 
+def _committee_receipts(value: Any) -> list[str] | None:
+    """The receipt of each committee that worked on a reply (H419), as text the hub wrote."""
+    if type(value) is not list or not 1 <= len(value) <= MAX_COMMITTEES:
+        return None
+    if any(type(text) is not str or not text.strip() or len(text) > MAX_COMMITTEE_CHARS for text in value):
+        return None
+    return list(value)
+
+
 def validated_reply_usage(value: Any) -> dict | None:
     """Only retain bounded accounting fields beside a native reply's measured model pairs."""
+    if type(value) is dict and "committees" in value:
+        committees = _committee_receipts(value["committees"])
+        rest = validated_reply_usage({key: item for key, item in value.items() if key != "committees"})
+        return None if rest is None or committees is None else {**rest, "committees": committees}
     keys = {"api_calls", "input_tokens", "output_tokens", "cache_read_tokens",
             "estimated_cost_usd", "cost_basis", "price_verified_at"}
     if type(value) is not dict or set(value) != keys:
@@ -282,6 +296,7 @@ class TurnUsage:
         self._cache_reads: int | None = 0
         self._in_ledger_usd = 0.0
         self._price_checked = ""
+        self._committees: dict[str, str] = {}
 
     def claim_session(self, session_id: str) -> bool:
         """One collector may attribute one turn in one session."""
@@ -309,8 +324,15 @@ class TurnUsage:
                 self._reply_usage = validated_reply_usage({
                     **{key: snapshot.get(key) for key in fields},
                     "cache_read_tokens": self._cache_reads if snapshot["input_tokens"] is not None else None,
+                    **({"committees": list(self._committees.values())[:MAX_COMMITTEES]} if self._committees else {}),
                 })
             return self.reply_model_calls(session_id)
+
+    def note_committee(self, whose: str, receipt: str) -> None:
+        """Who advised, who wrote and what they used of their budget, to be saved with the reply."""
+        with self._lock:
+            if not self._closed:
+                self._committees[whose] = receipt[:MAX_COMMITTEE_CHARS]
 
     def reply_model_calls(self, session_id: str) -> list[dict[str, str]] | None:
         with self._lock:

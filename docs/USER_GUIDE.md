@@ -132,6 +132,18 @@ asked at the same time, then one model writes the reply. Make presets in **Agent
 - **What it costs.** Every model costs what it costs alone, and each has its own row in the day's
   spend. The line under the reply shows each one's time, tokens and price; what a provider did not
   report reads "cost unknown".
+- **One budget for the whole answer.** A preset has seconds, output tokens and dollars that all its
+  models share: `nerva moa set council … --max-seconds 90 --max-output-tokens 8000 --max-cost 0.05`, or
+  the fields under **Budget of one answer**. A new preset gets 600 seconds and 65,536 output tokens and no
+  limit in dollars; 0 is no limit, and a preset from before has none until you set one. The advisors
+  together get at most 60% of each, and what they leave is the writer's, over all its rounds with tools.
+  Before a request goes, each model is told how much it may write, and a cloud request that could cost more
+  than is left is not sent: with a limit in dollars, that includes every cloud model whose price is not
+  known. A model that said nothing about its tokens counts with the most it was allowed. When the writer has
+  nothing left there is no reply, and Nerva says which limit it was. The line under the reply shows what was
+  used of the budget, and **Tokens and cost** under a saved reply keeps who advised and who wrote. When a
+  preset is active for the whole hub, each agent that answers has the budget for itself. Your daily limit
+  and the time for one answer hold beside it.
 - **Time.** Each model has the preset's limit (45 seconds unless you change it). An advisor that is
   late is left out and named. With fewer answers than the preset needs, or when the writer fails,
   there is no reply and Nerva says who did not answer.

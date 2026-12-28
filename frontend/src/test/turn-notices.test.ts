@@ -20,6 +20,12 @@ describe('turn notices (H674)', () => {
     expect(noticeMessages(null, '12:00')).toEqual([]);
   });
 
+  it('keeps the whole receipt of a committee of seven models (H419)', () => {
+    const text = `Committee moa:six: 6 of 6 advisors answered; ${'[M1] openrouter:vendor/a-long-model-name: 12.3 s, 12,345 in, 1,234 out, $0.0123; '.repeat(6)}written by claude`;
+    expect(text.length).toBeGreaterThan(400);
+    for (const code of ['committee', 'committee:athena']) expect(noticesFrom({ notices: [{ code, text }] })).toEqual([{ code, text }]);
+  });
+
   it('drops malformed entries and repeats, and bounds what it shows', () => {
     const noisy = [deferred, deferred, { code: 7, text: 'x' }, { code: 'a' }, 'text', null,
       { code: 'long', text: 'y'.repeat(2000) }, ...Array.from({ length: 9 }, (_, i) => ({ code: `c${i}`, text: 't' }))];

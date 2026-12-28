@@ -37,6 +37,12 @@ def register_parser(verbs) -> argparse.ArgumentParser:
                      help="the most each proposer may write (32..16384; 0: as much as the aggregator)")
     put.add_argument("--redact-proposals", action="store_true",
                      help="redact secrets and personal data in a proposal before the aggregator reads it")
+    put.add_argument("--max-seconds", type=float, default=None,
+                     help="budget of one answer: seconds that all its models together may work (5..3600; 0: no limit; default 600)")
+    put.add_argument("--max-output-tokens", type=int, default=None,
+                     help="budget of one answer: tokens that all its models together may write (0: no limit; default 65536)")
+    put.add_argument("--max-cost", type=float, default=0.0,
+                     help="budget of one answer: dollars that its cloud requests together may cost (0: no limit)")
     put.add_argument("--offline", action="store_true", help="write preset directly to local data root")
     put.add_argument("--json", action="store_true")
 
@@ -105,6 +111,9 @@ def _run_offline(ns: argparse.Namespace, ctx) -> int:
                 local_only=ns.local_only,
                 proposer_max_tokens=ns.proposer_max_tokens,
                 redact_proposals=ns.redact_proposals,
+                max_seconds=ns.max_seconds,
+                max_output_tokens=ns.max_output_tokens,
+                max_cost_usd=ns.max_cost,
             )
             refuse_unsafe_local(choices_from_moa(preset, get_preset(preset.name)))
             saved = save_preset(preset)
@@ -114,7 +123,7 @@ def _run_offline(ns: argparse.Namespace, ctx) -> int:
             else:
                 ctx.say(
                     f"saved {saved.model_id} · proposers={','.join(saved.proposers)} "
-                    f"· aggregator={saved.aggregator} · min_quorum={saved.min_quorum}"
+                    f"· aggregator={saved.aggregator} · min_quorum={saved.min_quorum} · {_budget(saved.to_dict())}"
                 )
             return EXIT_OK
 
@@ -165,6 +174,12 @@ def _run_offline(ns: argparse.Namespace, ctx) -> int:
     return EXIT_USAGE
 
 
+def _budget(preset: dict[str, Any]) -> str:
+    from agents.core.llm.committee_budget import limit_words
+
+    return limit_words(*(preset.get(key) or 0 for key in ("max_seconds", "max_output_tokens", "max_cost_usd")))
+
+
 def _render_list(payload: dict[str, Any], ns: argparse.Namespace, ctx) -> int:
     from .nerva import EXIT_OK
 
@@ -184,7 +199,8 @@ def _render_list(payload: dict[str, Any], ns: argparse.Namespace, ctx) -> int:
         props = ",".join(str(x) for x in (row.get("proposers") or []))
         ctx.say(
             f"{mark}{row.get('model_id')} ({locality}) · proposers=[{props}] "
-            f"-> {row.get('aggregator')} · quorum={row.get('min_quorum')}/{len(row.get('proposers') or [])}"
+            f"-> {row.get('aggregator')} · quorum={row.get('min_quorum')}/{len(row.get('proposers') or [])} "
+            f"· {_budget(row)}"
         )
     return EXIT_OK
 
@@ -211,6 +227,9 @@ def run(ns: argparse.Namespace, ctx) -> int:
             "local_only": ns.local_only,
             "proposer_max_tokens": ns.proposer_max_tokens,
             "redact_proposals": ns.redact_proposals,
+            "max_cost_usd": ns.max_cost,
+            **({"max_seconds": ns.max_seconds} if ns.max_seconds is not None else {}),
+            **({"max_output_tokens": ns.max_output_tokens} if ns.max_output_tokens is not None else {}),
         }
         if ns.min_quorum is not None:
             body["min_quorum"] = ns.min_quorum
@@ -222,6 +241,7 @@ def run(ns: argparse.Namespace, ctx) -> int:
             ctx.say(
                 f"saved {preset.get('model_id', 'moa:' + ns.name)} "
                 f"· aggregator={preset.get('aggregator', ns.aggregator)}"
+                + (f" · {_budget(preset)}" if preset else "")
             )
         return EXIT_OK
 

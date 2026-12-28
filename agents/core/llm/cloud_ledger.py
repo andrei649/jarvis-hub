@@ -276,6 +276,17 @@ def _price(provider: str, model: str, declared: dict | None, size: int) -> dict 
     return _price_for(model, "cloud", provider, size)
 
 
+def price_of(provider: str, model: str, prompt_tokens: int = 0) -> dict | None:
+    """The price that a request to *model* of a built-in *provider* will be held to, or None."""
+    return _price(provider, model, None, prompt_tokens)
+
+
+def guest_pays() -> bool:
+    """Whether the running call was authorized on a guest's own key: not the owner's money."""
+    governed = _ROUTE.get()
+    return governed is not None and bool(governed[1])
+
+
 def _bound(request, payload: dict, size: int, provider: str, model: str, kind: str,
            declared: dict | None) -> float | None:
     """The most this request can cost, or None when nobody recorded a price."""

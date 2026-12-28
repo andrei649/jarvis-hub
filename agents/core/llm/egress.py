@@ -42,7 +42,7 @@ from agents.core import subagent_budget
 from agents.core.observability.egress_monitor import EGRESS_MONITOR, request_port
 from agents.core.outbound import client_options, sync_client_options
 
-from . import cloud_ledger
+from . import cloud_ledger, committee_budget
 from .gpu_handoff import attend
 from .host_protocol import HostProtocolRefused, protocol_refusal
 from .local_keys import KEYS as LOCAL_KEYS
@@ -133,6 +133,16 @@ def _over_child_limit(backend: str, request: httpx.Request, why: str) -> Excepti
     return refused
 
 
+def _over_committee_budget(backend: str, request: httpx.Request, why: str) -> Exception:
+    """H419 — one member of a committee does not fit in its preset's budget. The amount the daily
+    ledger set aside is given back. The scope does not remember this one: another member may fit."""
+    from .data_handling import CommitteeBudgetRefused
+
+    cloud_ledger.never_sent(request)
+    _record(backend, request, allowed=False, reason="committee budget")
+    return CommitteeBudgetRefused(why)
+
+
 async def _answered(response: httpx.Response) -> None:
     cloud_ledger.answered(response)
 
@@ -177,6 +187,8 @@ def _recorder(backend: str, protocol_backend: str | None = None, client_ref=None
             raise _over_limit(backend, request, exc) from None
         if why := await subagent_budget.admit(request, backend):
             raise _over_child_limit(backend, request, why)
+        if why := committee_budget.admit(request, backend):
+            raise _over_committee_budget(backend, request, why)
         # Admitted sends account at their leased transport. Ambiguous failures
         # after transport entry count as possible egress; this hook still
         # enforces data and host protocol before transport entry.
@@ -244,6 +256,8 @@ def llm_sync_request_hook(backend):
             raise _over_limit(backend, request, exc) from None
         if why := subagent_budget.admit_sync(request, backend):
             raise _over_child_limit(backend, request, why)
+        if why := committee_budget.admit(request, backend):
+            raise _over_committee_budget(backend, request, why)
         _record(backend, request, allowed=True)
         from agents.core.turn_usage import record_dispatch
         record_dispatch(backend, request)

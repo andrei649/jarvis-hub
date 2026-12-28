@@ -46,6 +46,7 @@ NUDGE = ("[Nerva: your last reply was empty. Answer the message above now, in wo
          "already have. Do not repeat a tool call that has a result.]")
 
 CUT_OFF_NOTICE = "reply_cut_off"
+CUT_BY_BUDGET_NOTICE = "committee_cut_off"      #: H419: the budget of a committee was the limit
 
 ANSWERED, EMPTY, EXHAUSTED, REFUSED = "answered", "empty", "exhausted", "refused"
 
@@ -109,8 +110,10 @@ def named(text: str, finish: object = None) -> str:
 def tell_cut_off(text: object, finish: object) -> None:
     """A note beside an answer whose words the output limit cut: it may stop anywhere."""
     if isinstance(text, str) and outcome(text) == ANSWERED and is_truncated_finish(finish):
-        from ..turn_notices import record_turn_notice
+        from ..turn_notices import has_turn_notice, record_turn_notice
 
+        if has_turn_notice(CUT_BY_BUDGET_NOTICE):       # H419: another limit was the lower one, and said so
+            return
         record_turn_notice(CUT_OFF_NOTICE, "The model reached its output limit, so this answer may stop early. "
                                            "Ask it to go on, or raise llm.max_tokens.")
 

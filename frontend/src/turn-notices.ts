@@ -7,6 +7,9 @@ export interface TurnNotice { code: string; text: string }
 
 const MAX_NOTICES = 5;
 const MAX_TEXT = 400;
+// H419: the receipt of a committee names up to seven models; cut short it would hide who wrote the reply.
+const MAX_COMMITTEE_TEXT = 4000;
+const longest = (code: string) => /^committee(:|$)/.test(code) ? MAX_COMMITTEE_TEXT : MAX_TEXT;
 
 export function noticesFrom(evt: unknown): TurnNotice[] {
   const raw = evt && typeof evt === 'object' ? (evt as { notices?: unknown }).notices : undefined;
@@ -19,7 +22,7 @@ export function noticesFrom(evt: unknown): TurnNotice[] {
     const { code, text } = item as { code?: unknown; text?: unknown };
     if (typeof code !== 'string' || typeof text !== 'string' || !text.trim() || seen.has(code)) continue;
     seen.add(code);
-    out.push({ code, text: text.trim().slice(0, MAX_TEXT) });
+    out.push({ code, text: text.trim().slice(0, longest(code)) });
   }
   return out;
 }
