@@ -187,6 +187,11 @@ def status_lines(orch: Any) -> list[str]:
                          f"personalitate schimbată pe disc: {_names(names)} — se folosește {when}"))
     if waiting := owner_config.pending_restart():
         lines.append(say(f"waiting for a restart: {_names(waiting)}", f"așteaptă o repornire: {_names(waiting)}"))
+    from .plugin_permissions import waiting_for_owner
+
+    if asking := waiting_for_owner(getattr(orch, "permission_gate", None)):      # H610
+        lines.append(say(f"plugins that ask for more since an update: {_names(asking)}; review them under Build, Extensions",
+                         f"pluginuri care cer mai mult după o actualizare: {_names(asking)}; verificați-le la Construire, Extensii"))
     return lines
 
 

@@ -665,6 +665,9 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/cli/hub_cmd.py",
         # H007: `nerva setup` starts a normal hub through that same command; it never reads the flag.
         "agents/cli/setup_cmd.py",
+        # H610: only says why a plugin is off, and offers no switch and no review then.
+        "agents/cli/plugins_cmd.py",
+        "agents/core/plugin_permissions.py",
         "agents/core/inspector.py",
         "agents/core/acquisition/runtime.py",
         "agents/core/agent.py",

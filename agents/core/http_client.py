@@ -65,6 +65,24 @@ def set_egress_kernel_hook(hook) -> None:
     value (allow)."""
     global _EGRESS_KERNEL_HOOK
     _EGRESS_KERNEL_HOOK = hook
+
+
+# H610: the permission gate of the running hub. It holds what is in force of each manifest: whether the
+# plugin is on, and nothing that an update added and the owner has not reviewed. None: the manifests as shipped.
+_PLUGIN_GATE = None
+
+
+def set_plugin_gate(gate) -> None:
+    """Install the running hub's ``PermissionGate``, or ``None`` to remove it."""
+    global _PLUGIN_GATE
+    _PLUGIN_GATE = gate
+
+
+def plugin_refusal(plugin_name: str) -> str:
+    """Why the running hub lets nothing of *plugin_name* onto the network; "" when it may."""
+    return "" if _PLUGIN_GATE is None else _PLUGIN_GATE.refusal(plugin_name)
+
+
 # Default timeouts applied to all plugin HTTP calls
 DEFAULT_CONNECT_TIMEOUT = 5.0
 DEFAULT_READ_TIMEOUT = 30.0
@@ -360,6 +378,10 @@ class PluginHTTPClient:
         await watch(self.plugin_name, response)
 
     # ── Egress policy (F-07) ───────────────────────────────────────
+    def _running_gate(self):
+        """H610: the gate whose manifests are in force. A probe that judges the shipped manifests has none."""
+        return _PLUGIN_GATE
+
     def _manifest_mode(self, url: str) -> str:
         """Enforce the plugin manifest's network policy on an outbound URL.
 
@@ -377,9 +399,13 @@ class PluginHTTPClient:
             )
         except Exception:
             return "public"
-        manifest = BUILTIN_PLUGINS.get(self.plugin_name)
+        gate = self._running_gate()
+        manifest = (gate.plugins if gate is not None else {}).get(self.plugin_name) or BUILTIN_PLUGINS.get(self.plugin_name)
         if manifest is None:
             return "public"
+        if gate is not None and (refused := gate.refusal(self.plugin_name)):
+            raise PluginEgressError(f"egress blocked: {refused}")
+        note = gate.waits_note(self.plugin_name) if gate is not None else ""
         na = manifest.network_access
         if na == NetworkAccess.FULL:
             return "public"
@@ -387,7 +413,7 @@ class PluginHTTPClient:
         host = (urlparse(url).hostname or "").lower().rstrip(".")
         if na == NetworkAccess.NONE:
             raise PluginEgressError(
-                f"egress blocked: plugin '{self.plugin_name}' has no network access (tried {host or url})"
+                f"egress blocked: plugin '{self.plugin_name}' has no network access (tried {host or url}){note}"
             )
         if na == NetworkAccess.LAN:
             return "lan"
@@ -398,7 +424,7 @@ class PluginHTTPClient:
             if host and host_in_allowlist(host, allowed):
                 return _address_mode(host)
             violation = (f"plugin '{self.plugin_name}' may not reach '{host}' "
-                         f"(allowed: {allowed})")
+                         f"(allowed: {allowed}){note}")
         else:
             return "public"
         strict = strict_egress_enabled()

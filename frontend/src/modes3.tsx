@@ -286,7 +286,7 @@ function EstopCard(){
 
 function AdminMode({ t }){
   const A = V2.ADMIN;
-  const [plugins,setPlugins]=uS3<Array<{ name: string; scope: string; net: string; on: boolean; id?: string; honesty?: Honesty; degraded?: boolean; degradedReason?: string; degradedNeeds?: string[] }>>(A.plugins);
+  const [plugins,setPlugins]=uS3<Array<{ name: string; scope: string; net: string; on: boolean; id?: string; honesty?: Honesty; degraded?: boolean; degradedReason?: string; degradedNeeds?: string[]; waits?: boolean }>>(A.plugins);
   // Keep local plugin list in sync if live.ts swaps in the real registry after mount.
   uE3(() => { setPlugins(A.plugins); }, [A.plugins]);
   // REAL toggle: PUT /plugins/{id}/toggle flips enabled on the backend. The seeded
@@ -349,6 +349,7 @@ function AdminMode({ t }){
               <div className="plg-row" key={i}>
                 <div><div className="plg-name">{p.name}
                   {p.degraded && <span className="plg-net" style={{color:'var(--amber)',borderColor:'var(--amber)',marginLeft:6}} title={(p.degradedReason||'returns mock data')+((p.degradedNeeds&&p.degradedNeeds.length)?' — needs: '+p.degradedNeeds.join(', '):'')}>MOCK</span>}
+                  {p.waits && <a className="plg-net" href="/v2/console/extensions" style={{color:'var(--amber)',borderColor:'var(--amber)',marginLeft:6}} title="an update gave it permissions that you have not reviewed">REVIEW</a>}
                   <HonestyBadge h={p.honesty}/>
                 </div><div className="plg-scope">{p.scope}<span className={'plg-net '+p.net}>{p.net}</span></div></div>
                 <button className={'twk-mini '+(p.on?'on':'')} onClick={()=>onToggle(i)} title={p.id?(p.on?'disable plugin':'enable plugin'):'demo plugin — preview only'}><i></i></button>

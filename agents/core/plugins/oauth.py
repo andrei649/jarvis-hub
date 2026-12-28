@@ -26,7 +26,7 @@ from cryptography.fernet import Fernet
 
 from agents.core.archive_safe import atomic_write
 from agents.core.env_config import env_plain, env_str
-from agents.core.http_client import PluginEgressError, PluginHTTPClient
+from agents.core.http_client import PluginEgressError, PluginHTTPClient, plugin_refusal
 from agents.core.paths import data_path
 from agents.core.secret_refs import reference_in_env
 
@@ -463,13 +463,19 @@ async def record(preview: str, action: str) -> None:
         logger.warning("could not audit an account change (%s, type=%s)", action, type(exc).__name__)
 
 
+def _google_client() -> PluginHTTPClient:
+    """The sign-in is shared by the calendar and Gmail, so it goes on while one of them is switched off."""
+    return PluginHTTPClient.for_plugin(next((name for name in ("google-calendar", "gmail") if not plugin_refusal(name)),
+                                            "google-calendar"))
+
+
 async def revoke_google(data: dict) -> bool:
     """Ask Google to end this sign-in (RFC 7009); False when it could not be asked or refused."""
     value = data.get("refresh_token") or data.get("access_token")
     if not value:
         return False
     try:
-        resp = await PluginHTTPClient.for_plugin("google-calendar").post(
+        resp = await _google_client().post(
             "https://oauth2.googleapis.com/revoke", data={"token": value}, timeout=15.0, follow_redirects=False)
         return bool(resp.is_success)
     except Exception as exc:  # noqa: BLE001 — the local sign-in is gone either way; the answer says so
@@ -552,7 +558,7 @@ def _sign_in_of(resp) -> Optional[dict]:
 
 async def exchange_google_code(code: str, flow: Flow) -> Optional[dict]:
     removals = _removals.get("google", 0)
-    resp = await PluginHTTPClient.for_plugin("google-calendar").post(
+    resp = await _google_client().post(
         "https://oauth2.googleapis.com/token",
         data={
             "code": code,
@@ -682,7 +688,7 @@ async def refresh_google_token(*, asked_by: str = "") -> Optional[str]:
         logger.log(logging.DEBUG if asked_by else logging.WARNING, "Google sign-in cannot be refreshed")
         return None
     try:
-        resp = await PluginHTTPClient.for_plugin("google-calendar").post(
+        resp = await _google_client().post(
             "https://oauth2.googleapis.com/token",
             data={
                 "refresh_token": token_data["refresh_token"],

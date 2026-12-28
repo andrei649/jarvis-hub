@@ -54,6 +54,8 @@ A `ChannelAdapter` also names, in its `descriptor`, the governed kinds it sends 
 is no coroutine function, or anything that is not a `ChannelAdapter`. `send` answers a `SendResult`; sending again, the typing sign and the
 order of a conversation's turns come from the base class.
 
+When a plugin may come with Nerva instead is in [PLUGINS.md](PLUGINS.md#when-a-plugin-is-allowed-to-come-with-nerva).
+
 What is not yet open: third-party packages cannot register a memory store, a chat
 platform, a media backend or a web search backend; those seams are in-tree classes
 selected by configuration.

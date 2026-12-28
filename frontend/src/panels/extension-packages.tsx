@@ -7,6 +7,7 @@ import { ConfirmAction, RISK_TIER } from '../confirm';
 import { inTwo, useRomanian } from '../page-lang';
 import { Card, Row, SaidLine, State, Tag, arr, inpS, mono, note, refusalReason, useApi, type Said } from '../panel-kit';
 import { ExtensionInspectionPanel } from './extension-inspection';
+import { PluginPermissions } from './plugin-permissions';
 import { ExtensionSources, SOURCES_PATH, listed, type Offer } from './extension-sources';
 
 export const PACKAGES_PATH = '/api/plugins/extension-packages';
@@ -137,7 +138,7 @@ function DetailView({ of, busy, onAgree, onActivate, onWithdraw, onBack }: { of:
   </div>;
 }
 
-export function ExtensionPackages() {
+export function ExtensionPackages({ onChange }: { onChange?: () => void } = {}) {
   const t = inTwo(useRomanian());
   const { d, e, refusal, loading, reload } = useApi(PACKAGES_PATH, true, true);
   const refused = typeof (refusal as any)?.detail === 'string' ? String((refusal as any).detail) : '';
@@ -153,7 +154,7 @@ export function ExtensionPackages() {
     if (busy) return;
     setBusy(true); setSaid(null);
     try { setSaid({ text: await work() }); } catch (error) { setSaid({ text: `${t('Refused', 'Refuzat')}: ${why(error)}`, bad: true }); }
-    setBusy(false); reload();
+    setBusy(false); reload(); onChange?.();
   };
   const look = (body: object, updates: string | null, expected = '') => run(async () => {
     setReview(null);
@@ -241,5 +242,6 @@ export function ExtensionPackages() {
 
 /** The page Build → Extensions. */
 export function ExtensionsPage() {
-  return <><ExtensionPackages /><ExtensionInspectionPanel /></>;
+  const [stamp, setStamp] = useState(0);
+  return <><PluginPermissions stamp={stamp} /><ExtensionPackages onChange={() => setStamp((now) => now + 1)} /><ExtensionInspectionPanel /></>;
 }

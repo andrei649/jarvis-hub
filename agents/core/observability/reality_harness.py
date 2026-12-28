@@ -211,6 +211,7 @@ async def _probe_none_blocks_external() -> bool:
     from agents.core.http_client import PluginEgressError, PluginHTTPClient
 
     c = PluginHTTPClient("system-control")  # NONE manifest
+    c._running_gate = lambda: None      # the manifest is judged, not whether the owner has the plugin on
     try:
         c._enforce_egress("https://93.184.216.34/x")  # IP literal → no DNS; must be refused
         return False
@@ -224,6 +225,7 @@ async def _probe_lan_allows_local() -> bool:
     from agents.core.http_client import PluginEgressError, PluginHTTPClient
 
     c = PluginHTTPClient("apple-health")  # LAN manifest
+    c._running_gate = lambda: None
     try:
         c._enforce_egress("http://127.0.0.1:4000/x")  # local → must be allowed (no raise)
         return True
@@ -1016,6 +1018,7 @@ def _make_plugin_policy_probe(plugin_id: str, manifest):
         from agents.core.plugin_gate import NetworkAccess, dynamic_domains
 
         client = PluginHTTPClient(plugin_id)
+        client._running_gate = lambda: None     # the shipped manifest, whatever is switched off or waits
         marker = object()
         previous = os.environ.get("JARVIS_STRICT_EGRESS", marker)
         os.environ["JARVIS_STRICT_EGRESS"] = "1"

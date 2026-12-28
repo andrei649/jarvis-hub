@@ -543,9 +543,10 @@ export function useLiveModes(): LiveModes {
         if (pluginList.length) { set('ADMIN', { ...V2.ADMIN, plugins: pluginList.map((x: any) => ({
           id: x.id || x.name,
           name: x.name || x.id,
-          scope: (x.allowed_domains && x.allowed_domains[0]) || x.scope || x.network_access || '',
+          scope: (x.allowed_domains && x.allowed_domains.join(', ')) || x.scope || x.network_access || '',
           net: String(x.network_access || x.net || '').toLowerCase(),
           on: x.enabled !== false,
+          waits: x.waits_for_review === true,   // H610: an update gave it more than the owner reviewed
           honesty: x.honesty || null,
           degraded: x.degraded === true,
           degradedReason: x.degraded_reason || '',

@@ -9,12 +9,13 @@ routers. Behavior is unchanged — no singleton lives here.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
 
 from core.log_safe import log_safe
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agents.core.app_state import get_orch
@@ -25,6 +26,8 @@ from agents.core.plugins.honesty import runtime_configuration as _plugin_runtime
 from agents.core.routers._component import require_component
 from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.web_helpers import nocache_json
+
+from .skill_setup import WRITE_GUARDS
 
 router = APIRouter(tags=["plugins"])
 
@@ -80,6 +83,8 @@ async def list_plugins():
             # owner-declared per-agent grants.
             "wildcard_restricted": gate.wildcard_restricted(manifest.id),
             "grants": gate.grants(manifest.id),
+            # H610: an update gave it permissions that the owner has not reviewed; they are not in force.
+            "waits_for_review": manifest.id in gate.waiting,
         })
     live = sum(1 for p in plugins if p["honesty"]["status"] == "live")
     return nocache_json({
@@ -114,9 +119,13 @@ async def toggle_plugin(plugin_id: str):
         return nocache_json({"id": plugin_id, "error": safe_mode.REASON,
                              "message": "plugins cannot be switched in safe mode; restart normally first"},
                             status_code=409)
-    if manifest.enabled:
-        orch.permission_gate.disable(plugin_id)
+    gate = orch.permission_gate
+    if manifest.enabled or (gate.held(plugin_id) and gate.wanted(plugin_id)):
+        gate.disable(plugin_id)
         action = "disabled"
+    elif gate.held(plugin_id):          # H610
+        return nocache_json({"id": plugin_id, "enabled": False, "reason": "review_first", "error": gate.refusal(plugin_id)},
+                            status_code=409)
     else:
         orch.permission_gate.enable(plugin_id)
         action = "enabled"
@@ -140,8 +149,70 @@ async def toggle_plugin(plugin_id: str):
                              "error": "switching a plugin back on is recorded in the audit log, "
                                       "which could not be written; it was not switched on"}, status_code=503)
     logger.info("Plugin %s %s", log_safe(plugin_id), action)
-    return nocache_json({"id": plugin_id, "enabled": manifest.enabled, "action": action,
-                         "persisted": bool(changed)})
+    # The lists only switch off: one that Nerva ships switched off is off again after a restart.
+    kept = bool(changed) and (not manifest.enabled or _shipped_on(plugin_id))
+    return nocache_json({"id": plugin_id, "enabled": manifest.enabled, "action": action, "persisted": kept})
+
+
+def _shipped_on(plugin_id: str) -> bool:
+    from agents.core.plugin_gate import BUILTIN_PLUGINS
+
+    shipped = BUILTIN_PLUGINS.get(plugin_id)
+    return shipped is None or shipped.enabled
+
+
+@router.get("/api/plugins/permissions", dependencies=[Depends(admin_guard)])
+async def plugin_permission_list():
+    """H610: every plugin (shipped, extension, UI plugin) in one row shape: what it may do, whether it
+    is on, what waits for the owner, and how it is switched off or removed."""
+    from agents.core import plugin_permissions
+    from agents.core.extensions import lifecycle
+
+    orch, _gate, error = require_component("permission_gate", "the plugin gate is not available")
+    if error is not None:
+        return error
+    with contextlib.suppress(lifecycle.LifecycleRefused):              # the list names the reason itself
+        await lifecycle.settled(getattr(orch, "acquisition", None))    # composed here, on the loop
+    return nocache_json(await asyncio.to_thread(plugin_permissions.inventory, orch))
+
+
+class PluginReviewBody(BaseModel):
+    """The permissions the owner was shown, by their digest."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+@router.post("/api/plugins/permissions/{plugin_id}/review", dependencies=WRITE_GUARDS)
+async def plugin_permission_review(body: PluginReviewBody, plugin_id: str = Path(max_length=64)):
+    """H610: the owner reviewed what a shipped plugin asks for since an update; put it in force."""
+    from agents.core import plugin_permissions, safe_mode
+
+    _orch, gate, error = require_component("permission_gate", "the plugin gate is not available")
+    if error is not None:
+        return error
+    if safe_mode.enabled():
+        return nocache_json({"ok": False, "reason": safe_mode.REASON,
+                             "detail": "plugins cannot be reviewed in safe mode; restart normally first"}, status_code=409)
+    waiting = gate.waiting.get(plugin_id)
+    if waiting is None and gate.declared(plugin_id) is not None:
+        return nocache_json({"ok": True, "id": plugin_id, "changed": False, "enabled": gate.wanted(plugin_id)})
+    try:
+        what = ", ".join(plugin_permissions.words(item) for item in waiting.added) if waiting else ""
+        plugin_permissions.check_seen(gate, plugin_id, body.digest)
+        # Never widened unrecorded, as for the toggle.
+        if not await _audit_toggle(plugin_id, "reviewed", [f"plugins/permissions.json, for: {what}"]):
+            raise plugin_permissions.ReviewRefused("audit_failed", (
+                "a review is recorded in the audit log, which could not be written; nothing changed"))
+        await asyncio.to_thread(plugin_permissions.keep_review, gate, plugin_id, body.digest)
+    except plugin_permissions.ReviewRefused as exc:
+        if exc.reason == "not_kept":            # the audit row above said it was
+            await _audit_toggle(plugin_id, "review_not_kept", [])
+        status = {"not_found": 404, "permissions_moved": 409}.get(exc.reason, 503)
+        return nocache_json({"ok": False, "reason": exc.reason, "detail": exc.detail}, status_code=status)
+    gate.release(plugin_id)
+    logger.info("Plugin %s reviewed", log_safe(plugin_id))
+    return nocache_json({"ok": True, "id": plugin_id, "changed": True, "enabled": gate.plugins[plugin_id].enabled})
 
 
 async def _audit_toggle(plugin_id: str, action: str, changed: list[str]) -> bool:

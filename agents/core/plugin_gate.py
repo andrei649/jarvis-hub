@@ -715,6 +715,12 @@ class PermissionGate:
             least_privilege_from_env() if least_privilege is None else bool(least_privilege)
         )
         self._grants: dict[str, set[str]] = grants_from_env()
+        # H610: what an update added and the owner has not reviewed (``plugin_permissions``), by plugin,
+        # and the manifests as they came, for the plugins of which less is in force.
+        self.waiting: dict = {}
+        self._as_shipped: dict[str, PluginManifest] = {}
+        #: "" when the record of the reviews is fine, else "unreadable" or "unwritable".
+        self.review_store = ""
         self._load_builtins()
         self.apply_load_set()
 
@@ -746,6 +752,57 @@ class PermissionGate:
     def register(self, manifest: PluginManifest):
         self.plugins[manifest.id] = manifest
         logger.info(f"Registered plugin: {manifest.id} ({manifest.network_access.value})")
+
+    # ── H610: what an update added waits for the owner ────────────────────────
+    def hold(self, plugin_id: str, waiting, narrowed: PluginManifest) -> None:
+        """Put *narrowed* in force in place of the plugin's manifest until :meth:`release`."""
+        self._as_shipped[plugin_id] = self.plugins[plugin_id]
+        self.waiting[plugin_id] = waiting
+        self.plugins[plugin_id] = narrowed
+
+    def release(self, plugin_id: str) -> None:
+        """The owner reviewed all that the plugin asks for. One he switched off stays off."""
+        if plugin_id not in self.waiting:
+            return
+        enabled = self.wanted(plugin_id)
+        del self.waiting[plugin_id]
+        self.plugins[plugin_id] = dataclasses.replace(self._as_shipped.pop(plugin_id), enabled=enabled)
+
+    def declared(self, plugin_id: str) -> "PluginManifest | None":
+        """The manifest as it came with this version, with what still waits."""
+        return self._as_shipped.get(plugin_id) or self.plugins.get(plugin_id)
+
+    def held(self, plugin_id: str) -> bool:
+        """Whether nothing of the plugin is in force until the owner has reviewed it."""
+        return bool(getattr(self.waiting.get(plugin_id), "whole", False))
+
+    def wanted(self, plugin_id: str) -> bool:
+        """Whether the plugin is on as far as the owner is concerned, whatever waits for his review."""
+        from agents.core import load_set, safe_mode
+
+        if not self.held(plugin_id):
+            return bool(getattr(self.plugins.get(plugin_id), "enabled", False))
+        shipped = BUILTIN_PLUGINS.get(plugin_id) or self._as_shipped[plugin_id]
+        return shipped.enabled and not safe_mode.enabled() and load_set.permits("plugins", plugin_id)
+
+    def refusal(self, plugin_id: str) -> str:
+        """Why nothing of the plugin may reach the network now, and what to do; "" when it may."""
+        from agents.core import safe_mode
+
+        manifest = self.plugins.get(plugin_id)
+        if manifest is None or manifest.enabled:
+            return ""
+        if safe_mode.enabled():
+            return f"the plugin '{plugin_id}' is off, as all plugins are in safe mode"
+        if self.held(plugin_id):
+            return (f"the plugin '{plugin_id}' asks for permissions that you have not reviewed; look at them "
+                    f"under Build, Extensions, or with: nerva plugins review {plugin_id}")
+        return f"the plugin '{plugin_id}' is switched off; see Build, Extensions, or: nerva plugins on {plugin_id}"
+
+    def waits_note(self, plugin_id: str) -> str:
+        """What to add to a refusal of a plugin that asks for more than is in force."""
+        return ("" if plugin_id not in self.waiting else
+                f"; an update gave it more, which waits for your review: nerva plugins review {plugin_id}")
 
     # ── CDX-11: per-agent grants + least-privilege identity check ─────────────
     def add_grant(self, plugin_id: str, agent_id: str) -> None:
@@ -826,7 +883,7 @@ class PermissionGate:
 
     def enable(self, plugin_id: str):
         manifest = self.plugins.get(plugin_id)
-        if manifest:
+        if manifest and not self.held(plugin_id):      # H610
             manifest.enabled = True
 
     def disable(self, plugin_id: str):

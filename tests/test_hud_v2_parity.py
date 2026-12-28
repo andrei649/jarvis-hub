@@ -266,6 +266,7 @@ RULES = [
     ("/plugins", "admin"),
     ("/api/ui-plugins", "build"),  # H211: Build -> UI plugins
     ("/ui-plugins/frame", "build"),  # H211: the frame of an open plugin; `open` answers its address
+    ("/api/plugins/permissions", "build"),  # H610: what every plugin may do, on Build -> Extensions
     ("/api/plugins/extension-packages", "build"),  # H028: the installed extensions, and how one goes away
     ("/api/plugins/extension-sources", "build"),  # H356: the owner's sources of extensions
     ("/api/plugins/extensions", "build"),  # read-only Extensions panel; mutations remain host CLI

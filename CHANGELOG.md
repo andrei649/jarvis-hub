@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- One list shows what every plugin may do, whether it came with Nerva, is an extension or a UI plugin: **Build → Extensions**, or `nerva plugins list`. It says which addresses it may ask, where your data goes and which agents use it.
+- When an update of Nerva gives a plugin a new address, agent or other permission, that waits for your review (`nerva plugins review`), and the plugin goes on with what it had. A new plugin waits as a whole. A plugin that you switched off stays off.
+- A plugin that you switch off is refused the network at once. Before, one that was already loaded could go on asking until the next restart.
 - The guides that testers and partners follow say what Nerva does today. To open Nerva on a phone, press **I have a guest token** on the sign-in screen; while a user token is set, this computer is asked for it too. The answers about an 8 GB graphics card say that nobody has measured one yet. The test lists no longer send you to look for faults that are repaired.
 - Reviews that a GitHub webhook starts leave one place free for a sub-agent of yours. Before, three pull requests opened at once kept every place until their reviews ended.
 - An MCP server that is set to start with Nerva also comes up when Nerva was started under the emergency stop: it is connected once you lift the stop. One that you disconnect while Nerva is still starting stays disconnected.

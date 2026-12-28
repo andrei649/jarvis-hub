@@ -127,6 +127,7 @@ def test_the_command_tree_is_discoverable_and_complete():
         "journey", "learning", "memory-graph", "mcp", "moa", "curator", "lsp", "rooms", "outside", "peers", "sync", "processes", "usage", "insights", "limits", "monitoring", "traces", "browser", "pets", "skin", "import", "update", "service", "hub", "trial", "portal",
         "accounts", "setup",      # H007
         "backends",      # H357
+        "plugins",      # H610
     }
     assert tree["channels"] == ["activate", "deactivate", "disable", "enable", "key", "packages", "setup", "status", "test", "trial"]      # H017, H018, H091, H151
     assert tree["portal"] == ["allow", "fallback", "info", "login", "model", "models", "open", "proxy", "setup", "status",
@@ -205,6 +206,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     assert tree["backup"] == ["cancel", "create", "list", "restore", "restore-clone", "verify"]
     # S2 added the two owner acts an extension needs: agree to what a descriptor
     # declares, and prove it in the sandbox. `doctor` and `list` stay read-only.
+    assert tree["plugins"] == ["list", "off", "on", "review"]      # H610
     assert tree["extensions"] == ["activate", "api", "consent", "doctor", "install", "list", "pack", "remove", "rollback", "search", "show", "source", "update"]
     # H022: the audit is the only security act so far; it reads and reports, never mutates.
     assert tree["security"] == ["audit"]

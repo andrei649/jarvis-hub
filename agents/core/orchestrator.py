@@ -73,6 +73,7 @@ from .turn_outcome import (measure_turn_latency, record_failed_call, record_turn
 from . import compaction_lineage  # H390: what a compaction or a refusal leaves in the audit log
 from . import turn_events  # H194: what a turn did, in order
 from . import turn_status  # H412: what a turn does before there is an answer
+from . import plugin_permissions  # H610: what an update added to a plugin waits for the owner
 from . import live_changes  # H672: what a change does to a conversation that goes on
 from . import llm_control  # CLN-2: NL LLM-control detection + execution
 from .commands import (
@@ -1299,6 +1300,7 @@ class Orchestrator:
         self._autonomy = AutonomyCoordinator(self)  # CLN-2: owns autonomy wiring + worker loop
         self.security: Optional[GuardrailsEngine] = None
         self.permission_gate = PermissionGate()
+        plugin_permissions.hold_unreviewed(self.permission_gate)    # H610: what an update added waits
         self.audit = AuditLogger()
         # B3: route the strict-egress downgrade (escape hatch) through a durable audit
         # record so it's no longer a silent log line. No-op in strict mode (the default).
@@ -1312,6 +1314,7 @@ class Orchestrator:
                 action_taken="allowed (JARVIS_STRICT_EGRESS=0)",
             ))
 
+        _http_client.set_plugin_gate(self.permission_gate)
         _http_client.set_egress_audit_sink(_egress_downgrade_audit)
         # ORIZONT-24 K1 wave-2: route policy-passing plugin egress through the Action
         # Kernel (default-off behind JARVIS_ACTION_KERNEL). The kernel is rebuilt lazily
@@ -2047,6 +2050,7 @@ class Orchestrator:
             return
         if not self._runtime_settings:      # the ``plugins.*`` settings are read while they are built
             self.load_runtime_settings()
+        plugin_permissions.record_first_start(self.permission_gate)      # H610
         self.plugin_manager.build(self)
 
     def _build_background_reviewer(self):

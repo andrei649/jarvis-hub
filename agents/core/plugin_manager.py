@@ -225,6 +225,8 @@ class PluginManager:
         self.plugins: dict = {}
         #: Registry key -> why that plugin could not be built at the last start.
         self.failed: dict[str, str] = {}
+        #: Gate ids of the plugins that the owner's load set kept out at the last start (H610).
+        self.left_out: set[str] = set()
         self._llm_orch = None
         #: Plugins that declare ``stream_access`` without an ``async def on_stream``, each said once.
         self._deaf: set[str] = set()
@@ -305,12 +307,13 @@ class PluginManager:
         from . import load_set
 
         lists = load_set.declared("plugins")
-        self.failed = {}
+        self.failed, self.left_out = {}, set()
 
         def put(key: str, make: Callable[[], Any]) -> None:
             """Build one plugin, unless the load set leaves it out. One that cannot be built is not in the
             registry, so nothing of it is offered, and the reason is kept for the pages; the rest go on."""
             if not load_set.permits("plugins", _GATE_IDS.get(key, key), lists=lists):
+                self.left_out.add(_GATE_IDS.get(key, key))
                 return
             try:
                 self.plugins[key] = make()
@@ -435,6 +438,7 @@ class PluginManager:
         lists = load_set.declared("plugins")
         for key in [k for k in self.plugins if not load_set.permits("plugins", _GATE_IDS.get(k, k), lists=lists)]:
             del self.plugins[key]
+            self.left_out.add(_GATE_IDS.get(key, key))
             logger.info("Plugin %s not loaded: switched off by the load set", key)
 
     async def close_all(self) -> None:

@@ -170,6 +170,12 @@ h extensions consent extension.json --yes --decline tools
 h extensions activate extension.json
 - extensions install --installed none  # posts to the hub when the extension is there
 h extensions show boats
+h plugins list
+h plugins list news --json
+h plugins review news --yes
+h plugins review --all
+h plugins on news
+h plugins off news
 h extensions remove boats --yes
 - extensions update boats --installed  # asks the hub when the extension is there
 h extensions show

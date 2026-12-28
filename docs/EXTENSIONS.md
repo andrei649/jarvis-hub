@@ -425,6 +425,8 @@ takes the version that the source lists at the commit you approved, not the newe
 
 ## Look at one, update it, remove it (H028)
 
+`nerva plugins list` shows the extensions beside the plugins that come with Nerva ([PLUGINS.md](PLUGINS.md)).
+
 ```console
 nerva extensions show                       # the installed ones, and what is left over from others
 nerva extensions show boats                 # what it asked for beside what you granted, and where it is from

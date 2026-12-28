@@ -38,6 +38,7 @@ from . import (
     desktop_launch,
     extension_packages,
     owner_time,
+    plugins_cmd,
     service_install,
     skill_documents,
     skill_learn,
@@ -480,6 +481,7 @@ def build_parser() -> argparse.ArgumentParser:
     pack_install.add_argument("--json", action="store_true")
     extension_packages.register_pack(pack_verbs)
     extension_packages.register(extension_verbs)
+    plugins_cmd.register(verbs)
 
     status = verbs.add_parser("status", help="what the hub is doing right now")
     status.add_argument("--json", action="store_true")
@@ -11927,6 +11929,10 @@ def cmd_skin(ns: argparse.Namespace, ctx: Context) -> int:
     return run_skin(ns, ctx)
 
 
+def cmd_plugins(ns: argparse.Namespace, ctx: Context) -> int:
+    return plugins_cmd.run(ns, ctx)
+
+
 def cmd_import(ns: argparse.Namespace, ctx: Context) -> int:
     from .import_cmd import run as run_import
 
@@ -11942,6 +11948,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "doctor": cmd_doctor,
     "prompt-size": cmd_prompt_size,
     "extensions": cmd_extensions,
+    "plugins": cmd_plugins,
     "status": cmd_status,
     "config": cmd_config,
     "approvals": cmd_approvals,

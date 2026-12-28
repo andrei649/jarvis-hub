@@ -340,6 +340,15 @@ def _isolate_plan_mode(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def _forget_the_running_plugin_gate():
+    """H610: a hub that a test boots gives the HTTP client its gate, which would judge the next test's plugins."""
+    yield
+    from agents.core import http_client
+
+    http_client.set_plugin_gate(None)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_action_origin():
     """Keep one test's action-origin binding out of the next one.
 
