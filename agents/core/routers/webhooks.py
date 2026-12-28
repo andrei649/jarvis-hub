@@ -28,6 +28,10 @@ H648: GitHub as the sender. A signed hook accepts GitHub's own signature header,
 delivery id makes a redelivery run once, and ``deliver: github_review`` has the hook's agent
 review each pull request of one repository and leaves the review as a draft that waits for
 the owner's approval (``agents/core/webhook_review.py``).
+
+H479: a hook's ``transform`` (set on create or by PATCH, after a trial start of its container) runs
+after the rules and before anything else: it drops the delivery (202, counted as filtered), or what
+it printed is what goes on. One that could not decide is a 503, so the sender's retry runs.
 """
 
 import asyncio
@@ -54,7 +58,9 @@ from agents.core.security.store_seal import MaskedEdit, restore_edit
 from agents.core.web_helpers import error_json, nocache_json, shown_json
 from agents.core.app_state import get_orch
 from agents.core.routers._deps import admin_guard, audit_door
-from agents.core.webhooks import DELIVER_CHOICES, DELIVER_REVIEW, FILTER_OPS, MAX_FILTER_RULES, SIGNATURE_HEADERS
+from agents.core import webhook_transform
+from agents.core.webhooks import (
+    DELIVER_CHOICES, DELIVER_REVIEW, FILTER_OPS, MAX_FILTER_RULES, SIGNATURE_HEADERS, transform_digest)
 
 logger = logging.getLogger("jarvis.webhooks")
 
@@ -106,6 +112,15 @@ def _repository(value: str) -> str:
     return value
 
 
+def _transform_source(value: str) -> str:
+    from agents.core.webhooks import transform_problem
+
+    problem = transform_problem(value)
+    if problem:
+        raise ValueError(problem)
+    return value
+
+
 EventName = Annotated[StrictStr, AfterValidator(_event_name)]
 EventList = Annotated[list[EventName], Field(max_length=32)]
 PromptTemplate = Annotated[StrictStr, Field(max_length=2_000)]
@@ -116,6 +131,8 @@ Destination = Annotated[StrictStr, AfterValidator(_destination),
 Description = Annotated[StrictStr, Field(max_length=500)]
 # H648 — the one GitHub repository (owner/name) a github_review hook reviews; "" for none.
 Repository = Annotated[StrictStr, Field(max_length=140), AfterValidator(_repository)]
+# H479 — the owner's Python program over each delivery; "" for none.
+Transform = Annotated[StrictStr, AfterValidator(_transform_source)]
 # H039 — the payload filter: the store's own validator names the rule at fault; the schema
 # shows a rule's shape (a dotted path, one of the ops, and the value the op takes).
 FilterRules = Annotated[list[dict], AfterValidator(_filter_rules), WithJsonSchema({
@@ -142,14 +159,16 @@ class WebhookCreateBody(BaseModel):
     description: Description = ""
     filter: FilterRules = Field(default_factory=list)  # H039 — empty: no rule
     repo: Repository = ""                              # H648 — for deliver=github_review
+    transform: Transform = ""                          # H479 — runs in a container; empty: none
 
     @model_validator(mode="after")
     def _somewhere_to_go(self):
-        from agents.core.webhooks import delivery_problem, review_problem
+        from agents.core.webhooks import TRANSFORM_NOT_FOR_REVIEWS, delivery_problem, review_problem
 
         problem = (delivery_problem(self.deliver, self.deliver_only)
                    or review_problem(self.deliver, self.repo, signed=self.signed,
-                                     target_type=self.target_type, deliver_only=self.deliver_only))
+                                     target_type=self.target_type, deliver_only=self.deliver_only)
+                   or (TRANSFORM_NOT_FOR_REVIEWS if self.transform.strip() and self.deliver == DELIVER_REVIEW else ""))
         if problem:
             raise ValueError(problem)
         return self
@@ -167,6 +186,7 @@ class WebhookUpdateBody(BaseModel):
     description: Description | SkipJsonSchema[None] = None
     filter: FilterRules | SkipJsonSchema[None] = None
     repo: Repository | SkipJsonSchema[None] = None
+    transform: Transform | SkipJsonSchema[None] = None
 
     @model_validator(mode="after")
     def _a_real_change(self):
@@ -236,10 +256,12 @@ async def _audit_webhook(action: str, record: dict) -> None:
     events = json.dumps(record.get("events") or [], ensure_ascii=False)
     prompt = record.get("prompt") if isinstance(record.get("prompt"), str) else ""
     store = _get_webhook_store()
+    source = store.stored_transform(record)
+    script = "unreadable" if source is None else f"sha256:{transform_digest(source)[:16]}" if source else "none"
     rules = store.stored_filter(record)
     rule_count = "unreadable" if rules is None else f"{len(rules)} rule" + ("" if len(rules) == 1 else "s")
     preview = (f"webhook {action}: id={_printable(record.get('id'))} target={_quoted(target)} "
-               f"events={events} prompt={len(prompt)} chars filter={rule_count} "
+               f"transform={script} events={events} prompt={len(prompt)} chars filter={rule_count} "
                f"deliver={store.destination(record)} deliver_only={store.delivers_only(record)} "
                f"repo={_quoted(store.review_repo(record))} "
                f"signed={bool(record.get('signed'))} enabled={store.is_enabled(record)}")
@@ -264,14 +286,26 @@ async def list_webhooks():
     return shown_json({"webhooks": _get_webhook_store().list()})      # H495
 
 
+async def _transform_refusal(source: str):
+    """H479 — why *source* cannot be saved as a transform, as an answer, or None. It is tried
+    where it will run: a hook never keeps a script that this computer cannot start."""
+    if not source.strip():
+        return None
+    problem = await webhook_transform.check(get_orch(), source)
+    return nocache_json({"error": problem.reason}, status_code=problem.status) if problem is not None else None
+
+
 @router.post("/api/webhooks", dependencies=[Depends(admin_guard)])
 async def create_webhook(body: WebhookCreateBody):
     """Create an inbound webhook; the token is returned ONCE."""
+    refusal = await _transform_refusal(body.transform)
+    if refusal is not None:
+        return refusal
     try:
         rec = _get_webhook_store().create(body.target, body.target_type, body.name, signed=body.signed,
                                           events=body.events, prompt=body.prompt, deliver=body.deliver,
                                           deliver_only=body.deliver_only, description=body.description,
-                                          filter=body.filter, repo=body.repo)
+                                          filter=body.filter, repo=body.repo, transform=body.transform)
     except ValueError as exc:
         return error_json(exc, 400, "invalid webhook target")
     await _audit_webhook("create", rec)
@@ -290,15 +324,20 @@ async def update_webhook(hook_id: str, body: WebhookUpdateBody):
         changes = restore_edit({name: (current or {}).get(name) for name in changes}, changes)      # as the list showed it
     except MaskedEdit as exc:
         return nocache_json({"error": str(exc)}, status_code=422)
-    if current is not None and {"deliver", "deliver_only", "repo"} & set(changes):
+    if current is not None and {"deliver", "deliver_only", "repo", "transform"} & set(changes):
         from agents.core.webhooks import delivery_problem
 
         problem = delivery_problem(changes.get("deliver", store.destination(current)),
                                    changes.get("deliver_only", store.delivers_only(current))) \
             or store.review_change_problem(current, **{key: changes[key] for key in
-                                                       ("deliver", "deliver_only", "repo") if key in changes})
+                                                       ("deliver", "deliver_only", "repo", "transform")
+                                                       if key in changes})
         if problem:      # a fixed sentence, not exception text
             return nocache_json({"error": problem}, status_code=422)
+    if current is not None and changes.get("transform", current.get("transform")) != current.get("transform"):
+        refusal = await _transform_refusal(changes["transform"])
+        if refusal is not None:
+            return refusal
     try:
         rec = store.update(hook_id, **changes)
     except ValueError as exc:
@@ -362,6 +401,8 @@ async def test_webhook(hook_id: str, body: WebhookTestBody | None = None):
     receiver = "off" if safe_mode.enabled() else {True: "on", False: "off"}.get(state, "unreadable")
     enabled = store.is_enabled(hook)
     kind, event, text, reason = _classify(store, hook, headers, raw)
+    if receiver == "on" and authenticated and enabled and kind == RUN:
+        kind, text, reason = await _transform(store, hook, raw, event, text)
     # In the order the trigger decides: the receiver, the credential, the hook's switch,
     # then what the delivery itself is.
     status = 200
@@ -372,6 +413,8 @@ async def test_webhook(hook_id: str, body: WebhookTestBody | None = None):
         outcome, status, reason = "refused", 401, f"invalid or missing {'signature' if auth == 'hmac' else 'token'}"
     elif not enabled:
         outcome, status, reason = "refused", 403, "webhook disabled"
+    elif kind == FAILED:
+        outcome, status = "refused", 503
     elif kind != RUN:
         outcome, status = kind, 202
     else:
@@ -652,7 +695,7 @@ def _skipped(store, hook_id: str, event: str, reason: str):
 
 
 def _filtered(store, hook_id: str, reason: str):
-    """H039 — a delivery the payload filter turned away: answered 202 (the sender does
+    """H039, H479 — a delivery the payload filter or the transform turned away: answered 202 (the sender does
     not retry), never run, counted as filtered. The sender is told only that it was: the
     rule (the owner's path, op and value) and the part of the sender's own field it echoes
     stay on the hook (``last_filtered_rule``, admin) and in the admin test report."""
@@ -662,6 +705,56 @@ def _filtered(store, hook_id: str, reason: str):
 
 #: What ``_classify`` decides about an authenticated delivery of an enabled hook.
 RUN, SKIPPED, FILTERED = "run", "skipped", "filtered"
+#: What ``_transform`` adds: the script reached no decision, so the sender's retry must run.
+FAILED = "failed"
+
+
+def _payload(raw: bytes):
+    """A delivery's body: its JSON, or its text when it is none."""
+    try:
+        return json.loads(raw) if raw else {}
+    except Exception:
+        return raw.decode("utf-8", "replace")
+
+
+async def _transform(store, live: dict, raw: bytes, event: str, text: str) -> tuple[str, str, str]:
+    """``(kind, text, reason)`` for a delivery the event list and the rules let through (H479):
+    as it was when the hook has no transform, else what its transform made of it."""
+    source = store.stored_transform(live)
+    if source == "":
+        return RUN, text, ""
+    if source is None:
+        return FAILED, "", "the hook's transform is unreadable: save it again, or remove it"
+    try:
+        given = await asyncio.to_thread(
+            lambda: webhook_transform.delivery_input(event, _payload(raw), text))
+        made = await webhook_transform.run(get_orch(), live["id"], source, given)
+    except webhook_transform.TransformFailed as exc:
+        return FAILED, "", exc.reason
+    return (FILTERED, "", made.dropped) if made.dropped else (RUN, made.text, "")
+
+
+async def _changed_meanwhile(store, live: dict, hook_id: str) -> str:
+    """Why a delivery whose transform took its time must not go on now, or ""."""
+    from agents.core import estop
+
+    if await _receiver_refusal() is not None:
+        return "the webhook receiver was switched off while the transform ran"
+    if await asyncio.to_thread(estop.is_engaged):
+        return "the emergency stop came on while the transform ran"
+    current = store.get(hook_id)
+    if current is None or store.settings_of(current) != store.settings_of(live):
+        return "the hook was changed while its transform ran"
+    return ""
+
+
+def _transform_failed(store, hook_id: str, channel: str, reason: str):
+    """The owner reads why on the hook; the sender is told to try again (a 5xx gives an
+    idempotency key back)."""
+    _record(store, hook_id, channel, False, reason)
+    answer = nocache_json({"ok": False, "error": "the webhook's transform could not run; try again"}, status_code=503)
+    answer.headers["Retry-After"] = "30"
+    return answer
 
 
 def _classify(store, live: dict, headers, raw: bytes) -> tuple[str, str, str, str]:
@@ -672,10 +765,7 @@ def _classify(store, live: dict, headers, raw: bytes) -> tuple[str, str, str, st
     from agents.core.webhooks import (
         delivery_event, event_subscribed, extract_input, filter_verdict, render_prompt)
 
-    try:
-        payload = json.loads(raw) if raw else {}
-    except Exception:
-        payload = raw.decode("utf-8", "replace")
+    payload = _payload(raw)
     event = delivery_event(headers, payload)
     events = store.stored_events(live)
     if events is None:
@@ -697,7 +787,7 @@ def _classify(store, live: dict, headers, raw: bytes) -> tuple[str, str, str, st
         return RUN, event, f"Review {pull.label} at commit {pull.head}: {pull.title}", ""
     template = live.get("prompt") if isinstance(live.get("prompt"), str) else ""
     text = render_prompt(template, payload, event) if template else extract_input(payload)
-    if not text.strip():
+    if not text.strip() and store.stored_transform(live) == "":     # a transform reads the payload itself
         return SKIPPED, event, "", ("the prompt template rendered nothing" if template
                                     else "the delivery carries no text")
     return RUN, event, text, ""
@@ -904,6 +994,14 @@ async def _run_delivery(orch, store, hook: dict, live: dict, hook_id: str, raw: 
         return _skipped(store, hook_id, event, reason)
     if kind == FILTERED:
         return _filtered(store, hook_id, reason)
+    if store.stored_transform(live) != "":
+        # H479 — before the delivery counts as a call: the script may drop it.
+        kind, text, reason = await _transform(store, live, raw, event, text)
+        reason = await _changed_meanwhile(store, live, hook_id) if kind == RUN else reason
+        if kind == FILTERED:
+            return _filtered(store, hook_id, reason)
+        if reason:
+            return _transform_failed(store, hook_id, store.destination(live), reason)
     store.mark_called(hook_id)
     # From here every way out notes the delivery's outcome on the hook, so the detail
     # pane never shows an earlier success for a call that delivered nothing.

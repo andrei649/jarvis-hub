@@ -24,7 +24,8 @@ def test_every_outbound_rule_names_a_module_and_a_test_that_exist():
 #: something; ``docs/EGRESS_INVARIANTS.md`` says to the owner that these are not held.
 NOT_HELD = {
     "a container or a bubblewrap sandbox without a network": """
-        acquisition/sandbox_profile.py codeintel/lsp/confine.py detached_kernel.py session_kernels.py""",
+        acquisition/sandbox_profile.py codeintel/lsp/confine.py detached_kernel.py session_kernels.py
+        webhook_transform.py""",
     "a fixed question to this machine, or a worker of the hub's own code": """
         code_context.py environment_probe.py file_tools.py hardware.py host_probe.py
         kanban/upstream/kanban_db_dispatch.py kanban/upstream/sqlite_runtime.py macos_tcc_anchor.py

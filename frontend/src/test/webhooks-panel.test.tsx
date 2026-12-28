@@ -1056,3 +1056,53 @@ describe('WebhooksPanel — GitHub pull request reviews', () => {
     expect(sent('PATCH')[0].body).toMatchObject({ deliver: 'github_review', repo: 'acme/gears' });
   });
 });
+
+/* H479 — the transform: the owner's script over each delivery. */
+describe('WebhooksPanel H479 transform', () => {
+  const ready = () => waitFor(() => expect(screen.getByText('ci')).toBeTruthy());
+  const SCRIPT = 'import json, sys\nprint(json.load(sys.stdin)["payload"]["id"])';
+
+  it('creates a hook with a transform, and sends none when the box is empty', async () => {
+    render(<WebhooksPanel />);
+    await ready();
+    fireEvent.change(screen.getByLabelText('target'), { target: { value: 'jarvis' } });
+    fireEvent.change(screen.getByLabelText('transform'), { target: { value: SCRIPT } });
+    fireEvent.click(screen.getByRole('button', { name: 'create' }));
+    await waitFor(() => expect(sent('POST')).toHaveLength(1));
+    expect(sent('POST')[0].body.transform).toBe(SCRIPT);
+    fireEvent.click(await screen.findByRole('button', { name: 'I have saved it' }));
+    fireEvent.change(screen.getByLabelText('target'), { target: { value: 'jarvis' } });
+    fireEvent.click(screen.getByRole('button', { name: 'create' }));
+    await waitFor(() => expect(sent('POST')).toHaveLength(2));
+    expect('transform' in sent('POST')[1].body).toBe(false);
+  });
+
+  it('shows the stored script, sends it only when it was edited, and an emptied box removes it', async () => {
+    hooks = [{ ...hooks[0], transform: SCRIPT }];
+    render(<WebhooksPanel />);
+    await ready();
+    fireEvent.click(screen.getByText('ci'));
+    expect(screen.getByLabelText('transform for ci').value).toBe(SCRIPT);
+    fireEvent.change(screen.getByLabelText('description of ci'), { target: { value: 'pager' } });
+    fireEvent.click(screen.getByRole('button', { name: 'save ci' }));
+    await waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+    expect('transform' in sent('PATCH')[0].body).toBe(false);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'save ci' }).disabled).toBe(false));
+    fireEvent.change(screen.getByLabelText('transform for ci'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'save ci' }));
+    await waitFor(() => expect(sent('PATCH')).toHaveLength(2));
+    expect(sent('PATCH')[1].body.transform).toBe('');
+  });
+
+  it('says that an unreadable transform refuses every delivery, and removes it alone', async () => {
+    hooks = [{ ...hooks[0], transform: '', transform_unreadable: true }];
+    render(<WebhooksPanel />);
+    await ready();
+    expect(screen.getByText('transform unreadable')).toBeTruthy();
+    fireEvent.click(screen.getByText('ci'));
+    expect(screen.getByText(/The stored transform is unreadable, so every delivery is refused/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'remove the transform of ci' }));
+    await waitFor(() => expect(sent('PATCH')).toHaveLength(1));
+    expect(sent('PATCH')[0].body).toEqual({ transform: '' });
+  });
+});

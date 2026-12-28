@@ -22,15 +22,17 @@ description, :class:`ReceiverSwitch`, which reads the platform switch so that it
 closed, and :class:`PushLimit`, which caps how often one hook may push.
 
 H039 closes the Hermes row: a declarative **payload filter** (``filter``: ``{path, op,
-value}`` rules over the JSON payload, all of which must hold; ``filter_verdict``) in place
-of Hermes' ``--script`` transform, which ran owner code over attacker-controlled text and
-was deliberately not copied; and a **test delivery** (``WebhookStore.sample_delivery``):
-a sample for the hook's event, signed exactly as a sender must, that the route runs
-through the receive path dry.
+value}`` rules over the JSON payload, all of which must hold; ``filter_verdict``); and a **test
+delivery** (``WebhookStore.sample_delivery``): a sample for the hook's event, signed exactly
+as a sender must, that the route runs through the receive path dry.
 
 H648: GitHub can be the sender as it is. A signed hook accepts GitHub's own signature header,
 and ``deliver: github_review`` (one repository, the hook's ``repo``) turns a pull request
 delivery into a review draft that waits for the owner's approval (``webhook_review.py``).
+
+H479: a hook may also keep a **transform**, the owner's own Python program, which decides after
+the rules what a delivery becomes or that it is dropped. ``webhook_transform.py`` runs it, in a
+container and nowhere else.
 
 File-backed store (JSON under ``memory_logs/webhooks.json``), pure-Python and
 offline-testable. Tokens/signatures are compared with constant-time checks.
@@ -283,6 +285,26 @@ def render_prompt(template: str, payload, event: str) -> str:
     return "".join(out)[:MAX_RENDERED]
 
 
+MAX_TRANSFORM = 8_192        # bytes of a transform's source (H479)
+TRANSFORM_NOT_FOR_REVIEWS = ("github_review reads the pull request itself, so it takes no transform: "
+                             "choose another destination, or remove the transform")
+
+
+def transform_problem(source) -> str:
+    """"" when *source* is a transform a hook may keep ("" is none), else why not."""
+    if not isinstance(source, str) or "\0" in source:
+        return "transform is the text of a Python program"
+    try:
+        size = len(source.encode("utf-8"))
+    except UnicodeEncodeError:
+        return "transform is the text of a Python program"
+    return f"transform is at most {MAX_TRANSFORM} bytes" if size > MAX_TRANSFORM else ""
+
+
+def transform_digest(source: str) -> str:
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()
+
+
 def extract_input(payload) -> str:
     """Derive the agent input text from an arbitrary JSON payload."""
     if isinstance(payload, str):
@@ -296,9 +318,7 @@ def extract_input(payload) -> str:
     return str(payload)
 
 
-# H039 — the payload filter. Hermes' ``--script`` ran an owner-supplied transform over
-# the inbound payload, which is attacker-controlled text; it was not copied. A hook gets
-# a list of declarative rules instead, all of which must hold (AND) for a delivery to go
+# H039 — the payload filter: a list of declarative rules, all of which must hold (AND) for a delivery to go
 # on; a rule reads one path of the payload (as a template placeholder does) and compares
 # it. There is deliberately no regex op: a pattern over attacker-controlled text can be made
 # to backtrack for as long as the sender likes (an alternation repeated in sequence doubles
@@ -716,7 +736,7 @@ class WebhookStore(JsonStore):
     def create(self, target: str, target_type: str = "agent", name: str = "",
                signed: bool = False, events=None, prompt: str = "", *,
                deliver: str = DELIVER_LOG, deliver_only: bool = False, description: str = "",
-               filter=None, repo: str = "") -> dict:
+               filter=None, repo: str = "", transform: str = "") -> dict:
         """Create a webhook; returns the full record incl. the (only) token.
 
         When *signed*, also provisions an HMAC ``signing_secret`` (returned once)
@@ -730,7 +750,9 @@ class WebhookStore(JsonStore):
         problem = (destination_problem(deliver) or delivery_problem(deliver, deliver_only)
                    or review_problem(deliver, repo, signed=bool(signed), target_type=target_type,
                                      deliver_only=deliver_only)
-                   or (filter_problem(filter) if filter is not None else ""))
+                   or (filter_problem(filter) if filter is not None else "")
+                   or transform_problem(transform)
+                   or (TRANSFORM_NOT_FOR_REVIEWS if transform.strip() and deliver == DELIVER_REVIEW else ""))
         if problem:
             raise ValueError(problem)
         hook_id = secrets.token_urlsafe(8).replace("-", "_")  # a CLI positional: never "-h…"
@@ -751,6 +773,7 @@ class WebhookStore(JsonStore):
             "description": str(description or "")[:MAX_DESCRIPTION],
             "filter": normalize_filter(filter),
             "repo": repo or "",
+            "transform": transform if transform.strip() else "",
             "created_at": time.time(),
             "calls": 0,
             "skipped": 0,
@@ -789,14 +812,19 @@ class WebhookStore(JsonStore):
         return self.update(hook_id, enabled=enabled)
 
     _EDITABLE = ("enabled", "events", "prompt", "deliver", "deliver_only", "description", "filter",
-                 "repo")
+                 "repo", "transform")
+
+    @classmethod
+    def settings_of(cls, rec: dict) -> dict:
+        """What the owner can change on a hook, without its counters: equal while nothing changed."""
+        return {key: rec.get(key) for key in cls._EDITABLE}
 
     def update(self, hook_id: str, *, enabled: Optional[bool] = None, events=None,
                prompt: Optional[str] = None, deliver: Optional[str] = None,
                deliver_only: Optional[bool] = None, description: Optional[str] = None,
-               filter=None, repo: Optional[str] = None) -> Optional[dict]:
+               filter=None, repo: Optional[str] = None, transform: Optional[str] = None) -> Optional[dict]:
         """Change a hook's switch, event list, prompt template, destination,
-        description or payload filter (H153, H039): the masked record, or None when
+        description, payload filter or transform (H153, H039, H479): the masked record, or None when
         unknown. A save that fails undoes the change in memory. A change to where a
         delivery goes is refused when it would leave deliver-only on the log; a change
         to anything else is not (a record from before that rule can still be switched
@@ -818,8 +846,13 @@ class WebhookStore(JsonStore):
                                        else self.delivers_only(rec))
             if problem:
                 raise ValueError(problem)
-        if deliver is not None or deliver_only is not None or repo is not None:
-            problem = self.review_change_problem(rec, deliver=deliver, deliver_only=deliver_only, repo=repo)
+        if transform is not None:
+            problem = transform_problem(transform)
+            if problem:
+                raise ValueError(problem)
+        if any(value is not None for value in (deliver, deliver_only, repo, transform)):
+            problem = self.review_change_problem(rec, deliver=deliver, deliver_only=deliver_only, repo=repo,
+                                                 transform=transform)
             if problem:
                 raise ValueError(problem)
         before = {key: rec[key] for key in self._EDITABLE if key in rec}
@@ -839,6 +872,8 @@ class WebhookStore(JsonStore):
             rec["filter"] = normalize_filter(filter)
         if repo is not None:
             rec["repo"] = repo
+        if transform is not None:
+            rec["transform"] = transform if transform.strip() else ""
         try:
             self._save()
         except Exception:
@@ -898,8 +933,20 @@ class WebhookStore(JsonStore):
         value = rec.get("repo")
         return value if _review.valid_repo(value) else ""
 
-    def review_change_problem(self, rec: dict, *, deliver=None, deliver_only=None, repo=None) -> str:
+    @staticmethod
+    def stored_transform(rec: dict) -> Optional[str]:
+        """A hook's transform (H479): "" for none, and None when a hand edit left something
+        that is no program. The trigger reads None as "could not run", never as "none"."""
+        source = rec.get("transform", "")
+        return None if transform_problem(source) else source if source.strip() else ""
+
+    def review_change_problem(self, rec: dict, *, deliver=None, deliver_only=None, repo=None,
+                              transform=None) -> str:
         """Why a hook may not take these changes to where it delivers (H648), or ""."""
+        if transform is None:
+            transform = self.stored_transform(rec)
+        if transform != "" and (deliver if deliver is not None else self.destination(rec)) == DELIVER_REVIEW:
+            return TRANSFORM_NOT_FOR_REVIEWS
         return review_problem(
             deliver if deliver is not None else self.destination(rec),
             repo if repo is not None else self.review_repo(rec),
@@ -931,6 +978,11 @@ class WebhookStore(JsonStore):
         if rules is None:
             safe["filter_unreadable"] = True
         safe["repo"] = self.review_repo(rec)
+        source = self.stored_transform(rec)
+        safe["transform"] = source or ""
+        safe["transform_sha256"] = transform_digest(source) if source else ""
+        if source is None:
+            safe["transform_unreadable"] = True
         safe["filtered"] = rec["filtered"] if isinstance(rec.get("filtered"), int) else 0
         for key in ("last_delivery", "last_test"):
             if not isinstance(rec.get(key), dict):
@@ -1010,8 +1062,8 @@ class WebhookStore(JsonStore):
             self._save()
 
     def mark_filtered(self, hook_id: str, reason: str) -> None:
-        """A delivery the payload filter turned away (H039): counted apart from calls and
-        skips, with the rule that turned it away, so the owner can see what a rule does."""
+        """A delivery the payload filter or the transform turned away (H039, H479): counted apart from calls and
+        skips, with what turned it away, so the owner can see what a rule or script does."""
         rec = self._hooks.get(hook_id)
         if rec:
             rec["filtered"] = (rec["filtered"] if isinstance(rec.get("filtered"), int) else 0) + 1

@@ -33,8 +33,11 @@
    hook's own receive path, dry (nothing runs, nothing is pushed, no call is counted), and
    the detail pane shows what a real delivery like it would do; and the payload filter (a
    JSON list of {path, op, value} rules, all of which must hold), edited in the detail
-   pane, with what it turned away. The filter is the safe stand-in for Hermes' --script
-   transform, which ran owner code over attacker-controlled text and was not copied. */
+   pane, with what it turned away.
+
+   H479 — the transform: a small Python script of the owner's that turns each delivery into
+   the text to pass on, or drops it. The hub runs it in a container without network. It is
+   sent only when it was edited, so another field can be saved while Docker is down. */
 import React, { useEffect, useRef, useState } from 'react';
 import { say } from '../romanian/words';
 import { appUrl } from '../base-path';
@@ -60,6 +63,8 @@ const REVIEW_NOTE = 'When a pull request of this repository is opened or updated
   + 'The prompt above is what the reviewer should look at, sent as written.';
 export const DELIVER_ONLY_NEEDS_A_CHANNEL = 'deliver only needs a channel: with log the sender’s text would go nowhere';
 export const FILTER_NOT_JSON = 'the filter is a JSON list of rules, e.g. [{"path": "ref", "op": "eq", "value": "refs/heads/main"}]';
+const TRANSFORM_HINT = 'transform: Python that reads {"event", "payload", "text"} as JSON on stdin and prints the text to pass on '
+  + '(prints nothing or [SILENT], or a nonzero exit: the delivery is dropped; empty: none)';
 /** What a test delivery found (H039), as the hub's schema spells it. */
 export type TestReport = components['schemas']['WebhookTestReport'];
 const PUSH_NOTE = 'A push is the text as written (nothing is formatted; a link shows its address), is not sent '
@@ -97,6 +102,8 @@ export type SubscriptionChange = {
   events: string[]; prompt: string; deliver: string; deliver_only: boolean; description: string;
   /** Absent when the owner left an unreadable filter alone: saving another field must not clear it. */
   filter?: unknown[];
+  /** Sent only when the owner edited it (H479); '' removes it. */
+  transform?: string;
   /** Sent only with github_review (H648): the repository it reviews. */
   repo?: string;
 };
@@ -124,7 +131,7 @@ export function parseFilter(text: string): unknown[] | null {
     empty says, on the button, that it now runs every event. A filter that is not a JSON
     list is refused here, before anything is posted. */
 function Subscription({ hook, label, held, onSave, onProblem }: {
-  hook: any; label: string; held: boolean; onSave: (change: SubscriptionChange) => void; onProblem: (text: string) => void;
+  hook: any; label: string; held: boolean; onSave: (change: Partial<SubscriptionChange>) => void; onProblem: (text: string) => void;
 }) {
   const unreadable = !!hook.events_unreadable;
   const [events, setEvents] = useState(unreadable ? '' : arr(hook, 'events').join(', '));
@@ -136,6 +143,9 @@ function Subscription({ hook, label, held, onSave, onProblem }: {
   const filterBad = !!hook.filter_unreadable;
   const [filter, setFilter] = useState(filterBad ? '' : filterText(hook));
   const [filterEdited, setFilterEdited] = useState(false);
+  const transformBad = !!hook.transform_unreadable;
+  const storedTransform = String(hook.transform || '');
+  const [transform, setTransform] = useState(storedTransform);
   const everyEvent = unreadable && parseEvents(events).length === 0;
   // An unreadable filter filters every delivery. It is pre-filled with nothing, so saving
   // another field must not send an empty list (that would reopen the hook): the filter is
@@ -149,6 +159,7 @@ function Subscription({ hook, label, held, onSave, onProblem }: {
     }
     const change: SubscriptionChange = { events: parseEvents(events), prompt, deliver, deliver_only: deliverOnly, description };
     if (!filterBad || filterEdited) change.filter = rules;
+    if (transform !== storedTransform) change.transform = transform;
     if (deliver === REVIEW) change.repo = repo.trim();
     onSave(change);
   };
@@ -169,6 +180,15 @@ function Subscription({ hook, label, held, onSave, onProblem }: {
         onChange={(e) => { setFilter(e.target.value); setFilterEdited(true); }}
         placeholder='filter: JSON rules every delivery must satisfy, e.g. [{"path": "ref", "op": "eq", "value": "refs/heads/main"}] (ops: eq ne contains startswith endswith glob in exists missing; empty: no rule)'
         style={{ ...codeS, minHeight: 40 }} />
+      {transformBad && (
+        <div role="status" style={{ ...noteS, color: 'var(--amber)' }}>
+          The stored transform is unreadable, so every delivery is refused. Write a new one, or{' '}
+          <button className="tool-btn" disabled={held} onClick={() => onSave({ transform: '' })}
+            aria-label={`remove the transform of ${label}`}>remove it</button>
+        </div>
+      )}
+      <textarea aria-label={`transform for ${label}`} value={transform} onChange={(e) => setTransform(e.target.value)}
+        placeholder={TRANSFORM_HINT} spellCheck={false} style={{ ...codeS, minHeight: 60 }} />
       <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
         <select aria-label={`deliver ${label} to`} value={deliver} onChange={(e) => setDeliver(e.target.value)} style={inpS}>
           {DESTINATIONS.map((d) => <option key={d} value={d}>{say(d)}</option>)}
@@ -311,6 +331,7 @@ function InboundWebhooks() {
   const [deliverOnly, setDeliverOnly] = useState(false);
   const [description, setDescription] = useState('');
   const [filter, setFilter] = useState('');
+  const [transform, setTransform] = useState('');
   const [repo, setRepo] = useState('');
   const [created, setCreated] = useState<any>(null);
   const [open, setOpen] = useState('');
@@ -360,6 +381,7 @@ function InboundWebhooks() {
     setBusy(true);
     apiPost(HOOKS_PATH, { name: name.trim(), target: target.trim(), target_type: targetType, signed,
       events: parseEvents(events), prompt, deliver, deliver_only: deliverOnly, description: description.trim(), filter: rules,
+      ...(transform.trim() ? { transform } : {}),
       ...(deliver === REVIEW ? { repo: repo.trim() } : {}) },
       { admin: true })
       .then((rec: any) => {
@@ -372,6 +394,7 @@ function InboundWebhooks() {
         setDeliverOnly(false);
         setDescription('');
         setFilter('');
+        setTransform('');
         setRepo('');
         setNote('');
         list.reload();
@@ -415,7 +438,7 @@ function InboundWebhooks() {
       })
       .finally(() => { hold(hook.id, false); list.reload(); if (gone) setFocusKey('create'); });
   };
-  const save = (hook: any, change: SubscriptionChange) => {
+  const save = (hook: any, change: Partial<SubscriptionChange>) => {
     if (change.deliver_only && change.deliver === 'log') {
       setNote(DELIVER_ONLY_NEEDS_A_CHANNEL);
       return;
@@ -530,6 +553,8 @@ function InboundWebhooks() {
           value={prompt} maxLength={2000} onChange={(e) => setPrompt(e.target.value)} style={{ ...taS, minHeight: 40 }} />
         <textarea aria-label="filter" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ ...codeS, minHeight: 40 }}
           placeholder='filter: JSON rules every delivery must satisfy, e.g. [{"path": "ref", "op": "eq", "value": "refs/heads/main"}] (ops: eq ne contains startswith endswith glob in exists missing; empty: no rule)' />
+        <textarea aria-label="transform" value={transform} onChange={(e) => setTransform(e.target.value)}
+          placeholder={TRANSFORM_HINT} spellCheck={false} style={{ ...codeS, minHeight: 40 }} />
         <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           <label style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>deliver to{' '}
             <select aria-label="deliver to" value={deliver} onChange={(e) => setDeliver(e.target.value)} style={inpS}>
@@ -573,6 +598,9 @@ function InboundWebhooks() {
               {hook.filter_unreadable
                 ? <Tag c="var(--amber)">filter unreadable</Tag>
                 : arr(hook, 'filter').length > 0 && <Tag>{`${arr(hook, 'filter').length} rule${arr(hook, 'filter').length === 1 ? '' : 's'}`}</Tag>}
+              {hook.transform_unreadable
+                ? <Tag c="var(--amber)">transform unreadable</Tag>
+                : hook.transform && <Tag>transform</Tag>}
               <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
                 <button className="tool-btn" disabled={held} onClick={() => runTest(hook)} aria-label={`test ${label}`}
                   title="post a signed sample through this hook's receive path, dry: nothing runs, nothing is pushed">test</button>
@@ -611,6 +639,7 @@ function InboundWebhooks() {
                   {hook.filtered ?? 0} filtered{hook.last_filtered_rule ? ` · last filtered: ${hook.last_filtered_rule}` : ''}
                   {' · '}{hook.filter_unreadable ? 'filter unreadable: every delivery is filtered'
                     : arr(hook, 'filter').length ? `${arr(hook, 'filter').length} filter rule${arr(hook, 'filter').length === 1 ? '' : 's'}, all must hold` : 'no filter rule'}
+                  {hook.transform ? ' · a transform, in a container of its own' : ''}
                 </div>
                 <div>
                   {hook.deliver_only === true ? `deliver only: no turn, the text goes to ${hook.deliver || 'log'}`
@@ -628,7 +657,7 @@ function InboundWebhooks() {
                 <div>{hook.deliver_only === true ? 'The sender’s text reaches you labelled with this hook.'
                   : 'Each delivery runs as an inbound, untrusted turn.'}</div>
                 {hook.deliver && hook.deliver !== 'log' ? <div>{hook.deliver === REVIEW ? REVIEW_NOTE : PUSH_NOTE}</div> : null}
-                <Subscription key={`${hook.id}:${hook.events_unreadable ? '!' : arr(hook, 'events').join(',')}:${hook.prompt || ''}:${hook.deliver}:${hook.deliver_only}:${hook.repo || ''}:${hook.description || ''}:${hook.filter_unreadable ? '!' : filterText(hook)}`}
+                <Subscription key={`${hook.id}:${hook.events_unreadable ? '!' : arr(hook, 'events').join(',')}:${hook.prompt || ''}:${hook.deliver}:${hook.deliver_only}:${hook.repo || ''}:${hook.description || ''}:${hook.filter_unreadable ? '!' : filterText(hook)}:${hook.transform_unreadable ? '!' : hook.transform || ''}`}
                   hook={hook} label={label} held={held} onSave={(change) => save(hook, change)} onProblem={setNote} />
               </div>
             )}

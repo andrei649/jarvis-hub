@@ -841,7 +841,7 @@ def _cli(argv, hub):
 
 
 def test_webhook_verbs_are_in_the_tree_and_the_completion():
-    assert command_tree(build_parser())["webhook"] == ["list", "remove", "subscribe", "test"]
+    assert command_tree(build_parser())["webhook"] == ["list", "outbound", "remove", "subscribe", "test"]
     assert "webhook) COMPREPLY" in completion_script("bash")
 
 

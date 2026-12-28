@@ -769,6 +769,43 @@ historical runs. The current web Jobs panel retains its diagnostic view and
 legacy note editor; dedicated controls for these operations and cross-job source
 selection remain open.
 
+## Drop or rewrite a webhook's deliveries with your own script
+
+Rules (**filter** on the hook) can turn deliveries away by the value of a field. When that is
+not enough, give the hook a small Python script. It reads each delivery and prints the text
+that the agent, the workflow or the channel gets. With **deliver only** no model runs at all.
+
+```python
+import json, sys
+
+delivery = json.load(sys.stdin)          # {"event": ..., "payload": ..., "text": ...}
+build = delivery["payload"]
+if build["status"] == "ok":
+    sys.exit(0)                          # printed nothing: this delivery is dropped
+print(f"Build {build['id']} failed on {build['branch']}")
+```
+
+Paste it under **transform** on the hook in **WEBHOOKS**, or save it with the hook:
+`nerva webhook subscribe jarvis --name builds --transform builds.py`. Then try it without
+running anything: `nerva webhook test ID --payload '{"id": 8, "status": "failed", "branch": "main"}'`.
+
+| The script | What happens |
+| --- | --- |
+| prints text | The text goes on, once, marked as text from outside. |
+| prints nothing or only `[SILENT]`, or ends with an exit code other than 0 | The delivery is dropped. The sender gets 202 and does not try again. The hook counts it as filtered and shows why, with the last line of an error. |
+| takes more than 5 seconds, prints more than 32 KB or something that is not UTF-8, runs out of memory, or cannot start | Nothing is passed on and nothing is dropped. The sender gets 503, and its retry runs the script again. The reason is under the hook's last delivery. |
+
+An error in the script ends it with exit code 1, so it drops the delivery. Catch what you do not
+want to lose. `text` is what the hook would have passed on without the script: the filled prompt
+template, or the payload's text. The event list and the rules come first.
+
+The payload is written by whoever sends it, so the script runs in a Docker container of its own:
+no network, none of your files, and gone when it ends. It cannot run any other way. You need
+Docker and the image `python:3.12-slim` (`docker pull python:3.12-slim`), and Nerva saves a
+script only after its container started. Two scripts run at once; a delivery that waits longer
+than 10 seconds for its turn gets 503. The emergency stop holds them. A script is at most 8 KB,
+uses the standard library only, and cannot be put on a `github_review` hook.
+
 ## Review GitHub pull requests from a webhook
 
 A webhook can start one of your agents when a pull request is opened or updated. The

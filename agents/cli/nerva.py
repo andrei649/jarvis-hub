@@ -1234,6 +1234,10 @@ def build_parser() -> argparse.ArgumentParser:
     webhook_subscribe.add_argument("--filter", default=None,
                                    help='JSON list of rules every delivery must satisfy, e.g. \'[{"path": "ref", "op": "eq", '
                                         '"value": "refs/heads/main"}]\'; ops: eq ne contains startswith endswith glob in exists missing')
+    webhook_subscribe.add_argument("--transform", default=None, metavar="FILE",
+                                   help="a Python script that reads each delivery ({event, payload, text} as JSON on stdin) "
+                                        "and prints the text to pass on; no output, [SILENT] or a nonzero exit drops it "
+                                        "(runs in a Docker container without network)")
     webhook_subscribe.add_argument("--json", action="store_true")
     webhook_list = webhook_verbs.add_parser("list", help="every hook, its credential kind, switch, calls and filter")
     webhook_list.add_argument("--json", action="store_true")
@@ -8360,6 +8364,17 @@ def _json_option(flag: str, text: str, *, an_object: bool = False):
     return value
 
 
+def _script_file(flag: str, name: str) -> str:
+    try:
+        with open(name, encoding="utf-8-sig") as script:
+            text = script.read(100_000)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise argparse.ArgumentTypeError(f"{flag}: {name} cannot be read ({getattr(exc, 'strerror', None) or exc})") from None
+    if not text.strip():
+        raise argparse.ArgumentTypeError(f"{flag}: {name} is empty")
+    return text
+
+
 def _webhook_line(hook: dict) -> str:
     """One hook as ``list`` shows it: id, name, target, credential kind, switch, and
     what narrows or routes its deliveries."""
@@ -8380,6 +8395,10 @@ def _webhook_line(hook: dict) -> str:
         parts.append("filter: unreadable")
     elif rules:
         parts.append(f"filter: {len(rules)} rule" + ("" if len(rules) == 1 else "s"))
+    if hook.get("transform_unreadable"):
+        parts.append("transform: unreadable")
+    elif hook.get("transform_sha256"):
+        parts.append(f"transform: {str(hook['transform_sha256'])[:12]}")
     parts.append(f"calls {int(hook.get('calls') or 0)}")
     return "  ".join(parts)
 
@@ -8423,7 +8442,9 @@ def cmd_webhook(ns: argparse.Namespace, ctx: Context) -> int:
             body["filter"] = _json_option("--filter", ns.filter)
         if ns.repo:
             body["repo"] = ns.repo
-        reply = client.post(_WEBHOOK_PATH, body)
+        if ns.transform is not None:
+            body["transform"] = _script_file("--transform", ns.transform)
+        reply = client.post(_WEBHOOK_PATH, body, **({"timeout": 45.0} if ns.transform is not None else {}))
         reply = reply if isinstance(reply, dict) else {}
         if ns.json:
             ctx.dump(reply)
@@ -8464,7 +8485,7 @@ def cmd_webhook(ns: argparse.Namespace, ctx: Context) -> int:
     if ns.payload is not None:
         body["payload"] = _json_option("--payload", ns.payload, an_object=True)
     try:
-        reply = client.post(path + "/test", body)
+        reply = client.post(path + "/test", body, timeout=45.0)      # a transform may first wait for its turn
     except HubError as exc:
         if exc.status == 404:
             ctx.err.write(f"no webhook {ns.hook_id}; nothing to test\n")
