@@ -148,7 +148,7 @@ def refusal(agent: str, place: dict[str, Any]) -> AgentOverrideError | None:
     """Why *agent* may not have this override, whatever this hub can reach right now."""
     from . import managed_agents
     from .llm.hybrid_router import CLOUD_ONLY_AGENTS, LOCAL_ONLY_AGENTS, registry_policy
-    from .session_runtime import LOCAL_PROVIDERS
+    from .session_runtime import LOCAL_PROVIDERS, ollamas_cloud
 
     if place.get("enabled") is False and agent == ALWAYS_ON:
         return AgentOverrideError(f"{agent} cannot be turned off: every turn no other agent takes "
@@ -160,7 +160,8 @@ def refusal(agent: str, place: dict[str, Any]) -> AgentOverrideError | None:
     local = choice["provider"] in LOCAL_PROVIDERS
     if agent == "howard":
         return AgentOverrideError("howard always works with his own local model", "model_not_approved")
-    if not local and (agent in LOCAL_ONLY_AGENTS or registry_policy(agent) == "local"):
+    away = not local or ollamas_cloud(None, choice["provider"], name)
+    if away and (agent in LOCAL_ONLY_AGENTS or registry_policy(agent) == "local"):
         return AgentOverrideError(f"{agent} works only on this machine, so {choice['provider']}:{name} "
                                   "is not approved for this agent", "model_not_approved")
     if local and agent in CLOUD_ONLY_AGENTS:

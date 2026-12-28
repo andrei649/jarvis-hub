@@ -18,12 +18,13 @@ import httpx
 from . import cloud_ledger
 from .reasoning_effort import ReasoningEffortRefused, clamp_vocabulary
 from .auth_rotation import AuthLease
-from .base import LLMBackend, _emit, cloud_cap
+from .base import LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
 from .egress import llm_async_client
 from .gemini_context import CachedContentRejected, GeminiRequestBinding
 from .model_config import DEFAULT_GEMINI_FLASH_MODEL
 from .provider_errors import (
     GEMINI_DEGRADED_REPLY,
+    ProviderSaidNo,
     log_provider_failure,
     raise_if_reported,
     read_error_head,
@@ -575,6 +576,7 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
     ) -> str:
         full = ""
         finish = None
+        visible = ThinkingStreamFilter()
         rg = RepetitionStreamGuard()   # H393: never paint a loop live
         pending_usage = None
         invalid_usage = False
@@ -642,15 +644,18 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
                     if text:
                         full += text
                         if on_token:
-                            await _emit(on_token, rg.feed(text))
+                            await _emit(on_token, rg.feed(visible.feed(text)))
                 else:
                     exhausted = True
         # EOF and successful context-manager close are both required. A later frame
         # replaces eligibility; an earlier snapshot is never a final-count fallback.
         if exhausted and not invalid_usage and pending_usage is not None:
             report_text_usage(pending_usage)
+        if exhausted and not full and finish is None:
+            raise ProviderSaidNo(kind="idle_timeout")       # closed before a word and without its end
         answer = self._finalize_cloud(full, finish, model)
         if on_token:   # H393: withheld text reaches the bubble iff the answer is kept
+            await _emit(on_token, rg.feed(visible.flush()))
             await _emit(on_token, rg.release(self._shown(answer)))
         return self._or_refused(answer, finish, "gemini", model)
 

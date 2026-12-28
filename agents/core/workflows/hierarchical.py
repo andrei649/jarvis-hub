@@ -16,6 +16,7 @@ import logging
 import re
 
 from ..llm import local_turn
+from ..llm_control import written_by_a_person
 from ..memory import local_hold
 from ..turn_runtime import TURN_CAPACITY_REPLY, not_answered
 
@@ -48,13 +49,13 @@ class HierarchicalManager:
         self.manager_agent = manager_agent
         self.max_retries = max(0, min(MAX_RETRIES_CAP, int(max_retries)))
 
-    async def _run(self, agent: str, prompt: str) -> str:
+    async def _run(self, agent: str, prompt: str, *, written: str = "") -> str:
         from ..agent_overrides import refusal_here
 
         if off := refusal_here(self._orch, agent, "workflow"):   # H260
             return f"[error:{off}]"
         try:
-            with local_hold.run_step():
+            with local_hold.run_step(), written_by_a_person(written):
                 reply = await self._orch.handle_input(prompt, channel="workflow", agent_override=agent)
             return f"[error:{reply}]" if not_answered(reply) else reply
         except Exception:
@@ -71,7 +72,7 @@ class HierarchicalManager:
             prompt = _render(prompt_tmpl, {**ctx, "_goal": goal})
             if feedback:
                 prompt = f"{prompt}\n\n[Manager feedback]: {feedback}"
-            out = await self._run(used_agent, prompt)
+            out = await self._run(used_agent, prompt, written=prompt_tmpl)
             if _ok(out) or out == _HUB_FULL:        # full: another try would only wait again
                 break
             # redistribute: prefer a fallback agent, carry corrective feedback

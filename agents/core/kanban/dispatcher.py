@@ -329,6 +329,10 @@ class KanbanDispatcher:
         self.runner = runner
         self._unwell: set[str] = set()          # boards that could not be read, said once each
         self._planning = triage.AutoPass(orch, self.home)
+        #: Set by the hub's loop, which has other work: a pass there does not wait for the planning
+        #: model, that may take minutes for one card.
+        self.plans_beside = False
+        self._plan: asyncio.Task | None = None
 
     def _enabled(self):
         return all(
@@ -384,7 +388,7 @@ class KanbanDispatcher:
     async def tick(self):
         """One whole pass: look after every board, propose the cards whose date has come on the other
         boards, then work on the default one, and last, when the owner turned it on, plan the oldest
-        cards in Triage: that waits for a model."""
+        cards in Triage: that waits for a model, or with :attr:`plans_beside` goes on by itself."""
         watched = await self.watch()
         reclaimed, asked = watched["reclaimed"], []
         for board in watched["due"]:
@@ -399,9 +403,32 @@ class KanbanDispatcher:
         answer = await self._dispatch(board="default", limit=4, by_hub=True)
         answer["queued"] = [*answer["queued"], *asked]
         reclaimed += answer.get("reclaimed", ())
-        planned = await self._planning.run(self._boards, lambda: self._admission_limits(None)[0] > 0, self._say_unwell)
+        planned = self._plan_beside() if self.plans_beside else await self._plan_some()
         return {**answer, **({"reclaimed": reclaimed} if reclaimed else {}),
                 **({"planned": [outcome.task_id for outcome in planned]} if planned else {})}
+
+    async def _plan_some(self):
+        return await self._planning.run(self._boards, lambda: self._admission_limits(None)[0] > 0, self._say_unwell)
+
+    def _plan_beside(self):
+        """One planning pass at a time, in a task that ends with the one it was started from."""
+        if self._plan is not None and not self._plan.done():
+            return []
+
+        async def plan():
+            try:
+                await self._plan_some()
+            except Exception:
+                logger.warning("Kanban cards in Triage could not be planned", exc_info=True)
+
+        def stop(_loop):
+            task.cancel()
+
+        task = self._plan = asyncio.create_task(plan())
+        loop = asyncio.current_task()
+        loop.add_done_callback(stop)
+        task.add_done_callback(lambda _task: loop.remove_done_callback(stop))
+        return []
 
     async def watch(self):
         """Look after every board: let go of the cards whose worker is gone, wake the parked ones

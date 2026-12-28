@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
+from agents.core.llm_control import written_by_a_person
 from agents.core.routers._deps import admin_guard, refused_to_guests, user_guard
 from agents.core.security.store_seal import MaskedEdit, restore_edit
 from agents.core.session_access import without_words
@@ -223,7 +224,8 @@ async def generate_workflow_step(body: GenerateStepBody):
     llm = None
     if orch:
         async def _llm(prompt: str) -> str:
-            return await orch.handle_input(prompt, channel="builder")
+            with written_by_a_person(""):        # a step is described here, not run
+                return await orch.handle_input(prompt, channel="builder")
         llm = _llm
     cfg = await generate_step(body.description, agents_list, llm=llm)
     return nocache_json({"ok": True, "step": cfg})

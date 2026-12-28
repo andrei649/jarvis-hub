@@ -5118,7 +5118,7 @@ class Orchestrator:
 
         # Natural-language LLM-backend control (start / load / unload / status).
         if not bundle_loaded and self._chat_control_enabled():
-            llm_ctl = detect_llm_control(text)
+            llm_ctl = detect_llm_control(llm_control.own_words(text))
             if llm_ctl:
                 reply = await self._run_llm_control(*llm_ctl, channel=channel)
                 if reply:
@@ -5894,6 +5894,8 @@ class Orchestrator:
             from .llm.auxiliary_routes import note_other_source
 
             note_other_source("lookup")     # H066: before the model runs, so the reason is known
+            if plugin_gatherer.holds_outside_text(found):
+                mark_turn_recall_tainted()  # as after a tool that read the same: an action planned from it asks
         return found
 
     def _extract_location(self, text: str) -> str:

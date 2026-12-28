@@ -354,7 +354,7 @@ of it. A guest gets the code and the words, without the provider, the model or t
 | `rate_limited` | too many requests | when the provider names a wait of at most 10 seconds: after that wait, twice at most. A longer wait is told to you |
 | `overloaded`, `server_error` | the provider has too much work, or failed | twice at most |
 | `unreachable` | no connection was made | once |
-| `idle_timeout` | connected, then silent, or cut off before the answer was finished | no: the first request may still be running, and would be paid for twice |
+| `idle_timeout` | connected, then silent, or cut off before the answer was finished, also when a stream closed without a single word | no: the first request may still be running, and would be paid for twice |
 | `context_overflow` | the conversation is longer than the model can read | no. `/compress` or `/new` |
 | `billing` | the account has no credit left; the billing page is linked when Nerva knows it | no |
 | `auth` | the key or the account was refused | no, but the next key of the same provider is tried |
@@ -454,7 +454,7 @@ setting is right — trust `runtime_resolves` then. And a wrong `llm.*_url` show
 
 | Failure mode | What you see | Fix |
 |---|---|---|
-| app open but server off | `lm_studio=connection_refused`; `provider_offline` | **Developer → Start Server** in LM Studio, or ask in chat "start LM Studio" (needs `llm.control_enabled` and `llm.chat_control`) |
+| app open but server off | `lm_studio=connection_refused`; `provider_offline` | **Developer → Start Server** in LM Studio, or ask in chat "start LM Studio" (needs `llm.control_enabled` and `llm.chat_control`). In a room, a note or a workflow only what you wrote yourself is read as such a request |
 | wrong address / port in the setting | `lm_studio=ok` (or the server runs elsewhere) but `runtime_resolves` = `provider_offline` | `nerva config get llm.lm_studio_url`; set it to where the server listens: `nerva config set llm.lm_studio_url http://127.0.0.1:1234` (or `JARVIS_LM_STUDIO_URL`) |
 | server busy | `lm_studio=timeout` | a model is loading; wait |
 | server error | `lm_studio=http_status:500` (any `lm_studio=http_status:` code) | the LM Studio developer log names it; reload the model |

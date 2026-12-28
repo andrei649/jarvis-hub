@@ -7,7 +7,7 @@ from dataclasses import replace
 import httpx
 
 from . import cloud_ledger
-from .base import LLMBackend, _emit, cloud_cap
+from .base import LLMBackend, ThinkingStreamFilter, _emit, cloud_cap
 from .egress import llm_async_client
 from .provider_errors import ProviderSaidNo, note_provider_failure, read_error_head
 from .provider_request import (
@@ -262,10 +262,10 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
         return turn
 
     def _worded(self, turn, model):
-        """*turn* with the fixed reply in place of a blank one that the output limit ended (H392)."""
-        if turn.finish_reason != "length":
-            return turn
-        return replace(turn, content=self._finalize_cloud(turn.content, turn.finish_reason, model))
+        """*turn* without inline reasoning, and with the fixed reply in place of a blank one that the
+        output limit ended (H392)."""
+        return replace(turn, content=self._finalize_cloud(
+            turn.content, turn.finish_reason, model, calls=bool(turn.tool_calls)))
 
     async def _read_stream(self, payload, profile, say, *, max_stream, max_event, max_events):
         """One streamed answer: ``(its text, the completed turn or None, unread bytes)``. Each
@@ -347,10 +347,11 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
             temperature,
         )
         payload["stream"] = True
+        visible = ThinkingStreamFilter()
         guard = RepetitionStreamGuard()   # H393: never paint a loop live
 
         async def say(delta):
-            await _emit(on_token, guard.feed(delta))
+            await _emit(on_token, guard.feed(visible.feed(delta)))
 
         try:
             full, terminal, rest = await self._read_stream(
@@ -370,6 +371,7 @@ class ResponsesBackend(AdmittedClientMixin, LLMBackend):
         report_text_usage(terminal.usage)
         answer = self._finalize_cloud(full, terminal.finish_reason, model)
         if on_token:   # H393: withheld text reaches the bubble iff the answer is kept
+            await _emit(on_token, guard.feed(visible.flush()))
             await _emit(on_token, guard.release(self._shown(answer)))
         return answer
 

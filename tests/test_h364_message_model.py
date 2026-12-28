@@ -300,6 +300,61 @@ async def test_a_model_that_ollama_runs_in_its_own_cloud_is_not_taken_for_a_loca
         await get_local_model_inventory(force_refresh=True)
 
 
+@pytest_asyncio.fixture(loop_scope="module")
+async def away(hub, monkeypatch):  # noqa: F811
+    """Two models of this Ollama that its cloud runs: one says so in its name, one only in the list."""
+    from agents.core.llm.howard_model import Installed
+
+    names = {"tagged": "gpt-oss:120b-cloud", "renamed": "my-own-name"}
+    rows = [{"name": name} for name in hub.ollama.models] + [{"name": names["renamed"], "remote_host": "https://ollama.com"}]
+    monkeypatch.setattr(hub.orch.llm_router, "_ollama_installed", Installed.from_rows(rows))
+    return names
+
+
+@on_the_hub
+@DOORS
+@pytest.mark.parametrize("name", ["tagged", "renamed"])
+@pytest.mark.parametrize("saved", ["conversation", "agent"])
+async def test_a_saved_choice_that_ollama_runs_in_its_cloud_is_held_to_the_owners_switches_at_each_message(
+        door, hub, away, monkeypatch, path, name, saved):  # noqa: F811
+    session, model = await door.conversation("saved-in-the-cloud"), away[name]
+    choice = {"provider": "ollama", "model": model}
+    if saved == "conversation":
+        runtime.default_store().update("session", session, model=choice)
+    else:
+        hub.set("llm", agent_overrides={"jarvis": choice})
+    reply = (await door.say(path, "a private question", session))["reply"]
+    assert f"Nothing was sent: Ollama runs {model} in its own cloud" in reply and "llm.chat_cloud_models is off" in reply
+    assert hub.ollama.requests == [] == hub.lm.requests
+
+    hub.set("llm", chat_cloud_models=True)
+    assert "answer from ollama" in (await door.say(path, "a public question", session))["reply"]
+    assert hub.ollama.models_asked == [model]
+    monkeypatch.setenv("JARVIS_STRICT_LOCAL", "1")
+    assert "strictly local" in (await door.say(path, "a private question", session))["reply"]
+    assert len(hub.ollama.requests) == 1 and hub.lm.requests == []
+
+
+@on_the_hub
+@pytest.mark.parametrize("name", ["tagged", "renamed"])
+@pytest.mark.parametrize("allowed", [False, True], ids=["off", "on"])
+async def test_an_agent_that_works_only_here_never_answers_through_ollamas_cloud(door, hub, away, name, allowed):  # noqa: F811
+    session = await door.conversation("frigga-here")
+    runtime.default_store().update("session", session, model={"provider": "ollama", "model": away[name]})
+    hub.set("llm", chat_cloud_models=allowed)
+    reply = (await door.say("/chat", "a family question", session, agent="frigga"))["reply"]
+    assert "answer from lm-studio" in reply and hub.ollama.requests == []
+    answer = await door.post("/chat", "a family question", session, agent="frigga", provider="ollama", model=away[name])
+    assert answer.status_code == 409 and hub.ollama.requests == []
+
+
+@on_the_hub
+async def test_a_setting_that_gives_such_an_agent_a_model_of_ollamas_cloud_is_refused(hub):  # noqa: F811
+    problems = settings_db.validate_category("llm", {"agent_overrides": {
+        "frigga": {"provider": "ollama", "model": "gpt-oss:120b-cloud"}}})
+    assert "frigga works only on this machine" in str(problems)
+
+
 @on_the_hub
 async def test_the_history_consent_is_for_the_model_the_message_is_sent_with(door, hub):  # noqa: F811
     cloud = await Cloud().attach(hub.orch)

@@ -13,7 +13,7 @@ import httpx
 from ..image_source import is_size_refusal
 from . import cloud_ledger
 from .auth_rotation import AuthLease
-from .base import LLMBackend, _emit, _note_thinking, cloud_cap
+from .base import LLMBackend, ThinkingStreamFilter, _emit, _note_thinking, cloud_cap
 from .egress import llm_async_client
 from .model_config import DEFAULT_CLAUDE_MODEL
 from .provider_errors import ProviderSaidNo, note_provider_failure, read_error_head
@@ -577,11 +577,12 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                     model, prompt, system, max_tokens, temperature, stream=True)
             full, thinking = "", []
             stop_reason = None
+            visible = ThinkingStreamFilter()
             rg = RepetitionStreamGuard()   # H393: never paint a loop live
             raw_usage = {}
             refused_status, refusal = None, ""
             reported: ProviderSaidNo | None = None
-            started = completed = usage_failed = final_output = errored = False
+            started = completed = ended = usage_failed = final_output = errored = False
             try:
                 async with native_stream(self.profile, profile, self.client,
                     "POST",
@@ -597,6 +598,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                         if line.startswith("data: "):
                             chunk = line[6:]
                             if chunk.strip() == "[DONE]":
+                                ended = True
                                 break
                             try:
                                 data = json.loads(chunk)
@@ -644,7 +646,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                                     if text:
                                         full += text
                                         if on_token:
-                                            await _emit(on_token, rg.feed(text))
+                                            await _emit(on_token, rg.feed(visible.feed(text)))
                                 elif event_type == "message_stop":
                                     completed = True
                                     break
@@ -662,6 +664,8 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
                     full = (self._marker(reported, stream=True) if refused_status is None
                             else self._stream_marker(refused_status))
                     note_provider_failure(self.provider, model, reported)
+                elif not (full or stop_reason or completed or ended):
+                    raise ProviderSaidNo(kind="idle_timeout")       # closed before a word and without its end
             except ProviderRateLimited as e:
                 usage_failed = True
                 errored = True
@@ -696,6 +700,7 @@ class ClaudeBackend(AdmittedClientMixin, LLMBackend):
         # message_stop still returns ``full`` as the answer — while an error
         # attempt returns a sentinel, never the withheld text.
         if on_token and not errored:
+            await _emit(on_token, rg.feed(visible.flush()))
             await _emit(on_token, rg.release(self._shown(answer)))
         if started and completed and final_output and not usage_failed:
             report_text_usage(anthropic_usage({"usage": raw_usage}))

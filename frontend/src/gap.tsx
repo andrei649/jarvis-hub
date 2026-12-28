@@ -132,7 +132,7 @@ import { SkillAsks } from './panels/skill-asks';
 import { ProjectSkills } from './panels/skill-projects';
 import { AcquisitionProposals } from './panels/acquisition-proposals';
 import { FitnessFacts, FitnessTag, MeasurementLine, readFitness, useMeasurement } from './panels/local-fitness';
-import { FreeMemory, MakeRoom, readNoRoom } from './panels/local-memory';
+import { FreeMemory, MakeRoom, readNoRoom, wentForIt } from './panels/local-memory';
 
 /* Contract §5: `mono` is for identifiers only (ids, paths, code, JSON, model and skill names,
    figures in a column); messages, notes, errors and hints take the kit's `note` (the label
@@ -3511,8 +3511,9 @@ export function LMStudioPanel() {
       const status = Number(err?.status);
       const room = readNoRoom(err, id);
       if (room) setBlocked(room);
-      setNote(room?.reason || localModelRefusal(err)
-        || `${action} ${ro ? 'a eșuat' : 'failed'}${Number.isFinite(status) ? ` · HTTP ${status}` : ''}`.slice(0, 80));
+      setNote((room?.reason || localModelRefusal(err)
+        || `${action} ${ro ? 'a eșuat' : 'failed'}${Number.isFinite(status) ? ` · HTTP ${status}` : ''}`.slice(0, 80))
+        + wentForIt(err, ro));
       reload();
     });
   };

@@ -12,7 +12,6 @@ from typing import Optional
 import yaml
 
 from agents.core.config_read_errors import report_unreadable
-from agents.core.llm.model_config import agent_model
 from agents.core.paths import data_root  # config.py defines its own data_path() below
 from agents.core.yaml_fast import safe_load
 
@@ -35,6 +34,10 @@ def data_path(*parts: str) -> Path:
 
 class AgentConfig:
     def __init__(self, data: dict):
+        # Here, not at the top: it loads the whole llm package, and short processes import this
+        # module for its paths alone.
+        from agents.core.llm.model_config import agent_model
+
         self.id: str = data.get("id", "")
         self.name: str = data.get("name", self.id)
         self.status: str = data.get("status", "active")

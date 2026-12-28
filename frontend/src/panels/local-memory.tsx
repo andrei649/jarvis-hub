@@ -18,6 +18,15 @@ export function readNoRoom(err: any, model: string): Blocked | null {
   return { model, reason: body.reason, unload };
 }
 
+/** What a load that failed had already unloaded to make room, as words after the failure; empty when
+ *  nothing went, and for a refusal for memory, whose own reason names them. */
+export function wentForIt(err: any, ro: boolean): string {
+  const unloaded = err?.body?.unloaded;
+  const names = Array.isArray(unloaded) ? unloaded.filter((name: unknown) => typeof name === 'string' && name) : [];
+  if (!names.length || readNoRoom(err, '')) return '';
+  return ` · ${ro ? 'eliberat pentru el' : 'unloaded for it'}: ${names.join(', ')}`;
+}
+
 export function FreeMemory({ memory, ro }: { memory: any; ro: boolean }) {
   if (!memory || typeof memory !== 'object') return null;
   const gib = (value: number) => `${(value / 1024 ** 3).toLocaleString(ro ? 'ro-RO' : 'en-US', { maximumFractionDigits: 1 })} GiB`;

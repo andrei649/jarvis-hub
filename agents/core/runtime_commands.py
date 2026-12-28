@@ -244,7 +244,6 @@ async def choose_for_message(orch: Any, model: str | None, provider: str | None,
 
     It selects among the routes ``/model`` may select, under the same rules; nothing is saved.
     :class:`~.session_runtime.RuntimeChoiceError` says why it cannot be used."""
-    from .llm.howard_model import cloud_name
     from .llm.hybrid_router import LOCAL_ONLY_AGENTS, POLICY_LOCAL, HybridRouter
 
     router = getattr(orch, "llm_router", None)
@@ -261,7 +260,7 @@ async def choose_for_message(orch: Any, model: str | None, provider: str | None,
         if agent == "howard" and label != f"ollama:{router.get_howard_model()}":
             raise runtime.RuntimeChoiceError("howard always works with his own local model "
                                              f"(ollama:{router.get_howard_model()}), so {label} cannot answer for him.")
-        if (not runtime.stays_local(**choice) or cloud_name(choice["model"])) and (
+        if (not runtime.stays_local(**choice) or runtime.ollamas_cloud(router, **choice)) and (
                 agent in LOCAL_ONLY_AGENTS or router.get_agent_policy(agent) == POLICY_LOCAL):
             raise runtime.RuntimeChoiceError(f"{agent} answers only on this machine, so {label} cannot answer for it.")
     except runtime.RuntimeChoiceError as exc:

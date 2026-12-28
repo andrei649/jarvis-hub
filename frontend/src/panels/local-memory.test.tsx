@@ -44,6 +44,25 @@ describe('the memory for local models', () => {
     expect(screen.queryByRole('group', { name: 'Make room' })).toBeNull();
   });
 
+  it.each([['en', 'load failed · HTTP 502 · unloaded for it: small, medium'],
+    ['ro', 'Încărcare a eșuat · HTTP 502 · eliberat pentru el: small, medium']])('names the models that went when the load itself then fails (%s)', async (lang, words) => {
+    document.documentElement.lang = lang;
+    hub((url) => url === '/api/models/local' ? { body: { models: [model('large', true)] } }
+      : url === '/api/llm/load' ? { status: 502, body: { status: 'failed', reason: 'lms load failed', unloaded: ['small', 'medium'] } } : { body: {} });
+    render(<LMStudioPanel />);
+    fireEvent.click(await screen.findByTitle(/lm-studio:large/));
+    expect(await screen.findByText(words)).toBeTruthy();
+  });
+
+  it('says of a refusal for memory only what its own reason says', async () => {
+    const reason = 'large needs 15.0 GiB. Unloaded already: small';
+    hub((url) => url === '/api/models/local' ? { body: { models: [model('large', true)] } }
+      : url === '/api/llm/load' ? { status: 409, body: { status: 'no_room', reason, unload: [], unloaded: ['small'] } } : { body: {} });
+    render(<LMStudioPanel />);
+    fireEvent.click(await screen.findByTitle('load lm-studio:large'));
+    expect(await screen.findByText(reason)).toBeTruthy();
+  });
+
   it('offers nothing when no unload would help, and says when nothing was measured', async () => {
     hub((url) => url === '/api/models/local' ? { body: { models: [model('huge', true)], memory: { card: 'unknown', card_total_bytes: null } } }
       : url === '/api/llm/load' ? { status: 409, body: { status: 'no_room', reason: 'huge needs 80.0 GiB', unload: [] } } : { body: {} });

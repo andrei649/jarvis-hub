@@ -15,6 +15,7 @@ from collections import deque
 from typing import TYPE_CHECKING
 
 from ..llm import local_turn
+from ..llm_control import written_by_a_person
 from ..memory import local_hold
 from ..turn_runtime import TURN_CAPACITY_REPLY, not_answered, place
 from .pipeline import Pipeline, WorkflowStep
@@ -481,7 +482,7 @@ class WorkflowEngine:
                 if not admitted:
                     raise _NoPlace(TURN_CAPACITY_REPLY)
                 ctx["_turns"] = ctx.get("_turns", 0) + 1
-                with local_hold.run_step():
+                with local_hold.run_step(), written_by_a_person(step.prompt_template):
                     reply = await asyncio.wait_for(
                         self._orch.handle_input(prompt, channel="workflow", agent_override=step.agent_id),
                         timeout=_TIMEOUT,

@@ -464,6 +464,15 @@ def extract_location(text: str) -> str:
     return ""
 
 
+#: What these bring are figures. Any other lookup, and one added later, brings words that
+#: somebody else wrote: a headline, a mail, an invitation, a page of the web.
+FIGURES_ONLY = frozenset({"weather", "stock_quotes", "bank", "revenue", "ads"})
+
+
+def holds_outside_text(data: dict) -> bool:
+    return any(value and key not in FIGURES_ONLY for key, value in data.items())
+
+
 def format_plugin_data(data: dict) -> str:
     if not data:
         return ""

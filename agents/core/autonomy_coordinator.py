@@ -731,7 +731,9 @@ class AutonomyCoordinator:
                 await self._continue_subagents()
                 try:
                     if dispatch_enabled:
-                        await self.kanban_dispatcher().tick()
+                        board = self.kanban_dispatcher()
+                        board.plans_beside = True
+                        await board.tick()
                 except Exception:
                     logger.warning("Kanban dispatcher intake failed", exc_info=True)
                 # Proactive passes self-generate new tasks — paused entirely in OFF mode.

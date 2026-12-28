@@ -908,7 +908,9 @@ With `nerva chat -i` the two options cover every message from that terminal unti
 
 **Cloud models.** `/model gemini:…`, `anthropic:…` and `openrouter:…` are refused until an admin
 turns on `llm.chat_cloud_models`; turning it off again stops conversations already set to one.
-A model that Ollama runs in its own cloud (`…-cloud`, `…:cloud`) cannot be chosen while it is off either.
+A model that Ollama runs in its own cloud (`…-cloud`, `…:cloud`) cannot be chosen while it is off either,
+and a conversation or an agent already set to one stops answering, and says why, until you turn it on
+or choose another model.
 The command never changes `llm.cloud_fallback`, a hub-wide choice is always local, and
 `frigga`, `ultron` and `howard` always answer locally. On the web chat, earlier messages still
 go to a cloud model only for a message where you allow it.

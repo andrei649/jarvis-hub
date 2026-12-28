@@ -735,7 +735,8 @@ In a terminal or your own chat (`/kanban …`): `nerva kanban request-review <ca
   It is off as shipped. A pass takes one card; `llm.kanban_auto_decompose_per_tick` (1 to 10) changes that. The hub
   leaves alone what came back to Triage after a worker was on it or after it was planned before, and every card of an
   imported board: those wait for you. A card the model has no plan for is not tried again until you change its title
-  or description; its history says why. While the model reads a card, the hub starts no other approved work.
+  or description; its history says why. While the model reads a card,
+  the hub goes on with other approved work.
 - **The limit.** Estimate, Specify, Decompose and the hub's own pass may ask the model `llm.kanban_planning_daily`
   times a day together (40; 0 switches them off). **Orchestration** shows how many are used. A request that reached no
   model is not counted, nor is a card that is too long to send; one that the model was asked and did not answer is.

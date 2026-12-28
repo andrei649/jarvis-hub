@@ -8,6 +8,7 @@ from typing import Any
 
 from . import room_tool_log
 from .autonomy import mode as approval_mode
+from .llm_control import written_by_a_person
 from .principal import read_by_a_room
 from .web_helpers import logsafe
 
@@ -46,7 +47,8 @@ async def say(orch: Any, store: Any, room_id: str, text: str, *, again: bool = F
     try:
         with room_tool_log.recording(lambda **call: store.add_tool_result(room_id, **call)), \
                 approval_mode.room_scope(room_id), \
-                read_by_a_room(elsewhere):   # D18; H484: the room's approval floor; H278
+                read_by_a_room(elsewhere), \
+                written_by_a_person(text):   # D18; H484: the room's approval floor; H278
             reply = off or await _stoppable(room_id, orch.handle_input(
                 prompt, channel="room", agent_override=target if target != "jarvis" else None,
                 **({"session_id": session_id} if session_id else {})))

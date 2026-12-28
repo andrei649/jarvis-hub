@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 from types import SimpleNamespace
 
@@ -376,6 +377,49 @@ async def test_the_loop_of_the_hub_runs_the_pass(desk, model):
         loop.cancel()
         await asyncio.gather(loop, return_exceptions=True)
     assert desk.card(tid)["title"] == "Hold the garage sale"
+
+
+async def test_the_other_work_of_the_hub_goes_on_while_the_model_reads_a_card(desk, model, monkeypatch):
+    await desk.ready(auto_decompose=True)
+    tid, reading, answered, rounds = await desk.ask(), threading.Event(), threading.Event(), []
+    work = desk.controller.approved_tick
+
+    async def approved_tick(**kwargs):
+        rounds.append(reading.is_set())
+        return await work(**kwargs)
+
+    def answer(_body):
+        reading.set()
+        answered.wait(20)
+        return ONE
+
+    model.answer = answer
+    monkeypatch.setattr(desk.controller, "approved_tick", approved_tick)
+    loop = asyncio.create_task(desk.coordinator.loop())
+    try:
+        async with asyncio.timeout(10):
+            while sum(rounds) < 3:
+                await asyncio.sleep(0.02)
+        assert desk.status(tid) == "triage" and seen(model) == 1, "one plan at a time"
+        answered.set()
+        async with asyncio.timeout(10):
+            while desk.status(tid) == "triage":
+                await asyncio.sleep(0.02)
+        # A hub that stops ends the plan with its loop.
+        reading.clear()
+        answered.clear()
+        late = await desk.ask()
+        async with asyncio.timeout(10):
+            while not reading.is_set():
+                await asyncio.sleep(0.02)
+    finally:
+        loop.cancel()
+        await asyncio.gather(loop, return_exceptions=True)
+        async with asyncio.timeout(5):
+            while not desk.controller._plan.done():
+                await asyncio.sleep(0.02)
+        answered.set()
+    assert desk.controller._plan.cancelled() and desk.status(late) == "triage"
 
 
 async def test_a_stop_while_the_model_reads_leaves_the_card_as_it_was(desk, model):

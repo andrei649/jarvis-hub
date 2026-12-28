@@ -2711,8 +2711,9 @@ and is never kept as a rule. The guardian never approves these, whatever the mod
   a scheduled job's task action;
 - a request in a chat that is known to have read text from outside, such as a web page, for
   the same message or an earlier one (start a new chat to have it decide again). What the
-  hub looks up by itself before the model answers (news, mail, a calendar, a search your
-  words ask for) does not count here: the hub does not mark it as outside text;
+  hub looks up by itself before the model answers counts too: news, mail, a calendar, posts, a
+  search your words ask for. The weather, share prices, bank figures, revenue and advertising
+  figures do not;
 - anything, while the Action Kernel is off or the approval mode is not `auto`;
 - a file that steers later runs (`AGENTS.md`, `SOUL.md`), code with a known-dangerous
   pattern, a hidden, private or hard-linked file, a file in Nerva's own folders or straight
@@ -3202,6 +3203,10 @@ or agent go to that provider. Off, a
 cloud choice is refused, also one made while it was on. It does not change `llm.cloud_fallback`
 and does not get past `JARVIS_STRICT_LOCAL`, `llm.cloud_fallback=never`, the model allowlists or
 the agents that only work locally. Safe mode forces it off.
+
+A model that Ollama lists and runs in its own cloud follows this switch, `JARVIS_STRICT_LOCAL` and
+the agents that only work locally in the same way, at each message. `llm.cloud_fallback` does not
+stop it. A model saved under a name without `cloud` in it is known by Ollama's own list.
 
 ### `llm.channel_overrides` (default `{}`)
 

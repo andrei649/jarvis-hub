@@ -11,6 +11,7 @@ from agents.core import agent_overrides
 from agents.core.llm import local_turn
 from agents.core.llm.base import is_backend_failure_reply
 from agents.core.llm.hybrid_router import LOCAL_ONLY_AGENTS
+from agents.core.llm_control import written_by_a_person
 from agents.core.routers._deps import user_guard
 from agents.core.routers._component import require_component
 
@@ -102,7 +103,7 @@ async def notes_rewrite(req: Request):
     instruction = (body or {}).get("instruction") or DEFAULT_REWRITE
     prompt = f"{instruction}\n\n---\n{content}"
     try:
-        with local_turn.scope():
+        with local_turn.scope(), written_by_a_person(""):       # a rewrite is asked for, whatever the note says
             writer = await _single_writer(orch, prompt)
             rewritten = await orch.handle_input(prompt, channel="notes",
                                                 **({"agent_override": writer} if writer else {}))

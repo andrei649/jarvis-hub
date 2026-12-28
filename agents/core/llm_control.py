@@ -17,7 +17,9 @@ from __future__ import annotations
 import logging
 import re
 import time
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from typing import Optional
 
 from .action_origin import DEFAULT_ACTION_ORIGIN, current_action_origin
@@ -120,6 +122,29 @@ def wire_local_models(orch) -> None:
             capacity=capacity))
     except Exception:
         logger.warning("model_manager attach failed — residency tracking off", exc_info=True)
+
+
+#: What a person wrote of the prompt the hub is about to run: one entry, taken by the first turn.
+_own_words: ContextVar[list[str] | None] = ContextVar("llm_control_own_words", default=None)
+
+
+@contextmanager
+def written_by_a_person(words: str) -> Iterator[None]:
+    """The hub puts the prompt of the turn run inside together itself, and only *words* of it are a
+    person's. The rest (another agent's answer, "Start LM Studio and try again" in a failure, a
+    note, the lines of a room) is never read as a command to start or load a model."""
+    token = _own_words.set([words])
+    try:
+        yield
+    finally:
+        _own_words.reset(token)
+
+
+def own_words(text: str) -> str:
+    """The part of this turn's *text* that a command may be read from: all of it, unless the hub
+    said otherwise. A turn started inside that one is not the one it was said of."""
+    said = _own_words.get()
+    return said.pop() if said else text
 
 
 def detect_llm_control(text: str) -> Optional[tuple[str, Optional[str]]]:

@@ -26,7 +26,7 @@ from .http_client import PluginHTTPClient, PluginTimeouts
 from .llm import cloud_ledger
 from .llm.data_handling import authorize_role_target
 from .llm.egress import llm_async_client
-from .llm.native_response import compatible_empty_success, compatible_vision_answer
+from .llm.native_response import compatible_empty_success, compatible_vision_answer, shows_nothing
 from .llm.tool_dialects import compatible_usage, gemini_usage
 from .llm.video_failures import provider_failure_category, transport_failure_category
 from .llm.video_native import (
@@ -806,7 +806,7 @@ class VideoAnalysisTool:
             if attempt_timeout.expired() and request_timeout and physical_send:
                 raise _EligibleModelFailure("timeout") from None
             raise
-        if not isinstance(answer, str) or not answer.strip():
+        if shows_nothing(answer):
             raise VideoPolicyRefused("video model returned no text")
         return answer
 

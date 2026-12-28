@@ -510,10 +510,12 @@ class ThinkingStreamFilter:
                     self._in_think = True
                     self._buf = self._buf[start + len(self._OPEN_TAG):]
                 else:
-                    # No opening tag yet — emit safely (keep a tail guard for
-                    # a potential partial <think> split across chunks)
-                    guard = len(self._OPEN_TAG) - 1
-                    safe_len = max(0, len(self._buf) - guard)
+                    # No opening tag yet — emit safely (keep back an end that may
+                    # be the first part of a <think> split across chunks, and only
+                    # that: a stream that breaks off has shown what was written)
+                    held = next((size for size in range(len(self._OPEN_TAG) - 1, 0, -1)
+                                 if self._buf.endswith(self._OPEN_TAG[:size])), 0)
+                    safe_len = len(self._buf) - held
                     if safe_len > 0:
                         out_parts.append(self._buf[:safe_len])
                         self._buf = self._buf[safe_len:]

@@ -277,6 +277,12 @@ def test_a_key_that_several_others_replace_is_not_called_in_effect(box):
     assert code == EXIT_OK and "not used" in out and "GEMINI_API_KEYS" in out, (out, err)
 
 
+@pytest.mark.parametrize("name", ["GEMINI_API_KEYS", "NERVA_CODEX_IMAGE_OAUTH_ENABLED", "NERVA_CODEX_IMAGE_OAUTH_BASE_URL"])
+def test_a_variable_the_code_reads_is_one_this_build_declares(box, name):
+    _, out, err = run(box, "set", name, "5")
+    assert "is not a variable this build declares" not in out + err
+
+
 def test_every_provider_with_a_key_pool_says_which_variable_replaces_the_key(box):
     box.env.write_text("DEEPSEEK_API_KEYS=one-key-of-two,two-key-of-two\n", encoding="utf-8")
     code, out, err = run(box, "set", "DEEPSEEK_API_KEY", KEY, "--acknowledge-training")

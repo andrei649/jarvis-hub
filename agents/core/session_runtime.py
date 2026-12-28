@@ -158,6 +158,17 @@ def stays_local(provider: str, model: str) -> bool:
     return preset is not None and preset.is_pure_local
 
 
+def ollamas_cloud(router: Any, provider: str, model: str) -> bool:
+    """Whether Ollama hands *model* on to its own cloud. The name's tag says it, or for a model
+    saved under another name what Ollama last listed; the server itself is on this machine."""
+    from .llm.howard_model import cloud_name, tagged
+
+    if provider != "ollama":
+        return False
+    listed = getattr(router, "_ollama_installed", None)
+    return cloud_name(model) or listed is not None and tagged(model) in listed.cloud
+
+
 def _key(session: object) -> str:
     key = "" if session is None else str(session).strip()
     if not key or len(key) > 256:
@@ -890,7 +901,7 @@ def takes_the_choice(router: Any, agent_id: str, choice: dict[str, str] | None =
         return True
     if agent_id == "howard" or agent_id in CLOUD_ONLY_AGENTS and choice["provider"] == COMMITTEE:
         return False
-    return not _kept_here(router, agent_id) or stays_local(**choice)
+    return not _kept_here(router, agent_id) or stays_local(**choice) and not ollamas_cloud(router, **choice)
 
 
 def _kept_here(router: Any, agent_id: str) -> bool:
@@ -984,7 +995,8 @@ def begin(orch: Any, *, channel: str, chat: str | None, session: object, owner: 
             refuse(frame, "this hub's model router cannot take a chosen model")
         return
     choice = choice_for(router, agent or "jarvis")
-    if choice is not None and (choice.local or agent not in LOCAL_ONLY_AGENTS):
+    if choice is not None and (agent not in LOCAL_ONLY_AGENTS or choice.local and not ollamas_cloud(
+            router, choice.provider, choice.model)):
         chosen_route(router, choice, agent or "jarvis")
 
 
@@ -1112,6 +1124,8 @@ def chosen_route(router: Any, frame: TurnRuntime, agent: str = "jarvis") -> tupl
         return _committee_route(router, frame, agent)
     if frame.local:
         name = PROVIDER_LABELS[frame.provider]
+        if ollamas_cloud(router, frame.provider, frame.model):
+            _hold_to_the_cloud_rules(frame)
         main = getattr(router, "_backend", None)
         if (getattr(router, "_local_available", False) and main is not None
                 and getattr(router, "_backend_name", "") == frame.provider):
@@ -1138,6 +1152,20 @@ def chosen_route(router: Any, frame: TurnRuntime, agent: str = "jarvis") -> tupl
     return router._compatible_backend, frame.model, "cloud-compatible"
 
 
+def _hold_to_the_cloud_rules(frame: TurnRuntime) -> None:
+    """The message leaves this machine through Ollama, so what the owner allowed is asked at each
+    message and not only when the model was chosen."""
+    from .env_config import env_flag
+
+    said = f"Ollama runs {frame.model} in its own cloud, not on this machine"
+    if env_flag("JARVIS_STRICT_LOCAL", False):
+        refuse(frame, f"{said}, and this hub is strictly local (JARVIS_STRICT_LOCAL)")
+    if not frame.cloud_allowed:
+        refuse(frame, f"{said}, and the admin setting {CLOUD_SETTING} is off")
+    if frame.hold:
+        refuse(frame, frame.hold)
+
+
 def route_for(router: Any, agent_id: str) -> tuple[Any, str, str] | None:
     """The route this turn's choice gives *agent_id*, or None: the router's own policy."""
     from .llm.hybrid_router import CLOUD_ONLY_AGENTS, POLICY_LOCAL
@@ -1151,10 +1179,10 @@ def route_for(router: Any, agent_id: str) -> tuple[Any, str, str] | None:
             record_turn_notice("own_model_howard", "howard always works with his own local model, so "
                                                    f"{frame.label} was not used for his part.")
         return None
-    if frame.local:
-        if agent_id in CLOUD_ONLY_AGENTS:
-            refuse(frame, f"{agent_id} answers only through a cloud model")
-    elif router.get_agent_policy(agent_id) == POLICY_LOCAL:
+    if frame.local and agent_id in CLOUD_ONLY_AGENTS:
+        refuse(frame, f"{agent_id} answers only through a cloud model")
+    if ((not frame.local or ollamas_cloud(router, frame.provider, frame.model))
+            and router.get_agent_policy(agent_id) == POLICY_LOCAL):
         record_turn_notice(f"local_only_{agent_id}", f"{agent_id} answers only on this machine, so "
                                                      f"{frame.label} was not used for its part.")
         return None
@@ -1172,7 +1200,7 @@ def local_route_for(router: Any, agent_id: str) -> tuple[Any, str, str] | None:
     frame = choice_for(router, agent_id)
     if frame is None:
         return None
-    if frame.local:
+    if frame.local and not ollamas_cloud(router, frame.provider, frame.model):
         return route_for(router, agent_id)
     from .turn_notices import record_turn_notice
 

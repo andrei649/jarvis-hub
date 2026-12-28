@@ -1158,6 +1158,8 @@ Resolution: `_control_master_enabled()` = env AND `llm.control_enabled`; `_chat_
 = master AND chat env AND `llm.chat_control`. `load_runtime_settings()` pushes the master
 result into both controllers on every 30s reload. Unload is the bounded rollback for
 model residency; server-process shutdown remains an explicit owner/host operation.
+A prompt that the hub puts together itself (a crew's summary, a workflow step, a note, a room)
+says through `llm_control.written_by_a_person` which part a person wrote; only that is matched.
 
 **Troubleshooting**
 - *Chat says "LM Studio control is disabled"* → a kill-switch is off; check the env vars

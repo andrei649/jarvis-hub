@@ -46,7 +46,7 @@ from .base import LLMBackend
 from .egress import llm_async_client
 from .local_keys import authorization as server_key
 from .model_roles import LMSTUDIO_VLM_BASE, _is_loopback_base  # noqa: F401 — re-exported by name
-from .native_response import compatible_empty_success, compatible_vision_answer
+from .native_response import compatible_empty_success, compatible_vision_answer, shows_nothing
 from .provider_routing import at_openrouter
 from .vision_retry import current_vision_retry
 
@@ -468,8 +468,9 @@ class VLMBackend(LLMBackend):
         route = "local" if self.is_local else ROUTE_PREFIX + (self._provider_id or "vlm")
         with metered(VISION, model, route, provider="" if self.is_local else self._provider_id or "") as meter:
             try:
-                return await self._answer_vision(meter, model, prompt, images, system,
+                said = await self._answer_vision(meter, model, prompt, images, system,
                                                  max_tokens, temperature, history)
+                return "" if shows_nothing(said) else said      # what every caller takes for no answer
             except (Exception, asyncio.CancelledError) as exc:
                 if meter.dispatched:        # what was never sent failed at no server
                     self._note_failed(model, exc)
