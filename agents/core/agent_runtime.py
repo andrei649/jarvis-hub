@@ -667,7 +667,7 @@ class AgentToolRuntime:
         *estimate* no model gets the text; only its size is asked."""
         from .conversation_clock import active_clock, render_snapshot
         from .kanban.context import current_context as current_kanban_context
-        from .operating_guidance import build_operating_guidance
+        from .operating_guidance import as_single_lines, build_operating_guidance
         from .operating_prompt import TieredSystemPrompt, original_prompt
         from .prompt_tiers import (
             PROMPT_MEMO,
@@ -705,7 +705,7 @@ class AgentToolRuntime:
             provider_id = getattr(getattr(backend, "profile", None), "id", "")
             surface = context.get("surface", "")
             enabled_cfg = context.get("enabled")
-            platform_overrides = context.get("platform_overrides")
+            platform_overrides = as_single_lines(context.get("platform_overrides"))
             profile_name = context.get("profile")
             attachments = str(context.get("attachments") or "")
             coding = _coding_block(metadata, model)

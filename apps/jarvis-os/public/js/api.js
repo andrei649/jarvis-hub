@@ -167,7 +167,8 @@ export async function chat({ prompt, brain, context }) {
   if (Array.isArray(grounding.attachments) && grounding.attachments.length) {
     body.attachments = grounding.attachments;
   }
-  const res = await postJson(`${HUB_ROOT}/chat`, body);
+  // This window speaks the reply, so the hub asks the model for words and not for formatting (H388).
+  const res = await postJson(`${HUB_ROOT}/chat`, body, false, { "X-Nerva-Spoken": "1" });
   if (!res.ok) {
     throw new Error(`hub chat answered ${res.status}`);
   }

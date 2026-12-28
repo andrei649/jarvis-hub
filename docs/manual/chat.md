@@ -2,9 +2,9 @@
 summary: Talk to Nerva in the app or the terminal, keep many conversations, find one again, copy it, and steer or stop an answer.
 pages: /v2/chat, /v2/console/sessions, /v2/console/context-meter, /v2/console/transcript, /v2/projects
 commands: nerva chat, nerva sessions list, nerva sessions search, nerva sessions branch, nerva sessions move, nerva sessions transcript, nerva sessions restore, nerva sessions undelete
-settings: channels.web_detached_seconds, channels.hold_after_stop, channels.keep_interrupted_replies, memory.context_window, memory.session_titles, memory.auto_archive_days, sessions.reset_mode
+settings: channels.web_detached_seconds, channels.hold_after_stop, channels.keep_interrupted_replies, memory.context_window, memory.session_titles, memory.auto_archive_days, sessions.reset_mode, llm.operating_guidance
 variables: NERVA_FILE_ROOTS, NERVA_CHAT_HISTORY, NERVA_SESSION_BACKUP_KEEP
-tests: frontend/src/test/chat-history-search.test.tsx, frontend/src/test/chat-held-on-hub.test.tsx, frontend/src/test/composer-steer.test.tsx, frontend/src/test/sessions-transfer.test.tsx, tests/test_btw_command.py, tests/test_session_branch.py, tests/test_chat_reconnect.py, tests/test_h441_resume_selectors.py
+tests: frontend/src/test/chat-history-search.test.tsx, frontend/src/test/chat-held-on-hub.test.tsx, frontend/src/test/composer-steer.test.tsx, frontend/src/test/sessions-transfer.test.tsx, tests/test_btw_command.py, tests/test_session_branch.py, tests/test_chat_reconnect.py, tests/test_h441_resume_selectors.py, tests/test_h388_surface_contexts.py
 ---
 # Chat
 
@@ -19,6 +19,7 @@ You write, Nerva answers. The app and the terminal show the same conversations, 
 - **Lets you steer or stop.** While an answer is being made, type a correction and press **Steer**, or press **Stop this reply**. After a stop, what you write next waits under **Messages waiting on the hub** until you press **Send this message** or **Resume chat**.
 - **Goes on when the connection breaks.** Nerva keeps writing for up to 30 minutes with no page open. The page picks the answer up at the word where it stopped and does not send your question again.
 - **Takes files and pictures.** Under **Attach**, **Whole file** sends the text of a PDF, Office or text file and keeps the file with the chat; **Files** lets you choose a passage ([Documents](documents.md)). **Images…** takes up to eight pictures of 4 MB each, once you have [a model that can see](pictures.md). In the text, `@file:PATH` and `@url:ADDRESS` add a text file or a web page to one message.
+- **Fits the answer to the place where you read it.** The model is told that the app draws headings, lists, tables and code, that a terminal shows plain text, and that an answer to the microphone of the computer Nerva runs on is heard. `llm.operating_guidance` turns this off or takes your own words for a place.
 - **Files a conversation under a project** of the [Workshop](workshop.md), and moves one to another Nerva as a file.
 
 ## Example

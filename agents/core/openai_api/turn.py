@@ -145,7 +145,7 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         reset_turn_principal,
     )
     from agents.core.session_access import through
-    from agents.core.session_runtime import message_model_scope
+    from agents.core.session_runtime import message_model_scope, read_as_scope
     from agents.core.turn_approvals import open_turn_approvals, reset_turn_approvals
     from agents.core.turn_runtime import (
         TURN_CAPACITY_REPLY,
@@ -177,9 +177,10 @@ async def run_turn(orch, key: ApiKey, text: str, *, session_id: str, agent_overr
         listening = turn_listener(on_tool) if on_tool is not None else nullcontext()
         # H435: an owner key's turn runs under the ``web`` channel's rules; the conversation
         # still says which door it came through.
+        # H388: and a program reads the reply, so nothing is said of how a page draws it.
         # H676: a program holds the key, so nobody is there to answer an approval card.
         door = through_door("api-guest" if speaker.inbound else "api-owner")
-        with (turn_usage_scope() as collector, listening, through("openai_api"), door,
+        with (turn_usage_scope() as collector, listening, through("openai_api"), read_as_scope("openai_api"), door,
               message_model_scope(choice)):
             async with _lease(orch, session_id) as acquired:
                 if not acquired:

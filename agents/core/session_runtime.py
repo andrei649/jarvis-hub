@@ -642,22 +642,35 @@ def surface_scope(name: str) -> Iterator[None]:
         _surface.reset(token)
 
 
-#: Whether the reply is read in a terminal, which shows its text as it stands. It grants and refuses
-#: nothing: a turn from the terminal is a turn of the chat like the desktop's.
-_in_terminal: ContextVar[bool] = ContextVar("session_runtime_in_terminal", default=False)
+#: Where a reply of the web chat is read when that is not the chat's own page: ``cli`` (a terminal shows
+#: its text as it stands), ``voice`` (a page that speaks it) or ``openai_api`` (another program), else "".
+#: It grants and refuses nothing: such a turn is a turn of the chat like the desktop's.
+_read_as: ContextVar[str] = ContextVar("session_runtime_read_as", default="")
+
+
+def read_as() -> str:
+    return _read_as.get()
 
 
 def in_terminal() -> bool:
-    return _in_terminal.get()
+    return _read_as.get() == "cli"
 
 
 @contextlib.contextmanager
-def terminal_scope(reads_there: bool) -> Iterator[None]:
-    token = _in_terminal.set(bool(reads_there))
+def read_as_scope(where: str) -> Iterator[None]:
+    token = _read_as.set(where)
     try:
         yield
     finally:
-        _in_terminal.reset(token)
+        _read_as.reset(token)
+
+
+def presentation(channel: str) -> str:
+    """The surface a reply of this turn is written for: *channel*, or where the web chat's is read.
+    "" for a sub-agent, whose reply is read by the agent that asked and shown nowhere."""
+    if surface() == "subagent":
+        return ""
+    return (channel == "web" and read_as()) or channel
 
 
 def choice_for(router: Any, agent_id: str) -> TurnRuntime | None:

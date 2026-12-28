@@ -2415,6 +2415,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) in (("llm", "custom_toolsets"), ("llm", "channel_tools")):
             from .tool_profiles import settings_problem as _toolset_problem
             err = _toolset_problem(key, value)          # H301: shape, bounds, include cycles
+        # A write alone: an old value must not stop an administrator's pin of another part of it.
+        if err is None and references and (cat, key) == ("llm", "operating_guidance"):
+            from .operating_guidance import configuration_problem as _guidance_problem
+            err = _guidance_problem(value)
         if err is None and (cat, key) == ("llm", "channel_overrides"):
             from .session_runtime import configuration_problem as _channel_choice_problem
             err = _channel_choice_problem(value)

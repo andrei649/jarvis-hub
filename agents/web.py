@@ -2205,9 +2205,9 @@ async def chat(req: ChatRequest, request: Request):
             return await _chat_with_usage(req, request, collector, stops)
 
 
-def _reads_in_terminal(request: Request) -> bool:
-    """Whether the terminal's own chat asks (``nerva chat``), which shows a reply's text as it stands."""
-    return request.headers.get("x-nerva-terminal") == "1"
+def _read_as(request: Request) -> str:
+    """Where the reply is read, when the client says it is no page that draws it (session_runtime.read_as)."""
+    return "cli" if request.headers.get("x-nerva-terminal") == "1" else "voice" if request.headers.get("x-nerva-spoken") == "1" else ""
 
 
 def _reply_may_carry_files(orch, message: str) -> bool:
@@ -2559,7 +2559,7 @@ async def _attach_editor_attachments(req: ChatRequest, expansion):
 
 
 async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops):
-    from agents.core.session_runtime import terminal_scope
+    from agents.core.session_runtime import read_as_scope
 
     state = await _guard_chat_request(req, request)
     if state != "current":
@@ -2704,7 +2704,7 @@ async def _chat_with_usage(req: ChatRequest, request: Request, collector, stops)
                                     await entry.note_sent(bound_session)
                                     carries_files = _reply_may_carry_files(orch, req.message)
                                     with (reply_attachments.offered(carries_files and _web_principal(request).admin),
-                                          terminal_scope(_reads_in_terminal(request))):
+                                          read_as_scope(_read_as(request))):
                                         reply = await orch.handle_input(
                                             message, channel="web",
                                             agent_override=req.agent if req.preload_skills or req.agent != "jarvis" else None,
@@ -2784,7 +2784,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                              attached=None, own_words=None, pending_actor=None, pending_current=None, refused=None,
                              tool_events=False, turn_id=None, pending_poll=False, pending_owner=None, board_sources=None,
                              disclosure=None, local_projects=False, still_bound=None, expected_session_instance=None,
-                             save_partial="off", save_tool_outcomes=False, entry=None, message_model=None, in_terminal=False,
+                             save_partial="off", save_tool_outcomes=False, entry=None, message_model=None, read_as="",
                              turn_events=False):
     """SSE producer for /chat/stream — cancellation-safe (AUD-7 / F8).
 
@@ -2825,7 +2825,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
     live_usage = None
     from agents.core.channels.media_delivery import DirectiveFilter
     from agents.core.channels.outbound_stream import OutboundStream, final_text, safe_notices, safe_prompt
-    from agents.core.session_runtime import terminal_scope
+    from agents.core.session_runtime import read_as_scope
 
     outbound = OutboundStream()
     # H580: a MEDIA: line of a model's reply is never written out; the end names the file instead.
@@ -3042,7 +3042,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                                     if entry is not None:
                                         await entry.note_sent(bound_session)
                                     with (reply_attachments.offered(carries_files and bool(principal and principal.admin)),
-                                          terminal_scope(in_terminal)):
+                                          read_as_scope(read_as)):
                                         full = await orch.handle_input_stream(
                                             message, channel="web", on_token=on_token, agent_override=agent_override,
                                             **({"preload_skills": disclosure.preload_skills}
@@ -3291,7 +3291,7 @@ async def chat_stream(req: ChatRequest, request: Request):
                             entry=_held_entry(req, request),
                             save_tool_outcomes=(keeps == "auto"
                                                 or request.headers.get("x-nerva-save-tool-outcomes") == "1"),
-                            save_partial=keeps, message_model=model, in_terminal=_reads_in_terminal(request),
+                            save_partial=keeps, message_model=model, read_as=_read_as(request),
                             turn_events=req.turn_events and _web_principal(request).admin)
     if reconnect:
         return chat_reconnect.start(request, stream, binding)

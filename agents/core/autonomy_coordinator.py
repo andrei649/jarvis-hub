@@ -2345,7 +2345,7 @@ class AutonomyCoordinator:
             adapter = (getattr(self._orch, "channels", None) or {}).get(surface)
             attachments = getattr(adapter, "attachment_guidance", None)
             return {
-                "surface": "cli" if surface == "web" and session_runtime.in_terminal() else surface,
+                "surface": session_runtime.presentation(surface),
                 # H580: else the turn is read on a page of the hub or in the terminal, or is a job's.
                 "attachments": (attachments() if callable(attachments) else "") or reply_attachments.guidance(),
                 "enabled": {**flags, **overrides},

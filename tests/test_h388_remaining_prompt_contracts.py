@@ -33,6 +33,23 @@ def test_steering_note_needs_authentic_channel_fact_and_its_own_toggle():
     )
 
 
+def test_a_worker_with_fewer_board_tools_still_knows_its_card_and_hears_of_no_other_tool():
+    core = frozenset({"tool:kanban_show", "tool:kanban_block", "tool:kanban_complete"})
+    text = guide(capabilities=core, kanban_task="t_42")
+    assert "assigned task t_42" in text and "until its deliverables are verified" in text
+    for name in ("heartbeat", "request_review", "request_changes", "create", "comment", "list"):
+        assert "kanban_" + name not in text
+    assert all("t_42" not in guide(capabilities=core - {tool}, kanban_task="t_42") for tool in core)
+
+
+def test_the_board_text_is_for_a_turn_that_can_list_the_board_and_works_on_no_card():
+    board = frozenset({"tool:kanban_list", "tool:kanban_show", "tool:kanban_create"})
+    assert "# Kanban board" in guide(capabilities=board)
+    assert "# Kanban board" not in guide(capabilities=board, enabled={"kanban_guidance": False})
+    assert "# Kanban board" not in guide(capabilities=board, kanban_task="t_42")
+    assert all("# Kanban board" not in guide(capabilities=board - {tool}) for tool in board)
+
+
 def test_kanban_requires_assigned_task_and_complete_offered_lifecycle_family():
     family = frozenset({
         "tool:kanban_show", "tool:kanban_heartbeat", "tool:kanban_block",

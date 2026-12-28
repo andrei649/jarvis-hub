@@ -64,7 +64,12 @@ context (`_carry_turn_taint`).
    goal with no registered capability is reported as a gap → `NO_CAPABILITY`.
 2. **The transcript.** `[system, user]`, where the system prompt is
    `_guided_system`: the clocked base prompt plus optional operating guidance built
-   over the exact offer (never tool authority).
+   over the exact offer (never tool authority). How a reply is shown comes from
+   `agents/core/session_runtime.py::presentation`: the turn's channel, or, for a question
+   over `POST /chat`, where the client says it reads the reply (`X-Nerva-Terminal: 1`,
+   `X-Nerva-Spoken: 1`). A worker of the board is told its card, an owner's turn at the
+   board how the board works. `llm.operating_guidance` switches each block and replaces
+   the text of a surface.
 3. **Budgets.** An iteration budget (`llm.tool_loop_max_iterations`, default 8, hard
    cap 32), at most 8 executed calls per model step, an optional per-tool cap, the
    stall observer (`agents/core/tool_loop_guardrails.py::StallObserver`), and the
