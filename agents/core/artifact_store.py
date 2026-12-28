@@ -17,7 +17,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from .paths import data_root
+from .paths import data_root, lock_beside
 
 MAX_UPLOAD = 16 * 1024 * 1024
 ID = re.compile(r"ba-[a-f0-9]{32}")
@@ -73,7 +73,7 @@ class BinaryArtifactStore:
         replacing a locked inode would let another process escape the lock.
         """
         self._safe_root()
-        path = self.root.parent / ('.' + self.root.name + '-artifacts.lock')
+        path = lock_beside(self.root, 'artifacts.lock')
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.is_symlink():
             raise ValueError('unsafe_artifact_store')

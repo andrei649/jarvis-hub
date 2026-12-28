@@ -90,7 +90,7 @@ those runs as tampered — see [`UPGRADE.md`](UPGRADE.md#company-mode-runs-in-fl
 | **Model providers** | LM Studio · Ollama · Anthropic · OpenAI · Gemini · **OpenRouter** · any **OpenAI-compatible** endpoint | Keys stay local (`.env`), called directly — no owner relay (see [`SECURITY.md`](../SECURITY.md)). Switch with `/model`; OpenRouter via `agents/core/llm/openrouter.py`. A **subscription (ChatGPT Plus / Claude Pro) is not an API key** and cannot be used. |
 | **Usage profile** | `balanced` (default) · `gaming` · `ai` · `multimedia` · `admin` · **`headless`** | `JARVIS_SYSTEM_PROFILE=…`. `headless` = lean server/TUI/low-VRAM (8GB) posture: heavy media features off, autonomy on, local-light models. |
 | **Node.js** | 20+ | Only for the optional WorldView (4D OSINT) sub-app. The hub runs without it. |
-| **Docker** | optional | Required only for the containerized code **sandbox** and the WorldView infra. |
+| **Docker** | optional | Required only for the containerized code **sandbox** and the WorldView infra, or to run Nerva itself in a [container](CONTAINER.md) (Compose 2.24+). |
 | **GPU** | optional | CPU/quantized models work; GPU-gated features (fine-tune, speculative decoding) are a separate track (0.18). Per-tier throughput: the measurement protocol and the table are in [`HARDWARE_BENCHMARKS.md`](HARDWARE_BENCHMARKS.md). The 24 GB and CPU-only rows are measured; the 8, 12 and 16 GB rows are not. |
 
 ## Support tiers

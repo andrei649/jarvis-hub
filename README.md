@@ -119,7 +119,7 @@ launches it later. *(PowerShell / packaged executable: `packaging\windows\instal
 
 ```bash
 # Docker, if you would rather not touch the host at all (loopback posture, same as native)
-docker compose -f docker-compose.quickstart.yml up --build
+docker compose -f docker-compose.quickstart.yml up --build     # everyday use, backup and restore: docs/CONTAINER.md
 
 # Something not working? One command, named reasons, exit 0/1
 python scripts/doctor.py

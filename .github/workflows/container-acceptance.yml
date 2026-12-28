@@ -1,0 +1,56 @@
+name: Container acceptance (Docker)
+
+# The image that people build, run for real: dashboard, terminal chat, log, restart, backup, restore, stop, removal
+# (docs/CONTAINER.md). Each compose file in a job of its own, on a computer that is new every time.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "docker-compose*.yml"
+      - "deploy/docker/**"
+      - "requirements-beta.*"
+      - "serve.py"
+      - "scripts/runtime_supervisor.py"
+      - "scripts/coordinator.py"
+      - "scripts/container_acceptance.py"
+      - "agents/core/backup.py"
+      - "agents/core/paths.py"
+      - "agents/core/lifecycle_ledger.py"
+      - "agents/core/install_method.py"
+      - ".github/workflows/container-acceptance.yml"
+  schedule:
+    - cron: "41 4 * * 1"   # Mondays: the base image changes without us
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-acceptance-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  container:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [quickstart, windows, stack]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build, use, restore and remove it
+        run: python scripts/container_acceptance.py --only ${{ matrix.part }} --report container-acceptance.json
+      - name: Keep what each step said
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: container-acceptance-${{ matrix.part }}
+          path: container-acceptance.*
+          if-no-files-found: ignore

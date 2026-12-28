@@ -155,6 +155,8 @@ def test_root_start_remaps_to_puid_pgid_hands_over_the_data_root_and_drops_privi
         f"chown -hR 1234:2345 {data}",
         "mkdir -p /app/logs",
         "chown -hR 1234:2345 /app/logs",
+        f"mkdir -p {data}-forget-archives",
+        f"chown -hR 1234:2345 {data}-forget-archives",
         "setpriv --reuid=1234 --regid=2345 --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs",
         "direct serve",
     ]
@@ -174,6 +176,7 @@ def test_default_ids_need_no_remap(tmp_path):
     result, calls = _run(tmp_path, stat="1000:1000")
     assert result.returncode == 0
     assert calls == [f"mkdir -p {tmp_path / 'data'}", "mkdir -p /app/logs",
+                     f"mkdir -p {tmp_path / 'data'}-forget-archives",
                      "setpriv --reuid=1000 --regid=1000 --init-groups --inh-caps=-all --bounding-set=-all --no-new-privs", "direct serve"]
 
 

@@ -98,6 +98,9 @@ What works on Windows itself and what in its Linux, and how to set up WSL 2: [`W
 docker compose -f docker-compose.quickstart.yml up --build
 ```
 
+**[CONTAINER](CONTAINER.md)** is the page for everyday use: the `nerva` command and an interactive chat inside the
+container, what is kept, the log, backup and restore, update, stop and remove.
+
 One container, host networking, `JARVIS_HOST=127.0.0.1` — the same loopback posture as
 the native install, so a runtime on the host is reachable at `127.0.0.1:11434` and
 nothing is published on a LAN interface. Data lives in the `nerva_data` volume

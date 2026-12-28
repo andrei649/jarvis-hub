@@ -757,7 +757,7 @@ def main():
             print(f"Profile config: {profile_env}  (a profile reads only its own .env)")
         home = ensure_user_home()
         if home is not None:
-            print(f"Your data lives in: {home}" + ("" if profile_env is not None else f"  (config: {home / '.env'})"))
+            print(f"Your data lives in: {home}" + (f"  (config: {home / '.env'})" if profile_env is None and (home / ".env").is_file() else ""))
         print(f"Nerva starting at http://{config.host}:{config.port}")
         print("Features: multi-agent cabinet, skills system, memory store, cost analytics, CI/CD")
         # uvicorn.Server installs SIGINT/SIGTERM handlers and triggers the lifespan

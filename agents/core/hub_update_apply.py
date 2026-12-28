@@ -176,6 +176,10 @@ _STATE_LOCK = threading.RLock()
 _BOOT: dict[str, Any] = {"commit": None, "id": uuid.uuid4().hex[:12], "started_at": None}
 
 
+#: The refusals that are about how this copy was installed: their detail is a sentence with the way that works.
+NOT_BY_ITSELF = ("container", "not_a_git_checkout")
+
+
 class UpdateRefused(Exception):
     """A request refused before anything was queued or changed: ``code`` names it."""
 
@@ -1355,6 +1359,8 @@ def request_apply(orch: Any, ref: str | None = None, dirty_policy: str = "refuse
     _refuse_under_stop(orch)
     p = plan(ref, dirty_policy)
     if not p["can_apply"]:
+        if p["refused"][0] in NOT_BY_ITSELF:
+            raise UpdateRefused(p["refused"][0], hub_update.installed().refusal())
         raise UpdateRefused(p["refused"][0], "; ".join([*p["refused"], *filter(None, [_kept_from()])]))
     payload = _plan_payload(p)
     preview = {

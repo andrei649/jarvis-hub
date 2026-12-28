@@ -53,7 +53,7 @@ from agents.core import install_identity as _install_identity
 from agents.core import profile_endpoint as _profile_endpoint
 from agents.core.automation_contracts import ContractTemplate, contract_denial, predicate
 from agents.core.ingestion.lifecycle import PRIVATE_INGESTION_ROOTS, legacy_import_status
-from agents.core.paths import data_root
+from agents.core.paths import LOCKS_DIR, data_root
 from agents.core.session_files import NON_SESSION_STEMS
 from agents.core.validation import is_valid_session_id
 
@@ -98,6 +98,9 @@ KEEP_FILES: frozenset[str] = frozenset({
 # inode and two writers would both hold "the" lock (the hazard HUB_LOCK_FILE is kept for).
 KEEP_SUFFIXES: tuple[str, ...] = (".json.lock",)
 KEEP_DIRS: frozenset[str] = frozenset({
+    # The locks of a data root with no writable neighbour (paths.lock_beside): empty files that the
+    # hub holds while it runs. Unlinked, a second holder would lock a new file beside the first.
+    LOCKS_DIR,
     "security",         # append-only audit chain + intent log: compliance evidence
     # Nerva Workspace (`business/`: workspace.db, files/, secrets.enc): the COMPANY's
     # accounts, documents, reports and tamper-evident audit trail, not the owner's personal

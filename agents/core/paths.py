@@ -133,7 +133,8 @@ def ensure_user_home() -> "Path | None":
     """First-run scaffold of the user data home. Idempotent, never overwrites.
 
     Creates the folder layout, writes README.md once, and copies
-    ``.env.example`` → ``.env`` once so the owner has a ready-to-edit config.
+    ``.env.example`` → ``.env`` once so the owner has a ready-to-edit config
+    (only ``skills/`` and ``souls/`` where the home is the data root itself).
     Named profiles create their own ``skills/`` and ``souls/`` under
     :func:`data_root` without mutating the shared user home.
     Returns the home path (or None when no user home is active).
@@ -149,6 +150,13 @@ def ensure_user_home() -> "Path | None":
         return home
     if home is None:
         return None
+    if home.resolve() == data_root().resolve():
+        # A container: one volume is the data home and the data root. Its settings come from the
+        # compose file and the .env beside that, so no second .env is made up here, and the README
+        # would name a memory/ folder that this layout does not have.
+        for sub in ("skills", "souls"):
+            (home / sub).mkdir(parents=True, exist_ok=True)
+        return home
     for sub in ("memory", "skills", "souls"):
         (home / sub).mkdir(parents=True, exist_ok=True)
     readme = home / "README.md"
@@ -237,6 +245,30 @@ def profiles_root(base: "Path | None" = None) -> Path:
     """The directory holding every profile's data root: ``<install root>-profiles``."""
     base = install_root() if base is None else base
     return base.parent / f"{base.name}-profiles"
+
+
+#: The folder in a data root for the locks that have no place beside it (:func:`lock_beside`).
+#: A forget keeps it, a backup leaves it out.
+LOCKS_DIR = ".locks"
+
+
+def lock_beside(root: Path, name: str) -> Path:
+    """Where the lock *name* of the data root *root* lies: ``.<root>-<name>`` beside it, out of the
+    reach of a forget and a restore.
+
+    A root right under a folder of the system has no neighbour that the hub's account may make: the
+    volume of a container (``/data``), or ``/var/lib/jarvis-hub`` of the shipped unit. The lock is in
+    ``.locks`` of the root then. The choice depends only on what this account may write, so two
+    processes of it on one data root always come to the same file."""
+    beside = root.parent / f".{root.name}-{name}"
+    parent = root.parent
+    while not parent.exists() and parent != parent.parent:
+        parent = parent.parent
+    if os.access(beside, os.R_OK | os.W_OK) or os.access(parent, os.W_OK):
+        return beside
+    inside = root / LOCKS_DIR
+    inside.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return inside / name
 
 
 def retired_marker(root: Path) -> Path:

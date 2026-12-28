@@ -46,6 +46,9 @@ agents/*/HEARTBEAT.local.md
 /dist/
 /build/
 *.tar.gz
+# a backup of Nerva's data and the key that opens it
+jarvis-backup-*
+backup.cipher*
 
 # Playwright E2E artifacts (H23.17)
 frontend/e2e/artifacts/

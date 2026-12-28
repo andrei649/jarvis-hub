@@ -6,6 +6,7 @@
     {"slug": "user-guide", "title": "User guide", "path": "docs/USER_GUIDE.md", "group": "Start here"},
     {"slug": "install", "title": "Install Nerva", "path": "docs/INSTALL.md", "group": "Start here"},
     {"slug": "upgrade", "title": "Update, and go back", "path": "docs/UPGRADE.md", "group": "Start here"},
+    {"slug": "container", "title": "Nerva in a container", "path": "docs/CONTAINER.md", "group": "Start here"},
     {"slug": "compatibility", "title": "What it runs on", "path": "docs/COMPATIBILITY.md", "group": "Start here"},
     {"slug": "faq", "title": "Questions people ask", "path": "docs/FAQ.md", "group": "Start here"},
     {"slug": "privacy", "title": "Privacy", "path": "docs/PRIVACY.md", "group": "Start here"},

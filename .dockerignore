@@ -1,0 +1,66 @@
+# What `COPY . .` must never put into an image (H625).
+#
+# An image holds the program and nothing of the person who builds it: no keys, no data, no
+# history. The rule is the one of .gitignore (what git does not keep, an image does not carry)
+# plus .git itself; tests/test_h625_container_image.py compares the two files. A pattern here
+# is read from the top of the repository, so a name that can lie anywhere starts with `**/`.
+
+# history, and what tools keep beside the source
+.git
+**/.claude/worktrees
+**/.worktrees
+**/.mcp.json
+.graft
+**/.DS_Store
+
+# keys and personal texts: they reach a container through env_file, -e or the data volume
+**/.env
+**/.env.*
+!**/.env.example
+**/*.local.md
+**/*.local.md.*
+apps/jarvis-os/config.json
+apps/jarvis-os/vault
+
+# data, copies of data, and logs
+**/memory_logs
+**/memory_logs-*
+**/.memory_logs-*
+data
+agents/data
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/backups
+**/jarvis-backup-*
+**/backup.cipher*
+skills/imported
+soak-out
+logs
+**/_server_err*.txt
+**/_server_out*.txt
+**/repo_export.txt
+**/nerva-bench-*.json
+
+# archives and builds
+**/*.zip
+!docs/restore/*.zip
+**/*.tar.gz
+dist
+build
+**/*.egg-info
+frontend/e2e/artifacts
+frontend/e2e/.results
+
+# installed packages and caches, made for another system than the image's
+**/.venv
+**/.venv.damaged-*
+**/.venv-browser
+**/node_modules
+**/.nyc_output
+**/coverage
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.ruff_cache
+**/target

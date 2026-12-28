@@ -24,6 +24,7 @@ services:
         COPY . .
         EXPOSE 8080
         RUN useradd --uid 1000 --user-group --no-create-home --home-dir /data --shell /usr/sbin/nologin nerva
+        RUN chmod 755 /app/deploy/docker/nerva.sh && ln -s /app/deploy/docker/nerva.sh /usr/local/bin/nerva
         ENTRYPOINT ["sh", "/app/deploy/docker/entrypoint.sh"]
         CMD ["python", "serve.py"]
     network_mode: host
@@ -49,6 +50,19 @@ services:
       - qdrant
       - neo4j
       - n8n
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('JARVIS_PORT', '8080') + '/readyz', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    # Longer than JARVIS_SHUTDOWN_TIMEOUT (10 s by default), or Docker kills the hub while it
+    # still finishes answers. Raise both together.
+    stop_grace_period: 20s
+    # Docker keeps the whole output of a container for ever unless it is told how much.
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
     restart: unless-stopped
 
   # Headless runtime supervisor — coordinator + heartbeat + night shift, wired
@@ -73,6 +87,7 @@ services:
         RUN pip install --no-cache-dir -r requirements-beta.txt
         COPY . .
         RUN useradd --uid 1000 --user-group --no-create-home --home-dir /data --shell /usr/sbin/nologin nerva
+        RUN chmod 755 /app/deploy/docker/nerva.sh && ln -s /app/deploy/docker/nerva.sh /usr/local/bin/nerva
         ENTRYPOINT ["sh", "/app/deploy/docker/entrypoint.sh"]
         CMD ["python", "scripts/runtime_supervisor.py"]
     pid: "service:jarvis"
@@ -92,6 +107,11 @@ services:
       - jarvis
       - qdrant
       - neo4j
+    # Time to end the work it has begun, and a limit for what Docker keeps of its output, as above.
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "5"}
     restart: unless-stopped
 
   qdrant:

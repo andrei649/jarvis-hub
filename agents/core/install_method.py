@@ -77,7 +77,8 @@ class Install:
     def refusal(self) -> str:
         """Why Nerva does not update this copy by itself, and what does."""
         steps = " ; then ".join([*self.before_update, *self.update])
-        return self.why_not() + (f". Update it with: {steps}" if steps else ". docs/INSTALL.md lists the ways to install it again")
+        where = f" ({self.note})" if self.method == "container" else ""      # not in here, where this is read
+        return self.why_not() + (f". Update it with: {steps}{where}" if steps else ". docs/INSTALL.md lists the ways to install it again")
 
 
 # ── what it is ─────────────────────────────────────────────────────────────────

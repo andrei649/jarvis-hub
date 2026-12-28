@@ -2442,6 +2442,11 @@ privileges) before the hub starts, then refuses to start if the process is still
 Ids must be whole numbers from 1 to 2147483647 (0 and `(uid_t)-1` would be root), and a
 data root of `/`, `/app` or a relative or dotted path is refused.
 
+In a container the data root is also `HOME` and the data home (`NERVA_USER_HOME`), unless you set them yourself, so the
+backup key (`NERVA_KEY_DIR`), added skills and your own texts for the agents are in the volume
+(`deploy/docker/container-env.sh`, [CONTAINER](CONTAINER.md)). The `nerva` command of the image does the same, and runs
+as the owner of the data root when `docker exec` starts it as root.
+
 ## Wave 2026-10-17 — Nerva Workspace (B2B pilot)
 
 Ten variables, all read through `agents/core/env_config.py` by

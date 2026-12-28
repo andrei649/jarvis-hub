@@ -7,13 +7,14 @@
 #   1. remap `nerva` to the host user that should own the files — NERVA_UID / NERVA_GID,
 #      or PUID / PGID (the spelling NAS images use) — so files written to a bind mount
 #      land owned by that user rather than by root;
-#   2. hand the data root (NERVA_HOME or JARVIS_HOME, /data by default) and /app/logs to
-#      that user when they are not already its own;
+#   2. hand the data root (NERVA_HOME or JARVIS_HOME, /data by default), /app/logs and the
+#      folder beside the data root for a forget's copy to that user when they are not its own;
 #   3. drop every privilege with setpriv (uid, gid, supplementary groups, inheritable and
 #      bounding capabilities; no new privileges), check that the process is no longer
 #      root, and exec the command, so the hub is never root.
 #
-# Started with `--user` (already not root), it changes nothing and execs the command.
+# Started with `--user` (already not root), it changes no owner and no id and execs the command.
+# Either way HOME and the data home are the data root (container-env.sh).
 # Ids must be whole numbers from 1 to 2147483647: 0 is root, and 4294967295 is
 # (uid_t)-1, which setpriv would leave as root. A data root of /, /app or a parent of
 # /app is refused (the remap would hand the image's code to the hub's user).
@@ -21,7 +22,7 @@ set -eu
 
 target_uid="${NERVA_UID:-${PUID:-1000}}"
 target_gid="${NERVA_GID:-${PGID:-1000}}"
-data_root="${NERVA_HOME:-${JARVIS_HOME:-/data}}"
+. "$(dirname "$0")/container-env.sh"     # data_root, HOME and the data home
 
 if [ "$(id -u)" != "0" ]; then
     exec "$@"
@@ -59,7 +60,9 @@ if [ "$(id -u nerva)" != "$target_uid" ]; then
     usermod -o -u "$target_uid" -g "$target_gid" nerva
 fi
 
-for dir in "$trimmed" /app/logs; do
+# The third is where "forget me" puts its one copy: beside the data root, never in it. It is not in
+# the volume, so it goes with the container.
+for dir in "$trimmed" /app/logs "$trimmed-forget-archives"; do
     mkdir -p "$dir"
     # Only walk the tree when its top is not already the target's: a large data root
     # is not re-owned on every start, and a symlink is never followed (-h, no -L).
