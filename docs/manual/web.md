@@ -53,7 +53,7 @@ At 7, a card asks whether Nerva may fetch the page. The first run remembers the 
 - There is no list of sources under an answer. The model has the addresses, so ask for them, and open them before you rely on a fact.
 - For one answer the model sends its searches first, then reads pages that they found. After it has seen the results it does not search again, and it does not follow the links in a page. Send another message to go further.
 - DuckDuckGo turns some automatic searches away. The model then gets an error or no results. For daily use, set up another service.
-- Search words go to the search service, and the website sees a request from this computer. Words such as "search" or "find" in a message bring in search results also while `llm.tool_loop_enabled` is off.
+- Search words go to the search service, and the website sees a request from this computer. With `llm.tool_loop_enabled` off nothing is searched. With it on, a message that asks for a search ("Find the height of the Eiffel tower") sends that question at once, before the model answers, and a line beside the answer shows it.
 - Each look at a watched page, and each redirect, waits for your yes, so it does not run unattended. The page may have up to 256 KB, and the job needs a model that is set up. The ready-made price watch asks the model to search instead, and needs `llm.tool_loop_enabled`.
 - Nerva does not read the transcript of a YouTube video, and does not read posts on X. There is no connection for either.
 - With an owner token set, `@url:` works in `nerva chat` with that token, and in a browser where you signed in as the owner. The pages at `localhost` do not send the token, so there it is refused. It never works from Telegram or in a job.

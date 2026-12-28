@@ -185,6 +185,21 @@ def test_with_the_tools_on_a_sentence_that_asks_for_no_search_sends_none(hub):
     assert hub.searched == []
 
 
+def test_a_search_never_goes_out_for_a_bare_it_for_the_owners_own_things_or_with_what_to_do_next(hub):
+    """"Google it" names nothing, an email of Ada is on no search service, and what the owner does
+    with the answer, or why, is not the question."""
+    hub.settings.put_category("llm", {"tool_loop_enabled": True})
+    for message in ("What is the latest on Tesla? Search online", "google it", "Find out", "find and replace foo with bar",
+                    "Find the email from Ada about the divorce", "Search the vault for soup", "Caută în notițe ceainic"):
+        _reply(hub, "/chat", message)
+    assert hub.searched == []
+    for message in ("Find a restaurant in Cluj and book it for me under Ada Pop", "Find a kettle and email it to ada@page.example",
+                    "Find a flight to Rome because Ada is ill", "Find the address of Elm Bank, they owe me 500 euro",
+                    "Search the web for my notes app"):
+        _reply(hub, "/chat", message)
+    assert hub.searched == ["a restaurant in Cluj", "a kettle", "a flight to Rome", "the address of Elm Bank", "my notes app"]
+
+
 def test_the_search_asks_the_agent_that_answers_and_its_tools(hub, monkeypatch):
     hub.settings.put_category("llm", {"tool_loop_enabled": True})
     offered = hub.orch.agent_tool_runtime.offered_names
@@ -213,9 +228,13 @@ def test_the_weather_service_gets_the_place_and_not_the_rest_of_the_message(hub,
 
     monkeypatch.setattr(hub.orch.plugins["weather"], "get_weather", get_weather)
     for message in ("what's the weather in New York, my sister Ada lives there", "Cum e vremea la Brașov mâine?",
-                    "will it rain or is the weather fine tomorrow", "weather in St. Moritz and tell Ada about it"):
+                    "will it rain or is the weather fine tomorrow", "weather in St. Moritz and tell Ada about it",
+                    "weather in Paris where my sister lives", "weather in Rome tell Ada I am ill", "Weather in Ulm. My name is Ada",
+                    "vremea în București pentru mâine", "weather in new york when ada lands", "weather in Rio de Janeiro Saturday",
+                    "what is the weather in Paris, Texas?"):
         _reply(hub, "/chat", message)
-    assert asked == ["New York", "Brașov", "", "St. Moritz"]
+    assert asked == ["New York", "Brașov", "", "St. Moritz", "Paris", "Rome", "Ulm", "București", "new york", "Rio de Janeiro",
+                     "Paris, Texas"]
 
 
 # ── an ordinary sentence taken for a skill's command ─────────────────────────
@@ -238,7 +257,7 @@ def test_an_ordinary_sentence_goes_to_an_agent_and_not_to_a_skill(hub):
 @pytest.mark.parametrize("text, want", [
     ("check ollama", ("check", "ollama")), ("Check the ollama service?", ("check", "the ollama service?")),
     ("check postgres", None), ("cpu usage", ("cpu", "usage")), ("disk /", ("disk", "/")), ("disk usage", ("disk", "usage")),
-    ("services", ("services", "")), ("status now", ("status", "now")), ("firewall status", ("firewall", "status")),
+    ("services", ("services", "")), ("services running", ("services", "running")), ("status now", ("status", "now")), ("firewall status", ("firewall", "status")),
     ("ports open now", ("ports", "open now")), ("brief Cluj", ("brief", "cluj")), ("brief", ("brief", "")),
     ("brief New York", ("brief", "new york")),
 ])

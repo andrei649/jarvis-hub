@@ -36,7 +36,9 @@ Read **per call** from the environment (no restart): the first rule that applies
 before the model answers, also for a model that cannot call tools. It asks the switches of the
 `web_search` tool: with `llm.tool_loop_enabled` off, or for an agent that is not offered the tool,
 nothing is sent. Only the question goes out, at most 200 characters, and a line beside the answer
-says what was searched. "Find" or "search" elsewhere in a message sends nothing.
+says what was searched. "Find" or "search" elsewhere in a message sends nothing, and neither does a
+sentence about your own things ("Search my notes for …", "Find the email from …") unless it names
+the web.
 
 Keys: `TAVILY_API_KEY` (Tavily), `SEARXNG_URL` (your SearXNG; its host is added to the
 `websearch` egress allowlist at boot). Both are read by `plugin_manager` at boot, as before.

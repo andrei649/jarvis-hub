@@ -17,7 +17,7 @@
 - "Check my security logs for a strange login" and other ordinary sentences that begin with a command word of a built-in skill go to an agent now. "check ollama" and "cpu usage" work as before.
 - `nerva skills verify` says that there is nothing to verify for a skill that is only a page of instructions, and no longer that it failed.
 - The two settings of drafted skills have an effect: Nerva writes no skill by itself while the first is off, or once it holds as many of its own as the second allows.
-- Obsidian notes with aliases or cssclasses on lines of their own, or with a title such as `Dinner (2024)` or `Salt & pepper`, are read. `/os/` names each note that still cannot be read; one that may be private is only counted.
+- Obsidian notes with aliases or cssclasses on lines of their own, or with a title such as `Dinner (2024)` or `Salt & pepper`, are read. `/os/` names the notes that still cannot be read, up to 50; one whose header speaks of privacy is only counted.
 - **Settings → Files** says what to do when it has no folder to show.
 - The setup page of Nerva Workspace opens in the language your browser asks for.
 - `nerva mcp install` and the app say that remote servers are switched off, and how to switch them on, before they ask you to start one.

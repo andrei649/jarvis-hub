@@ -970,7 +970,8 @@ def sync_vault_index(cfg: dict) -> dict:
                 status["indexedNotes"] = db.execute("SELECT COUNT(*) FROM notes WHERE path LIKE '%.md'").fetchone()[0]
                 reasons = dict(db.execute("SELECT reason, COUNT(*) FROM hidden WHERE path LIKE '%.md' GROUP BY reason"))
                 status["filterReasons"] = reasons
-                # Named, so the owner can open and mend them. A note marked private is only counted.
+                # Named, so the owner can open and mend them. A note whose
+                # header says private is only counted; "size" and "offline" are files nobody opened.
                 status["unreadNotes"] = [{"path": path, "reason": reason} for path, reason in db.execute(
                     "SELECT path, reason FROM hidden WHERE path LIKE '%.md' AND reason IN "
                     "('format', 'size', 'incomplete', 'offline') ORDER BY path LIMIT ?", (_UNREAD_NAMED,))]

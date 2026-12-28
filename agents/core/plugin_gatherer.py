@@ -178,8 +178,21 @@ _SEARCH_ASKED = re.compile(
 #: What is asked of the search service is a question, never a page of text.
 SEARCH_QUESTION_CHARS = 200
 _AND_THEN = re.compile(r"(?i),? (?:and|then|si|\u0219i|apoi)(?: then| apoi)? (?:please )?(?:give|tell|show|send|write|make|"
-                       r"summari[sz]e|list|explain|translate|save|put|compare|let|spune|arata|arat\u0103|scrie|trimite|"
+                       r"summari[sz]e|list|explain|translate|save|put|compare|let|e-?mail|mail|text|message|call|forward|"
+                       r"post|book|order|buy|reserve|remind|add|create|draft|print|read|open|spune|arata|arat\u0103|scrie|"
+                       r"trimite|suna|sun\u0103|rezerva|rezerv\u0103|cumpara|cump\u0103r\u0103|adauga|adaug\u0103|"
                        r"fa|f\u0103|d\u0103|da)\b.*$")
+#: Why somebody asks, and what they add about a person, are not the question either.
+_AND_WHY = re.compile(r"(?i),? (?:because|so that|pentru c[a\u0103]|deoarece|fiindc[a\u0103])\b.*$"
+                      r"|, (?:i|he|she|they|we|my|our|el|ea|ei|ele|eu)\b.*$")
+#: "Google it", "Search online": the thing itself is in another sentence, and these words alone find nothing.
+_NAMES_NOTHING = re.compile(r"(?:(?:and|out|it|that|them|him|her|one|some|something|more|the|a|on|for|web|internet|online|google|net|"
+                            r"asta|ceva|mai|mult)(?: |$))+|and .*|si .*")
+#: The owner's own things, which no search service has.
+_KEPT_HERE = re.compile(
+    r"(?:(?:in|through|prin|pe|the|all|any|a|an|for|last|latest|toate|ultim\w+) )*(?:memory|vault|inbox|calendar\w*|agenda|board|files?|"
+    r"folders?|notes?|e-?mails?|e-?mail-?ul\w*|messages?|conversations?|chats?|documents?|cards?|tasks?|contacts|reminders?|"
+    r"notit\w+|mesaj\w*|fisier\w*|dosar\w*|document\w*)\b")
 #: What the owner calls their own or points at is not on the web, unless the sentence names the web.
 _OWN = re.compile(r"\b(?:my|our|this|these|those|attached|above|below|meu|mea|mei|mele|nostru|noastra|noastre|nostri|asta|"
                   r"acest\w*|aceast\w*|atasat\w*)\b")
@@ -211,8 +224,10 @@ def search_question(text: str) -> str:
         part = next(name for name in ("what", "there", "whole") if asked.group(name) is not None)
         question = sentence[asked.start(part):asked.end(part)].strip(" .!?")
         question = re.sub(rf"(?i),? {_WHERE}$", "", question)
-        question = _AND_THEN.sub("", question)          # what to do with it is not the search's business
-        if _OWN.search(_fold_same_length(question)) and not _WEB_NAMED.search(folded):
+        question = _AND_WHY.sub("", _AND_THEN.sub("", question))   # what to do with it is not the search's business
+        plain = _fold_same_length(question)
+        if _NAMES_NOTHING.fullmatch(plain) or (
+                (_OWN.search(plain) or _KEPT_HERE.match(plain)) and not _WEB_NAMED.search(folded)):
             continue
         if len(question) > SEARCH_QUESTION_CHARS:
             question = question[:SEARCH_QUESTION_CHARS + 1].rsplit(" ", 1)[0][:SEARCH_QUESTION_CHARS]
@@ -405,21 +420,47 @@ def _eligible_plugins(orch, text: str, intent) -> list[tuple[str, Callable[[], o
     return specs
 
 
-_PLACE_ENDS = re.compile(
-    r"(?i)(?<=\w{4})\.\s|\s(?:and|or|but|for|so|now|right now|today|tonight|tomorrow|this|next|on|at|please|si|\u0219i|sau|dar|acum|azi|"
-    r"astazi|ast\u0103zi|diseara|disear\u0103|maine|m\u00e2ine|poimaine|poim\u00e2ine|te rog|weekend\w*)(?=\s|$)")
+#: Words that are no part of a place's name: a place written in small letters ends before one.
+_NO_PLACE_WORDS = (
+    "a an the my our and or but for so to of in on at by with without if when where while because since as is are was will "
+    "during before after until around now right today tonight tomorrow this next please tell show give like i he she it we they "
+    "monday tuesday wednesday thursday friday saturday sunday morning afternoon evening weekend "
+    "si sau dar ca pentru pe cu fara daca cand unde cat acum azi astazi diseara maine poimaine te rog spune este e sa "
+    "luni marti miercuri joi vineri sambata duminica dimineata seara weekendul")
+_NO_PLACE = frozenset(_NO_PLACE_WORDS.split())
+_IN_A_NAME_WORDS = "de del la le pe sur of am an der upon do da dos das du al el cu"      # Rio de Janeiro
+_IN_A_NAME = frozenset(_IN_A_NAME_WORDS.split())
+_SHORTENED = frozenset(("st.", "sf.", "mt.", "ft."))                              # St. Moritz
+_ITS_REGION = re.compile(r",\s+[^\W\d_a-z][\w-]+(?:\s[^\W\d_a-z][\w-]+)?(?=\s*[.?!]*\s*$)")      # "Paris, Texas?"
+
+
+def _place(said: str) -> str:
+    """The name of a place at the start of *said*, and no word after it: the words with a capital
+    letter, or for a name in small letters one word, two at most ("new york")."""
+    words, name = said.split(), []
+    for at, word in enumerate(words):
+        plain, after = _fold_same_length(word).strip("."), words[at + 1:at + 2]
+        if plain in _IN_A_NAME and name and after and after[0][0].isupper() == name[0][0].isupper():
+            name.append(word)
+            continue
+        if plain in _NO_PLACE or name and (
+                name[-1].endswith(".") and name[-1].lower() not in _SHORTENED
+                or name[0][0].isupper() and not word[0].isupper()
+                or name[0][0].islower() and sum(part not in _IN_A_NAME for part in name) >= 2):
+            break
+        name.append(word)
+    return " ".join(name[:5]).rstrip(".")
 
 
 def extract_location(text: str) -> str:
     """The place a message about the weather names; empty for the owner's own. It goes to the
     weather service, so it ends where the place does and never carries the rest of the message."""
-    for word in ("in", "la", "pentru", "din"):
-        found = re.search(rf"(?i)(?:^|\s){word}\s+(\S[^,;:?!\r\n]*)", text)
-        if found is None:
-            continue
-        rest = _PLACE_ENDS.split(found.group(1), maxsplit=1)[0].strip().rstrip(".")
-        if rest and len(rest.split()) <= 5 and not rest.lower().startswith(("the ", "a ", "an ", "my ", "our ")):
-            return rest
+    text = unicodedata.normalize("NFC", text)
+    for word in ("in", "\u00een", "la", "pentru", "din"):
+        found = re.search(rf"(?i)(?:^|\s){word}\s+(\w[^,;:?!()\r\n]*)", text)
+        if found and (name := _place(found.group(1))):
+            region = _ITS_REGION.match(text, found.end()) if found.group(1).strip() == name else None
+            return name + (region.group() if region else "")
     return ""
 
 

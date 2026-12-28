@@ -367,7 +367,7 @@ async def services(args: str, context: dict = None) -> str:
 
 #: Words that may follow a command word without changing what is asked ("cpu usage", "status now").
 _ASIDE_WORDS = (
-    "all current free health info left level load memory now of please report show space speed stats status system "
+    "all current free health info left level load memory now of please report running show space speed stats status system "
     "temperature temperatures temps the today usage use used utilization vram "
     "acum azi liber memorie rog spatiu stare te toate utilizare")
 _ASIDE = frozenset(_ASIDE_WORDS.split())

@@ -169,7 +169,7 @@ _BUNDLED_SKILL_MANIFEST: dict[str, dict[str, str]] = {
     },
     "system_monitor": {
         "SKILL.md": "42b9c0a86723a8e6eb8d867951b2732d87047706ff850286216ab91ca2e70c6c",
-        "main.py": "360b04c3e7ad40732b898f57d8a84af347d444f1ae9d508190bf61b3cb2fb4a6",
+        "main.py": "39ae8d103c2fee9dbfabdd2fbe4bd4044f41bc31164bef24487dda8e795e6749",
     },
     "weather": {
         "SKILL.md": "b4fc491c3c113ae3652cf81e95ef87e80d12b20be98253ad5239e0705e8774ff",

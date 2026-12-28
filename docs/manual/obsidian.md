@@ -44,7 +44,7 @@ Start Nerva again. **Memory → Vault** now shows the folder and how many notes 
 - Nerva never edits, renames, moves or deletes a file of your vault. When a title is taken, a quick note gets a number, and a reply asks you for another title. Beside a saved reply it leaves a small hidden file, so that a save that is sent twice makes one note.
 - A passage has at most 1,500 characters. It goes to the model that answers, so a cloud model sees what you attached.
 - Search, chat and the map for the agents leave out notes marked `privacy:` with anything but `public`, files that end in `.local.md`, and folders you exclude.
-- They also leave out a note when Nerva cannot read the header between the `---` lines with certainty. That is the case for `aliases` with one entry per line, as Obsidian writes them, and for a value such as `Dinner (2024)` or `Salt & pepper` without quotes. **Which notes are included?** at `/os/` counts what was left out, and why.
+- They also leave out a note when Nerva cannot read the header between the `---` lines with certainty. That is the case for a text that starts with `|`, and for a value with a colon and a space in it, such as `Dinner: the plan`, without quotes. **Which notes are included?** at `/os/` counts what was left out, says why, and names the notes that could not be read.
 - The search also finds the guides of Nerva itself. `NERVA_OS_REPOSITORY_DOCS=0` leaves them out.
 - The map for the agents has areas with fixed names, such as `00 Acasa`. Notes from folders with other names gather under **Vault**. The private map uses your own folders.
 - Without `NERVA_OS_VAULT_INBOX` new notes go to `08 Inbox`, which Nerva makes on the first save.

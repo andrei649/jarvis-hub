@@ -13919,7 +13919,8 @@ export interface paths {
          *     the next boot (``promotion_scope: in_process_only``): nothing is written to disk and
          *     the durable evidence ledger is not consulted (GAP-9's V3 constraint). One skill, one
          *     in-process probe, no network — bounded by construction. 404 for a name the loader
-         *     does not hold; the name is echoed in the body, never logged.
+         *     does not hold; the name is echoed in the body, never logged. A skill that is only a page
+         *     for the model has nothing to run: ``verdict`` is ``nothing_to_verify``, ``passed`` null.
          */
         post: operations["verify_skill_capability_api_capabilities_skills__name__verify_post"];
         delete?: never;

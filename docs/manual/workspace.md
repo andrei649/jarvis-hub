@@ -27,9 +27,9 @@ Start a model in LM Studio or Ollama. Put this line in the `.env` file of Nerva 
 NERVA_WORKSPACE=1
 ```
 
-Open `http://127.0.0.1:8080/workspace/` on the same computer. The page opens in Romanian: press **English** at the top.
+Open `http://127.0.0.1:8080/workspace/` on the same computer. The page opens in Romanian or English, whichever your browser asks for. You can change it at the top.
 
-1. The page asks for a setup code. It is in the file `setup-code.txt`, in the folder `business` of Nerva's data folder. The file is there once the page has been opened. Type the code, the name of the company, your name, e-mail and a password of at least 12 characters. Set **Default language** to English too, for the people you invite. Press **Create the workspace**. The list **Getting started** then has **Test the model**.
+1. The page asks for a setup code. It is in the file `setup-code.txt`, in the folder `business` of Nerva's data folder. The file is there once the page has been opened. Type the code, the name of the company, your name, e-mail and a password of at least 12 characters. **Default language** is for the people you invite. Press **Create the workspace**. The list **Getting started** then has **Test the model**.
 2. Under **Documents**, press **Choose files** and take a file `leave.md` with the line "Every employee has 25 days of paid leave a year." It becomes **Ready**.
 3. Under **Assistant**, ask "How many days of paid leave do I have a year?" The answer says 25 days and ends with a small 1. Press it and you read the line in the document.
 4. Under **Administration → Users**, press **Invite user** for the first colleague. Without an e-mail server you copy the link and send it yourself.
