@@ -87,6 +87,9 @@ export function OwnerSignIn() {
   const [secret, setSecret] = useState('');
   const [way, setWay] = useState<'secret' | 'code' | 'guest'>('secret');
   const [outside, setOutside] = useState<{ name: string } | null>(null);
+  const [unlisted, setUnlisted] = useState(false);   // the hub did not say if there is a provider
+  const [asks, setAsks] = useState(0);
+  const [rereading, setRereading] = useState(false);
   const guest = way === 'guest';
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -107,9 +110,10 @@ export function OwnerSignIn() {
   useEffect(() => {
     if (!asking) return undefined;
     let shown = true;
-    void outsideProvider().then((found) => { if (shown) setOutside(found); });
+    setUnlisted(false);
+    outsideProvider().then((found) => { if (shown) setOutside(found); }, () => { if (shown) setUnlisted(true); });
     return () => { shown = false; };
-  }, [asking]);
+  }, [asking, asks]);
 
   if (!networked) return <UserTokenAsk />;
 
@@ -134,7 +138,19 @@ export function OwnerSignIn() {
   }
 
   const keepsToken = tokenWorks === true && !getToken();
+  const unread = session?.unread === true;
+  const askSession = () => { setRereading(true); void loadOwnerSession(true).then(() => setRereading(false)); };
   if (!needsSignIn(session, wanted, tokenWorks)) {
+    if (unread && !keepsToken && !getToken()) {
+      return (
+        <div role="alert" data-testid="owner-session-unread" style={{ ...LABEL, position: 'fixed', left: 12, bottom: 12, zIndex: 900,
+          display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', maxWidth: 'calc(100vw - 24px)', padding: 8,
+          background: 'var(--surface)', border: '1px solid var(--panel-line)', borderRadius: 4, fontSize: 'var(--n-fs-meta)' }}>
+          <span>The hub did not say whether you are signed in.</span>
+          <button className="tool-btn" type="button" disabled={rereading} onClick={askSession}>{rereading ? 'ASKING…' : 'TRY AGAIN'}</button>
+        </div>
+      );
+    }
     return !keepsToken ? null : (
       <button className="tool-btn" type="button" data-testid="owner-token-chip" onClick={() => requireSignIn()}
         style={{ ...LABEL, position: 'fixed', left: 12, bottom: 12, zIndex: 900, fontSize: 'var(--n-fs-meta)' }}>
@@ -198,6 +214,10 @@ export function OwnerSignIn() {
           style={{ padding: '9px 10px', background: 'var(--void-2)', color: 'inherit',
             border: '1px solid var(--panel-line)', borderRadius: 4, fontFamily: 'var(--font-mono)' }} />}
         {error ? <div role="alert" style={{ fontSize: 'var(--n-fs-label)', color: 'var(--red)' }}>{error}</div> : null}
+        {unread ? <div role="alert" style={{ fontSize: 'var(--n-fs-label)', color: 'var(--ink-2)' }}>
+          The hub did not say whether you are signed in. <button type="button" disabled={rereading} onClick={askSession} style={link}>{rereading ? 'Asking…' : 'Ask it again'}</button></div> : null}
+        {unlisted && !refused && !guest ? <div role="alert" style={{ fontSize: 'var(--n-fs-label)', color: 'var(--ink-2)' }}>
+          The hub did not say whether you can sign in with another account. <button type="button" onClick={() => setAsks(asks + 1)} style={link}>Try again</button></div> : null}
         {refused ? null : <button className="tool-btn" type="submit" disabled={busy || !secret.trim()}
           style={{ justifyContent: 'center' }}>{busy ? 'SIGNING IN…' : guest ? 'USE TOKEN' : 'SIGN IN'}</button>}
         {outside && !refused && !guest ? <button className="tool-btn" type="button" disabled={busy}

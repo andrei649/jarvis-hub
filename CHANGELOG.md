@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- When Nerva stops answering, more pages say so after 30 seconds and offer to ask again, where they went on loading before: every page of Nerva Workspace, the list of profiles, attachments, **Save to Obsidian**, the Workspace publications of a board, and the sign-in screen on another device. What you save or send is not cut off, and a large file may take its time while it arrives.
 - **A video made from a storyboard says which plan it came from (T-0.47).** On the Creative page a plan shows one linked record for each stage, and **make a video of these scenes** takes its scenes over. The video keeps the plan. The page names each stage that you changed since, and **check its files** says whether the video and the files of its scenes are still the same.
 - After an install you can check that a model of yours answers: `scripts/install_smoke.py --answer-with <model>` starts this copy of Nerva beside the one you use, with an empty data folder, sends one message to that Ollama model, and passes only when it alone wrote the answer (macOS and Linux). The installer's own check uses a pretend model.
 - **The talk key is now Ctrl+Shift+M (⌘⇧M on a Mac) and works in the desktop app too.** Before, it was Ctrl+Shift+Space, which the desktop app takes for its floating chat, so Nerva's pages never got it while that app ran. A key that you chose yourself stays. The floating window now says what the key does, also when Nerva is muted.

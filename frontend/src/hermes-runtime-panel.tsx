@@ -91,6 +91,7 @@ export function HermesRuntimePanel() {
   const [approvalsLoaded, setApprovalsLoaded] = useState(false);
   const [approvalBusy, setApprovalBusy] = useState<number | null>(null);
   const [approvalNotice, setApprovalNotice] = useState('');
+  const [turn, setTurn] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -112,7 +113,7 @@ export function HermesRuntimePanel() {
       })
       .catch((exc: unknown) => { if (alive) setError(String(exc)); });
     return () => { alive = false; };
-  }, []);
+  }, [turn]);
 
   useEffect(() => {
     if (!status?.ready || typeof WebSocket === 'undefined') return;
@@ -274,6 +275,8 @@ export function HermesRuntimePanel() {
         </>
       )}
       {error && <p role="alert">{error}</p>}
+      {error && (status === null || catalog === null) &&
+        <button type="button" onClick={() => { setError(''); setTurn((value) => value + 1); }}>Try again</button>}
       <div style={{ marginTop: 16 }}>
         <div className="sub-h">ACTION APPROVALS</div>
         <p>Review the exact queued operation before deciding. This controls Hub tasks; provider and server request replies are separate.</p>

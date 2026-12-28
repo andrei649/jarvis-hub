@@ -1,5 +1,6 @@
 import { appUrl } from '../base-path';
 import { isNetworkedOrigin, pageOriginHeaders } from './page-origin';
+import { inTime } from './read-limit';
 /* Owner browser sign-in for a networked Nerva (H509). The hub keeps the session in an
    HttpOnly cookie the page never sees; what the page holds is the session's CSRF token,
    in memory only, which it echoes in X-CSRF-Token on every write. On a loopback origin
@@ -23,6 +24,8 @@ export type OwnerSession = {
   guest_token_available?: boolean;
   /** Why `sign_in_available` is false: the error a sign-in from here would meet. */
   reason?: 'origin_mismatch' | 'no_owner_credential' | 'https_required';
+  /** The hub did not answer, so whether this browser is signed in is not known. The next need asks again. */
+  unread?: true;
 };
 
 let _session: OwnerSession | null = null;
@@ -30,7 +33,8 @@ let _loading: Promise<OwnerSession> | null = null;
 const _subs = new Set<(s: OwnerSession | null, wanted: boolean) => void>();
 let _wanted = false;
 
-export function ownerSession(): OwnerSession | null { return _session; }
+/** What the hub last said of this browser's session; null while it has not said it. */
+export function ownerSession(): OwnerSession | null { return _session?.unread ? null : _session; }
 export function csrfToken(): string { return _session?.signed_in ? _session.csrf || '' : ''; }
 export function signInWanted(): boolean { return _wanted; }
 /** True while this browser holds an owner session (a cookie-signed-in owner). */
@@ -58,19 +62,25 @@ export function dismissSignIn(): void {
 /** Read the session from the hub (once; `force` re-reads, e.g. after a CSRF refusal). */
 export function loadOwnerSession(force = false): Promise<OwnerSession> {
   if (_loading && !force) return _loading;
-  _loading = fetch(appUrl('/api/auth/session'), {
-    headers: { Accept: 'application/json', ...pageOriginHeaders() }, credentials: 'same-origin', cache: 'no-store',
-  }).then(async (res) => {
-    const body = res.ok ? await res.json() as OwnerSession : { signed_in: false };
+  const mine: Promise<OwnerSession> = inTime(async (signal) => {
+    const res = await fetch(appUrl('/api/auth/session'), {
+      headers: { Accept: 'application/json', ...pageOriginHeaders() }, credentials: 'same-origin', cache: 'no-store', signal,
+    });
+    return res.ok ? await res.json() as OwnerSession : { signed_in: false };
+  }).then((body) => {
     _session = body;
     publish();
     return body;
   }).catch(() => {
-    _session = { signed_in: false };
+    // A sign-in or a later read answered meanwhile: this one has nothing to say any more.
+    if (_loading !== mine) return _session || { signed_in: false };
+    _loading = null;
+    _session = { signed_in: false, unread: true };
     publish();
     return _session;
   });
-  return _loading;
+  _loading = mine;
+  return mine;
 }
 
 export type SignInResult = { ok: true } | { ok: false; status: number; message: string; retryAfter?: number };
@@ -104,15 +114,15 @@ export async function signIn(entered: string, as: 'secret' | 'code' = 'secret'):
   return { ok: false, status: res.status, message, retryAfter };
 }
 
-/** The identity provider the owner may sign in with from here, or null (H159). */
-export async function outsideProvider(): Promise<{ name: string } | null> {
-  try {
-    const res = await fetch(appUrl('/api/auth/providers'), { credentials: 'same-origin', cache: 'no-store',
+/** The identity provider the owner may sign in with from here, or null (H159). Rejects when the hub does not say. */
+export function outsideProvider(): Promise<{ name: string } | null> {
+  return inTime(async (signal) => {
+    const res = await fetch(appUrl('/api/auth/providers'), { credentials: 'same-origin', cache: 'no-store', signal,
       headers: { Accept: 'application/json', ...pageOriginHeaders() } });
     const listed = res.ok ? (await res.json())?.providers : null;
     const row = Array.isArray(listed) ? listed.find((p) => p?.id === 'oidc') : null;
     return row ? { name: String(row.name || 'identity provider') } : null;
-  } catch { return null; }
+  });
 }
 
 /** Leave for the provider's own page. It sends the browser back to the hub, which opens the session. */

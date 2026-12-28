@@ -37,9 +37,18 @@ function DeliveryBadge({ run }: { run: ReportRun }) {
 }
 
 function DocumentNames({ report }: { report: Report }) {
-  const { t } = useI18n();
+  const i18n = useI18n();
+  const { t } = i18n;
   const docs = useAsync(() => (report.document_ids.length ? listDocuments({ status: 'ready' }) : Promise.resolve([])), [report.document_ids.join(',')]);
   if (report.document_ids.length === 0) return <span>{t('reports.detail.allDocuments')}</span>;
+  if (docs.error) {
+    return (
+      <span>
+        <span role="alert">{describeError(i18n, docs.error)}</span>{' '}
+        <Button size="sm" icon="refresh" onClick={() => void docs.reload()}>{t('common.retry')}</Button>
+      </span>
+    );
+  }
   if (!docs.data) return <span className="ws-muted">{t('common.loading')}</span>;
   const titles = new Map(docs.data.map((d) => [d.id, d.title]));
   return (

@@ -9,6 +9,7 @@
    Callers pass the full URL, written as a literal at the call site (`appUrl(`/api/workspace/…`)`),
    so the route-parity gate can see every endpoint the UI calls. */
 import { pageOriginHeaders } from '../../api/page-origin';
+import { fetchInTime, inTime, isLate, readLimit } from '../../api/read-limit';
 import type { ApiErrorBody } from './types';
 
 export class WorkspaceApiError extends Error {
@@ -171,8 +172,37 @@ async function parseBody<T>(response: Response): Promise<T> {
   }
 }
 
-/** Sends a request and resolves with the parsed JSON body (undefined for 204). */
+/** What a read that got no answer in time says; the user can try it again. */
+function lateError(err: unknown): unknown {
+  return isLate(err) ? new WorkspaceApiError('timeout', '', 0) : err;
+}
+
+/**
+ * Sends a request and resolves with the parsed JSON body (undefined for 204). A read that has no
+ * whole answer in time (api/read-limit.ts) fails with `timeout`. A write has no limit: it may be done already.
+ */
 export async function request<T = unknown>(method: HttpMethod, url: string, opts: RequestOptions = {}): Promise<T> {
+  if (isMutating(method)) return exchange<T>(method, url, opts);
+  try {
+    return await inTime((signal) => exchange<T>(method, url, { ...opts, signal }), readLimit(url), opts.signal);
+  } catch (err) {
+    throw lateError(err);
+  }
+}
+
+/** Starts a file on its way to disk: only the begin of the answer has a time limit. */
+export async function openDownload(url: string): Promise<Response> {
+  let response: Response;
+  try {
+    response = await fetchInTime(url, { headers: baseHeaders('GET'), credentials: 'same-origin', cache: 'no-store' }, readLimit(url), 'start');
+  } catch (err) {
+    throw isLate(err) ? lateError(err) : new WorkspaceApiError('network_error', String((err as Error)?.message || ''), 0);
+  }
+  if (!response.ok) throw await toApiError(response);
+  return response;
+}
+
+async function exchange<T>(method: HttpMethod, url: string, opts: RequestOptions): Promise<T> {
   const first = await send(method, url, opts);
   const response = await withSessionRecovery(method, url, opts, first);
   if (!response.ok) throw await toApiError(response);

@@ -63,14 +63,30 @@ export function ObsidianChatNote({ text, initialTitle, isCurrent, lang, opener, 
   const [conflictedTitle, setConflictedTitle] = useState('');
   const [submitted, setSubmitted] = useState<NoteSubmission | null>(initialSubmission || null);
   const [receipt, setReceipt] = useState<NoteReceipt | null>(null);
+  const [unanswered, setUnanswered] = useState(false);   // the vault's state was not told: ask again
 
   function canReview() {
     if (!live.current) return false;
     if (noteCredential() === initialCredential.current && (isCurrent?.() ?? true)) return true;
     setTitle(''); setContent(''); setSubmitted(null);
-    setTarget(null); setReceipt(null); setState('unavailable');
+    setTarget(null); setReceipt(null); setState('unavailable'); setUnanswered(false);
     setError(ro ? 'Sesiunea s-a schimbat. Închide și redeschide.' : 'Session changed. Close and reopen.');
     return false;
+  }
+
+  function askTarget(active: () => boolean) {
+    void captureTarget().then(value => {
+      if (!active() || !canReview()) return;
+      setTarget(value); onTarget?.(value);
+      if (submitted && value && !sameTarget(submitted.target, value)) {
+        setState('unavailable'); setError(ro ? 'Destinația s-a schimbat. Închide și redeschide.' : 'Destination changed. Close and reopen.');
+        onSubmitted?.(null);
+      } else setState(value ? (submitted ? 'uncertain' : 'ready') : 'unavailable');
+    }).catch(() => {
+      if (!active() || !canReview()) return;
+      setState('unavailable'); setUnanswered(true);
+      setError(ro ? 'Destinația nu poate fi verificată.' : 'Destination could not be verified.');
+    });
   }
 
   useLayoutEffect(() => {
@@ -79,17 +95,7 @@ export function ObsidianChatNote({ text, initialTitle, isCurrent, lang, opener, 
     const node = dialog.current;
     node?.showModal();
     const unsubscribe = onOwnerSession(() => { canReview(); });
-    if (canReview()) void captureTarget().then(value => {
-      if (!active || !canReview()) return;
-      setTarget(value); onTarget?.(value);
-      if (submitted && value && !sameTarget(submitted.target, value)) {
-        setState('unavailable'); setError(ro ? 'Destinația s-a schimbat. Închide și redeschide.' : 'Destination changed. Close and reopen.');
-        onSubmitted?.(null);
-      } else setState(value ? (submitted ? 'uncertain' : 'ready') : 'unavailable');
-    }).catch(() => {
-      if (!active || !canReview()) return;
-      setState('unavailable'); setError(ro ? 'Destinația nu poate fi verificată.' : 'Destination could not be verified.');
-    });
+    if (canReview()) askTarget(() => active);
     return () => { active = false; live.current = false; unsubscribe(); node?.close(); if (opener.isConnected) opener.focus(); };
   }, [opener, ro]);
 
@@ -176,7 +182,9 @@ export function ObsidianChatNote({ text, initialTitle, isCurrent, lang, opener, 
         onChange={event => setTitle(event.target.value)} /></label>
       <label>{ro ? 'Notă' : 'Note'}<textarea value={content} disabled={locked} required
         onChange={event => setContent(event.target.value)} /></label>
-      {error && <div role="alert">{error}</div>}
+      {error && <div role="alert">{error}{unanswered && <>{' '}<button type="button" className="tool-btn" onClick={() => {
+        setUnanswered(false); setError(''); setState('loading'); askTarget(() => live.current);
+      }}>{ro ? 'Verifică din nou' : 'Check again'}</button></>}</div>}
       {Array.from(title).length > 120 && <div role="alert">{ro ? 'Titlul depășește 120 de caractere.' : 'Title exceeds 120 characters.'}</div>}
       {Array.from(content).length > 100_000 && <div role="alert">{ro ? 'Nota depășește 100.000 de caractere.' : 'Note exceeds 100,000 characters.'}</div>}
       {state === 'uncertain' && !error && <div role="status">{ro ? 'Salvarea anterioară nu e confirmată. Reîncearcă aceeași cerere.' : 'Previous save is unconfirmed. Retry the same request.'}</div>}

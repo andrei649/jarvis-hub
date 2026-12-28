@@ -2,17 +2,20 @@ import { appUrl } from '../base-path';
 import React, { useEffect, useRef, useState } from 'react';
 import { getToken, namedWrite } from '../api/client';
 import { pageOriginHeaders } from '../api/page-origin';
+import { fetchInTime, readLimit } from '../api/read-limit';
 import { saveAs } from '../native-files';
 
 export type BinaryItem = { id: string; mime: string; size: number; agent: string; pinned: boolean; created_at?: number; validation?: 'on_download'; filename?: string };
 const LIMIT = 16 * 1024 * 1024;
 const ENDING: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'application/pdf': 'pdf',
   'audio/mpeg': 'mp3', 'audio/wav': 'wav', 'audio/ogg': 'ogg', 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov' };
-async function request(path: string, init: RequestInit = {}) {
+/** `until`: how long the time limit of a read counts (read-limit.ts). */
+async function request(path: string, init: RequestInit = {}, until: 'end' | 'start' | 'quiet' = 'end') {
   const token = getToken();
-  const sent = fetch(appUrl(path), { ...init, headers: token ? { 'X-User-Token': token } : pageOriginHeaders(),
-    credentials: 'same-origin', redirect: 'error', cache: 'no-store' });
-  const response = await (init.method ? namedWrite(init.method, path, sent) : sent);
+  const all: RequestInit = { ...init, headers: token ? { 'X-User-Token': token } : pageOriginHeaders(),
+    credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
+  const response = await (init.method ? namedWrite(init.method, path, fetch(appUrl(path), all))
+    : fetchInTime(appUrl(path), all, readLimit(path), until));
   if (!response.ok) throw new Error(`Attachment request failed (${response.status})`);
   return response;
 }
@@ -34,14 +37,16 @@ function PdfText({ id }: { id: string }) {
   const [read, setRead] = useState<DocumentText | null>(null);
   const [problem, setProblem] = useState('');
   const [at, setAt] = useState(0);
+  const [turn, setTurn] = useState(0);
   useEffect(() => {
+    setProblem('');
     const controller = new AbortController();
     request(`/api/artifacts/${encodeURIComponent(id)}/text`, { signal: controller.signal })
       .then(async (response) => { const found = await response.json(); if (!controller.signal.aborted) setRead(found); })
       .catch((e) => { if (!controller.signal.aborted) setProblem(String(e?.message || e)); });
     return () => controller.abort();
-  }, [id]);
-  if (problem) return <p role="alert">Not shown: {problem}. You can save it and open it.</p>;
+  }, [id, turn]);
+  if (problem) return <p role="alert">Not shown: {problem}. You can save it and open it. <button className="tool-btn" onClick={() => setTurn(turn + 1)}>Try again</button></p>;
   if (!read) return <p role="status">Reading the document…</p>;
   const pages = Array.isArray(read.pages) ? read.pages : [];
   if (!pages.length) return <p role="status">{read.page_count ?? 0} page{read.page_count === 1 ? '' : 's'} without text, perhaps a scan. Save it to look at it.</p>;
@@ -78,7 +83,7 @@ export function BinaryCard({ item, refresh, atOnce = false }: { item: BinaryItem
     const current = () => previewRequest.current === controller && !controller.signal.aborted;
     setBusy(true); setError('');
     try {
-      const response = await request(`/api/artifacts/${encodeURIComponent(item.id)}/blob`, { signal: controller.signal });
+      const response = await request(`/api/artifacts/${encodeURIComponent(item.id)}/blob`, { signal: controller.signal }, 'quiet');
       if (!current()) return;
       if (Number(response.headers.get('content-length')) > LIMIT) throw new Error('Attachment too large');
       const blob = await response.blob();
@@ -104,7 +109,7 @@ export function BinaryCard({ item, refresh, atOnce = false }: { item: BinaryItem
   const save = async () => {
     setError('');
     try {
-      await saveAs(item.filename || `${item.id}.${ENDING[item.mime] || 'bin'}`, () => request(`/api/artifacts/${encodeURIComponent(item.id)}/blob`));
+      await saveAs(item.filename || `${item.id}.${ENDING[item.mime] || 'bin'}`, () => request(`/api/artifacts/${encodeURIComponent(item.id)}/blob`, {}, 'start'));
     } catch (e) { setError(String(e)); }
   };
   const mutate = async (pin: boolean) => {
@@ -165,7 +170,7 @@ export function BinaryArtifacts({ onItems, refreshKey }: { onItems?: (items: Bin
         onChange={e => { void upload(e.target.files?.[0]); e.target.value = ''; }} /></label>
       {!onItems && !items.length && <p>No binary attachments yet.</p>}
       {!onItems && items.map(item => <BinaryCard key={item.id} item={item} refresh={refresh} />)}
-    </> : <p>Binary attachments are disabled. Enable JARVIS_BINARY_ARTIFACTS on the hub.</p>}
+    </> : !error && <p>Binary attachments are disabled. Enable JARVIS_BINARY_ARTIFACTS on the hub.</p>}
     {error && <p role="alert">{error} <button onClick={refresh}>Retry attachments</button></p>}
   </section>;
 }

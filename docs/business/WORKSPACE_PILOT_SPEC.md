@@ -1538,6 +1538,10 @@ lifespan in the same process on another loop never cancels the first one's.
     (status, the delivery badge and „Partajat în companie"), „Durată", „Unde a fost generat" /
     „Model" — so it fits a 1024 px screen without scrolling sideways. A long source pill in the
     run's side card ends in an ellipsis inside the card (`.ws-sources__list > li { min-width: 0 }`).
+- **Time limit of a read.** A GET without a whole answer after 30 seconds (3 minutes for
+  `/admin/audit/verify`) fails with the client's own code `timeout`, and the screen offers to try again. A write
+  has no limit, because it may be done already; the answer stream stays open; the download of a Workshop publication only has to begin in
+  that time (`frontend/src/api/read-limit.ts`, `frontend/src/workspace/api/client.ts`).
 - **Quality bar.** Every async action has loading, success and error states; empty states teach the next
   step; destructive actions confirm; forms validate inline and map server `error` codes to translated
   messages; dialogs and drawers trap and return focus; everything keyboard reachable with visible focus;

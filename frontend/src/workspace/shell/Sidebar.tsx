@@ -4,11 +4,12 @@
    both so the two can never drift. Administrare appears only for admins (the server enforces
    it anyway); Aprobări carries the live count of requests waiting for this user. */
 import React from 'react';
+import { describeError } from '../app/errors';
 import { useUser } from '../app/session';
 import { useWorkspace } from '../app/workspace';
 import { useI18n, type MessageKey } from '../i18n';
 import { Link } from '../router';
-import { CountBadge, Icon, Select, Skeleton, type IconName } from '../ui';
+import { Button, CountBadge, Icon, Select, Skeleton, type IconName } from '../ui';
 import { Wordmark } from './Wordmark';
 
 interface NavItem { to: string; label: MessageKey; icon: IconName; matches: string[] }
@@ -28,10 +29,19 @@ function isActive(item: NavItem, path: string): boolean {
 }
 
 function DepartmentSwitcher() {
-  const { t } = useI18n();
-  const { departments, departmentsLoaded, currentDepartment, setCurrentDepartmentId } = useWorkspace();
+  const i18n = useI18n();
+  const { t } = i18n;
+  const { departments, departmentsLoaded, departmentsError, refreshDepartments, currentDepartment, setCurrentDepartmentId } = useWorkspace();
   if (!departmentsLoaded && departments.length === 0) {
     return <div className="ws-dept-switch"><Skeleton height={36} radius={10} /></div>;
+  }
+  if (departments.length === 0 && departmentsError) {
+    return (
+      <div className="ws-dept-switch ws-dept-switch--empty">
+        <p role="alert">{describeError(i18n, departmentsError)}</p>
+        <Button size="sm" icon="refresh" onClick={() => void refreshDepartments()}>{t('common.retry')}</Button>
+      </div>
+    );
   }
   if (departments.length === 0) {
     return <p className="ws-dept-switch ws-dept-switch--empty">{t('shell.noDepartments')}</p>;

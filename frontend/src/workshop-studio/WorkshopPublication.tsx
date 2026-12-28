@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { appUrl } from '../base-path';
 import { getAdminToken, namedWrite } from '../api/client';
 import { pageOriginHeaders } from '../api/page-origin';
+import { inTime, isLate } from '../api/read-limit';
 import './WorkshopPublication.css';
 import { defineStrings } from '../frame/strings';
 
@@ -17,10 +18,12 @@ const endpoint = '/api/workspace/workshop-publications';
 const recipientsEndpoint = '/api/workspace/workshop-publications/recipients';
 
 async function workspaceRequest<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
-  const sessionResponse = await fetch(appUrl('/api/workspace/session'),
-    { headers: pageOriginHeaders(), credentials: 'same-origin', cache: 'no-store' });
-  if (!sessionResponse.ok) throw new Error('Workspace unavailable');
-  const session = await sessionResponse.json() as Session;
+  const session = await inTime(async (signal) => {
+    const answer = await fetch(appUrl('/api/workspace/session'),
+      { headers: pageOriginHeaders(), credentials: 'same-origin', cache: 'no-store', signal });
+    if (!answer.ok) throw new Error('Workspace unavailable');
+    return await answer.json() as Session;
+  });
   if (!session.authenticated) throw new Error('Sign in to Nerva Workspace first');
   const adminToken = getAdminToken();
   const headers: Record<string, string> = { ...pageOriginHeaders(), ...(adminToken ? { 'X-Admin-Token': adminToken } : {}) };
@@ -28,15 +31,19 @@ async function workspaceRequest<T>(path: string, method = 'GET', body?: unknown)
     headers['Content-Type'] = 'application/json';
     headers['X-CSRF-Token'] = session.csrf_token || '';
   }
-  const sent = fetch(appUrl(path), { method, credentials: 'same-origin', cache: 'no-store',
+  const init: RequestInit = { method, credentials: 'same-origin', cache: 'no-store',
     headers,
-    body: body === undefined ? undefined : JSON.stringify(body) });
-  const response = await (method === 'GET' ? sent : namedWrite(method, path, sent));
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({})) as { error?: string };
-    throw new Error(error.error || `HTTP ${response.status}`);
-  }
-  return response.json() as Promise<T>;
+    body: body === undefined ? undefined : JSON.stringify(body) };
+  const answered = async (response: Response) => {
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({})) as { error?: string };
+      throw new Error(error.error || `HTTP ${response.status}`);
+    }
+    return response.json() as Promise<T>;
+  };
+  // A read ends in time, its answer included. A write has no limit: it may be done already.
+  if (method === 'GET') return inTime(async (signal) => answered(await fetch(appUrl(path), { ...init, signal })));
+  return answered(await namedWrite(method, path, fetch(appUrl(path), init)));
 }
 
 const words = defineStrings({
@@ -48,6 +55,7 @@ const words = defineStrings({
     copies: 'Revocation stops future Workspace access. Copies already downloaded remain with their holders.',
     office: 'Browser saved Office originals and edited binaries are outside this snapshot.',
     none: 'No Workspace publications for this board.',
+    late: 'Nerva did not answer in time. Refresh the publications to try again.',
   },
   ro: { title: 'Publicare către persoane din Workspace', signIn: 'Conectează-te la Workspace în acest browser pentru a alege destinatari numiți.',
     choose: 'Destinatari', create: 'Creează ciornă privată', revision: 'Adaugă o revizie la',
@@ -57,6 +65,7 @@ const words = defineStrings({
     copies: 'Revocarea oprește accesul viitor din Workspace. Copiile deja descărcate rămân la deținători.',
     office: 'Originalele Office și fișierele editate salvate în browser nu sunt în această copie.',
     none: 'Nu există publicări Workspace pentru această planșă.',
+    late: 'Nerva nu a răspuns la timp. Reîncarcă publicările ca să încerci din nou.',
   },
 });
 
@@ -70,6 +79,7 @@ export function WorkshopPublicationOwner({ boardId, frozen, lang }: { boardId: s
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [unread, setUnread] = useState(false);   // the list did not arrive: nothing is known of it
   const [message, setMessage] = useState('');
 
   const refresh = async () => {
@@ -79,6 +89,7 @@ export function WorkshopPublicationOwner({ boardId, frozen, lang }: { boardId: s
     ]);
     setRecipients(users.users);
     setPublications(items.items.filter((item) => item.board_id === boardId));
+    setUnread(false);
     if (target !== null) setDetail(await workspaceRequest<Detail>(`${endpoint}/${target}`));
   };
   useEffect(() => {
@@ -86,15 +97,15 @@ export function WorkshopPublicationOwner({ boardId, frozen, lang }: { boardId: s
     Promise.all([workspaceRequest<{ users: Recipient[] }>(recipientsEndpoint),
       workspaceRequest<{ items: Publication[] }>(endpoint)])
       .then(([users, items]) => { if (active) { setRecipients(users.users); setPublications(items.items.filter((item) => item.board_id === boardId)); } })
-      .catch(() => { if (active) setError(s.signIn); });
+      .catch((reason) => { if (active) { setUnread(isLate(reason)); setError(isLate(reason) ? s.late : s.signIn); } });
     return () => { active = false; };
-  }, [boardId, s.signIn]);
+  }, [boardId, s.signIn, s.late]);
   useEffect(() => { setDraft(null); }, [frozen?.snapshot_id]);
 
   const action = async (run: () => Promise<void>) => {
     if (busy) return;
     setBusy(true); setError(''); setMessage('');
-    try { await run(); } catch (reason) { setError((reason as Error).message); }
+    try { await run(); } catch (reason) { setError(isLate(reason) ? s.late : (reason as Error).message); }
     finally { setBusy(false); }
   };
   const create = () => void action(async () => {
@@ -153,7 +164,7 @@ export function WorkshopPublicationOwner({ boardId, frozen, lang }: { boardId: s
       <ul>{detail.grants.map((person) => <li key={person.id}>{person.name} ({person.email}) · {person.revoked_at ? 'revoked' :
         <button type="button" className="n-btn" disabled={busy} onClick={() => revoke(person.id)}>{s.revoke}</button>}</li>)}</ul>
     </div>}
-    {publications.length === 0 && <p>{s.none}</p>}
+    {publications.length === 0 && !unread && <p>{s.none}</p>}
     {error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
   </section>;
 }

@@ -229,7 +229,7 @@ export function ReportForm({ report, defaultDepartmentId, originConversationId, 
           <legend className="ws-field__label">{t('reports.form.documents')}</legend>
           <p className="ws-field__hint" id="ws-picker-hint">{t('reports.form.documentsHint')}</p>
           {documents.loading && !documents.data && <LoadingBlock label={t('common.loading')} lines={2} />}
-          {documents.error ? <Notice tone="danger">{describeError(i18n, documents.error)}</Notice> : null}
+          {documents.error ? <Notice tone="danger" action={<Button size="sm" icon="refresh" onClick={() => void documents.reload()}>{t('common.retry')}</Button>}>{describeError(i18n, documents.error)}</Notice> : null}
           {documents.data && available.length === 0 && <p className="ws-muted">{t('reports.form.documentsNone')}</p>}
           {available.length > 0 && (
             <>

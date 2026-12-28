@@ -2,6 +2,7 @@
 import { apiGet, apiPost, apiPatch, apiPut, apiDelete, editedProfileHeader, getAdminToken, getToken, namedWrite, profileReading } from '../../api/client';
 import { openOwnerSocket } from '../../api/owner-socket';
 import { pageOriginHeaders } from '../../api/page-origin';
+import { fetchInTime, readLimit } from '../../api/read-limit';
 import { appUrl } from '../../base-path';
 import type {
   ActiveWorkersResponse,
@@ -145,8 +146,9 @@ function adminHeaders(): Record<string, string> {
   return h;
 }
 async function checkedFetch(path: string, init: RequestInit): Promise<Response> {
-  const sent = fetch(appUrl(path), { ...init, credentials: 'same-origin', redirect: 'error', cache: 'no-store' });
-  const response = await (init.method === 'POST' ? namedWrite('POST', path, sent) : sent);
+  const all: RequestInit = { ...init, credentials: 'same-origin', redirect: 'error', cache: 'no-store' };
+  const response = await (init.method === 'POST' ? namedWrite('POST', path, fetch(appUrl(path), all))
+    : fetchInTime(appUrl(path), all, readLimit(path), 'start'));
   if (!response.ok) {
     let detail = '';
     try { const body = await response.json() as {detail?: string}; detail = body.detail || ''; } catch { /* non-JSON refusal */ }

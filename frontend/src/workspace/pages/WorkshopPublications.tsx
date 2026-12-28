@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { appUrl } from '../../base-path';
-import { api, baseHeaders, toApiError } from '../api/client';
+import { api, openDownload } from '../api/client';
 import { describeError } from '../app/errors';
 import { useI18n } from '../i18n';
 import { useDocumentTitle } from '../router';
@@ -42,9 +42,7 @@ export function WorkshopPublicationsPage() {
     setBusy(true);
     setError(null);
     try {
-      const response = await fetch(appUrl(`/api/workspace/workshop-publications/${item.id}/download`),
-        { headers: baseHeaders('GET'), credentials: 'same-origin', cache: 'no-store' });
-      if (!response.ok) throw await toApiError(response);
+      const response = await openDownload(appUrl(`/api/workspace/workshop-publications/${item.id}/download`));
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');

@@ -3,6 +3,7 @@ import { savedChatWire, wireFetch } from './chat-wire';
 import { backupSaveWorker, saveBackup, saveBackupWithTicket } from './backup-save';
 import { pageOriginHeaders } from './page-origin';
 import { csrfToken, isNetworkedOrigin, loadOwnerSession, ownerSession, requireSignIn } from './owner-session';
+import { fetchInTime, READ_LIMIT_MS, readLimit } from './read-limit';
 import { repeats, secretsIn } from './repeats';
 /* HUD v2 · API client — same-origin fetch with an optional user token and graceful
    errors. The guarded endpoints (/api/agents, /dashboard, /tasks, /ticker) are
@@ -47,7 +48,7 @@ export function tokenRefused(token: string): Promise<boolean> {
   if (_checking?.token === token) return _checking.refused;
   const headers: Record<string, string> = { Accept: 'application/json', ...pageOriginHeaders() };
   if (token) headers['X-User-Token'] = token;
-  const refused = fetch(appUrl('/api/agents'), { headers, credentials: 'same-origin', cache: 'no-store' })
+  const refused = fetchInTime(appUrl('/api/agents'), { headers, credentials: 'same-origin', cache: 'no-store' }, READ_LIMIT_MS, 'start')
     .then((r) => r.status === 401, () => false);
   const mine = _checking = { token, refused };
   void refused.then(() => { if (_checking === mine) _checking = null; });
@@ -70,8 +71,8 @@ export function ownerTokenWorks(again = false): Promise<boolean> {
   if (!token || !isNetworkedOrigin()) return Promise.resolve(false);
   if (_tokenCheck?.token !== token || (again && _tokenCheck.answered && _refusedToken !== token)) {
     const check = { token, answered: false, works: Promise.resolve(false) };
-    check.works = fetch(appUrl('/autonomy/mode'), { credentials: 'same-origin', cache: 'no-store',
-      headers: { Accept: 'application/json', ...pageOriginHeaders(), 'X-Admin-Token': token } })
+    check.works = fetchInTime(appUrl('/autonomy/mode'), { credentials: 'same-origin', cache: 'no-store',
+      headers: { Accept: 'application/json', ...pageOriginHeaders(), 'X-Admin-Token': token } }, READ_LIMIT_MS, 'start')
       .then((res) => {
         const refused = res.status === 401 || res.status === 403;
         // A busy or failing hub has not judged the token: ask again next time.
@@ -136,7 +137,8 @@ function needsOwnerSession(method: string): boolean {
 
 /** Explicit one-attempt transport for proposals whose response can be lost.
  * It shares the HUD's header credentials, but never prompts, follows redirects,
- * or retries a mutation. Callers bound and validate the response body. */
+ * or retries a mutation. Callers bound and validate the response body. A read ends in time,
+ * its answer included (read-limit.ts); a write has no limit, and an event stream stays open. */
 export function apiFetchOnce(path: string, opts: {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'; body?: unknown; admin?: boolean; signal?: AbortSignal; accept?: string;
   /** Extra headers of this call; they never replace the hub's own credential headers. */
@@ -152,10 +154,13 @@ export function apiFetchOnce(path: string, opts: {
   if (stop) delete headers['X-Nerva-Profile'];
   headers.Accept = opts.accept || 'application/json';
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
-  const sent = fetch(appUrl(path), { method: opts.method || 'GET', headers, signal: opts.signal,
+  const init: RequestInit = { method: opts.method || 'GET', headers, signal: opts.signal,
     body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-    redirect: 'error', credentials: 'same-origin', cache: 'no-store' });
-  if (!WRITES.has(opts.method || 'GET')) return sent;
+    redirect: 'error', credentials: 'same-origin', cache: 'no-store' };
+  if (!WRITES.has(opts.method || 'GET')) {
+    return headers.Accept.startsWith('text/event-stream') ? fetch(appUrl(path), init) : fetchInTime(appUrl(path), init, readLimit(path));
+  }
+  const sent = fetch(appUrl(path), init);
   // The caller words its own refusals; a full disk is said for it, because none of them can tell.
   return Promise.resolve(sent).then((res) => {
     if (res && !res.ok && storageFull(res)) {
@@ -201,14 +206,8 @@ let _prompted = false;
 
 type ReadOptions = { admin?: boolean; cache?: RequestCache; redirect?: RequestRedirect; timeoutMs?: number; headers?: Record<string, string> };
 
-/** A read is given up after this long, the end of its answer included, and the page shows its error instead
-    of loading for ever. A write has no limit of its own: it may be done already, and a worried owner would
-    send it again. `timeoutMs: 0` asks for no limit. */
-export const READ_LIMIT_MS = 30_000;
-/** Reads the hub may honestly work on for longer: it asks other programs, goes through a whole log or packs a file. */
-const SLOW_READ = /^\/api\/(?:[a-z-]+\/)*(?:doctor|export)\b|^\/api\/security\/audit\/verify\b|^\/api\/models\/local\b|[?&]include_models=true\b/;
-const SLOW_READ_LIMIT_MS = 180_000;
-export const readLimit = (path: string): number => (SLOW_READ.test(path) ? SLOW_READ_LIMIT_MS : READ_LIMIT_MS);
+/* How long a read may take (read-limit.ts); `timeoutMs: 0` asks for no limit. */
+export { READ_LIMIT_MS, readLimit };
 
 async function request(
   method: string,
@@ -449,12 +448,7 @@ export async function apiGetFile(path: string, opts?: { admin?: boolean }): Prom
   const headers = buildHeaders(opts?.admin);
   headers.Accept = 'application/octet-stream';
   // A file may take long to arrive; that the hub starts to answer may not.
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(new DOMException('Request timed out', 'TimeoutError')), readLimit(path));
-  let res: Response;
-  try {
-    res = await fetch(appUrl(path), { method: 'GET', headers, credentials: 'same-origin', cache: 'no-store', signal: ctrl.signal });
-  } finally { clearTimeout(timer); }
+  const res = await fetchInTime(appUrl(path), { method: 'GET', headers, credentials: 'same-origin', cache: 'no-store' }, readLimit(path), 'start');
   if (!res.ok) {
     let body: unknown;
     try { body = await res.json(); } catch { /* non-JSON */ }
@@ -580,7 +574,7 @@ export async function apiDownload(path: string, filename: string, opts?: { admin
   }
   const handle = worker ? null : await picker({ suggestedName: filename });
   headers.Accept = 'application/octet-stream';
-  const res = await fetch(appUrl(path), { method: 'GET', headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+  const res = await fetchInTime(appUrl(path), { method: 'GET', headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error' }, readLimit(path), 'start');
   if (!res.ok || !res.body) {
     let body: unknown;
     try { body = await res.json(); } catch { /* non-JSON */ }
