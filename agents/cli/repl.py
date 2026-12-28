@@ -31,7 +31,7 @@ Client commands (never sent to the hub): ``/edit``, ``/image PATH``, ``/paste-im
 local models; switching is the owner's admin route and is refused otherwise), ``/skills``
 (each of the three without words opens a list to choose from with the keyboard, H232:
 ``agents/cli/picker.py``; where the terminal cannot draw one, a numbered list is printed),
-``/queue [clear|drop N|edit N|send N|hold TEXT|resume]``, ``/copy`` (the last answer, OSC 52), ``/where`` (directory, git
+``/queue [clear|drop N|edit N|send N|hold TEXT|resume]`` (H225: an edited message keeps its place), ``/copy`` (the last answer, OSC 52), ``/where`` (directory, git
 branch, battery), ``/keys``, ``/exit``. Everything else — ``/help``, ``/recap``,
 any hub command — goes to the hub as a message, where the command plane judges it.
 
@@ -89,7 +89,7 @@ LOCAL_COMMANDS: dict[str, str] = {
     "/model": "choose this conversation's model with the arrow keys; /model N or /model <id> switches the hub "
               "to one of its local models (owner only); "
               "/model status, default, --once or <provider>:<model> are this conversation's",
-    "/queue": "messages waiting here for the running turn (/queue clear, drop N, edit N) and unsent on the hub "
+    "/queue": "messages waiting here for the running turn (/queue clear, drop N, edit N in its place) and unsent on the hub "
               "(/queue send N, edit #N <new words>, drop #N, hold <message>, resume)",
     "/attached": "files the replies here handed over; /attached N saves one in this folder, /attached N PATH elsewhere",
     "/copy": "copy the last answer to the clipboard (OSC 52; the terminal must allow it)",
@@ -450,6 +450,10 @@ class Outgoing:
     reattach: dict[str, str] | None = None
 
 
+def _editable(item: Outgoing) -> bool:
+    return item.reattach is None
+
+
 #: The signals that end this program from outside; the last is Windows' Ctrl+Break.
 _ENDS = ("SIGTERM", "SIGHUP", "SIGBREAK")
 
@@ -501,6 +505,9 @@ class Repl:
         self._lock = threading.RLock()
         self._wake = threading.Condition(self._lock)
         self.queue: collections.deque[Outgoing] = collections.deque()
+        #: H225: the queued message whose words are in the draft. It keeps its place; it and what
+        #: is behind it wait until Enter saves it or Ctrl+C leaves it as it was.
+        self.editing: Outgoing | None = None
         #: (kind, payload, session) — the session is the asking turn's, not the current one
         self.asks: collections.deque[tuple[str, Any, str | None]] = collections.deque()
         self.running = False
@@ -761,11 +768,16 @@ class Repl:
 
     def on_ctrl_c(self, draft: str) -> str:
         armed = self.exit_armed_at is not None and time.monotonic() - self.exit_armed_at < EXIT_ARM_SECONDS
-        action = ctrl_c_action(draft or "".join(self.continued), turn_running=self.running, exit_armed=armed)
+        editing = self.editing is not None
+        action = ctrl_c_action(draft or "".join(self.continued) or ("edit" if editing else ""),
+                               turn_running=self.running, exit_armed=armed)
         if action == "clear":
             self.continued = []
             self.exit_armed_at = None
-            self.say("(draft cleared)")
+            if editing:
+                self.leave_edit()
+            else:
+                self.say("(draft cleared)")
         elif action == "interrupt":
             self.exit_armed_at = None
             self.interrupt()
@@ -920,10 +932,10 @@ class Repl:
                 self.say(text)
         elif head == "/edit":
             text = compose_in_editor(self.ctx.environ, rest, err=self.ctx.err)
-            if text is not None:
-                self._prefill = text
-                if self._rl is None and text.strip():
-                    self.submit(text)
+            if self._rl is not None:
+                self._prefill = rest if text is None else text      # a failed editor loses no draft
+            elif text is not None and text.strip():
+                self.submit(text)
         elif head == "/image":
             self.stage_image(rest)
         elif head == "/paste-image":
@@ -1081,6 +1093,9 @@ class Repl:
         if verb == "edit" and words.startswith("#"):
             self.edit_on_hub(words)
             return
+        if verb == "edit":
+            self.edit_queued(words)
+            return
         if not rest:
             self.waiting_lines()
             return
@@ -1090,21 +1105,6 @@ class Repl:
                 self.queue.clear()
                 self.say(f"dropped {dropped} queued message(s)")
                 return
-            if rest.startswith("edit"):
-                # H225: take a queued message back into the draft to change it; it is
-                # sent again (at the end of the queue) when Enter is pressed.
-                arg = rest[4:].strip()
-                if arg.isdigit() and 1 <= int(arg) <= len(self.queue):
-                    item = self.queue[int(arg) - 1]
-                    del self.queue[int(arg) - 1]
-                    self._prefill = item.message
-                    self.staged_images = [*item.images, *self.staged_images]
-                    self.staged_clipboard = self.staged_clipboard or item.clipboard_image
-                    self.say(f"queued message {arg} is back in your draft" if self._rl is not None else
-                             f"queued message {arg} was taken out of the queue: {_plain(item.message, 300)}")
-                else:
-                    self.say("usage: /queue edit N, or /queue edit #N <new words> for one on the hub")
-                return
             if rest.startswith("drop"):
                 arg = rest[4:].strip()
                 if arg.isdigit() and 1 <= int(arg) <= len(self.queue):
@@ -1113,7 +1113,88 @@ class Repl:
                 else:
                     self.say("usage: /queue drop N")
                 return
-        self.say("usage: /queue [clear|drop N|edit N|edit #N <new words>|send N|hold <message>|resume]")
+        self.say("usage: /queue [clear|drop N|edit N|edit N <new words>|edit #N <new words>|send N|hold <message>|resume]")
+
+    # one queued message, changed where it stands (H225) ----------------------
+    def edit_queued(self, words: str) -> None:
+        """``/queue edit N`` puts the message in the draft, or in the editor where this terminal has
+        no draft to put it in; ``/queue edit N <new words>`` changes it at once."""
+        number, _, new = words.partition(" ")
+        with self._wake:
+            waiting = list(self.queue)
+            at = int(number) if number.isascii() and number.isdigit() else 0
+            if not 1 <= at <= len(waiting) or not _editable(waiting[at - 1]):
+                self.say("usage: /queue edit N (/queue lists what waits here), or /queue edit #N <new words> "
+                         "for one on the hub")
+                return
+            item = self.editing = waiting[at - 1]
+        if new.strip():
+            self.save_edit(new)
+        elif self._rl is not None:
+            self._prefill = item.message
+            self.say(f"message {at} is in your draft: Enter saves it in its place, Ctrl+C leaves it as it was"
+                     + ("; what is behind it waits" if at < len(waiting) else ""))
+        else:
+            text = compose_in_editor(self.ctx.environ, item.message, err=self.ctx.err)
+            if text is None:
+                self.leave_edit()
+            else:
+                self.save_edit(text)
+
+    def _place(self, item: Outgoing) -> int:
+        """Where *item* stands in the queue, from 1; 0 when it is there no more (under the lock)."""
+        return next((at for at, other in enumerate(self.queue, 1) if other is item), 0)
+
+    def leave_edit(self) -> None:
+        """End the edit; the queued message stays as it was."""
+        with self._wake:
+            item, self.editing = self.editing, None
+            at = self._place(item) if item is not None else 0
+            self._wake.notify_all()
+        if at:
+            self.say(f"(message {at} is as it was)")
+
+    def save_edit(self, text: str) -> None:
+        """The words in the draft become the queued message, in its place, with its images and skills."""
+        from .nerva import CHAT_MAX_CHARS
+
+        item = self.editing
+        if item is None or not text.strip():
+            self.leave_edit()
+            if item is not None:
+                self.say("(an empty message is not saved; /queue drop N removes one)")
+            return
+        if len(text) > CHAT_MAX_CHARS:
+            self.say(f"not saved: {len(text):,} characters, and one turn carries up to {CHAT_MAX_CHARS:,}")
+            if self._rl is not None:
+                self._prefill = text                   # still that message's edit
+            else:
+                self.leave_edit()
+            return
+        head, _, rest = text.strip().partition(" ")
+        command, now = head.startswith("/"), head.lower() == "/steer"
+        with self._wake:
+            at = self._place(item)
+            self.editing = None
+            if at and now and self.running:            # guidance goes to the turn that runs, not after it
+                del self.queue[at - 1]
+            elif at:
+                now = False
+                item.message = text
+                if command:                            # as when it is typed (submit)
+                    item.preload_skills = []
+            self._wake.notify_all()
+        if at and now:
+            self.submit(text)
+            return
+        self._remember(text)
+        if head.lower() in {"/new", "/reset"} or (head.lower() == "/agent" and rest.strip()):
+            self.clear_skills(quiet_if_empty=True, keep_waiting=self.gone)
+        if at:
+            self.say(f"(message {at} is changed and keeps its place)")
+        else:                                          # its conversation's end took it with it
+            self.say("(that message no longer waits; what you wrote is sent as a new one)")
+            self.submit(text, remember=False)
 
     def edit_on_hub(self, words: str) -> None:
         """H193: change a message that waits on the hub, at once: the reply that runs is not waited for."""
@@ -1149,7 +1230,8 @@ class Repl:
         from .nerva import _plain
 
         with self._lock:
-            here = [f"  {index}. {_plain(item.message, 100)}" for index, item in enumerate(self.queue, 1)]
+            here = [f"  {index}. {_plain(item.message, 100)}" for index, item in enumerate(self.queue, 1)
+                    if _editable(item)]
             session = self.session_id
         hub: Any = None
         if session:
@@ -1544,7 +1626,15 @@ class Repl:
         self.say(f"(mid-turn guidance delivered; {pending} queued for the next step)")
         return True
 
-    def submit(self, text: str) -> None:
+    def _remember(self, text: str) -> None:
+        if self.history_file is None:
+            return
+        append_history(self.history_file, text)
+        if self._rl is not None and not keep_out_of_history(text):
+            with contextlib.suppress(Exception):
+                self._rl.add_history(text)
+
+    def submit(self, text: str, *, remember: bool = True) -> None:
         from .nerva import CHAT_MAX_CHARS
 
         if len(text) > CHAT_MAX_CHARS:
@@ -1558,11 +1648,8 @@ class Repl:
                 append_history(self.history_file, text)
             if self.steer_inflight(rest):
                 return
-        if self.history_file is not None:
-            append_history(self.history_file, text)
-            if self._rl is not None and not keep_out_of_history(text):
-                with contextlib.suppress(Exception):
-                    self._rl.add_history(text)
+        if remember:
+            self._remember(text)
         if head.lower() in {"/new", "/reset"} or (head.lower() == "/agent" and rest.strip()):
             self.clear_skills(quiet_if_empty=True, keep_waiting=self.gone)
         with self._lock:
@@ -1591,7 +1678,8 @@ class Repl:
     def _work(self) -> None:
         while True:
             with self._wake:
-                while (not self.queue or self.queue_held or self.stop_unanswered) and not self.stopped:
+                while (not self.queue or self.queue_held or self.stop_unanswered
+                       or self.queue[0] is self.editing) and not self.stopped:
                     self._wake.wait(0.5)
                 if self.stopped:
                     return
@@ -2015,14 +2103,16 @@ class Repl:
         try:
             return self._handle(line)
         finally:
-            if not self._ctrl_c_read:
-                self.release_queue()      # any Enter lets held messages go (review m5)
+            if not self._ctrl_c_read and self.editing is None:
+                self.release_queue()      # any Enter lets held messages go (review m5); an edit ends first
 
     def _handle(self, line: str) -> bool:
         if line.strip():
             self.exit_armed_at = None
         kind, text = route_line(line)
         if kind == "empty":
+            if self.editing is not None and not self._ctrl_c_read and not self.continued:
+                self.save_edit("")
             return True
         if kind == "continue":
             self.continued.append(text)
@@ -2047,7 +2137,11 @@ class Repl:
             self.continued = []
             kind = "send"
         if kind == "local":
+            if self.editing is not None and text.partition(" ")[0] != "/edit":
+                self.leave_edit()        # the draft became a command for this client
             self.local(text)
+        elif self.editing is not None:
+            self.save_edit(text)
         else:
             self.submit(text)
         return True

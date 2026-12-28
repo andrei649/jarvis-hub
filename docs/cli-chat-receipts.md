@@ -211,7 +211,7 @@ A turn has no such lines while agents may not use tools (`llm.tool_loop_enabled`
 | Alt+Enter, Shift+Enter | new line in the message. Shift+Enter works only where the terminal sends it as its own sequence (kitty and other CSI-u terminals, xterm with modifyOtherKeys). A trailing `\` also continues the message. |
 | Ctrl+C | 1) clear the draft; 2) on an empty draft while a turn runs, stop it; 3) when idle, arm exit, and a second press within 3 s leaves |
 | Ctrl+D | leave (on an empty line) |
-| Ctrl+X Ctrl+E, `/edit [text]` | compose in `$VISUAL`/`$EDITOR`. The editor is run without a shell on an owner-only (0600) temporary file, which is removed afterwards; the saved text becomes the draft |
+| Ctrl+X Ctrl+E, `/edit [text]` | compose in `$VISUAL`/`$EDITOR`. The editor is run without a shell on an owner-only (0600) temporary file, which is removed afterwards; the saved text becomes the draft, and Enter sends it. When the editor fails, the draft is as it was |
 | Ctrl+L | redraw |
 | Esc Esc | discard the draft (Ctrl+Y brings it back) |
 | Tab, Shift+Tab | cycle completions: the slash commands this credential may run and their arguments (`POST /api/commands/complete`, so also a skill, a quick command and one the hub learned since; with no answer, the names read at the start), the client commands below, the kinds of reference after an `@` (`@file:`, `@diff`, `@url:`), and `@file:` references as the hub writes them (`GET /api/context-refs`; a path with a space comes quoted). When no command starts with what you typed (three characters or more), the closest commands by name or description are offered (`/sesion` → `/sessions`, `/quota` → `/usage`; H231). The hub gets 1 s to answer; an unreachable hub is not asked again for 30 s, so Tab never hangs. A name holding a control, bidi or zero-width character is not offered |
@@ -224,7 +224,7 @@ next message goes to the vision model with the image, as `--image` does), `/swit
 model of this conversation, from `GET /api/chat/models`, and send that as the hub's `/model`
 command; `/model N` switches the hub to one of its local models, which uses the owner's admin route,
 so a user token is told no), `/skills` (choose a skill; it begins your next message), `/queue` (messages typed while a turn runs wait here: `/queue drop N`,
-`/queue clear`, `/queue edit N` to take one back into the draft), `/attached` (the files the
+`/queue clear`, `/queue edit N` to change one, see below), `/attached` (the files the
 replies here handed over; `/attached N [PATH]` saves one), `/copy` (the last
 answer to the clipboard through the terminal, OSC 52: base64, so the answer cannot carry
 a terminal sequence; a terminal that does not allow OSC 52 ignores it), `/where` (the
@@ -246,6 +246,15 @@ finish, nothing after it is started, and a step already done is not undone. Ques
 that turn had asked are dropped. Messages you queued during it are held: Enter sends
 them, `/queue clear` drops them. An image turn cannot be stopped this way. An older hub
 without the route says so, and the turn runs to its end.
+
+**Changing a message that waits (H225).** `/queue` numbers the messages that wait behind the running
+turn. `/queue edit N` puts message N in your draft. Enter saves it in the place it had, with its
+images and skills; Ctrl+C, an empty message or another client command leaves it as it was. Until
+then it is not sent, and neither is what stands behind it. Ctrl+X Ctrl+E opens it in `$EDITOR`,
+and Enter then saves what the editor wrote. `/queue edit N <new words>` changes it in one line.
+Where the terminal has no line editor, `/queue edit N` opens `$EDITOR` at once. A message that you
+turn into `/steer …` goes to the running turn. `/queue edit #N <new words>` changes one that waits
+on the hub.
 
 **Switching during a turn.** `/switch` while a turn runs takes effect at once for the
 next message; the running turn finishes (or is stopped) in its own conversation, and its
