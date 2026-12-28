@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter, Depends, Path
+from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, model_validator
 
@@ -28,7 +28,7 @@ from agents.core.ui_plugins import frame, sources, store
 from agents.core.ui_plugins.package import PluginRefused
 from agents.core.web_helpers import nocache_json
 
-from ._deps import admin_guard
+from ._deps import admin_guard, audit_door
 from .skill_setup import WRITE_GUARDS, _QuietRoute, _unavailable
 
 router = APIRouter(route_class=_QuietRoute, tags=["ui-plugins"])
@@ -181,10 +181,12 @@ async def ui_plugins_read(ident: str = Path(pattern=ID), fact: str = Path(patter
 
 
 @router.get("/ui-plugins/frame/{ticket}/{what:path}")
-async def ui_plugins_frame(ticket: str = Path(max_length=64), what: str = Path(max_length=200)):
+async def ui_plugins_frame(request: Request, ticket: str = Path(max_length=64), what: str = Path(max_length=200)):
     """A document or file of an open frame. The ticket is the credential; no sign-in is read."""
     answer = await asyncio.to_thread(frame.serve, ticket, what)
     if answer is None:
+        if not await asyncio.to_thread(frame.is_open, ticket):     # a wrong or ended ticket leaves a row (H512)
+            audit_door(request, "plugin_frame", ok=False)
         return nocache_json({"error": "not_found"}, status_code=404)
     return Response(answer.body, media_type=answer.media_type, headers={
         "Content-Security-Policy": answer.policy, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",

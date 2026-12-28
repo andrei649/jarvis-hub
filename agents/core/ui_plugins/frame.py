@@ -164,6 +164,11 @@ def page_policy(own: str) -> str:
             "require-trusted-types-for 'script'; trusted-types 'none'")
 
 
+def is_open(ticket: str) -> bool:
+    """Whether *ticket* is that of a frame that is open now."""
+    return _frame(ticket) is not None
+
+
 def serve(ticket: str, what: str) -> Answer | None:
     """What a frame with this ticket may load, or None: every reason looks the same from outside."""
     frame = _frame(ticket)

@@ -1779,10 +1779,10 @@ class SkillLoader:
             logger.warning("the settings of drafted skills could not be read; none is drafted", exc_info=True)
             return False
         usage = getattr(self, "_usage", None)
-        rows, own = getattr(usage, "list", None), getattr(usage, "curatable", None)
-        if most <= 0 or not callable(rows) or not callable(own):
+        rows, curatable = getattr(usage, "list", None), getattr(usage, "curatable", None)
+        if most <= 0 or not callable(rows) or not callable(curatable):
             return True
-        return sum(1 for name in rows() if own(name)) < most
+        return sum(1 for name in rows() if curatable(name)) < most
 
     def generate_skill(self, *args, procedure_agents: Sequence[str] | None = None,
                        procedure_request: tuple[str, str] | None = None, **kwargs) -> Optional[str]:

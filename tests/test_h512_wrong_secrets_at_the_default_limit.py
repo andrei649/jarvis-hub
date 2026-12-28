@@ -494,6 +494,11 @@ def _boundary(rig):
     return send
 
 
+def _plugin_frame(_rig):
+    c = _phone()
+    return lambda: c.get(f"/ui-plugins/frame/{CANARY}/page")
+
+
 _CHAT = {"model": "nerva", "messages": [{"role": "user", "content": "x"}]}
 
 #: Door -> (how a wrong secret reaches it, the row's tier, reason and surface). A key that names
@@ -576,6 +581,9 @@ DOORS = {
     "running chat answer": (_running_answer, "user", "invalid", "chat"),
     "runtime bridge": (_bridge, "service", "invalid", "runtime"),
     "local MCP server's key exchange": (_boundary, "service", "invalid", "key_exchange"),
+    "GET /ui-plugins/frame/{ticket}/{what:path}": (_plugin_frame, "service", "invalid", "plugin_frame"),
+    "WS /api/terminal/sessions/{session_id}/ws": (
+        _socket("/api/terminal/sessions/x/ws", "nerva-terminal"), "admin", "invalid", "websocket"),
 }
 #: Callers without a network address, or on this machine.
 ELSEWHERE = {"GET /api/oauth/chatgpt/callback": "127.0.0.1", "runtime bridge": "127.0.0.1",
@@ -729,7 +737,7 @@ def test_every_guest_route_that_asks_for_the_owner_in_its_handler_is_tried():
     assert {site.rsplit(":", 1)[1] for site in IN_HANDLER_GUARD_SITES} == {
         "memory_consolidate_apply", "_selected_owner_scope",     # IN_HANDLER_STEP_UP
         "dashboard_today_entries", "dashboard_today_entry",      # with references=true
-        "get_session_presence", "events", "websocket_rpc", "_send_events",      # the owner's own
+        "get_session_presence", "events", "websocket_rpc", "_send_events", "terminal_socket", "_hear", "_show",      # the owner's own
         "_ticketed_request"}     # /chat/wire asks for a guest's sign-in, never for the owner's
 
 

@@ -1340,6 +1340,7 @@ _OWN_DOORS = (
     ("/api/oauth/", "service", "oauth"),
     ("/api/security/capabilities/check", "service", "capability"),
     ("/api/backup/", "service", "backup"),
+    ("/ui-plugins/frame/", "service", "plugin_frame"),
 )
 
 

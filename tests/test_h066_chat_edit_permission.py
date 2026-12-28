@@ -1457,7 +1457,7 @@ def test_what_the_project_says_about_itself_makes_the_edit_ask(hub, monkeypatch,
         monkeypatch.setattr(coding, "guidance_block", lambda *_a, **_k: MARK)
     else:
         nudges = [MARK]
-        monkeypatch.setattr(stop, "turn_end_nudge", lambda *_a: nudges.pop() if nudges else None)
+        monkeypatch.setattr(stop, "turn_end_nudge", lambda *_a, **_k: nudges.pop() if nudges else None)
         script.insert(0, {"content": "all done"})
     hub.model.script[:] = script
     hub.say("tidy the notes", session_id=session)
