@@ -31,10 +31,11 @@ import secrets as randomness
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, quote_plus, urlencode
 
 import httpx
 
+from ..connector_failures import connector_io
 from ..extensions.manifest import ChannelDeclaration
 from ..extensions.runtime import ExtensionRuntimeError
 from ..http_client import PluginEgressError, PluginHTTPClient, name_lookup_failed
@@ -187,7 +188,8 @@ def filled(request: Request, keys: Mapping[str, str]) -> tuple[str, dict[str, st
 def without_keys(body: str, keys: Mapping[str, str]) -> str:
     """*body* as the package's code may see it: a service that repeats a key does not tell it."""
     for key in keys.values():
-        for shape in {key, json.dumps(key)[1:-1], quote(key, safe="")} if len(key) >= 8 else ():
+        written = json.dumps(key)[1:-1]
+        for shape in {key, written, written.replace("/", "\\/"), quote(key, safe=""), quote_plus(key)} if len(key) >= 8 else ():
             body = body.replace(shape, "[key]")
     return body
 
@@ -198,6 +200,12 @@ class Message:
     chat: str
     sender: str
     text: str
+
+
+def _whole(text: str) -> str:
+    """*text* with a question mark for each half of a character: no file and no request can hold one,
+    so the conversation it stood in could not be stored or answered again."""
+    return text.encode("utf-8", errors="replace").decode("utf-8")
 
 
 def _address(value: Any) -> str | None:
@@ -211,7 +219,7 @@ def read_page(page: Any) -> tuple[str | None, list[Message], int]:
     if not isinstance(page, dict) or set(page) != {"cursor", "messages"} or not isinstance(page["messages"], list):
         raise ChannelTrouble("bad_answer")
     cursor = page["cursor"]
-    if cursor is not None and (not isinstance(cursor, str) or len(cursor) > MAX_CURSOR):
+    if cursor is not None and (not isinstance(cursor, str) or len(cursor) > MAX_CURSOR or _whole(cursor) != cursor):
         raise ChannelTrouble("bad_answer")
     if len(page["messages"]) > MAX_MESSAGES:
         raise ChannelTrouble("page_too_large")
@@ -222,7 +230,7 @@ def read_page(page: Any) -> tuple[str | None, list[Message], int]:
         text = row.get("text")
         # A room is read by people nobody let in. This channel answers one person at a time.
         if ident and chat and sender and isinstance(text, str) and text.strip() and row.get("direct") is True:
-            messages.append(Message(ident, chat, sender, text))
+            messages.append(Message(ident, chat, sender, _whole(text)))
     return cursor, messages, len(page["messages"]) - len(messages)
 
 
@@ -239,7 +247,7 @@ def read_sent(answer: Any) -> SendResult:
 def _seconds(value: Any) -> float | None:
     try:
         found = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return min(found, MAX_RETRY_AFTER) if found > 0 else None
 
@@ -468,15 +476,17 @@ class PackagedChannel(ChannelAdapter):
         if request.body is not None:
             headers["Content-Type"] = "application/json"
         read = bytearray()
-        async with asyncio.timeout(EXCHANGE_SECONDS):
-            async with client.stream(request.method, f"https://{self.declaration.api_host}{target}", headers=headers,
-                                     follow_redirects=False,
-                                     **({} if request.body is None else {"content": request.body})) as response:
-                async for piece in response.aiter_bytes():
-                    read += piece
-                    if len(read) > MAX_BODY:
-                        raise ChannelTrouble("page_too_large")
-                status, asked = response.status_code, _seconds(response.headers.get("retry-after"))
+        # The HTTP library writes the address of each request to the log, and a key can stand in it.
+        with connector_io():
+            async with asyncio.timeout(EXCHANGE_SECONDS):
+                async with client.stream(request.method, f"https://{self.declaration.api_host}{target}", headers=headers,
+                                         follow_redirects=False,
+                                         **({} if request.body is None else {"content": request.body})) as response:
+                    async for piece in response.aiter_bytes():
+                        read += piece
+                        if len(read) > MAX_BODY:
+                            raise ChannelTrouble("page_too_large")
+                    status, asked = response.status_code, _seconds(response.headers.get("retry-after"))
         return status, without_keys(read.decode("utf-8", errors="replace"), keys), asked
 
 

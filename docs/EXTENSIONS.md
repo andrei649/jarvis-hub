@@ -561,6 +561,8 @@ The same is under **Connect**, **Channels**. The keys are stored encrypted for t
 a descriptor that names another host finds none. The switch belongs to the consent it was given under. When you
 agree to a changed descriptor, or withdraw the consent and give it again, the messenger is off until you turn it
 on once more. Withdrawing the consent stops it at once, and each request asks for the consent again as well.
+The keys stay stored until you take them out with `nerva channels key ID NAME --remove`, which works after the consent
+was withdrawn as well.
 
 ### What it can and cannot do
 
@@ -570,8 +572,9 @@ on once more. Withdrawing the consent stops it at once, and each request asks fo
 - With sender pairing switched off (`NERVA_CHANNEL_PAIRING=0`) it asks for nothing: it has no list of owners.
 - Only direct messages with a text are read. A message from a room, a picture or a voice note is left out.
 - An answer that was given but not confirmed is not sent a second time. A redirect is not followed.
-- Safe mode, the emergency stop and the plugin `packaged-channels` switched off hold every request back. Each
-  request is in the **Network monitor** under that name.
+- Safe mode, the emergency stop and the plugin `packaged-channels` switched off hold every request back, and the
+  package's code is not started for one. Each request is in the **Network monitor** under that name; the log of the hub
+  does not repeat its address, because a key can be in it.
 - A look for messages costs one start of the container, and a message sent costs two, so an answer takes a
   moment longer than on Telegram.
 

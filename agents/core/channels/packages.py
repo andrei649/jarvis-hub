@@ -157,6 +157,8 @@ class _Steps:
         return runtime
 
     async def step(self, step: str, data: dict, *, then: dict | None = None) -> Any:
+        if step in ("poll", "send") and self._service.stopped():
+            raise ExtensionRuntimeError("egress_refused")   # what it describes would not be sent: do not run it
         async with self._activating:
             try:
                 self.ready()
@@ -248,9 +250,16 @@ class PackagedChannels:
     def clear_key(self, channel: str, name: str) -> bool:
         from agents.core import integration_keys, managed_scope
 
-        key = _key_name(self._find(channel), name)
         managed_scope.check_writable()
-        return integration_keys._store_path().exists() and bool(integration_keys._store().delete(key))
+        # Also after the package or the agreement went, and for each host it was entered for.
+        store = integration_keys._store() if integration_keys._store_path().exists() else None
+        held = [key for key in (store.names() if store is not None else ())
+                if key.startswith(f"{KEY_PREFIX}{channel}@") and key.rpartition(".")[2] == name]
+        if not held:
+            _key_name(self._find(channel), name)
+        for key in held:
+            store.delete(key)
+        return bool(held)
 
     def _look_again(self, channel: str) -> None:
         adapter = self._adapter(channel)

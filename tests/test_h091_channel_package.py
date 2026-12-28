@@ -363,6 +363,17 @@ def test_what_goes_wrong_is_named_and_never_sent_twice(world):
         assert hub.quiet() and hub.send("hello").reason == "egress_refused"
         hub.orch.permission_gate.enable("packaged-channels")
         until(lambda: hub.status()["health"]["state"] == "healthy")
+        # Under the emergency stop the package's code does not run either.
+        from agents.core import estop
+
+        estop.engage("a trial")
+        try:
+            until(lambda: hub.status()["health"]["error"] == "egress_refused")
+            runs = len(hub.sandbox.given)
+            assert hub.quiet() and hub.send("hello").reason == "egress_refused" and len(hub.sandbox.given) == runs
+        finally:
+            estop.disengage()
+        until(lambda: hub.status()["health"]["state"] == "healthy")
         os.environ["JARVIS_CHANNEL_PAIRING"] = "0"
         until(lambda: hub.status()["health"]["error"] == "pairing_off")
         chat.write("eve", "/whoami")
@@ -402,6 +413,13 @@ def test_a_withdrawn_or_changed_agreement_stops_the_channel_at_once(world, tmp_p
         assert hub.status() is None and CHANNEL not in hub.orch.channels
         assert hub.quiet() and not hub.send("hello") and hub.row() is None
         polls = chat.polls()
+        # The key of a messenger that is gone can still be taken out.
+        from agents.core import integration_keys
+
+        held = lambda: [name for name in integration_keys._store().names() if CHANNEL in name]     # noqa: E731
+        assert held()
+        hub.ok("channels", "key", CHANNEL, "bot_key", "--remove")
+        assert held() == [] and hub.nerva("channels", "key", CHANNEL, "bot_key", "--remove")[0] != 0
     with world.hub(as_left=True) as hub:                            # and it stays so
         assert hub.status() is None and hub.quiet() and chat.polls() == polls
         # The owner may take the package and leave the messenger off: then there is none to turn on.
@@ -523,8 +541,38 @@ def test_a_key_is_put_in_only_where_its_stand_in_is_and_never_by_what_someone_wr
     target, headers = filled(request, keys)
     assert target == "/bota%2Fb%20c%2Bd-4471/send?k=a%2Fb+c%2Bd-4471" and headers == {"Authorization": "Bearer a/b c+d-4471"}
     assert keys["bot_key"].encode() not in request.body
-    echoed = 'you sent a/b c+d-4471 in /bota%2Fb%20c%2Bd-4471/'
-    assert without_keys(echoed, keys) == "you sent [key] in /bot[key]/"
+    echoed = 'you sent a/b c+d-4471 in /bota%2Fb%20c%2Bd-4471/?k=a%2Fb+c%2Bd-4471 "a\\/b c+d-4471"'
+    assert without_keys(echoed, keys) == 'you sent [key] in /bot[key]/?k=[key] "[key]"'
+
+
+async def test_a_key_in_the_address_of_a_request_is_not_in_the_log(caplog):
+    import httpx
+
+    from agents.core.channels.packaged import PackagedChannel, read_request
+
+    asked = []
+
+    def answer(request):
+        asked.append(str(request.url))
+        return httpx.Response(200, text="{}")
+
+    channel = PackagedChannel(CHANNEL, parse_manifest(DESCRIPTOR).channels[0], steps=None, keys=dict, client=None,
+                              cursor=None, keep_cursor=None, admitted=None, handler=None)
+    caplog.set_level(logging.DEBUG)
+    request = read_request({"method": "GET", "path": f"/bot{GIVEN['bot_key']}/new", "query": {"k": GIVEN["bot_key"]}}, GIVEN)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as channel._client:
+        assert (await channel._exchange(request, {"bot_key": KEY}))[:2] == (200, "{}")
+    assert asked == [f"https://{HOST}/bot{KEY}/new?k={KEY}"] and KEY not in caplog.text
+
+
+def test_half_a_character_from_the_messenger_cannot_spoil_what_nerva_stores():
+    from agents.core.channels.packaged import ChannelTrouble, read_page, read_sent
+
+    said = {"id": "1", "chat": "c", "sender": "u", "text": "tide \ud800 table", "direct": True}
+    assert read_page({"cursor": "7", "messages": [said]})[1][0].text == "tide ? table"
+    with pytest.raises(ChannelTrouble, match="bad_answer"):
+        read_page({"cursor": "7\ud800", "messages": []})
+    assert read_sent({"ok": False, "kind": "rate_limited", "retry_after": 10 ** 400}).kind == "rate_limited"
 
 
 @pytest.mark.parametrize(("page", "reason"), [
