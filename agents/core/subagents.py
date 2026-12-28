@@ -2470,7 +2470,17 @@ class SubAgentManager:
         or the refusal. Its result is delivered once, later, by :meth:`claim_completions`."""
         loop = asyncio.get_running_loop()
         admitted: asyncio.Future = loop.create_future()
-        runner = asyncio.ensure_future(self.spawn(task, background=True, _admitted=admitted, **kwargs))
+
+        async def apart():
+            # It works on when the turn that started it has ended, and that end revokes these.
+            from .conversation_clock import clock_of_its_own
+            from .llm.provider_replay import replay_of_its_own
+            from .llm.request_context import reasoning_of_its_own
+
+            with clock_of_its_own(), replay_of_its_own(), reasoning_of_its_own():
+                return await self.spawn(task, background=True, _admitted=admitted, **kwargs)
+
+        runner = asyncio.ensure_future(apart())
         self._background.add(runner)
         runner.add_done_callback(self._background.discard)
         await asyncio.wait({admitted, runner}, return_when=asyncio.FIRST_COMPLETED)

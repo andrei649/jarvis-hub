@@ -198,7 +198,9 @@ HARDLINE: tuple[HardlinePattern, ...] = (
     HardlinePattern("find_root_delete", _CMD + r"find\s+(?:/|~|\$home)(?:\s.*)?\s-delete\b"),
     HardlinePattern(
         "fork_bomb",
-        r":\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:\s*&[^}]*\}\s*;\s*:|%0\s*\|\s*%0",
+        # a function that starts itself twice, whatever its name, and is then called
+        r"(?<![\w.:-])(?:function\s+)?([\w.:-]{1,64})\s*(?:\(\s*\)\s*)?\{[^{}]{0,400}(?<![\w.:-])\1\s*[|&]\s*\1\s*&"
+        r"[^{}]{0,400}\}\s*[;&\n]?\s*\1(?![\w.:-])|%0\s*\|\s*%0",
     ),
     HardlinePattern(
         "network_to_shell",

@@ -13,6 +13,15 @@
 - **Choose a conversation, a model or a skill with the keyboard alone.** In the app, press Ctrl+K and run **Choose a conversation…**, **Choose a model…** or **Choose a skill…**: type to narrow the list, the arrow keys move, Enter chooses. In `nerva chat -i`, `/switch`, `/model` and the new `/skills` open such a list. A model or a skill becomes the start of your message, and a draft you already have is kept.
 - **A slash command completes as you type it, its arguments too.** In the message box, in the Quickbar and with Tab in `nerva chat -i`: `/voi`, then `/voice al`. The list is what you may run right now, with your quick commands, skills and bundles. The arrow keys choose, Tab takes, Esc closes; nothing is sent until you send it.
 - **The Quickbar understands the chat's commands.** A mistyped one such as `/sesion` shows the same choices as the chat, and a name that is a page and a command, such as `/memory`, asks which one you mean. The command that you choose goes into the message box, for you to send. The chat's own "Did you mean" now also finds your quick commands, skills and bundles.
+- A sub-agent that works in the background finishes its task after the answer that started it. Before, it stopped after its first tool and said that its context was too large.
+- A setting that you put back as it was when Nerva started is no longer listed as waiting for a restart.
+- `nerva config set` and the Configuration page can change a `.env` file that starts with a byte order mark, as some Windows editors write it.
+- The approval card reads the command inside `watch '…'`, `script -c '…'`, `flock … -c '…'` and `alias x='…'`. One that Nerva never runs, such as `rm -rf /`, is refused there too, and so is a fork bomb of any name.
+- Keys of GitLab, Hugging Face, npm and NVIDIA are masked where they stand alone, and so are `AccountKey=…`, `echo … | sudo -S` and `parola wifi: …`.
+- The hub answers other pages while it masks a long list, such as many waiting approvals.
+- A skill that tells you to run `docker compose run -u user:group …`, or `docker run` with the options on several lines, is no longer kept on this computer as if that were a password.
+- An imported chat whose messages share the same second keeps both of two equal messages when it grows long.
+- When you accept a proposed job twice at the same moment, the second answer says that its setup is not confirmed yet. Before, it said that the setup did not finish.
 - When Nerva finishes an answer after another page took its microphone and gave it back, the sign for an open microphone keeps saying what the microphone does now.
 - A card whose worker Nerva's rules refuse no longer leaves one more record on the board every minute.
 - A browser plan can be approved with `/approve` in a chat, also one for a browser that you lent. Before, the hub's own checksums on the request looked like a secret, so the chat sent you to the Decision Inbox.

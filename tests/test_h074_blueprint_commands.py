@@ -208,6 +208,21 @@ async def test_the_app_and_the_chat_deciding_the_same_proposal_make_one_job(hub)
     assert "its job was deleted" in await say(hub, f"/suggestions accept {proposal[:8]}") and jobs(hub) == []
 
 
+async def test_a_second_accept_while_the_first_sets_the_job_up_is_not_told_that_the_setup_failed(hub, monkeypatch):  # noqa: F811
+    proposal = await agent_proposes(hub, blueprint="reminder",
+                                    params={"message": "Stretch", "schedule_text": "every day at 9"})
+    # What the others find while the winner is at its last step, or when it was cut off there.
+    monkeypatch.setattr(hub.orch.jobs.store, "complete_create", lambda *_args: None)
+    assert (await say(hub, f"/suggestions accept {proposal[:8]}")).startswith("Scheduled ")
+    job, = jobs(hub)
+    said = [await say(hub, f"/suggestions accept {proposal[:8]}") for _ in range(2)]
+    tapped = hub.client.post(f"/api/jobs/proposals/{proposal}", json={"decision": "accept"}, headers=ADMIN)
+    assert tapped.status_code == 409 and tapped.json()["error"] == "job_creation_incomplete"
+    for reply in (*said, tapped.text):
+        assert job.id in reply and "not confirmed yet" in reply and "did not" not in reply
+    assert jobs(hub) == [job]
+
+
 async def test_a_proposed_edit_and_pause_show_before_and_after_and_are_applied_once(hub):  # noqa: F811
     await say(hub, '/blueprint reminder message="Lunch" time=12:00')
     job, = jobs(hub)

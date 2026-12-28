@@ -438,6 +438,62 @@ def test_the_hud_writes_through_the_same_path_and_the_value_is_in_effect_at_once
     assert gone.status_code == 200 and env_int("JARVIS_LSP_TIMEOUT_SECONDS", 5) == 5
 
 
+def waiting(hub):
+    return hub.client.get("/api/admin/config/names", headers=ADMIN).json()["pending_restart"]
+
+
+def unset(hub, name):
+    reply = hub.client.post("/api/admin/config/unset", json={"name": name}, headers=ADMIN)
+    assert reply.status_code == 200, reply.text
+
+
+def test_a_value_put_back_as_it_was_at_start_no_longer_waits_for_a_restart(hub):
+    assert put(hub, "NERVA_PORT", 9000).status_code == 200 and waiting(hub) == ["NERVA_PORT"]
+    assert put(hub, "NERVA_PORT", 9001).status_code == 200 and waiting(hub) == ["NERVA_PORT"]
+    unset(hub, "NERVA_PORT")
+    assert waiting(hub) == []
+    assert put(hub, "NERVA_PORT", 9001).status_code == 200 and waiting(hub) == ["NERVA_PORT"]     # and once more
+    unset(hub, "NERVA_PORT")
+    # a bot's allow-list lives in a store, not in a file
+    assert put(hub, "TELEGRAM_ALLOWED_USER_IDS", "42").status_code == 200
+    listed = waiting(hub)
+    unset(hub, "TELEGRAM_ALLOWED_USER_IDS")
+    assert waiting(hub) == [] and len(listed) <= 1
+
+
+def test_a_value_the_hub_started_with_is_the_one_it_is_compared_with(hub):
+    hub.env.write_text("NERVA_PORT=8080\n", encoding="utf-8")
+    env_provenance.refresh_names(["JARVIS_PORT"])                       # what the start loads
+    assert put(hub, "NERVA_PORT", 9000).status_code == 200 and waiting(hub) == ["NERVA_PORT"]
+    unset(hub, "NERVA_PORT")
+    assert waiting(hub) == ["NERVA_PORT"]                               # the hub still listens at 8080
+    assert put(hub, "NERVA_PORT", 8080).status_code == 200 and waiting(hub) == []
+    # the same for a file edited by hand, then read again
+    for port, listed in ((9000, ["NERVA_PORT"]), (9001, ["NERVA_PORT"]), (8080, [])):
+        hub.env.write_text(f"NERVA_PORT={port}\n", encoding="utf-8")
+        reply = hub.client.post("/api/admin/config/reload", json={}, headers=ADMIN)
+        assert reply.status_code == 200, reply.text
+        assert waiting(hub) == listed, port
+
+
+def test_a_value_a_hand_edit_wrote_and_the_page_then_saved_waits_until_it_is_back(hub):
+    hub.env.write_text("NERVA_PORT=8080\n", encoding="utf-8")
+    env_provenance.refresh_names(["JARVIS_PORT"])
+    hub.env.write_text("NERVA_PORT=9000\n", encoding="utf-8")           # by hand, unseen by the running hub
+    assert put(hub, "NERVA_PORT", 9000).status_code == 200 and waiting(hub) == ["NERVA_PORT"]
+    assert put(hub, "NERVA_PORT", 8080).status_code == 200 and waiting(hub) == []
+
+
+@pytest.mark.parametrize("argv,after", [
+    (("set", "NERVA_PORT", "9000"), "NERVA_PORT=9000\n# Zażółć\n"), (("unset", "NERVA_PORT"), "# Zażółć\n"),
+    (("set", "NERVA_LOG_LEVEL", "debug"), "NERVA_PORT=8080\n# Zażółć\nNERVA_LOG_LEVEL=debug\n")])
+def test_a_file_that_starts_with_a_byte_order_mark_is_edited_and_keeps_it(box, argv, after):
+    box.env.write_bytes("\ufeffNERVA_PORT=8080\n# Zażółć\n".encode())
+    code, _out, err = run(box, *argv)
+    assert code == EXIT_OK, err
+    assert box.env.read_bytes() == ("\ufeff" + after).encode()
+
+
 def test_a_key_set_in_the_hud_is_stored_encrypted_and_used_without_a_restart(hub):
     reply = put(hub, "GEMINI_API_KEY", KEY)
     assert reply.status_code == 409 and reply.json()["needs"] == ["acknowledge_training"]

@@ -71,7 +71,7 @@ _VALUE = (rf"(?:(?P<q>{_Q}){_NO_VALUE}(?P<quoted>{_UP_TO.format(q='q')})(?P=q)"
 _MARK = r"(?:\*\*)?+(?:`(?=[^`\s]{4,200}`))?+"
 _SEP = rf"(?:\\*[\"']\]|\*\*|`)?[ \t]*(?:=>|:=|={{1,3}}|:(?!:|(?:\\*/){{2}}))(?:\*\*)?+[ \t]*+{_MARK}"
 _NAMES = (r"(?:token|secret|password|passwd|pwd|passphrase|passcode|parola|api[ _-]?key|private[_-]?key"
-          r"|secret[ _-]?key|access[ _-]?key|credentials?)")
+          r"|secret[ _-]?key|access[ _-]?key|account[ _-]?key|credentials?)")
 
 # SERVICE_PASSWORD=..., PROVIDER_KEY: ... The look-behind is on capitals only, so the name is
 # found after an escaped line break too ("...\nPROVIDER_KEY=" inside a JSON text). KEY, PASS, PWD
@@ -82,9 +82,9 @@ _CAPITALS = (r"(?:(?:[A-Z][A-Z0-9_]*)?(?:TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE
              r"(?:_(?:PROD|PRODUCTION|DEV|TEST|STAGING|LIVE|OLD|NEW|PRIMARY|SECONDARY)|_?[0-9]{1,2})?(?![A-Za-z0-9_])")
 _ENV = re.compile(rf"(?P<keep>(?<![A-Z0-9_])(?P<name>{_CAPITALS})(?P<sep>{_SEP})){_VALUE}")
 _NAMED = re.compile(rf"(?P<keep>(?:(?P<said>password|passwd|pwd)|{_NAMES}|{_B}(?-i:[Pp]ass)|{_B}pw){_SEP}){_VALUE}", re.I)
-# the password is VALUE, my API key is VALUE, a .netrc's "password VALUE"
+# the password is VALUE, my API key is VALUE, a .netrc's "password VALUE", "parola wifi: VALUE"
 _SAID = re.compile(
-    rf"(?P<keep>{_B}(?:(?:password|passphrase|passwd|passcode|parola)[ \t]+(?:(?:is|este)\b[ \t]*:?[ \t]*)?"
+    rf"(?P<keep>{_B}(?:parola[ \t]+(?:(?:de|la|pentru)[ \t]+){{0,2}}[\w-]{{1,30}}[ \t]*:[ \t]*|(?:password|passphrase|passwd|passcode|parola)[ \t]+(?:(?:is|este)\b[ \t]*:?[ \t]*)?"
     r"|(?:api[ _-]?key|access[ _-]?(?:key|token)|secret(?:[ _-]?key)?|token|pass|cheia(?: api)?)[ \t]+(?:is|este)\b[ \t]*:?[ \t]*))"
     rf"(?P<mark>{_MARK}){_VALUE}", re.I)
 # mysql -pVALUE, sshpass -p VALUE, docker login -p VALUE, redis-cli -a VALUE, openssl -passin pass:VALUE
@@ -94,6 +94,10 @@ _SHORT_FLAG = re.compile(
     r"|(?:docker|podman|helm|oc|az)\b[^\r\n|;&]{0,80}?[ \t]login\b[^\r\n|;&]{0,200}?[ \t]-p[ \t]+"
     r"|redis-cli\b[^\r\n|;&]{0,200}?[ \t]-a[ \t]+"
     rf"|-pass(?:in|out)?[ \t]+{_Q}?pass:)){_VALUE}")
+# echo VALUE | sudo -S
+_TO_SUDO = re.compile(
+    rf"(?P<keep>{_B}(?:echo|printf)[ \t]+(?:-[neE]+[ \t]+|{_Q}?%s(?:\\+n)?{_Q}?[ \t]+)?){_VALUE}"
+    r"(?=[ \t]*\|[ \t]*sudo[ \t]+(?:-[^\s|;&]+[ \t]+){0,8}-[A-Za-z]*S\b)")
 # set -x GH_TOKEN VALUE, setx GH_TOKEN VALUE
 _SET = re.compile(rf"(?P<keep>{_B}set(?:x|[ \t]+-[A-Za-z]+)?[ \t]+{_CAPITALS}[ \t]+){_VALUE}")
 _FIELD = r"[A-Za-z0-9_.\- ]{0,60}?(?:token|secret|pass(?:word|wd|phrase|code)?|pwd|key|authorization|cookie)"
@@ -118,7 +122,7 @@ _BASIC_QUOTED = re.compile(
     rf"{_USER_FLAG}(?P<q>{_Q})(?P<user>[^\s\"':\\]+):){_NO_VALUE}(?P<quoted>{_UP_TO.format(q='q')})")
 _USERINFO = re.compile(rf"(?P<keep>\b[a-z][a-z0-9+.-]{{1,20}}:(?:\\*/){{2}}[^\s/?#:@\"'\\]*:){_NO_VALUE}[^\s/?#@\"']+(?=@)", re.I)
 _BEARER = re.compile(rf"(?P<keep>{_B}bearer[ \t]+)(?=[A-Za-z._~+/=-]{{0,60}}[0-9])[A-Za-z0-9._~+/=-]{{16,}}", re.I)
-_CHEAP = re.compile(r"bearer|key|token|secret|pass|pwd|\bpw\b|pat(?:_|\b)|credential|parola|cheia|authorization|cookie|://|:\\"
+_CHEAP = re.compile(r"bearer|sudo|key|token|secret|pass|pwd|\bpw\b|pat(?:_|\b)|credential|parola|cheia|authorization|cookie|://|:\\"
                     r"|-u|-p|-a\b|--user|--proxy|--auth", re.I)
 
 #: ``os.environ[``, ``get(x)``, ``self.password``; a dotted name with a digit in it is a value.
@@ -216,6 +220,7 @@ def _named(text: str) -> str:
     text = _NAMED.sub(lambda m: _mask_value(m, plain_words=False, least=6 if m.group("said") else None), text)
     text = _SAID.sub(lambda m: _mask_value(m, plain_words=False), text)
     text = _SHORT_FLAG.sub(lambda m: _mask_value(m, plain_words=True), text)
+    text = _TO_SUDO.sub(lambda m: _mask_value(m, plain_words=True), text)
     text = _SET.sub(lambda m: _mask_value(m, plain_words=True), text)
     text = _FLAG.sub(lambda m: _mask_value(m, plain_words=True), text)
     return _BASIC.sub(_mask_basic, _BASIC_QUOTED.sub(_mask_basic, text))

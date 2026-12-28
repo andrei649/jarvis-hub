@@ -250,6 +250,17 @@ def clock_scope(manager, snapshot):
         _active_clock.reset(token)
 
 
+@contextmanager
+def clock_of_its_own():
+    """Work that goes on after the turn that started it (a background sub-agent): it opens its
+    own clock, and the end of that turn does not revoke it. Nothing else may shed an ancestor."""
+    token = _active_clock.set(None)
+    try:
+        yield
+    finally:
+        _active_clock.reset(token)
+
+
 def active_clock():
     return _active_clock.get()
 

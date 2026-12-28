@@ -247,10 +247,10 @@ def note_restarts(orch: Any, before: Mapping[str, Any], after: Mapping[str, Any]
             continue
         manifest = (getattr(getattr(orch, "permission_gate", None), "plugins", None) or {}).get(key)
         if category == "plugins" and manifest is not None and manifest.enabled == after[name]:
-            continue
-        if owner_config.setting_applies(category, key, value=after[name]) == owner_config.RESTART:
+            owner_config.applied([name])         # the gate stands as the setting says
+        elif owner_config.setting_applies(category, key, value=after[name]) == owner_config.RESTART:
             waiting.append(name)
-    owner_config.note_restart(waiting)
+    owner_config.note_restart(waiting, was={name: before[name] for name in waiting if name in before}, now=after)
 
 
 def plugin_is_off(orch: Any, name: str) -> bool:

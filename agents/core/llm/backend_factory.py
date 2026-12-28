@@ -40,7 +40,7 @@ def _at_home(name, base):
 def _compatible(profile, key, base, model, settings, pool):
     from .hermes_profiles import build_backend, is_adopted_profile
     from .openrouter import OpenRouterBackend
-    from .provider_routing import provider_routing_from_settings, stored_provider_routing
+    from .provider_routing import provider_routing_now, stored_provider_routing
     caps = set(profile.capabilities)
     if _setting(settings, "compatible_reasoning_enabled", False):
         caps.add("reasoning-effort")
@@ -61,8 +61,8 @@ def _compatible(profile, key, base, model, settings, pool):
         reasoning_effort=_setting(settings, "reasoning_effort", ""),
         effort_declarations=_setting(settings, "compatible_effort_declarations", ""),
         # H583: without a settings source the owner's stored rows still govern.
-        provider_routing=stored_provider_routing if live is None else lambda: provider_routing_from_settings(
-            lambda name, default: _setting(live, name, default)),
+        provider_routing=stored_provider_routing if live is None else lambda: provider_routing_now(
+            live if callable(live) else lambda name, default: _setting(live, name, default)),
         **({'model': model} if isinstance(profile, AdmittedProviderProfile) else {}),
     )
 

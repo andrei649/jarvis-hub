@@ -31,6 +31,8 @@ _MAX_WORK = 300_000
 
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "csh", "tcsh"})
 _SWITCH_USER = frozenset({"su", "runuser"})
+#: Programs that give the text behind their ``-c`` to a shell.
+_TAKES_A_COMMAND = frozenset({"script", "flock"})
 #: What the shell reads as the start of a new command; one inside a word is data.
 _POSITION_RE = re.compile(r"[;&|(`]|\{(?=\s|$)")
 _IFS_RE = re.compile(r"\$\{IFS\b[^}]*\}|\$IFS\b")
@@ -170,12 +172,49 @@ def _payloads(words: Sequence[str]) -> list[str]:
                 found.append(words[index + 1])
             elif word.startswith("--command="):
                 found.append(word.partition("=")[2])
+    elif name == "watch":
+        found += _watched(words)
+    elif name in _TAKES_A_COMMAND:
+        found += _after_c(words)
+    elif name == "alias":                # what the name stands for, whether or not it is used on this line
+        found += [word.partition("=")[2] for word in words[1:] if "=" in word]
     elif name == "env":
         from ..autonomy.hermes_command_detection import _env_split_payload
 
         payload = _env_split_payload(list(words))
         if payload:
             found.append(payload)
+    return found
+
+
+def _watched(words: Sequence[str]) -> list[str]:
+    """What ``watch`` repeats: its words joined and read by a shell, or with ``-x`` run as they are."""
+    index, as_they_are = 1, False
+    while index < len(words) and len(words[index]) > 1 and words[index].startswith("-"):
+        word = words[index]
+        index += 1
+        if word == "--":
+            break
+        as_they_are |= word == "--exec" or (not word.startswith("--") and "x" in word)
+        # "-n 2" and "-dn 2"; the value of "-n2" and "--interval=2" is in the same word
+        index += word in ("--interval", "--equexit") or bool(re.fullmatch(r"-[a-zA-Z]*[nq]", word))
+    rest = list(words[index:])
+    return [shlex.join(rest) if as_they_are else " ".join(rest)] if rest else []
+
+
+def _after_c(words: Sequence[str]) -> list[str]:
+    """The text behind ``-c``, ``-qc``, ``--command`` or ``--command=``."""
+    found = []
+    for index, word in enumerate(words[1:], start=1):
+        if word == "--":
+            break
+        if word.startswith("--"):
+            if word == "--command":
+                found += words[index + 1:index + 2]
+            elif word.startswith("--command="):
+                found.append(word.partition("=")[2])
+        elif match := re.fullmatch(r"-[abd-zA-Z]*c(.*)", word, re.DOTALL):
+            found += [match.group(1)] if match.group(1) else words[index + 1:index + 2]
     return found
 
 

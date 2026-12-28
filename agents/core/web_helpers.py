@@ -69,7 +69,49 @@ def shown_json(payload: Any, status_code: int = 200) -> JSONResponse:
     the route that saves it puts the masks back (``store_seal.restore_edit``)."""
     from agents.core.security.log_redaction import scrub_record
 
-    return nocache_json(scrub_record(payload), status_code=status_code)
+    try:
+        text = json.dumps(payload)
+    except (TypeError, ValueError, RecursionError):
+        text = ""                        # the scrub says what becomes of what JSON cannot hold
+    if len(text) <= _MASKED_AT_ONCE:
+        return nocache_json(scrub_record(payload), status_code=status_code)
+    return _MaskedWhenSent(text, status_code)
+
+
+#: Up to this many characters an answer is masked where it is made; a longer one in a thread.
+_MASKED_AT_ONCE = 4096
+
+
+class _MaskedWhenSent(SendableJSONResponse):
+    """A long :func:`shown_json`: masking it takes up to a second, so it is done in a thread, when it
+    is sent, and the hub answers others meanwhile. *text* is the payload as it was when the route
+    made it. Whoever reads ``body`` before that gets the masked one too, never the plain one."""
+
+    def __init__(self, text: str, status_code: int) -> None:
+        self._plain: str | None = None
+        super().__init__(content=None, status_code=status_code,
+                         headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+        del self.headers["content-length"]           # of the empty answer; the masked one brings its own
+        self._plain = text
+
+    @property
+    def body(self) -> bytes:
+        plain = self._plain
+        if plain is not None:
+            from agents.core.security.log_redaction import scrub_record
+
+            self.body = self.render(scrub_record(json.loads(plain)))
+        return self._shown
+
+    @body.setter
+    def body(self, value: bytes) -> None:
+        self._shown, self._plain = value, None
+        if hasattr(self, "raw_headers"):
+            self.headers["content-length"] = str(len(value))
+
+    async def __call__(self, scope, receive, send) -> None:
+        await asyncio.to_thread(lambda: self.body)
+        await super().__call__(scope, receive, send)
 
 
 class MaskedRoute(APIRoute):
@@ -84,8 +126,11 @@ class MaskedRoute(APIRoute):
 
             response = await answer(request)
             if isinstance(response, JSONResponse):
-                text = bytes(response.body).decode("utf-8")
-                shown = await asyncio.to_thread(scrub_stored_text, text)
+                def mask() -> tuple[str, str]:          # a long answer is first masked when its body is read
+                    text = bytes(response.body).decode("utf-8")
+                    return text, scrub_stored_text(text)
+
+                text, shown = await asyncio.to_thread(mask)
                 if shown != text:
                     response.body = shown.encode("utf-8")
                     response.headers["content-length"] = str(len(response.body))

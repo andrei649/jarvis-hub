@@ -505,7 +505,7 @@ def test_a_reload_asks_for_a_restart_only_for_what_a_start_of_the_hub_reads(monk
     env = {"NERVA_HUB_URL": "http://127.0.0.1:9", "NERVA_SKIN": "mono", "JARVIS_SOUL_MAX_CHARS": "9000"}
     monkeypatch.setattr(env_provenance, "refresh_names", lambda names: None)
     monkeypatch.setattr(env_provenance, "values_after_files", lambda environ: {**environ, **env})
-    monkeypatch.setattr(owner_config, "_PENDING", set())
+    monkeypatch.setattr(owner_config, "_PENDING", owner_config.Waits())
     for name in env:
         monkeypatch.delenv(name, raising=False)
     waiting = owner_config.reload()["needs_restart"]

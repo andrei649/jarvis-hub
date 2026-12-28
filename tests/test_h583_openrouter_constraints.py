@@ -211,6 +211,7 @@ async def test_constraints_that_cannot_be_read_are_not_taken_for_absent_ones(
         raise settings_db.SettingsUnreadable("private diagnostics")
 
     monkeypatch.setattr(settings_db, "read_setting", unreadable)
+    monkeypatch.setattr(settings_db, "read_settings", unreadable)
     answer = await router._compatible_backend.generate(MODEL, "hi")
     assert "cannot be read" in answer and "private diagnostics" not in answer
     await router.detect()
@@ -218,6 +219,20 @@ async def test_constraints_that_cannot_be_read_are_not_taken_for_absent_ones(
     with pytest.raises(ProviderRoutingRefused, match="cannot be read"):
         router.select_backend(AGENT, "hello")
     assert openrouter.seen == [] and gemini == []
+
+
+async def test_choosing_the_route_reads_the_six_constraints_with_one_query(hub, openrouter, monkeypatch):  # noqa: F811
+    """It is asked on the hub's event loop, for each message and each preview of a route."""
+    router = await choose_openrouter(hub, openrouter_only=["anthropic"])
+    opened, connect = [], settings_db.get_conn
+    monkeypatch.setattr(settings_db, "get_conn", lambda: opened.append(1) or connect())
+    backend = router._compatible_backend
+    assert backend.provider_block == {"only": ["anthropic"], "data_collection": "deny"} and len(opened) == 1
+    router._check_routing_refusal("cloud", backend)
+    assert len(opened) == 2
+    store("openrouter_only", None)
+    with pytest.raises(ProviderRoutingRefused, match="llm.openrouter_only"):
+        router.preview_backend(AGENT, "hello")
 
 
 async def test_athena_is_told_why_when_openrouter_is_the_only_cloud_provider(hub, openrouter):  # noqa: F811

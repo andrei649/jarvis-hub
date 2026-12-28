@@ -14,6 +14,8 @@ grew. What is sent to a model is still the window alone.
 * **Undone text stays out.** Undo takes messages off the end of the window. They were never
   written here, and nothing here is rebuilt from the append log once a section exists.
 * **A crash between the two writes** leaves a message in both places. A reader counts it once.
+  Equal words of one second, which an import can hold, look the same as that; where they fall on
+  the edge, a line says how the window behind it began (``_BEFORE``), so that both are kept.
 
 A chat that was full before this file existed has its older messages only in the append log
 (``<sid>.jsonl``), or in the import or continuation it started from. :func:`settle` writes them
@@ -24,11 +26,13 @@ search over it reports that it did not see everything.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import sqlite3
 import time
+from collections import Counter
 from datetime import UTC, timedelta
 from pathlib import Path
 
@@ -43,6 +47,8 @@ MAX_BYTES = 64_000_000
 #: A session's row can be written a moment after its first message.
 _BIRTH_SLACK = timedelta(minutes=1)
 _HEADER = "earlier_of"
+#: After the last message: the first messages of the window it left, as digests (:func:`_marks`).
+_BEFORE = "before"
 
 
 def path_for(root: Path, session_id: str) -> Path:
@@ -58,6 +64,12 @@ def size_of(root: Path, session_id: str) -> int:
 
 def _key(turn: dict) -> tuple:
     return turn.get("role"), turn.get("timestamp"), turn.get("content")
+
+
+def _marks(turns: list) -> list[str]:
+    """Up to ``_TAIL`` messages, each as a short digest of what :func:`_key` compares."""
+    return [hashlib.sha256(json.dumps(_key(turn), default=str).encode("utf-8", "replace")).hexdigest()[:12]
+            for turn in turns[:_TAIL] if isinstance(turn, dict)]
 
 
 def _is_turn(value: object) -> bool:
@@ -86,14 +98,14 @@ def _lines(path: Path) -> tuple[list, bool]:
     return found, whole
 
 
-def _sections(root: Path, session_id: str, instance: str | None) -> tuple[list[dict], bool, bool]:
-    """``(turns, complete, settled)`` of this instance's sections. A snapshot from before
+def _sections(root: Path, session_id: str, instance: str | None) -> tuple[list[dict], bool, bool, list[str]]:
+    """``(turns, complete, settled, before)`` of this instance's sections. A snapshot from before
     instances were recorded names none: its sections are those written last."""
     lines, whole = _lines(path_for(root, session_id))
     if instance is None:
         instance = next((value[_HEADER] for value in reversed(lines)
                          if isinstance(value, dict) and _HEADER in value), None)
-    turns, complete, settled, mine = [], whole, False, False
+    turns, complete, settled, mine, before = [], whole, False, False, []
     for value in lines:
         if isinstance(value, dict) and _HEADER in value:
             mine = value[_HEADER] == instance
@@ -102,7 +114,10 @@ def _sections(root: Path, session_id: str, instance: str | None) -> tuple[list[d
                 complete = complete and value.get("complete") is True
         elif mine and _is_turn(value):
             turns.append(value)
-    return turns, complete, settled
+            before = []
+        elif mine and isinstance(value, dict) and isinstance(value.get(_BEFORE), list):
+            before = value[_BEFORE]
+    return turns, complete, settled, before
 
 
 def joined(root: Path, document: dict) -> tuple[list, int, bool]:
@@ -112,16 +127,19 @@ def joined(root: Path, document: dict) -> tuple[list, int, bool]:
     session_id = str(document.get("session_id"))
     if not size_of(root, session_id):
         return window, 0, True
-    turns, complete, _settled = _sections(root, session_id, document.get("instance_id"))
-    earlier = turns[:len(turns) - _shared(turns, window)]
+    turns, complete, _settled, before = _sections(root, session_id, document.get("instance_id"))
+    earlier = turns[:len(turns) - _shared(turns, window, before)]
     return [*earlier, *window], len(earlier), complete
 
 
-def _shared(written: list, following: list) -> int:
+def _shared(written: list, following: list, before: list[str] | None = None) -> int:
     """How many messages end *written* and also begin *following*: a crash or a failed save
     between the two files left them in both. Only that run is counted once, so a chat that
-    says the same thing twice keeps both."""
+    says the same thing twice keeps both. None when *following* begins as *before* says the
+    window did that *written* was cut off from: then what is equal there was said twice."""
     if not written or not following:
+        return 0
+    if before and (now := _marks(following)) and all(a == b for a, b in zip(before, now, strict=False)):
         return 0
     ends, starts = ([_key(turn) if isinstance(turn, dict) else None for turn in turns]
                     for turns in (written[-len(following):], following[:len(written)]))
@@ -129,7 +147,7 @@ def _shared(written: list, following: list) -> int:
                  if ends[-size] == starts[0] and ends[-size:] == starts[:size]), 0)
 
 
-#: What this process last wrote for a chat: ``{path: (instance, stamp, newest messages)}``. While
+#: What this process last wrote for a chat: ``{path: (instance, stamp, newest messages, before)}``. While
 #: the file is as it was left, the next message goes in without reading all of it again.
 _written: dict[Path, tuple] = {}
 _TAIL = 50
@@ -186,14 +204,17 @@ def keep(session_id: str, instance: str | None, left: list[dict], *, window: lis
     with persistence.session_snapshot_lock(session_id):
         settled = True
         if known is None:
-            tail, _complete, settled = _sections(root, session_id, instance)
+            tail, _complete, settled, before = _sections(root, session_id, instance)
         else:
-            tail = known[2]
-        new = left[_shared(tail, left):]
-        _append(root, session_id, [*([] if settled else [{_HEADER: instance, "complete": True}]), *new])
+            tail, before = known[2:]
+        new = left[_shared(tail, [*left, *window], before):]
+        tail = [*tail, *new][-_TAIL:]
+        before = _marks(window) if _shared(tail, window) else []
+        _append(root, session_id, [*([] if settled else [{_HEADER: instance, "complete": True}]), *new,
+                                   *([{_BEFORE: before}] if before else [])])
         if len(_written) >= _MAX_WRITTEN:
             _written.clear()
-        _written[path] = (instance, _file_stamp(path), [*tail, *new][-_TAIL:])
+        _written[path] = (instance, _file_stamp(path), tail, before)
 
 
 def begin(session_id: str, instance: str, earlier: list[dict], *, complete: bool) -> None:
@@ -229,7 +250,9 @@ def settle(session_id: str, instance: str | None, checkpoints, *, window: list[d
         return
     with persistence.session_snapshot_lock(session_id):
         if not _sections(root, session_id, instance)[2]:
-            _append(root, session_id, [{_HEADER: instance, "complete": complete}, *earlier])
+            before = _marks(window) if _shared(earlier, window) else []
+            _append(root, session_id, [{_HEADER: instance, "complete": complete}, *earlier,
+                                       *([{_BEFORE: before}] if before else [])])
 
 
 def _origin(checkpoints, session_id: str, instance: str | None) -> tuple[list[dict], object] | None:
@@ -273,14 +296,21 @@ def _from_log(root: Path, session_id: str, instance: str | None, window: list[di
     if birth is not None:
         own = [turn for turn in own if (at := _utc(turn.get("timestamp"))) is None
                or at >= birth - _BIRTH_SLACK]
-    history = [*seed, *own]
+    # Equal messages of one second in an import are two; the same line of the log twice is one message.
+    held, kept = Counter(_key(turn) for turn in window if isinstance(turn, dict)), []
+    for turn in reversed(seed):
+        if held[_key(turn)]:
+            held[_key(turn)] -= 1
+        else:
+            kept.append(turn)
+    own_from, history = len(kept), [*reversed(kept), *own]
     first = next((at for turn in window if isinstance(turn, dict)
                   and (at := _utc(turn.get("timestamp"))) is not None), None)
     seen = {_key(turn) for turn in window if isinstance(turn, dict)}
     older = []
-    for turn in history:
+    for index, turn in enumerate(history):
         at = _utc(turn.get("timestamp"))
-        if _key(turn) in seen or (first is not None and at is not None and at > first):
+        if (index >= own_from and _key(turn) in seen) or (first is not None and at is not None and at > first):
             continue
         if at is None:
             complete = False        # nothing says when it was written: not known to be older
@@ -291,7 +321,7 @@ def _from_log(root: Path, session_id: str, instance: str | None, window: list[di
         # Undone, or dropped by age? Only a chat that outgrew its window can have dropped any.
         from agents.core.settings_db import get_value
 
-        return [], not older or len(history) <= int(get_value("memory", "max_turns", 100))
+        return [], not older or len(seed) + len(own) <= int(get_value("memory", "max_turns", 100))
     return older, complete
 
 

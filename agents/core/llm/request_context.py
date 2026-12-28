@@ -153,6 +153,23 @@ def reasoning_scope(effort: str | None):
         _reasoning.reset(token)
 
 
+@contextmanager
+def reasoning_of_its_own():
+    """The effort in force now, held for work that goes on after the request that chose it (a
+    background sub-agent): the end of that request no longer revokes it."""
+    ensure_reasoning_active()
+    required_job_reasoning()
+    lifetime = _ReasoningLifetime()
+    held = [(var, var.set(_ReasoningFrame(frame.effort, lifetime)))
+            for var in (_reasoning, _job_reasoning) if (frame := var.get()) is not None]
+    try:
+        yield
+    finally:
+        lifetime.active = False
+        for var, token in held:
+            var.reset(token)
+
+
 def required_job_reasoning() -> str | None:
     """An explicit scheduled pin, separate from ordinary chat reasoning choices."""
     from .reasoning_effort import ReasoningEffortRefused

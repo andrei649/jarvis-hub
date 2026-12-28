@@ -150,7 +150,8 @@ def _replay_creation(runner, bound, payload_hash):
                              "job_id": job_id}, status_code=409)
     if bound["state"] != "complete":
         return JSONResponse({"error": "job_creation_incomplete",
-                             "detail": "the original job was saved but setup did not complete; inspect it before retrying",
+                             "detail": "the original job was saved; its setup is not confirmed yet: it is still under way, or it was "
+                                       "interrupted. Inspect it before retrying",
                              "job_id": job_id}, status_code=409)
     first = runner.store.dispatch.get(bound["first_run_id"]) if bound["first_run_id"] else None
     if bound["first_run_id"] and first is None:

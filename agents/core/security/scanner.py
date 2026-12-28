@@ -27,7 +27,7 @@ from .types import ScanFinding, ScanResult, ThreatLevel
 logger = logging.getLogger("jarvis.scanner")
 
 _EXTRA_PATTERNS_ENV = "JARVIS_SCANNER_EXTRA_PATTERNS"
-SCANNER_RULESET_VERSION = "2026-12-27.1"
+SCANNER_RULESET_VERSION = "2026-12-28.1"
 
 
 def _extra_patterns_from_env(env=None) -> dict:
@@ -476,6 +476,11 @@ class SecretScanner(BaseScanner):
         "anthropic_key": (r"sk-ant-[A-Za-z0-9_-]{20,}", ThreatLevel.CRITICAL, "Anthropic API key"),
         "aws_access_key": (r"(?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16}", ThreatLevel.CRITICAL, "AWS access key"),
         "github_token": (r"(?:ghp|gho|ghs|ghr|github_pat)_[A-Za-z0-9_]{36,}", ThreatLevel.CRITICAL, "GitHub token"),
+        # A personal, deploy, runner, job or other GitLab token (`glpat-`, `gldt-`, `glrt-`, …).
+        "gitlab_token": (r"gl(?:pat|dt|rt|rtr|cbt|ptt|ft|imt|agent|soat|ffct|oas)-[A-Za-z0-9_-]{20,}", ThreatLevel.CRITICAL, "GitLab token"),
+        "huggingface_token": (r"hf_[A-Za-z0-9]{34,}", ThreatLevel.CRITICAL, "Hugging Face token"),
+        "npm_token": (r"npm_[A-Za-z0-9]{36,}", ThreatLevel.CRITICAL, "npm token"),
+        "nvidia_key": (r"nvapi-[A-Za-z0-9_-]{40,}", ThreatLevel.CRITICAL, "NVIDIA API key"),
         # Quoted or bare assignment; the bare form requires a credential-ish
         # value (no whitespace, ≥6 chars) so `password = ` placeholders or short
         # words rarely fire.
@@ -523,6 +528,7 @@ class SecretScanner(BaseScanner):
     CASE_SENSITIVE = frozenset({
         "openai_key", "anthropic_key", "aws_access_key", "github_token",
         "stripe_key", "azure_storage_key", "google_api_key", "high_entropy_secret",
+        "gitlab_token", "huggingface_token", "npm_token", "nvidia_key",
     })
 
     # Patterns whose regex matches must additionally pass a heuristic validator

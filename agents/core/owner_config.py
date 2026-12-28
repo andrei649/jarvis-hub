@@ -52,6 +52,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from .restart_waits import UNKNOWN, Waits
+
 logger = logging.getLogger("jarvis.owner_config")
 
 NOW, SOON, ACTION, TASK, RESTART = "now", "soon", "next_action", "next_task", "restart"
@@ -498,6 +500,8 @@ def edit_text(text: str, name: str, value: str | None) -> str:
     added at the end under the preferred spelling."""
     from dotenv.parser import parse_stream
 
+    if text.startswith("\ufeff"):        # the mark some Windows editors write; the hub reads past it, so it stays
+        return "\ufeff" + edit_text(text[1:], name, value)
     spellings = _spelled(name)
     bindings = list(parse_stream(io.StringIO(text)))
     if "".join(binding.original.string for binding in bindings) != text:
@@ -748,20 +752,22 @@ def outranked_by(category: str, key: str, environ: Mapping[str, str]) -> str | N
 
 # ── the write ────────────────────────────────────────────────────────────────────
 
-_PENDING: set[str] = set()
+_PENDING = Waits()
 _PENDING_LOCK = threading.Lock()
 
 
-def note_restart(names) -> None:
-    """Remember that a change of *names* waits for this process to be restarted."""
+def note_restart(names, *, was: Mapping[str, Any] | None = None, now: Mapping[str, Any] | None = None) -> None:
+    """Remember that a change of *names* waits for this process to be restarted. *was* and *now*
+    hold the values that are known: one put back to what this process uses waits no longer."""
     with _PENDING_LOCK:
-        _PENDING.update(names)
+        for name in names:
+            _PENDING.change(name, (was or {}).get(name, UNKNOWN), (now or {}).get(name, UNKNOWN))
 
 
 def applied(names) -> None:
     """H017: *names* are in use now without a restart (a channel was activated)."""
     with _PENDING_LOCK:
-        _PENDING.difference_update(names)
+        _PENDING.applied(names)
 
 
 def pending_restart() -> list[str]:
@@ -925,11 +931,22 @@ def _mapped(call, target: Target):
         raise _invalid(target.shown, "it takes numeric ids separated by commas") from None
 
 
-def _result(target: Target, *, changed: bool, stored_in: str, live: bool, path: Path | None = None,
+def _held(target: Target) -> str:
+    """What this process holds for the name, blank for nothing."""
+    from .env_config import env_str
+
+    return env_str(target.name)
+
+
+def _result(target: Target, *, changed: bool, stored_in: str, live: bool, was: str, path: Path | None = None,
             value: Any = None) -> dict:
+    """*was*: :func:`_held` before the write."""
     restart = target.applies == RESTART
-    if changed and restart and live:
-        note_restart([target.shown])
+    now = _held(target)
+    if restart and live and (changed or was != now):
+        known = was != now                  # else the value is one this process does not hold
+        note_restart([target.shown], was={target.shown: was} if known else None,
+                     now={target.shown: now} if known else None)
     out = {"name": target.shown, "lane": target.lane, "changed": changed, "stored_in": stored_in,
            "secret": target.secret, "restart_required": restart,
            "applies": OFFLINE_NOW if target.applies == NOW and not live else APPLIES_TEXT[target.applies]}
@@ -971,18 +988,18 @@ def set_value(target: Target, value: Any, *, environ: Mapping[str, str], audit: 
             if ep.dotenv_disabled(ep.values_after_files(environ)):
                 raise Refused("env_file", f"{target.shown}: not changed — PYTHON_DOTENV_DISABLED is set, so the hub "
                               "reads no .env file; set it in the process environment instead", name=target.shown)
-            holder = _layer(target.name, environ)
+            holder, was = _layer(target.name, environ), _held(target)
             _layer_id, label, path = next((row for row in files if holder and row[0] == holder[0]), files[-1])
             changed = _edit_file(target.shown, target.name, text, label, path)
             if live:
                 ep.refresh_names([target.name])
-            return _result(target, changed=changed, stored_in=label, live=live, path=path, value=text)
+            return _result(target, changed=changed, stored_in=label, live=live, was=was, path=path, value=text)
 
         out = _mapped(write, target)
     else:
         def write():
             _refuse_owned(target, environ, files=True)
-            shown = None
+            shown, was = None, _held(target)
             if target.lane == CHANNEL:
                 if not isinstance(value, (str, int)) or not str(value).strip():
                     raise _invalid(target.shown, "it takes numeric ids separated by commas")
@@ -1000,7 +1017,7 @@ def set_value(target: Target, value: Any, *, environ: Mapping[str, str], audit: 
                 shown = _set_choice(target, value, environ, given=given, audit=audit)
             else:
                 _set_key(target, value, same_key=same_key, given=given, audit=audit, environ=environ)
-            return _result(target, changed=True, stored_in=STORED_IN[target.lane], live=live, value=shown)
+            return _result(target, changed=True, stored_in=STORED_IN[target.lane], live=live, was=was, value=shown)
 
         out = _mapped(write, target)
         if target.lane == KEY and (pool := key_pool(target.name, environ)):
@@ -1036,7 +1053,7 @@ def unset_value(target: Target, *, environ: Mapping[str, str], audit: Any = None
         _refuse_owned(target, environ, files=False)
         if target.lane in (CHANNEL, CHANNEL_KEY):       # before anything is taken out
             channel_config.front_door_check({target.name: None}, _start_environ(environ))
-        held = _stored(target)
+        held, was = _stored(target), _held(target)
         places, path = [], None
         unread = {} if held else ep.unread_env_files(environ)
         files = [(label, file) for layer, label, file in ep.hub_env_files(environ)
@@ -1060,7 +1077,7 @@ def unset_value(target: Target, *, environ: Mapping[str, str], audit: Any = None
                 integration_keys.set_choice(target.name, "")
             elif target.lane != ENV_FILE:
                 integration_keys.clear_key(target.name)
-        return _result(target, changed=bool(places), stored_in=" and ".join(places), live=live, path=path)
+        return _result(target, changed=bool(places), stored_in=" and ".join(places), live=live, was=was, path=path)
 
     out = _mapped(write, target)
     if provider := external_sources().get(target.name):
@@ -1238,7 +1255,8 @@ def reload() -> dict:
         after = dict(os.environ)
     changed = [name for name in targets if name in after and after[name] != before.get(name)]
     removed = [name for name in targets if name in before and name not in after]
-    waiting = {targets[name].shown for name in (*changed, *removed) if targets[name].applies == RESTART}
+    moved = {targets[name].shown: name for name in (*changed, *removed) if targets[name].applies == RESTART}
+    waiting = set()
     environ = live_environ()
     start, pins = ep.values_after_files(environ), managed_scope.env_pins(strict=False)
     unread, supplied = ep.unread_env_files(environ), ep.provenance()
@@ -1254,6 +1272,8 @@ def reload() -> dict:
     with _PENDING_LOCK:     # a line put back as it was no longer waits
         _PENDING.difference_update({n for n in _PENDING if is_variable(n) and n not in offered})
         _PENDING.update(waiting)
+    note_restart(moved, was={shown: before.get(name) or "" for shown, name in moved.items()},
+                 now={shown: after.get(name) or "" for shown, name in moved.items()})
     return {"changed": sorted(targets[name].shown for name in changed),
             "removed": sorted(targets[name].shown for name in removed),
             "count": len(changed) + len(removed), "needs_restart": pending_restart(),

@@ -46,6 +46,7 @@ from .base import (
     LMStudioBackend,
     OllamaBackend,
 )
+from .provider_routing import reads_stored_rows
 from .router import LLMRouter
 from .tokenizer import estimate_tokens
 
@@ -442,6 +443,7 @@ class HybridRouter(LLMRouter):
         await mgr.ensure_resident(model)
 
     @staticmethod
+    @reads_stored_rows
     def _admin_setting(key: str, default):
         """Read an `llm` setting from /admin config (settings_db), safely. In safe mode a
         forced one (llm.cloud_fallback) reads the stricter value, on every re-detect too.
@@ -726,10 +728,10 @@ class HybridRouter(LLMRouter):
 
     def _routing_problem(self) -> str:
         """Why the stored OpenRouter routing constraints cannot be applied now, or ``""``."""
-        from .provider_routing import ProviderRoutingInvalid, provider_routing_from_settings
+        from .provider_routing import ProviderRoutingInvalid, provider_routing_now
 
         try:
-            provider_routing_from_settings(self._admin_setting)
+            provider_routing_now(self._admin_setting)
         except ProviderRoutingInvalid as exc:
             return exc.why
         return ""

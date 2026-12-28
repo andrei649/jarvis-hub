@@ -44,6 +44,17 @@ def replay_scope(*, enabled=True):
         _scope.reset(token)
 
 
+@contextmanager
+def replay_of_its_own():
+    """For work that goes on after the turn that started it (a background sub-agent): it keeps what
+    its own provider said, sees nothing of that turn's, and the end of that turn revokes nothing."""
+    token = _scope.set(None)
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
+
 def active_replay(*, required=False):
     life = _scope.get()
     if (life is not None and not life.is_active()) or (required and life is None):

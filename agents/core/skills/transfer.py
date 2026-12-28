@@ -196,8 +196,21 @@ _STANDS_FOR_A_PASSWORD = re.compile(
 #: itself, which is no user name; behind any other word it can be a password.
 _THIS_COMPUTER = re.compile(r"(?i)localhost|127(?:\.\d{1,3}){3}")
 _PORT_AND_MORE = re.compile(r"\d{1,5}[,;].*")
-#: Programs whose ``-u`` is something else: "only newer files", or a user and a group.
-_OTHER_OPTION = re.compile(r"(?:\brsync|\b(?:docker|podman)\s+(?:run|exec|create))(?:\s+-\S+){0,16}\s+$")
+#: Programs whose ``-u`` is something else: "only newer files", or a user and a group. Between the two
+#: stand options only, on one line or several. One that takes its value as the next word is on the list,
+#: because any other word is the image, and a ``-u`` behind the image is read by the program in it.
+_SPACE = r"(?:\s|\\\r?\n)+"
+_WORD = r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s"'])+"""
+_VALUE = rf"(?:[^\S\r\n]|\\\r?\n)+(?!-){_WORD}"
+_RUN_OPTIONS = (r"(?:-[A-Za-z]{0,6}[vepwhm]|--(?:name|volume|env|env-file|publish|workdir|hostname|memory|cpus|gpus"
+                r"|network|net|mount|entrypoint|platform|label|restart|add-host|device|cap-add|cap-drop"
+                r"|security-opt|shm-size|tmpfs))")
+_COMPOSE_OPTIONS = r"(?:-[fp]|--(?:file|project-name|project-directory|profile|env-file))"
+_OTHER_OPTION = re.compile(
+    rf"(?:\brsync(?:{_SPACE}-{_WORD}){{0,16}}"
+    rf"|\b(?:docker|podman)(?:(?:{_SPACE}container)?{_SPACE}(?:run|exec|create)"
+    rf"|(?:{_SPACE}|-)compose(?:{_SPACE}(?:{_COMPOSE_OPTIONS}{_VALUE}|-{_WORD})){{0,8}}{_SPACE}(?:run|exec))"
+    rf"(?:{_SPACE}(?:{_RUN_OPTIONS}{_VALUE}|-{_WORD})){{0,16}}){_SPACE}$")
 #: Digits in two places, which a person's name with a year or a number behind it does not have.
 _A_TOKEN = re.compile(r"\d[^\d]*[A-Za-z][^\d]*\d")
 
@@ -212,7 +225,7 @@ def _holds_login(text: str) -> bool:
         if not word and len(user) >= 16 and _A_TOKEN.search(re.sub(r"%[0-9A-Fa-f]{2}", "", user)):
             return True                         # https://<token>@host
     return any(_letters_and_digits(found[1]) and not _STANDS_FOR_A_PASSWORD.fullmatch(found[1])
-               and not _OTHER_OPTION.search(text[max(0, found.start() - 200):found.start()])
+               and not _OTHER_OPTION.search(text[max(0, found.start() - 600):found.start()])
                for found in _IN_OPTION.finditer(text))
 
 

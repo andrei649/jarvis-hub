@@ -41,6 +41,9 @@ RISKY_SPELLINGS = [
     "$(printf rm) -rf ~/projects", "`echo rm` -rf ~/projects", "ｒｍ -rf ~/projects",
     "rm${IFS}-rf${IFS}~/projects", "{rm,-rf,~/projects}", "$'\\x72m' -rf ~/projects",
     "x=rm; $x -rf ~/projects", "timeout 5 rm -rf ~/projects", "2>/dev/null rm -rf ~/projects",
+    "watch 'rm -rf ~/projects'", "watch -n 5 'rm -rf ~/projects'", "watch -x sh -c 'rm -rf ~/projects'",
+    "script -c 'rm -rf ~/projects'", "script -qc 'rm -rf ~/projects' /dev/null", "script --command='rm -rf ~/projects' log",
+    "alias x='rm -rf ~/projects'; x", "flock /tmp/lock -c 'rm -rf ~/projects'",
     "sh -c 'rm -rf ~/projects'", "sh -c \"sh -c 'rm -rf ~/projects'\"", "/bin/rm -rf ~/projects",
 ]
 
@@ -61,6 +64,11 @@ CATASTROPHES = [
     ('sh -c "$(echo reboot)"', "power_cycle"), ("diff <(setsid reboot) x", "power_cycle"),
     ("bash <(echo 'rm -rf /')", "recursive_root_removal"), (". <(printf 'reboot')", "power_cycle"),
     ("trap 'rm -rf /' EXIT", "recursive_root_removal"),
+    ("watch 'rm -rf /'", "recursive_root_removal"), ("watch -dn2 'reboot'", "power_cycle"),
+    ("watch --interval 2 -- 'mkfs.ext4 /dev/sda'", "mkfs"), ("script -c 'rm -rf /'", "recursive_root_removal"),
+    ("script -qec 'rm -rf /' /dev/null", "recursive_root_removal"), ("alias x='rm -rf /'; x", "recursive_root_removal"),
+    ("bomb() { bomb | bomb & }; bomb", "fork_bomb"), ("b(){ b|b& };b", "fork_bomb"),
+    ("function bomb { bomb | bomb & }\nbomb", "fork_bomb"), ("b() { b & b & }; b", "fork_bomb"),
 ]
 
 #: What only looks like one of those. None of it runs the thing it names.
@@ -70,6 +78,8 @@ ORDINARY = [
     "ls # ; setsid reboot", "timeout 60 pytest -q", "rm -rf /tmp/x", "rm -rf /etc/nginx/old",
     f"echo {_b64('echo hi')} | base64 -d | sh", "echo reboot | grep x", "sudo -l rm -rf /",
     "python -c 'halt = 1\nreboot = 2'", "ssh pi sudo reboot", "PATH=/x:$PATH make", "taskset -p 1 2",
+    "watch -n 1 'df -h /'", "script -q log", "script -c 'make reboot-test' log", "alias rm='rm -i'; alias ll='ls -l'",
+    "serve() { log | tee x & }; serve", "f() { g | f2 & }; f", "watch grep reboot notes",
 ]
 
 
@@ -223,9 +233,9 @@ def test_only_terminal_requests_carry_a_command_risk():
 @pytest.mark.parametrize("command", [
     "$(" * 1900, "`" * 3999, "{ " * 1900, "timeout 5 " * 390, "x=aaaa " + "$x" * 1900,
     "sh -c ls;" * 440, "rm -rf x;" * 440, "cat <<E\n$(ls)\nE\n" * 230,
-    "echo $(" * 440 + "ls" + ")" * 440, "$(" * 900 + "ls" + ")" * 900,
+    "echo $(" * 440 + "ls" + ")" * 440, "$(" * 900 + "ls" + ")" * 900, ("a(){" + "a|a&" * 95) * 10,
 ], ids=["substitutions", "backticks", "groups", "wrappers", "values", "payloads", "commands", "heredocs",
-        "nested-echo", "nested"])
+        "nested-echo", "nested", "functions"])
 def test_a_line_built_to_be_slow_is_read_or_refused_quickly(command):
     """Both run on the hub's event loop. A line past the bounds is refused, never half read."""
     started = time.perf_counter()

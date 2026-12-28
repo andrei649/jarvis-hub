@@ -284,6 +284,8 @@ LOGINS = [f"https://bob:{WORD}@example.com/x", f"ftp://bob:{WORD}@example.com", 
           f"curl --user='bob:{WORD}' https://example.com",
           f"curl -fsSu bob:{WORD} https://example.com", f"curl -su 'bob:{WORD}' https://example.com",
           f"docker run --rm curlimages/curl -u bob:{WORD} https://example.com", f"rsync -a a b; curl -u bob:{WORD} https://example.com",
+          f"docker compose run --rm web curl -u bob:{WORD} https://example.com", f"rsync -avh\ncurl -u bob:{WORD} https://example.com",
+          f"docker run --name x curlimages/curl -u bob:{WORD} https://example.com", f"podman exec -l curl -u bob:{WORD}",
           "https://bob:3000,me@example.com", "https://user:$1word2@example.com"]
 EXAMPLES = ["https://user:pass@example.com", "https://user:password@example.com", "https://USER:PASSWORD@example.com",
             "https://user:<your key>@example.com", "postgres://user:<password>@example.com", "https://user:${WORD}@example.com",
@@ -297,7 +299,11 @@ EXAMPLES = ["https://user:pass@example.com", "https://user:password@example.com"
             "https://user:$1@example.com", "https://user:apikey@example.com", "https://user:api_key@example.com",
             "https://user:mypassword@example.com", "http://localhost:3000,me@example.com",
             "http://127.0.0.1:8080,ops@example.com", "rsync -u host1:backup2024 .", "rsync -avu --delete host1:backup2024 .",
-            "rsync --exclude=.git -u host1:backup2024 .", "docker run --rm -u app1:group2024 alpine"]
+            "rsync --exclude=.git -u host1:backup2024 .", "docker run --rm -u app1:group2024 alpine",
+            "docker run -it --name x -u app1:group2024 alpine", "docker compose run -u app1:group2024 web",
+            "docker container run -u app1:group2024 web", "docker run --rm \\\n  -u app1:group2024 alpine",
+            "docker-compose -f dev.yml exec -T -u app1:group2024 web sh",
+            """docker run -e "A=b c" -v /a:/b -dp 80:80 --user app1:group2024 alpine"""]
 
 
 def test_a_login_written_into_an_address_keeps_its_skill_here_and_an_example_of_one_does_not(hubs):
@@ -306,7 +312,7 @@ def test_a_login_written_into_an_address_keeps_its_skill_here_and_an_example_of_
     for n, line in enumerate([*LOGINS, *EXAMPLES]):
         desk.write(f"set-{n}", {"SKILL.md": SKILL.format(name=f"set-{n}"), "how.md": f"# how\n{line}\n"})
         said[line] = desk.ok("PUT", f"/api/sync/skills/set-{n}", {"enabled": True}).get("warning", "")
-    assert [line for line in LOGINS if "how.md line 2" not in said[line]] == []
+    assert [line for line in LOGINS if f"how.md line {2 + line.count(chr(10))}" not in said[line]] == []
     assert [line for line in EXAMPLES if said[line]] == []
     assert WORD not in str(list(said.values()))
     assert len(desk.push()["skills_left_out"]) == len(LOGINS)

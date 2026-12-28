@@ -411,6 +411,53 @@ async def test_saying_the_same_thing_twice_is_two_messages(hub, monkeypatch):
     assert [turn for turn, _ in whole(http, sid)] == list(range(15))
 
 
+def twins(orch, pairs):
+    """An import whose file gave whole seconds: each message is there twice in the same one."""
+    return import_turns(orch.checkpoints, source="claude", external_id=str(uuid4()), request_id=str(uuid4()),
+                        turns=[{"role": "user", "content": f"orchard {i // 2}", "timestamp": "2026-01-01T00:00:00+00:00"}
+                               for i in range(pairs)])["session_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [WINDOW + 2, WINDOW + 3, 2 * WINDOW + 1])
+async def test_equal_messages_of_one_second_stay_two_wherever_the_window_parts_them(hub, count):
+    orch, http = hub
+    orch.memory.conversation.max_turns = WINDOW
+    sid = twins(orch, count)
+    told = [f"orchard {i // 2}" for i in range(count)]
+    await prepare_session(orch, sid)
+    for i in range(WINDOW + 3):                       # each of these takes one of the pairs over the edge
+        await say(orch, sid, f"later {i}")
+        told.append(f"later {i}")
+        assert whole(http, sid) == list(enumerate(told)), i
+        if i % 2:                                       # another process goes on with it
+            earlier_turns._written.clear()
+            restart(orch)
+            await prepare_session(orch, sid)
+
+
+@pytest.mark.asyncio
+async def test_a_crash_between_the_two_files_still_repeats_neither_of_two_equal_messages(hub):
+    orch, http = hub
+    orch.memory.conversation.max_turns = WINDOW
+    sid = twins(orch, WINDOW)
+    told = [f"orchard {i // 2}" for i in range(WINDOW)]
+    await prepare_session(orch, sid)
+    await say(orch, sid, "later 0")
+    file, told = persistence.memory_dir() / f"{sid}.json", [*told, "later 0"]
+    for i in range(1, WINDOW + 1):
+        saved = file.read_bytes()
+        await say(orch, sid, f"later {i}")
+        file.write_bytes(saved)                         # the power went before the chat was saved
+        earlier_turns._written.clear()
+        restart(orch)
+        assert whole(http, sid) == list(enumerate(told)), i
+        await prepare_session(orch, sid)
+        await say(orch, sid, f"later {i}")
+        told.append(f"later {i}")
+        assert whole(http, sid) == list(enumerate(told)), i
+
+
 @pytest.mark.asyncio
 async def test_a_word_deep_inside_a_long_message_is_found(hub):
     orch, http = hub

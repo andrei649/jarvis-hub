@@ -248,8 +248,29 @@ def provider_routing_from_settings(read: Callable[[str, Any], Any]) -> dict[str,
 
 
 def stored_provider_routing() -> dict[str, Any]:
-    """The owner's six knobs as they are stored now."""
-    return provider_routing_from_settings(stored_row)
+    """The owner's six knobs as they are stored now, read with one query: a turn asks for them
+    while its route is chosen, and no change can fall between two of them."""
+    from .. import settings_db
+
+    try:
+        rows = settings_db.read_settings("llm", SETTINGS_KEYS.values())
+    except Exception as exc:
+        raise ProviderRoutingInvalid(
+            f"the llm.openrouter_* settings cannot be read ({type(exc).__name__})") from exc
+    return provider_routing_from_settings(rows.get)
+
+
+def reads_stored_rows(read: Callable) -> Callable:
+    """Marks a ``read(key, default)`` that answers a routing knob with :func:`stored_row`."""
+    read.reads_stored_rows = True
+    return read
+
+
+def provider_routing_now(read: Callable[[str, Any], Any]) -> dict[str, Any]:
+    """The six knobs through *read*; with one query when *read* is the settings store itself."""
+    if getattr(read, "reads_stored_rows", False):
+        return stored_provider_routing()
+    return provider_routing_from_settings(read)
 
 
 def image_provider_block(surface: str) -> dict[str, Any]:

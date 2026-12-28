@@ -125,11 +125,12 @@ run, and says so. The lists and cards on the screen show the mask in both cases.
 key you type in the turn you type it in; from the next turn on the conversation holds the mask, so
 give a key that is needed later to the secret store instead. What counts as a key: the format of a
 known provider, a value the hub itself holds, or a value that a name or its place marks as one
-(`SERVICE_PASSWORD="…"`, `--api-key …`, `curl -u user:…`, `https://user:…@host`,
-`{"name": "API_KEY", "value": "…"}`), also inside a JSON text.
+(`SERVICE_PASSWORD="…"`, `AccountKey=…`, `--api-key …`, `curl -u user:…`, `echo … | sudo -S`,
+`https://user:…@host`, `{"name": "API_KEY", "value": "…"}`), also inside a JSON text.
 
 This finds ordinary ways to write a key, not every way. A password in a sentence that nothing names
-reads as a word. So does one of letters alone after `api key:`, one that looks like code after its
+reads as a word. So does one in another cell of a table than the word "password", one on the line
+after `password:`, one of letters alone after `api key:`, one that looks like code after its
 name (`SERVICE_PASSWORD=settings.password`), and one of fewer than four characters. Without quotes a
 value ends at a space, a quote, `<`, `>` or `|`. Some places show or keep the text as it is: the
 notes and a Workshop board in their editors, a message that waits after Stop (to the person who wrote

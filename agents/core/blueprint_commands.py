@@ -458,7 +458,9 @@ def _already(runner: Any, receipt: dict) -> str:
     if job is None:
         return "You accepted this before and its job was deleted. Nothing was scheduled."
     if receipt["state"] != "complete":
-        return f"You accepted this before as {job.id}, but its setup did not finish. Check it in Scheduled jobs."
+        # Another accept may be setting it up at this moment, or one was cut off: the receipt says the same.
+        return (f"This is already accepted, as {job.id}. Its setup is not confirmed yet: it is still under way, or it "
+                "was interrupted. Nothing new was created. Check it in Scheduled jobs.")
     return f"Already scheduled as {job.id}: {_exact(job.schedule_text)} ({job.cron}). Nothing new was created."
 
 
