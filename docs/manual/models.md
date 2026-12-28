@@ -4,7 +4,7 @@ pages: /v2/console/model-setup, /v2/console/lm-studio, /v2/console/integrations,
 commands: nerva model, nerva config set, nerva config fallbacks, nerva config task-models, nerva agents config, nerva moa set, nerva auth add, nerva provider custom
 settings: llm.backend_type, llm.default_model, llm.lm_studio_url, llm.ollama_url, llm.min_context_tokens, llm.cloud_fallback, llm.chat_cloud_models, llm.reasoning_effort
 variables: NERVA_LM_STUDIO_URL, NERVA_OLLAMA_URL, NERVA_MODEL_PULL, NERVA_DEEP_MODEL, NERVA_STRICT_LOCAL
-tests: tests/test_h364_message_model.py, tests/test_h606_fallback_chain.py, tests/test_h634_local_fitness.py, tests/test_model_setup.py, tests/test_h208_selected_model_proof.py, tests/test_h377_model_picker.py, tests/test_h599_multi_model_answer.py, tests/test_llm_backend_refresh.py
+tests: tests/test_h630_first_run_journey.py, tests/test_h364_message_model.py, tests/test_h606_fallback_chain.py, tests/test_h634_local_fitness.py, tests/test_model_setup.py, tests/test_h208_selected_model_proof.py, tests/test_h377_model_picker.py, tests/test_h599_multi_model_answer.py, tests/test_llm_backend_refresh.py
 ---
 # Models
 
@@ -23,7 +23,9 @@ Nerva writes nothing by itself: a language model does. It can run on this comput
 
 ## Example
 
-A new installation has no model. **Model setup** looks at this computer and names one that should fit, for example `qwen2.5:7b` for a graphics card with 8 GB. Install Ollama, get the model, and ask:
+A new installation has no model. The first-run window (**Open assistant setup** on Home) lists the ones on this computer: press **use** beside one, then **do it** under **Your first task**, and read what it made of the note.
+
+If the list is empty, **Model setup** looks at this computer and names one that should fit, for example `qwen2.5:7b` for a graphics card with 8 GB. Install Ollama, get the model, and ask:
 
 ```bash
 ollama pull qwen2.5:7b

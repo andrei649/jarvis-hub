@@ -994,6 +994,7 @@ NOT_MEMORY = {
     "agents/core/creative/export_render.py: MediaCatalog(root / 'media' / 'catalog.json')",
     "agents/core/hub_update.py: _ORDER",                                   # the order updates are read in
     "agents/core/owner_config.py: settings_audit",                         # the audit log's line for a setting
+    "agents/core/routers/onboarding.py: settings_audit",                   # the receipt of a posture (H630)
     "agents/core/routers/owner_config.py: settings_audit",
     "agents/core/routers/stored_secrets.py: settings_audit",
     "agents/core/hub_update_apply.py: hub_update",

@@ -21,7 +21,7 @@ WIZARD_STEPS = [
 STEP_KEYS = tuple(step["key"] for step in WIZARD_STEPS)
 
 _EVENT = re.compile(r"funnel\.([a-z0-9_-]+)\.([a-z0-9_-]+)")
-_DONE = frozenset({"complete", "completed", "done"})
+DONE_EVENTS = frozenset({"complete", "completed", "done"})
 
 
 def progress(names: Iterable[str]) -> dict[str, Any]:
@@ -40,7 +40,7 @@ def progress(names: Iterable[str]) -> dict[str, Any]:
             continue
         last, event = match.groups()
         seen.add(last)
-        if event in _DONE:
+        if event in DONE_EVENTS:
             done.add(last)
     return {
         "steps": {key: "done" if key in done else "started" if key in seen else "not_started"

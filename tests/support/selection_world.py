@@ -185,7 +185,8 @@ class Hub:
 
     TOKEN = "selection-world-owner"
 
-    def __init__(self, home: Path, wire: Wire):
+    def __init__(self, home: Path, wire: Wire, changes: dict[str, str | None] | None = None):
+        """*changes* to the hub's environment; None takes a variable out of it."""
         self.home, self.wire, self.port = home, wire, free_port()
         env = {k: v for k, v in os.environ.items() if k.upper() in SYSTEM_ENV}
         env.update({
@@ -196,6 +197,7 @@ class Hub:
             "JARVIS_UNIFIED_ACTION_API": "1", "TELEGRAM_BOT_TOKEN": "1:fixture",
             "TELEGRAM_ALLOWED_USER_IDS": str(OWNER), "AUTONOMY_OWNER_CHAT_ID": str(OWNER),
             _BOT_PORT: str(wire.port)})
+        env = {k: v for k, v in {**env, **(changes or {})}.items() if v is not None}
         self.log = home.parent / "hub.log"
         with self.log.open("ab") as log:
             self.process = subprocess.Popen(  # nosec B603
@@ -268,7 +270,7 @@ def _serve() -> None:
     import httpx
 
     from agents.core import autonomy_coordinator
-    from agents.core.channels import telegram
+    from agents.core.channels import setup_check, telegram
 
     # An accepted task otherwise waits up to a minute for the hub's next pass over the queue.
     autonomy_coordinator.autonomy_tick_seconds = lambda orch: 1
@@ -297,6 +299,9 @@ def _serve() -> None:
         self.client._mounts = {}
 
     telegram.TelegramChannel.__init__ = init
+    # The one request that tests a new bot's token before it is stored.
+    asks = setup_check._get_me
+    setup_check._get_me = lambda token, options: asks(token, {**options, "transport": Loopback()})
     sys.argv = [str(REPO / "serve.py")]
     runpy.run_path(sys.argv[0], run_name="__main__")
 

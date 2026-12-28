@@ -63,6 +63,13 @@ _NEEDS: dict[str, list[str]] = {
             "a peer with an outbound address (PUT /api/a2a/peers/{peer_id}/outbound)"],
 }
 
+#: The ones that reach an account, a service or a bridge of the owner's. Web search is not one:
+#: it answers without a key too.
+NEEDS_AN_ACCOUNT: frozenset[str] = frozenset(_NEEDS) - {"websearch"}
+#: What an owner can judge and switch: the rest are parts of the hub, for which ``needs_config``
+#: only means that no contract of theirs says more. The page reader is a part of web search.
+OFFERED: frozenset[str] = (frozenset(_NEEDS) | _KEYLESS) - {"webread"}
+
 
 def live_plugin_for(orch, plugin_id: str):
     """Resolve a manifest plugin id to its live instance in ``orch.plugins``.

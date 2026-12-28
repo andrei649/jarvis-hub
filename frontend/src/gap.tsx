@@ -95,6 +95,7 @@ import { ReviewQualityPanel } from './panels/review-quality';
 import { TrustOpsPanel } from './panels/trust-ops';
 import { WritebackDigestPanel } from './panels/writeback-digest';
 import { FirstYes } from './panels/first-yes';
+import { FirstTask, ModelChoice, OptionalIntegrations, PostureChoice } from './panels/first-run-steps';
 import { SupportBundleCard, SupportVoicePanel } from './panels/support-voice';
 import { CommandCenterSections, type Contents } from './panels/command-center';
 import { AgentsArenaPanel } from './panels/agents-arena';
@@ -4666,7 +4667,7 @@ const FIRST_RUN_PAGES = {
   autonomy: '/v2/console/autonomy-control',
   product_posture: '/v2/console/settings',
 };
-const recordStep = (step, event, then?) => act('/api/onboarding/funnel', { step, event }, then);
+const recordStep = (step, event, then?, onErr?, more = {}) => act('/api/onboarding/funnel', { step, event, ...more }, then, onErr);
 
 function OpenStep({ step, onOpen }: { step: any; onOpen?: () => void }) {
   const page = Object.prototype.hasOwnProperty.call(FIRST_RUN_PAGES, step.key) ? FIRST_RUN_PAGES[step.key] : null;
@@ -4687,6 +4688,8 @@ export function OnboardingPanel() {
   const { d, e, loading, reload } = useApi('/api/onboarding/wizard');
   const steps = (d && d.steps) || [];
   const done = new Set((d && d.completed) || []);
+  const [said, setSaid] = useState<Said>(null);      // H630: the first task is done only once a model has answered
+  const finish = (s) => { setSaid(null); recordStep(s.key, 'complete', reload, (err) => setSaid({ bad: true, text: notDone(s.title, err) })); };
   return (
     <Card title="ONBOARDING" live={asLive(d)} sub={d ? (d.complete ? 'complete ✓' : `${done.size}/${steps.length}`) : null} onReload={reload}>
       <State e={e} loading={loading} n={steps.length} />
@@ -4698,11 +4701,12 @@ export function OnboardingPanel() {
             <span style={{ color: ok ? 'var(--green)' : 'var(--ink-2)' }}>{ok ? '✓' : '○'} {s.title}</span>
             {!ok && <span style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
               <OpenStep step={s} />
-              <button className="tool-btn" onClick={() => recordStep(s.key, 'complete', reload)}>done</button>
+              <button className="tool-btn" onClick={() => finish(s)}>done</button>
             </span>}
           </Row>
         );
       })}
+      <SaidLine said={said} />
     </Card>
   );
 }
@@ -6611,7 +6615,9 @@ export function SystemProfilePanel() {
    when held — nothing is presented runnable that can't actually run. "Say hello" drives
    a real /chat turn and records the wizard's test_chat funnel step: `start` when it is
    pressed, `complete` on success. The one harmless action to say yes or no to is
-   panels/first-yes.tsx (GAP-0). The other open steps link to where they are done;
+   panels/first-yes.tsx (GAP-0). Until the first run is over the card also has its steps in it:
+   the model, the first task, how much is on and the optional integrations
+   (panels/first-run-steps.tsx, H630). The other open steps link to where they are done;
    `onOpenStep` lets the first-run gate step aside. */
 export function CommandCenterPanel({ onOpenStep = undefined }: { onOpenStep?: () => void } = {}) {
   const { d, e, loading, reload } = useApi('/api/onboarding/command-center');
@@ -6619,7 +6625,10 @@ export function CommandCenterPanel({ onOpenStep = undefined }: { onOpenStep?: ()
   const model = (d && d.model) || {};
   const wizard = (d && d.wizard) || {};
   const firstYes = arr(d && d.first_actions).find((a) => a.key === 'first_yes');
-  const actions = arr(d && d.first_actions).filter((a) => a.key !== 'first_yes');
+  const task = arr(d && d.first_actions).find((a) => a.key === 'first_task');
+  const actions = arr(d && d.first_actions).filter((a) => a.key !== 'first_yes' && a.key !== 'first_task'
+    // The task's own message loads the model: beside it "model not loaded" would read as a fault.
+    && !(a.key === 'say_hello' && !a.ready && task && task.ready));
   const outcomes = arr(d && d.starter_outcomes);
   const safeModelId = (value) => {
     const modelId = typeof value === 'string' ? value.trim() : '';
@@ -6655,7 +6664,7 @@ export function CommandCenterPanel({ onOpenStep = undefined }: { onOpenStep?: ()
   const modelLabel = modelRouteReady
     ? `${activeModel} · ${cloudRoute ? 'cloud ready' : 'loaded'}`
     : candidateModel
-      ? `${candidateModel} · ${residencyUnknown ? 'residency unknown' : 'configured, not loaded'}`
+      ? `${candidateModel} · ${residencyUnknown ? 'residency unknown' : model.loads_on_use ? 'loads with your message' : 'configured, not loaded'}`
       : (model.ready === null ? 'model readiness unknown' : 'no runnable model');
   const modelSource = activeProvider
     || (backendLabel && backendLabel.toLowerCase() !== 'none' ? backendLabel : 'no route');
@@ -6673,7 +6682,7 @@ export function CommandCenterPanel({ onOpenStep = undefined }: { onOpenStep?: ()
         const degraded = reply.trim().startsWith('⚠');
         setHello(reply ? reply.slice(0, 140) : 'ok');
         if (!degraded) {
-          recordStep('test_chat', 'complete', reload);
+          recordStep('test_chat', 'complete', reload, () => setHello('no model answered — choose one first'), r && r.session_id ? { session_id: r.session_id } : {});
         }
       })
       .catch(() => setHello('chat failed — is a model running?'));
@@ -6698,7 +6707,11 @@ export function CommandCenterPanel({ onOpenStep = undefined }: { onOpenStep?: ()
           {modelLabel}
         </span>
       </Row>
-      {d && wizard.hint && <Row><span style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>⚠ {wizard.hint}</span></Row>}
+      {d && wizard.hint && !model.loads_on_use && <Row><span style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>⚠ {wizard.hint}</span></Row>}
+      {task && !wizard.complete && <ModelChoice done={done.has('model')} onChosen={reload} onLeave={onOpenStep} />}
+      {task && !wizard.complete && <FirstTask action={task} done={done.has('test_chat')} onDone={reload} />}
+      {task && !wizard.complete && <PostureChoice onChosen={reload} />}
+      {!wizard.complete && <OptionalIntegrations rows={arr(d && d.optional_integrations)} onLeave={onOpenStep} />}
       {firstYes && <FirstYes entry={firstYes} onLeave={onOpenStep} />}
       {steps.length > 0 && (
         <Row>
@@ -6708,7 +6721,8 @@ export function CommandCenterPanel({ onOpenStep = undefined }: { onOpenStep?: ()
           </span>
         </Row>
       )}
-      {steps.filter((s) => !done.has(s.key) && s.key !== 'test_chat').map((s) => (
+      {steps.filter((s) => !done.has(s.key) && s.key !== 'test_chat'
+        && !(task && ['model', 'product_posture'].includes(s.key))).map((s) => (
         <Row key={`step-${s.key}`}>
           <span style={{ color: 'var(--ink-2)' }}>○ {s.title}</span>
           <span style={{ marginLeft: 'auto' }}><OpenStep step={s} onOpen={onOpenStep} /></span>

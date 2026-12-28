@@ -50,7 +50,13 @@ def test_funnel_event_marks_step_complete(client):
     assert body["complete"] is False      # other steps still pending
 
 
-def test_all_steps_complete(client):
+def test_all_steps_complete(client, monkeypatch):
+    from agents.core.routers import onboarding
+
+    async def answered(session_id, request):      # H630: the saved reply (tests/test_h630_first_run_journey.py)
+        return True
+
+    monkeypatch.setattr(onboarding, "_model_replied", answered)
     for step in ("intro", "model", "test_chat", "autonomy", "product_posture"):
         client.post("/api/onboarding/funnel", json={"step": step})
     body = client.get("/api/onboarding/wizard").json()
