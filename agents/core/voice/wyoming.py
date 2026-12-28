@@ -142,7 +142,7 @@ async def read_event(reader: asyncio.StreamReader) -> Optional[WyomingEvent]:
         raise WyomingProtocolError("header_too_large")
     try:
         header = json.loads(line.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:       # the last: nested too deep
         raise WyomingProtocolError("invalid_header") from exc
     if not isinstance(header, dict):
         raise WyomingProtocolError("header_must_be_object")
@@ -333,10 +333,12 @@ class WyomingServer:
                 with suppress(Exception):
                     writer.close()
 
-    async def _next_event(self, reader, principal: SatellitePrincipal | None) -> Optional[WyomingEvent]:
+    async def _next_event(self, reader, principal: SatellitePrincipal | None,
+                          auth_until: float) -> Optional[WyomingEvent]:
         if not self._require_auth:
             return await read_event(reader)
-        return await asyncio.wait_for(read_event(reader), AUTH_SECONDS if principal is None else IDLE_SECONDS)
+        left = auth_until - asyncio.get_running_loop().time() if principal is None else IDLE_SECONDS
+        return await asyncio.wait_for(read_event(reader), left)
 
     async def _context_for(self, principal: SatellitePrincipal | None, writer) -> VoiceRequestContext | None:
         """The room of a satellite that is still paired; None once it has been told why not."""
@@ -409,9 +411,10 @@ class WyomingServer:
         heard: str | None = None                      # H222: the source this connection lit up
         recording: _Recording | None = None
         self._open[writer] = None
+        auth_until = asyncio.get_running_loop().time() + AUTH_SECONDS      # whatever it says until then
         try:
             while True:
-                event = await self._next_event(reader, principal)
+                event = await self._next_event(reader, principal, auth_until)
                 if event is None:
                     break
                 if event.type in LISTEN_EVENTS:

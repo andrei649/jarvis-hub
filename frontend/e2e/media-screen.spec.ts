@@ -45,6 +45,11 @@ test('a paired browser plays what was approved, takes an announcement and goes b
   const problems: string[] = [];
   screen.on('console', (line) => { if (/Content Security Policy/i.test(line.text())) problems.push(line.text()); });
   screen.on('pageerror', (error) => problems.push(error.message));
+  // The browser of a TV that is a few years old has none of these.
+  await screen.addInitScript(() => {
+    delete (AbortSignal as any).timeout;
+    delete (Element.prototype as any).replaceChildren;
+  });
   await screen.goto('/screen');
   await screen.getByLabel('Code').fill('AAAA-AAAA');
   await screen.getByRole('button', { name: 'Use this screen' }).click();

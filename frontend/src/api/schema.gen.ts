@@ -360,15 +360,59 @@ export interface paths {
         };
         /**
          * Wyoming Status
-         * @description Wyoming protocol support status (H12.4).
+         * @description Whether room satellites can reach this hub.
          *
-         *     Reports ``enabled`` (the setting) and ``listening`` (measured) separately, because
-         *     they were conflated and only the first was ever true.
+         *     ``enabled`` (the setting), ``listening`` (a port is open) and ``state`` (why not) are separate:
+         *     a switched-on setting is not an open port. It names no satellite and no address: it is an open read.
          */
         get: operations["wyoming_status_api_voice_wyoming_get"];
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/rooms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Voice Rooms
+         * @description The paired satellites, whether each is connected, and what became of its last answer.
+         */
+        get: operations["voice_rooms_api_voice_rooms_get"];
+        put?: never;
+        /**
+         * Voice Rooms Pair
+         * @description Pair a satellite. The key in the answer is shown once and kept nowhere.
+         */
+        post: operations["voice_rooms_pair_api_voice_rooms_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/rooms/{satellite_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Voice Rooms Unpair
+         * @description End a satellite's key, and its connection, now.
+         */
+        delete: operations["voice_rooms_unpair_api_voice_rooms__satellite_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -20686,6 +20730,150 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/screen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Screen Page
+         * @description The page to open on the device that should show and play. It holds nothing of the owner's.
+         */
+        get: operations["screen_page_screen_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/screen/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Screen Pair
+         * @description Exchange the code the owner sees for this page's key, once.
+         */
+        post: operations["screen_pair_api_media_screen_pair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/screen/next": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Screen Next
+         * @description What this screen should show, as soon as it is not number *have*; null after a while.
+         */
+        get: operations["screen_next_api_media_screen_next_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/screen/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Screen Status
+         * @description What the page's own player does now.
+         */
+        post: operations["screen_status_api_media_screen_status_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/screen/clip/{ticket}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Screen Clip
+         * @description The file of the command that the ticket was made for, in parts when the player asks for parts.
+         */
+        get: operations["screen_clip_api_media_screen_clip__ticket__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/screens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Screens List
+         * @description Each screen, whether its page is open, and what it does now; never what plays.
+         */
+        get: operations["screens_list_api_media_screens_get"];
+        put?: never;
+        /**
+         * Screens Code
+         * @description Add a screen, or pair one again: answers the code to type on the device.
+         */
+        post: operations["screens_code_api_media_screens_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/screens/{device_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Screens Forget
+         * @description End the page's key: the screen goes dark. The device stays on the list.
+         */
+        delete: operations["screens_forget_api_media_screens__device_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/acquisition/status": {
         parameters: {
             query?: never;
@@ -30734,6 +30922,35 @@ export interface components {
              */
             repo_path: string;
         };
+        /** ReportBody */
+        ReportBody: {
+            /** Page */
+            page: string;
+            /** Seq */
+            seq: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "loading" | "playing" | "paused" | "finished" | "error" | "idle";
+            /**
+             * Src
+             * @default
+             */
+            src: string;
+            /**
+             * Position
+             * @default 0
+             */
+            position: number;
+            /** Limit */
+            limit?: number | null;
+            /**
+             * Error
+             * @default
+             */
+            error: string;
+        };
         /** RequestBody */
         RequestBody: {
             /**
@@ -31194,6 +31411,24 @@ export interface components {
              * @default
              */
             transition: string;
+        };
+        /** ScreenBody */
+        ScreenBody: {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Room
+             * @default
+             */
+            room: string;
         };
         /**
          * ScreenReflexBody
@@ -33363,6 +33598,11 @@ export interface components {
             /** Positions */
             positions?: components["schemas"]["Position"][];
         };
+        /** PairBody */
+        agents__core__routers__media_screens__PairBody: {
+            /** Code */
+            code: string;
+        };
         /** NameBody */
         agents__core__routers__owner_config__NameBody: {
             /** Name */
@@ -33525,6 +33765,25 @@ export interface components {
             mode: "immediate" | "plan_first";
             /** Return Key */
             return_key?: string | null;
+        };
+        /** PairBody */
+        agents__core__routers__wyoming__PairBody: {
+            /** Id */
+            id: string;
+            /** Room */
+            room: string;
+            /** Address */
+            address: string;
+            /**
+             * Days
+             * @default 365
+             */
+            days: number;
+            /**
+             * Speaks
+             * @default false
+             */
+            speaks: boolean;
         };
     };
     responses: never;
@@ -33975,6 +34234,90 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    voice_rooms_api_voice_rooms_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    voice_rooms_pair_api_voice_rooms_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agents__core__routers__wyoming__PairBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    voice_rooms_unpair_api_voice_rooms__satellite_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                satellite_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -65842,6 +66185,239 @@ export interface operations {
         };
     };
     media_restore_api_media_restore__device_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    screen_page_screen_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    screen_pair_api_media_screen_pair_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agents__core__routers__media_screens__PairBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    screen_next_api_media_screen_next_get: {
+        parameters: {
+            query: {
+                page: string;
+                have?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    screen_status_api_media_screen_status_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    screen_clip_api_media_screen_clip__ticket__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ticket: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    screens_list_api_media_screens_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    screens_code_api_media_screens_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScreenBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    screens_forget_api_media_screens__device_id__delete: {
         parameters: {
             query?: never;
             header?: never;

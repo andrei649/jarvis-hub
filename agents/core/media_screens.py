@@ -264,7 +264,8 @@ class ScreenHub:
         with self._changed:
             for screen in self._screens.values():
                 for command in (screen.command, (screen.command or {}).get("before")):
-                    if command and command["ticket"] and hmac.compare_digest(_digest(command["ticket"]), given):
+                    if command and command["ticket"] and not command["done"] and hmac.compare_digest(
+                            _digest(command["ticket"]), given):
                         return command["content"]["value"]
         return None
 

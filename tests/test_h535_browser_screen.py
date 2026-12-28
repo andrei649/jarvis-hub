@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -212,6 +213,7 @@ async def test_a_finished_film_leaves_the_screen_at_once(hub):
     page.ends()
     began = time.monotonic()
     assert await asking == {"seq": 0} and time.monotonic() - began < 1.0
+    assert hub.client.get("/" + page.command["src"]).status_code == 404, "its ticket ends with it"
 
 
 # ── etiquette ────────────────────────────────────────────────────────────────
@@ -357,6 +359,15 @@ def test_the_page_loads_media_from_the_hub_and_the_allowed_sites_only(hub):
     assert policy["default-src"] == "'none'" and "unsafe" not in policy["script-src"]
     assert policy["media-src"].split()[:3] == ["'self'", "https://films.example", "https://*.films.example"]
     assert "*" not in policy["media-src"].split() and policy["frame-ancestors"] == "'none'"
+
+
+def test_the_page_is_written_for_the_browser_of_an_older_tv(hub):
+    """One such sign and an older browser runs nothing of the script; the trial with the real browser
+    (``media-screen.spec.ts``) takes the newer functions away."""
+    page = hub.client.get("/screen").text
+    script = page.split("<script>")[1].split("</script>")[0]
+    assert not re.findall(r"\?\.\D|\?\?|\|\|=|&&=|\.replaceChildren|AbortSignal", script)
+    assert "too old for this page" in page.split("<script>")[0], "what stands there when it does not run"
 
 
 def test_with_the_driver_off_nothing_pairs_and_the_answer_says_what_to_set(hub, monkeypatch):

@@ -292,7 +292,7 @@ def test_a_wrong_key_an_old_question_and_another_address_are_refused(rooms, caps
                        ("satellite-auth-refused", {"reason": "replayed_nonce"})]
 
 
-def test_a_stranger_on_the_port_reaches_no_engine_and_no_model(rooms, monkeypatch):
+def test_a_stranger_on_the_port_reaches_no_engine_and_no_model(rooms, monkeypatch, caplog):
     from agents.core.voice import wyoming
 
     rooms.pair("kitchen", "Kitchen")
@@ -311,12 +311,14 @@ def test_a_stranger_on_the_port_reaches_no_engine_and_no_model(rooms, monkeypatc
     raw.send("transcript", {"text": "hello"})
     assert [raw.read()[:2] for _ in range(2)] == [("voice-context-refused", {"reason": "authentication_required"})] * 2
     assert raw._lines.read(1) == b"", "somebody who does not say who he is, is put out"
-    for junk in (b"x" * 200_000 + b"\n", b"[1]\n", b'{"type":"x","payload_length":99999999}\n'):
+    for junk in (b"x" * 200_000 + b"\n", b"[1]\n", b'{"type":"x","payload_length":99999999}\n',
+                 b'{"data":' + b"[" * 16_000 + b"\n"):
         connect()
         raw._socket.sendall(junk)
         with pytest.raises((client_program().Refused, ConnectionError)):
             raw.read()
     assert rooms.heard == [] and rooms.model.calls == []
+    assert "Unhandled exception" not in caplog.text
     monkeypatch.setattr(rooms.service._wyoming, "_max_connections", 1)
     first = socket.create_connection(("127.0.0.1", rooms.port))
     until(lambda: len(rooms.service._wyoming._open) == 1)
@@ -324,6 +326,33 @@ def test_a_stranger_on_the_port_reaches_no_engine_and_no_model(rooms, monkeypatc
     assert second.recv(1) == b""
     first.close()
     second.close()
+
+
+def test_a_stranger_who_keeps_talking_is_put_out_in_time(rooms, monkeypatch):
+    """Else a handful of them hold every place, and no paired satellite gets in."""
+    from agents.core.voice import wyoming
+
+    key = rooms.pair("kitchen", "Kitchen")
+    rooms.on()
+    held = client_program().Hub("127.0.0.1", rooms.port, "kitchen", key)
+    monkeypatch.setattr(wyoming, "AUTH_SECONDS", 0.4)
+    raw = object.__new__(client_program().Hub)
+    raw._socket = socket.create_connection(("127.0.0.1", rooms.port), timeout=5)
+    raw._lines = raw._socket.makefile("rb")
+
+    def put_out():
+        time.sleep(0.05)
+        try:
+            raw.send("ping")
+            return raw._lines.readline() == b""
+        except ConnectionError:
+            return True
+
+    until(put_out, 3.0)
+    raw.close()
+    held.send("ping")
+    assert held.read()[0] == "pong", "a paired one stays"
+    held.close()
 
 
 def test_only_the_owner_pairs_and_the_key_is_shown_once(rooms):

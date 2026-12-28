@@ -43,7 +43,7 @@ NERVA_MEDIA_ROOTS=/home/me/Media
 - Browsers play no sound on a page that nobody has touched. After a restart of the device press **Start this screen** once.
 - A film from the internet plays only from the sites in `NERVA_MEDIA_URL_ALLOWLIST`.
 - The page holds a key for this one screen: it opens its own films and nothing else of yours. **unpair** ends it at once. Everybody in the room sees and hears what you send there.
-- It is tried with the browser Chromium on one computer. Your TV is not.
+- The page is written for browsers from 2018 on; an older one says that it is too old. It is tried with the browser Chromium on one computer. Your TV is not.
 
 ## More
 
