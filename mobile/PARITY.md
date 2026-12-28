@@ -647,6 +647,7 @@ The phone app is frozen since 2026-11-25, so none of these is ported. Each line 
 **2026-12-24 (H394, H415):** the desktop chat says under a reply why no whole answer came and what to do about it. mobile: frozen, 2026-11-25.
 **2026-12-24 (H451):** the desktop Jobs page names the process that owns the scheduler of the profile, how that was proved and its last heartbeat. mobile: frozen, 2026-11-25.
 **2026-12-24 (H452):** the desktop Jobs page marks what will stop a job before it starts, such as a missing script or folder, and says how to repair it. mobile: frozen, 2026-11-25.
+**2026-12-24 (H464):** the desktop **Background programs** page says of a program that ended while the hub was not running whether what it had started was ended too, or was left alone because the hub cannot tell whose it is. mobile: frozen, 2026-11-25.
 **2026-12-24 (H467):** a card on the desktop board has **Terminate run** and **Stop the worker and reassign**, and a stopped one says after how many failed attempts and by whose limit (`POST /api/kanban/runs/{run_id}/terminate`, `reclaim_first` in `POST /api/kanban/tasks/{task_id}/reassign`). mobile: frozen, 2026-11-25.
 **2026-12-24 (H496):** the desktop Posture page keeps a key of its own for one guest and removes it (`PUT`/`DELETE /api/security/guest-credentials`). mobile: frozen, 2026-11-25.
 **2026-12-24 (H502):** the desktop MCP page names a variable in a server's saved entry that cannot be delivered, with the reason, and takes it out of the entry. mobile: frozen, 2026-11-25.
@@ -659,6 +660,7 @@ The phone app is frozen since 2026-11-25, so none of these is ported. Each line 
 **2026-12-24 (readings):** the desktop shows the time to the first accepted action, the evidence behind a node of the System Map, the date of each news item, a skill that changed after its approval, the look of the Ledger in the Design Manifest, and a job whose default channel cannot receive its result. mobile: frozen, 2026-11-25.
 **2026-12-24 (model download):** the desktop Model Setup page shows a model download that waits for the owner's yes, or that was accepted and has not started. mobile: frozen, 2026-11-25.
 **2026-12-24 (finished file):** the desktop Publish Readiness page reads the size and length of a chosen file in the browser and says whether its package is ready; nothing is uploaded (`POST /api/creative/publish/package`). mobile: frozen, 2026-11-25.
+**2026-12-24 (what no driver does):** **Desktop Allowlist** on the desktop marks the actions that are refused because no driver performs them yet. mobile: frozen, 2026-11-25.
 **2026-12-25 (H118):** a channel that was turned off and still runs is named on the desktop Channels page, and its switch stops it (`POST /api/admin/channels/{channel_id}/deactivate`). mobile: frozen, 2026-11-25.
 **2026-12-25 (H495):** Nerva Workspace refuses a text that holds a masked value out of its place, and says to type the value again. mobile: frozen, 2026-11-25.
 **2026-12-25 (H646, H669):** the desktop Context meter says how many of the names, numbers, dates, files and links of a conversation were in its last request, and what in that request differed from the one before. mobile: frozen, 2026-11-25.
@@ -672,6 +674,8 @@ The phone app is frozen since 2026-11-25, so none of these is ported. Each line 
 **2026-12-28 (T-0.24):** the talk key of the desktop pages is Ctrl+Shift+M (Cmd+Shift+M on a Mac), and the floating window says what it does. mobile: frozen, 2026-11-25.
 **2026-12-28 (rooms):** the desktop Rooms page deletes a room, or this hub's copy of a room that another hub holds (`DELETE /api/rooms/{room_id}`), and the Comms page says why a file of a reply was not sent. mobile: frozen, 2026-11-25.
 **2026-12-28 (moved text):** unsent text brought from another desktop window keeps the agent it was written to, and the chat asks who gets it when the message box holds words for another agent. mobile: frozen, 2026-11-25.
+**2026-12-28 (agent page):** the desktop page of an agent shows the channel, heartbeat, policy and plugins that the hub holds for it, and says when its HEARTBEAT file keeps it from being scheduled; the Voice button says when speech recognition is not ready. mobile: frozen, 2026-11-25.
+**2026-12-28 (Move in):** the desktop **Move in** page names an assistant that was found and not read because its folder is a link. mobile: frozen, 2026-11-25.
 **2026-12-28 (what a model setting does):** the desktop says what a saved provider key alone sends, that **set default** also fixes the server, which models were unloaded for a load, and that remote MCP servers are switched off before it asks to start one. mobile: frozen, 2026-11-25.
 
 ## When you add a NEW hub endpoint

@@ -387,6 +387,7 @@ def test_jarvis_os_is_an_explicit_native_hud_and_mobile_gap():
 LEDGER_WAS_MISSING = (
     "H118", "H162", "H261", "H363", "H451", "H467", "H496", "H502",
     "D41", "H206", "H248", "H253", "H272", "H300", "H369", "H390", "H395", "H415", "H452", "H550", "H583", "H673",
+    "H464",  # found by the review of the lines above
 )
 
 
