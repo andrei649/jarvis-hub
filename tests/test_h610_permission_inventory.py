@@ -335,6 +335,31 @@ def test_a_video_service_is_on_while_it_is_chosen_for_videos(home, monkeypatch):
     assert "until the hub restarts" in home.nerva("on", "cloud-image-fal").out
 
 
+def test_the_agents_of_a_row_are_those_the_hub_lets_through(home, monkeypatch):
+    """The owner's grants count, and "every agent" is not said where the hub keeps it to those named."""
+    monkeypatch.setenv("JARVIS_PLUGIN_GRANTS", "gmail:athena,telegram:pepper,weather:pepper")
+    monkeypatch.setenv("JARVIS_PLUGIN_LEAST_PRIVILEGE", "1")
+    home.update("spotify", data_scope=DataScope.TRANSMITTED)                   # all of it waits: nobody may use it
+    gate = home.rig.orch.permission_gate
+    assert gate.least_privilege
+    assert home.row("gmail")["agents"] == ["athena", "pepper", "stark", "veronica"]
+    assert home.row("telegram")["agents"] == ["pepper"] and home.row("weather")["agents"] == ["all"]
+    for name, row in home.rows().items():
+        for agent in ("athena", "pepper", "jerome", "gecko"):
+            if gate.plugins[name].enabled:
+                assert gate.check_call(name, agent) is ("all" in row["agents"] or agent in row["agents"]), (name, agent)
+    assert home.row("spotify")["agents"] == [] and "used by no agent" in home.nerva("list", "spotify").out
+
+
+def test_the_words_of_the_list_hold_for_no_address_for_one_that_is_off_and_for_what_is_no_plugin(home, monkeypatch):
+    monkeypatch.setattr(plugin_gate, "_DYNAMIC_DOMAINS", {})
+    assert "only addresses that you set up yourself;" in home.nerva("list", "a2a").out
+    assert "Switch it off: nerva plugins off news" in home.nerva("list", "news").out
+    assert home.nerva("off", "news").code == 0 and "Switch it off" not in home.nerva("list", "news").out
+    # The plugin "telegram" is what an agent sends with; the conversation over Telegram is a channel.
+    assert "The chat over Telegram, the model providers" in home.nerva("list").out
+
+
 def test_the_google_sign_in_goes_on_while_the_calendar_is_off(home):
     from agents.core.plugins import oauth
 

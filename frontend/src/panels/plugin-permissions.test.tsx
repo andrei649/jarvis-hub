@@ -49,6 +49,14 @@ describe('What plugins may do', () => {
     expect(screen.getByText(/Not in this list: UI plugin/)).toBeTruthy();
   });
 
+  it('says who may use one that nobody may use, which addresses are only yours, and what is no plugin', async () => {
+    hub({ [`GET ${PERMISSIONS_PATH}`]: listed([mailer, row({ id: 'a2a', network: 'restricted', agents: ['all'] })]) });
+    render(<PluginPermissions />);
+    expect((await section('comes with Nerva mailer')).textContent).toContain('used by no agent');
+    expect((await section('comes with Nerva a2a')).textContent).toContain('only addresses that you set up yourself; ');
+    expect(screen.getByText(/The chat over Telegram, the model providers/)).toBeTruthy();
+  });
+
   it('names what an update added, and allows exactly what was shown after a second press', async () => {
     const calls = hub({ [`GET ${PERMISSIONS_PATH}`]: listed([mailer, news]), [`POST ${PERMISSIONS_PATH}/news/review`]: { ok: true, enabled: true } });
     render(<PluginPermissions />);

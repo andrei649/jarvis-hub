@@ -22,13 +22,19 @@ These commands and the list are for the owner.
 ## What a row says
 
 Whether the plugin is on; which network it may use (none, your own network, named addresses, any address on the
-internet) and the addresses; where your data goes; which agents may use it; and what else it may do. An address you
-typed into the settings yourself is marked *from your settings*.
+internet) and the addresses; where your data goes; which agents may use it, those you granted it to included; and what
+else it may do. An address stands for the names under it as well: `fal.media` includes `v3.fal.media`. An address you
+typed into the settings yourself is marked *from your settings*. A plugin that asks only such addresses says so, and names
+each once the hub has used it.
 
 The list says what the hub enforces for the plugins that come with Nerva: a request to an address that is not named is
 refused, and so is each request of a plugin that is switched off, from that moment on. The exceptions are the video
 services: they are shipped switched off, and one is on while you have chosen it for videos. `JARVIS_STRICT_EGRESS=0`
 turns the refusal of an address into a warning; one that is switched off is still refused.
+
+Not every connection is a plugin. **Telegram Bot** in this list is what an agent sends a message with; the chat over
+Telegram goes on when it is off, and is switched under **Connect → Channels**. In the same way **Cloud LLM Fallback** is not
+the provider your chats use. Model providers and MCP servers have pages of their own.
 
 A kind that cannot be read now is named with the reason. Extensions are not in the list while
 `acquisition.enabled` is off, and none runs then.

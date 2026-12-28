@@ -324,6 +324,16 @@ def _shipped_state(orch: Any, gate: PermissionGate, name: str) -> tuple[str, str
     return "on", ""
 
 
+def _agents(gate: PermissionGate, manifest: PluginManifest) -> list[str]:
+    """Whom the gate lets use the plugin: the manifest's agents and the owner's grants. "all" stands alone,
+    and is left out where the hub withholds it (``wildcard_restricted``)."""
+    if gate.held(manifest.id):
+        return []
+    if "all" in manifest.agents_served and not gate.wildcard_restricted(manifest.id):
+        return ["all"]
+    return sorted({*manifest.agents_served, *gate.grants(manifest.id)} - {"all"})
+
+
 def shipped_rows(orch: Any, gate: PermissionGate) -> list[dict]:
     rows = []
     for name, manifest in sorted(gate.plugins.items()):
@@ -336,7 +346,7 @@ def shipped_rows(orch: Any, gate: PermissionGate) -> list[dict]:
         rows.append(_row(
             "shipped", name, name=manifest.name, version=manifest.version, state=state, why=why, may=may,
             network=in_force["network"], hosts=in_force["hosts"], configured_hosts=dynamic_domains(name),
-            data=in_force["data"], agents=in_force["agents"], waits=list(waiting.added) if waiting else [],
+            data=in_force["data"], agents=_agents(gate, manifest), waits=list(waiting.added) if waiting else [],
             all_waits=waiting is not None and waiting.whole, digest=digest(asks),
             turn_off="choose another video service under Connect, Integrations" if chosen_for_videos(name) else
             f"nerva plugins off {name}"))

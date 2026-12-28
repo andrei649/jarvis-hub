@@ -51,15 +51,21 @@ def _joined(items: Any) -> str:
     return ", ".join(_plain(item, 260) for item in items or ())
 
 
+def _network(row: dict) -> str:
+    hosts = [*row["hosts"], *(f"{host} (from your settings)" for host in row["configured_hosts"])]
+    if row["network"] == "restricted" and not hosts and not row["waits"]:
+        return "only addresses that you set up yourself"
+    return _NETWORK.get(row["network"], _plain(row["network"], 20)) + (f": {_joined(hosts)}" if hosts else "")
+
+
 def _say_row(ctx, row: dict) -> None:
     from agents.core.plugin_permissions import words
 
     why = _WHY.get(row["why"], row["why"])
     ctx.say(f"{_plain(row['id'], 64)} · {KINDS.get(row['kind'], _plain(row['kind'], 20))} · "
             f"{_STATE.get(row['state'], _plain(row['state'], 20))}{f' ({_plain(why)})' if why else ''}")
-    hosts = [*row["hosts"], *(f"{host} (from your settings)" for host in row["configured_hosts"])]
-    ctx.say(f"  {_NETWORK.get(row['network'], _plain(row['network'], 20))}{f': {_joined(hosts)}' if hosts else ''}; "
-            f"{_DATA.get(row['data'], _plain(row['data'], 20))}" + (f"; used by {_joined(row['agents'])}" if row["agents"] else ""))
+    used = "" if row["agents"] is None else f"; used by {_joined(row['agents']) or 'no agent'}"
+    ctx.say(f"  {_network(row)}; {_DATA.get(row['data'], _plain(row['data'], 20))}{used}")
     for item in row["may"]:
         ctx.say(f"  may {'' if item['on'] else 'not (you did not allow it) '}{_plain(item['text'])}")
     if row["waits"]:
@@ -78,11 +84,13 @@ def _list(ns: argparse.Namespace, ctx, found: dict) -> int:
     for row in rows:
         _say_row(ctx, row)
         if ns.plugin:
-            ctx.say(f"  Switch it off: {row['turn_off']}")
+            if row["state"] != "off":
+                ctx.say(f"  Switch it off: {row['turn_off']}")
             ctx.say(f"  Remove it: {row['remove']}" if row["remove"] else
                     "  It is a part of Nerva and has no removal of its own; switched off, it is not loaded at the next start.")
     if ns.plugin:
         return 0
+    ctx.say("The chat over Telegram, the model providers and MCP servers are no plugins and have switches of their own.")
     for item in found["unread"]:
         ctx.say(f"Not in this list: {KINDS.get(item['kind'], _plain(item['kind'], 20))}s. {_plain(item['detail'])}")
     if found["gone"]:

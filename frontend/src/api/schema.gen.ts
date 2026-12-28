@@ -19203,6 +19203,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/plugins/permissions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Plugin Permission List
+         * @description H610: every plugin (shipped, extension, UI plugin) in one row shape: what it may do, whether it
+         *     is on, what waits for the owner, and how it is switched off or removed.
+         */
+        get: operations["plugin_permission_list_api_plugins_permissions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/permissions/{plugin_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Plugin Permission Review
+         * @description H610: the owner reviewed what a shipped plugin asks for since an update; put it in force.
+         */
+        post: operations["plugin_permission_review_api_plugins_permissions__plugin_id__review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/plugins/extensions": {
         parameters: {
             query?: never;
@@ -30228,6 +30269,14 @@ export interface components {
         PlaybookBody: {
             /** Techniques */
             techniques?: string[];
+        };
+        /**
+         * PluginReviewBody
+         * @description The permissions the owner was shown, by their digest.
+         */
+        PluginReviewBody: {
+            /** Digest */
+            digest: string;
         };
         /** PolicyBody */
         PolicyBody: {
@@ -64034,6 +64083,61 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    plugin_permission_list_api_plugins_permissions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    plugin_permission_review_api_plugins_permissions__plugin_id__review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                plugin_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PluginReviewBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

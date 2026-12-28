@@ -54,10 +54,11 @@ export function addedWords(item: Added, t: T): string {
 
 function One({ row, t, children }: { row: PluginRow; t: T; children?: React.ReactNode }) {
   const hosts = [...row.hosts, ...row.configured_hosts.map((host) => `${host} (${t('from your settings', 'din setările dumneavoastră')})`)];
+  const own = row.network === 'restricted' && !hosts.length && !row.waits.length;
   return <section aria-label={`${kindOf(row.kind, t)} ${row.id}`} style={{ ...note, borderTop: '1px solid var(--panel-line)', padding: '6px 0' }}>
     <Row><strong>{row.name}</strong>{row.name !== row.id && <span style={mono}>{row.id}</span>}<Tag>{kindOf(row.kind, t)}</Tag><Tag>{stateOf(row, t)}</Tag>{children}</Row>
-    <div style={wrap}>{networkOf(row.network, t)}{hosts.length > 0 && <>: <span style={mono}>{hosts.join(', ')}</span></>}; {dataOf(row.data, t)}{row.agents && row.agents.length > 0
-      && <>; {t('used by', 'folosit de')} {row.agents.includes('all') ? t('every agent', 'orice agent') : row.agents.join(', ')}</>}</div>
+    <div style={wrap}>{own ? t('only addresses that you set up yourself', 'doar adresele pe care le-ați configurat dumneavoastră') : networkOf(row.network, t)}{hosts.length > 0 && <>: <span style={mono}>{hosts.join(', ')}</span></>}; {dataOf(row.data, t)}{row.agents
+      && <>; {t('used by', 'folosit de')} {!row.agents.length ? t('no agent', 'niciun agent') : row.agents.includes('all') ? t('every agent', 'orice agent') : row.agents.join(', ')}</>}</div>
     {row.may.map((item) => <div key={item.id} style={wrap}>{item.on ? t('may', 'poate') : t('may not', 'nu poate')}: {item.text}</div>)}
     {row.waits.length > 0 && <div role="note" style={wrap}><strong>{row.all_waits ? t('It asks for more than you agreed to, so nothing of it runs', 'Cere mai mult decât ați acceptat, deci nimic din el nu rulează')
       : t('It asks for more than you agreed to. It goes on with the above', 'Cere mai mult decât ați acceptat. Continuă cu cele de mai sus')}:</strong>
@@ -123,6 +124,7 @@ export function PluginPermissions({ stamp = 0 }: { stamp?: number }) {
       {!shown.length && <div style={note}>{t('No plugin has that.', 'Niciun plugin nu are așa ceva.')}</div>}
       {shown.map((row) => <One key={`${row.kind} ${row.id}`} row={row} t={t}>{buttons(row)}</One>)}
     </details>}
+    {rows.length > 0 && <div style={note}>{t('The chat over Telegram, the model providers and MCP servers are no plugins and have switches of their own.', 'Conversația prin Telegram, furnizorii de modele și serverele MCP nu sunt pluginuri și au comutatoarele lor.')}</div>}
     {unread.map((row) => <div key={row.kind} role="note" style={note}>{t('Not in this list', 'Nu sunt în această listă')}: {kindOf(row.kind, t)}. {row.detail}</div>)}
     {gone.length > 0 && <div style={{ ...note, ...wrap }}>{t('Switched off in your settings, but not in this version of Nerva any more', 'Oprite în setările dumneavoastră, dar nu mai există în această versiune Nerva')}: <span style={mono}>{gone.join(', ')}</span></div>}
   </Card>;
