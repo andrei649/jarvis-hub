@@ -26,19 +26,21 @@ are the ones that `POST /api/media/generate` and the `image_generate` tool take.
 model is refused. Left out, a setting takes the default of the service.
 
 "Make" is for a new picture, "Change" for an edit of one. No line for "Change" means that the model cannot change a
-picture. One request makes one picture. With a provider, `size` is `1024x1024`, `1536x1024` or `1024x1536`. `seed` is a
-whole number: the same one with the same words and settings gives the same picture again, where the service keeps to it.
+picture. One request makes one picture (`n`, where a service takes it, is 1). With a provider, `size` is `1024x1024`,
+`1536x1024` or `1024x1536`. `seed` is a whole number: the same one with the same words and settings gives the same
+picture again, where the service keeps to it.
 
 How to set up a service: [on this computer](LOCAL_IMAGE_SETUP.md), [with a provider](cloud-image-generation.md).
 """
 _NAMES = {"openai": "OpenAI", "openai-codex": "Codex sign-in", "fal": "FAL", "openrouter": "OpenRouter", "krea": "Krea",
           "xai": "xAI", "deepinfra": "DeepInfra"}
 _LOCAL = {"ComfyUI": "comfyui", "a local images API": "openai_images"}
+_SHAPE = "`aspect_ratio` (square, landscape or portrait) is another way to say `size`."
 _AFTER = {
     "openrouter": "`aspect_ratio_exact` goes before `size`, which only says square, wide or tall.",
-    "krea": "`image_style_references` are addresses of pictures whose style is followed. A finished Krea picture can also be "
+    "krea": _SHAPE + " `image_style_references` are addresses of pictures whose style is followed. A finished Krea picture can also be "
             "enlarged once to twice its size, on a card of its own (**Propose Enhance 2×**).",
-    "deepinfra": "The list of models comes from DeepInfra, after you approve reading it.",
+    "deepinfra": _SHAPE + " The list of models comes from DeepInfra, after you approve reading it.",
     "fal": "A change starts from addresses at `fal.media`, not from the pictures that Nerva keeps. Where a change lists no "
            "`size`, the service chooses it, and one that is sent has no effect.",
 }

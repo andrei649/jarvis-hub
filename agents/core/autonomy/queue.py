@@ -2720,7 +2720,7 @@ class TaskQueue:
         """Close a request that has not begun, approved ones included, in one step against the
         worker that may be claiming it. Any other state raises."""
         return self.transition_with_group(
-            task_id, TaskStatus.REJECTED, decided_by=by, decision="withdrawn",
+            task_id, TaskStatus.REJECTED, decided_by=by, decision=f"withdrawn: {reason}",
             result={"status": "refused", "reason": reason}, withdraw=True)
 
     def transition_with_group(

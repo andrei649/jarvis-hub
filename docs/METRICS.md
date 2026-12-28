@@ -61,7 +61,8 @@ the thing that turns "prove value to a user" from a slogan into a number.
 > is only recorded, and a task can answer that it refused, failed or had nothing to do. None of these is in
 > `total_accepted`, `night_shift`, `raw.accepted`, `guardian.approved` or `accept_rate`, and none changes
 > `reject_rate`. The funnel has them as `not_counted`; Today's receipt lists them as "not counted", or as
-> "failed" when the task said so. The rule is `AutonomyWorker.task_succeeded`: the task answered with a
+> "failed" when the task said so. A request that was taken back before it began, by the hub or with **Cancel this
+> picture**, is not in `rejected` either; the receipt lists it as "not counted". The rule is `AutonomyWorker.task_succeeded`: the task answered with a
 > success. An approved tool call whose own answer is `ok: false`, and a task that no model answered, are not.
 > A task that starts longer work, such as an agent that begins to answer another hub, counts when
 > the work starts. Files saved before this rule count notices too, so do not compare them with newer ones.

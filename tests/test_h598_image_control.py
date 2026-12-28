@@ -131,7 +131,13 @@ async def test_a_picture_that_waits_or_is_approved_is_cancelled_before_anything_
     late = await here.client.post(f"/autonomy/tasks/{number}/decision", headers=OWNER, json={"action": "accept"})
     assert late.status_code >= 400
     assert (await here.press(number, "cancel")).json()["state"] == "cancelled"
-    assert here.queue.get(number).decision == "withdrawn"
+    # Nor is it the owner's "no" in the week's figures and on Today's receipt.
+    from agents.core.day_report import build_day_report
+    from agents.core.observability.north_star import compute_north_star
+
+    week, today = compute_north_star(here.queue), build_day_report(None, here.queue)
+    assert (week["raw"]["rejected"], week["proposal_funnel"]["rejected"], week["guardrails_ok"]) == (0, 0, True)
+    assert today["counts"]["rejected"] == 0 and [row["status"] for row in today["actions"]] == ["not_counted"]
 
 
 async def test_a_picture_being_made_is_cancelled_and_only_its_own_job_is_ended(here):
@@ -592,6 +598,15 @@ async def test_the_published_settings_are_exactly_what_each_provider_takes(paid,
                         assert (body is not None) is listed, (provider, model, kind, name, value)
                         checked += 1
     assert checked > 1000
+    # The two names that are taken beside the table are said on the page, for each provider that takes them.
+    from scripts.gen_image_controls import page
+
+    sections = {part.split("\n", 1)[0]: part for part in page().split("\n## ")}
+    for provider, title in {"krea": "Krea", "deepinfra": "DeepInfra", "openai": "OpenAI", "openai-codex": "Codex sign-in",
+                            "fal": "FAL", "openrouter": "OpenRouter", "xai": "xAI"}.items():
+        model = (shown[provider]["models"] or list(catalog))[0]
+        assert (takes(provider, model, "create", aspect_ratio="square") is not None) is ("`aspect_ratio`" in sections[title]), provider
+        assert takes(provider, model, "create", n=2) is None, provider
 
 
 @pytest.mark.parametrize("protocol", ["comfyui", "openai_images"])

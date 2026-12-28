@@ -206,8 +206,11 @@ def _clean_number(value: object) -> float | int | None:
 
 def _shown_status(get: Callable[[str], Any]) -> str:
     """The task's status, except that a ``done`` whose result is not a success does not read as done:
-    the worker ends every task as ``done`` whose handler answered. Only the outcome is read here."""
+    the worker ends every task as ``done`` whose handler answered. Only the outcome is read here.
+    A request that was taken back is ``rejected`` in the queue, and nobody refused it."""
     status = str(get("status") or "").lower()
+    if status in _REJECTED and str(get("decision") or "").startswith("withdrawn:"):
+        return NOT_COUNTED
     if status not in _ACCEPTED:
         return status
     from agents.core.autonomy.worker import AutonomyWorker

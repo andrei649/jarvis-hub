@@ -2,7 +2,9 @@
 
 ``GET /api/media`` publishes it, the picture page builds its fields from it and
 ``docs/IMAGE_CONTROLS.md`` is written from it (``scripts/gen_image_controls.py``). It is read from the
-tables that the adapters refuse with, so a setting that is not here is refused and not ignored.
+tables that the adapters refuse with, so a setting that is not here is refused and not ignored. Two
+more names are taken: ``n``, which can only be 1, and with Krea and DeepInfra ``aspect_ratio``, which
+says ``size`` in one word.
 
 A model has ``create`` and, when it can change a picture, ``edit``. Each maps the name of a setting to
 its choices, or to ``{"min", "max"}`` (``"step"``) for a number.

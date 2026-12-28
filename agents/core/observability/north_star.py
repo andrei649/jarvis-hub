@@ -137,8 +137,8 @@ def _did_its_work(task) -> bool:
 
 
 def _taken_back(task) -> bool:
-    """H073 — the hub withdrew *task* before anybody answered it (its goal's run had ended), so
-    nobody refused it."""
+    """H073 — *task* was withdrawn before it began: by the hub, as its goal's run had ended, or by
+    the owner, who took the request back (H598). So nobody refused it."""
     return str(getattr(task, "decision", "") or "").startswith("withdrawn:")
 
 
