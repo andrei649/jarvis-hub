@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import subprocess
 import tarfile
 from pathlib import Path
@@ -150,6 +151,23 @@ def test_a_lane_is_made_with_a_new_chat_or_with_this_one_and_a_chat_moves_betwee
     board.say(chat, "/worktree off")
     board.say(chat, "/worktree new h196-default")
     assert "/worktree use h196-default" in board.say(chat, "/worktree off")
+
+
+def test_a_chat_leaves_a_lane_whose_project_cannot_be_reached_any_more(hub, board, monkeypatch):  # noqa: F811
+    settings_db.put_category("llm", {"project_dir": ""})             # as shipped
+    hub.orch.load_runtime_settings()
+    second = Board(hub, "not-shared-now")
+    one, two = hub.new_chat("h196-deleted"), hub.new_chat("h196-not-shared")
+    for project, chat in ((board, one), (second, two)):
+        assert project.lane("lost", chat="this", session_id=chat).json()["session_id"] == chat
+
+    shutil.rmtree(board.repo)
+    assert "/worktree off moves it back" in board.say(one, "/worktree")
+    assert "gone already" in board.say(one, "/worktree off") and worktrees.session_tree(one) is None
+    # The folder is there and no longer among the owner's: "/worktree use" would not find the lane.
+    monkeypatch.setenv("JARVIS_FILE_ROOTS", str(hub.root / "app"))
+    left = second.say(two, "/worktree off")
+    assert "Projects, beside the chat page" in left and "/worktree use" not in left and worktrees.session_tree(two) is None
 
 
 def test_a_lane_that_cannot_take_its_chat_is_there_and_says_why(hub, board):  # noqa: F811

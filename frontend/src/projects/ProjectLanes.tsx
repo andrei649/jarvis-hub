@@ -37,6 +37,8 @@ const why = (error: any): string => (typeof error?.body?.detail === 'string' && 
 const enc = encodeURIComponent;
 /** The choice "another tag or commit"; no branch can have a space in its name. */
 const OTHER = 'another one';
+/** The chat this window shows now; what was said about a chat stays true when another one is opened. */
+const Shown = React.createContext('');
 
 export function ProjectLanes({ lang, session }: { lang: Lang; /** The chat this window shows, '' before there is one. */ session: string }) {
   const t = inTwo(lang === 'ro');
@@ -91,7 +93,7 @@ export function ProjectLanes({ lang, session }: { lang: Lang; /** The chat this 
     {open && <div className="n-projects__body">
       {bad && <p role="alert">{bad}</p>}
       {lost && <p role="alert">{lost}</p>}
-      {good && <p role="status">{good}</p>}
+      {good && <p role="status"><Shown.Provider value={session}>{good}</Shown.Provider></p>}
       {!found && !lost && <p role="status">{t('Reading…', 'Se citește…')}</p>}
       {found && !found.projects.length && <p>{t('No project yet. A project is a folder of yours, usually a git repository.', 'Niciun proiect încă. Un proiect este un dosar al tău, de obicei un depozit git.')}</p>}
       <ul>{found?.projects.map((project) => <li key={project.id} className="n-projects__project">
@@ -142,7 +144,7 @@ function RepoLanes({ repo, named, project, session, busy, t, onNew, work }: {
   const [plan, setPlan] = useState<{ lane: string; plan: Plan } | null>(null);
   const attach = (lane: Lane, chat: string | null) => work(async () => {
     const done = await apiPost<any>(`/api/projects/${enc(project.id)}/lanes/${enc(lane.name)}/attach`, { repo: repo.path, session_id: chat }, { admin: true });
-    return <Attached lane={lane.name} chat={done.session_id} session={session} left={done.left} t={t} />;
+    return <Attached lane={lane.name} chat={done.session_id} left={done.left} t={t} />;
   });
   const remove = (lane: Lane, confirm?: string) => { setSure(''); setPlan(null); void work(async () => {
     try {
@@ -201,7 +203,8 @@ function PlanBox({ plan, name, busy, t, onDo, onDrop }: { plan: Plan; name: stri
   </div>;
 }
 
-function Attached({ lane, chat, session, left, t }: { lane: string; chat: string; session: string; left?: string; t: T }) {
+function Attached({ lane, chat, left, t }: { lane: string; chat: string; left?: string; t: T }) {
+  const session = React.useContext(Shown);
   return <>{chat === session ? t(`This chat works in ${lane} from its next message on.`, `Acest chat lucrează în ${lane} de la următorul mesaj.`)
     : <a className="n-link" href={chatHref({ session: chat, instance: null })}>{t(`Open the chat in ${lane}`, `Deschide chatul din ${lane}`)}</a>}
   {left && ` ${t('It left', 'A plecat din')} ${left}${t(', which is kept.', ', care rămâne.')}`}</>;
@@ -249,7 +252,7 @@ function Ask({ asked, session, t, onClose, onDone }: {
       repo: asked.repo.path, name: name.trim(), ...(from ? { base: from } : {}), ...(remote && fresh ? { fetch: true } : {}), chat, ...(chat === 'this' ? { session_id: session } : {}),
     }, { admin: true });
     return [<>{`${made.name}: ${t('made on the branch', 'făcut pe ramura')} ${made.branch}${made.begun ? `, ${t('begun at', 'început la')} ${made.begun}` : ''}. `}
-      {made.session_id && <Attached lane={made.name} chat={made.session_id} session={session} left={made.left} t={t} />}
+      {made.session_id && <Attached lane={made.name} chat={made.session_id} left={made.left} t={t} />}
       {made.not_attached && <strong>{t('No chat is in it:', 'Niciun chat nu este în el:')} {made.not_attached}</strong>}</>, asked.project.id];
   };
   const submit = async (event: React.FormEvent) => {

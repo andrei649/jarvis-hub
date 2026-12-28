@@ -282,6 +282,21 @@ async def worktree_command(ctx: Any) -> str:
         if not record:
             return "This conversation works in the project folder itself. /worktree new moves it into its own tree."
         return await asyncio.to_thread(_status, record)
+    if action == "off":                       # before the project is looked for: it may be gone too
+        record = await asyncio.to_thread(worktrees.session_tree_or_none, session)
+        if not record:
+            return "This conversation is not in a worktree."
+        await asyncio.to_thread(worktrees.set_session_tree, session, None)
+        logger.info("session %s left worktree %s", session[:80], record.get("path"))
+        if not Path(record["path"]).is_dir():
+            return f"This conversation is back in the project folder. Its tree {record['path']} was gone already."
+        name = Path(record["path"]).name
+        home = (await asyncio.to_thread(_project, orch))[0]
+        if home is None or home != Path(record.get("repo") or home):     # a lane of another project (H196)
+            return (f"This conversation is out of the tree {record['path']}, which is kept with everything in it. "
+                    "Projects, beside the chat page, puts a conversation back into it while its project is listed there.")
+        return (f"This conversation is back in the project folder. The tree {record['path']} is kept with everything "
+                f"in it; /worktree use {name} goes on in it, and /worktree prune reclaims it once it is clean and pushed.")
     repo, why = await asyncio.to_thread(_project_here, orch, session)
     if repo is None:
         return f"No worktree: {why}."
@@ -291,20 +306,6 @@ async def worktree_command(ctx: Any) -> str:
         except worktrees.WorktreeRefused as exc:
             return str(exc)
         return "\n".join([f"Worktrees of {repo}:", *(_row(r, repo) for r in rows)])
-    if action == "off":
-        record = await asyncio.to_thread(worktrees.session_tree_or_none, session)
-        if not record:
-            return "This conversation is not in a worktree."
-        await asyncio.to_thread(worktrees.set_session_tree, session, None)
-        logger.info("session %s left worktree %s", session[:80], record.get("path"))
-        if not Path(record["path"]).is_dir():
-            return f"This conversation is back in the project folder. Its tree {record['path']} was gone already."
-        name = Path(record["path"]).name
-        if (await asyncio.to_thread(_project, orch))[0] != repo:     # a lane of another project (H196)
-            return (f"This conversation is out of the tree {record['path']}, which is kept with everything in it. "
-                    "Projects, beside the chat page, puts a conversation back into it while its project is listed there.")
-        return (f"This conversation is back in the project folder. The tree {record['path']} is kept with everything "
-                f"in it; /worktree use {name} goes on in it, and /worktree prune reclaims it once it is clean and pushed.")
     refusal = worktrees.write_refusal(session_id=session)
     if refusal is not None:
         return f"Nothing changed: {refusal}."

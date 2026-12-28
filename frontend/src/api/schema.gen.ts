@@ -23523,6 +23523,127 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Projects List */
+        get: operations["projects_list_api_projects_get"];
+        put?: never;
+        /** Project Create */
+        post: operations["project_create_api_projects_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Project Detail */
+        get: operations["project_detail_api_projects__project_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Project Rename */
+        patch: operations["project_rename_api_projects__project_id__patch"];
+        trace?: never;
+    };
+    "/api/projects/{project_id}/folders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Project Add Folder */
+        post: operations["project_add_folder_api_projects__project_id__folders_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Project Archive */
+        post: operations["project_archive_api_projects__project_id__archive_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/lanes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Lane Create */
+        post: operations["lane_create_api_projects__project_id__lanes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/lanes/{name}/attach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Lane Attach */
+        post: operations["lane_attach_api_projects__project_id__lanes__name__attach_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/lanes/{name}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Lane Remove */
+        post: operations["lane_remove_api_projects__project_id__lanes__name__remove_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/research/reports": {
         parameters: {
             query?: never;
@@ -25688,6 +25809,16 @@ export interface components {
             /** Space */
             space: string;
         };
+        /** AttachBody */
+        AttachBody: {
+            /**
+             * Repo
+             * @default
+             */
+            repo: string;
+            /** Session Id */
+            session_id?: string | null;
+        };
         /** AutonomyConsentBody */
         AutonomyConsentBody: {
             /**
@@ -27565,6 +27696,11 @@ export interface components {
             /** Revision */
             revision?: string | null;
         };
+        /** FolderBody */
+        FolderBody: {
+            /** Path */
+            path: string;
+        };
         /** FollowBody */
         FollowBody: {
             /** On */
@@ -28145,6 +28281,31 @@ export interface components {
         LMUnload: {
             /** Model */
             model?: string | null;
+        };
+        /** LaneBody */
+        LaneBody: {
+            /**
+             * Repo
+             * @default
+             */
+            repo: string;
+            /** Name */
+            name: string;
+            /** Base */
+            base?: string | null;
+            /**
+             * Fetch
+             * @default false
+             */
+            fetch: boolean;
+            /**
+             * Chat
+             * @default none
+             * @enum {string}
+             */
+            chat: "none" | "new" | "this";
+            /** Session Id */
+            session_id?: string | null;
         };
         /** LeaveBody */
         LeaveBody: {
@@ -28863,21 +29024,6 @@ export interface components {
         MoveBody: {
             /** Name */
             name: string;
-        };
-        /** NameBody */
-        NameBody: {
-            /** Name */
-            name: string;
-            /**
-             * Acknowledge Training
-             * @default false
-             */
-            acknowledge_training: boolean;
-            /**
-             * Confirm Expensive
-             * @default false
-             */
-            confirm_expensive: boolean;
         };
         /** NamedImage */
         NamedImage: {
@@ -29598,11 +29744,6 @@ export interface components {
             /** Verbosity */
             verbosity?: string | null;
         };
-        /** ProjectBody */
-        ProjectBody: {
-            /** Root */
-            root: string;
-        };
         /** ProjectSkillBody */
         ProjectSkillBody: {
             /** Root */
@@ -29846,11 +29987,6 @@ export interface components {
         };
         /** ReloadBody */
         ReloadBody: Record<string, never>;
-        /** RemoveBody */
-        RemoveBody: {
-            /** Name */
-            name: string;
-        };
         /** RenameBoardBody */
         RenameBoardBody: {
             /** Dispatch Paused */
@@ -32514,6 +32650,11 @@ export interface components {
             /** Launch Mode */
             launch_mode: string;
         };
+        /** RemoveBody */
+        agents__core__routers__git_review__RemoveBody: {
+            /** Name */
+            name: string;
+        };
         /** KeyBody */
         agents__core__routers__integrations_setup__KeyBody: {
             /**
@@ -32556,10 +32697,52 @@ export interface components {
             /** Positions */
             positions?: components["schemas"]["Position"][];
         };
+        /** NameBody */
+        agents__core__routers__owner_config__NameBody: {
+            /** Name */
+            name: string;
+            /**
+             * Acknowledge Training
+             * @default false
+             */
+            acknowledge_training: boolean;
+            /**
+             * Confirm Expensive
+             * @default false
+             */
+            confirm_expensive: boolean;
+        };
+        /** NameBody */
+        agents__core__routers__projects__NameBody: {
+            /** Name */
+            name: string;
+        };
+        /** ProjectBody */
+        agents__core__routers__projects__ProjectBody: {
+            /** Name */
+            name: string;
+            /** Folder */
+            folder: string;
+        };
+        /** RemoveBody */
+        agents__core__routers__projects__RemoveBody: {
+            /**
+             * Repo
+             * @default
+             */
+            repo: string;
+            /** Confirm */
+            confirm?: string | null;
+        };
         /** ClearBody */
         agents__core__routers__provider_selection__ClearBody: {
             /** Expected Revision */
             expected_revision: number;
+        };
+        /** ProjectBody */
+        agents__core__routers__skill_projects__ProjectBody: {
+            /** Root */
+            root: string;
         };
         /** PublishBody */
         agents__core__routers__skill_publish__PublishBody: {
@@ -44820,7 +45003,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ProjectBody"];
+                "application/json": components["schemas"]["agents__core__routers__skill_projects__ProjectBody"];
             };
         };
         responses: {
@@ -44853,7 +45036,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ProjectBody"];
+                "application/json": components["schemas"]["agents__core__routers__skill_projects__ProjectBody"];
             };
         };
         responses: {
@@ -51765,7 +51948,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["NameBody"];
+                "application/json": components["schemas"]["agents__core__routers__owner_config__NameBody"];
             };
         };
         responses: {
@@ -69693,7 +69876,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["RemoveBody"];
+                "application/json": components["schemas"]["agents__core__routers__git_review__RemoveBody"];
             };
         };
         responses: {
@@ -69858,6 +70041,298 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    projects_list_api_projects_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    project_create_api_projects_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agents__core__routers__projects__ProjectBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    project_detail_api_projects__project_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    project_rename_api_projects__project_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agents__core__routers__projects__NameBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    project_add_folder_api_projects__project_id__folders_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FolderBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    project_archive_api_projects__project_id__archive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    lane_create_api_projects__project_id__lanes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LaneBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    lane_attach_api_projects__project_id__lanes__name__attach_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AttachBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    lane_remove_api_projects__project_id__lanes__name__remove_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agents__core__routers__projects__RemoveBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

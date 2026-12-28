@@ -142,6 +142,15 @@ describe('H196 projects and repo lanes beside the chat', () => {
     expect((await screen.findByRole('alert')).textContent).toContain('not committed');
   });
 
+  it('does not say of another chat, opened since, that it works in the lane', async () => {
+    const at = render(<ProjectLanes lang="en" session="chat_here" />);
+    fireEvent.click(await button('Move this chat to login'));
+    await screen.findByText(/This chat works in login/);
+    at.rerender(<ProjectLanes lang="en" session="chat_other" />);
+    expect((await screen.findByRole('link', { name: 'Open the chat in login' })).getAttribute('href')).toBe('/v2/chat?session=chat_here');
+    expect(screen.queryByText(/This chat works in login/)).toBeNull();
+  });
+
   it('lists the files git ignores before a lane goes with them, and sends the code of that very list', async () => {
     answers['POST /api/projects/p_1/lanes/login/remove'] = (body) => (body.confirm ? [200, { ok: true, branch: 'nerva/login', branch_deleted: false, archive: '/data/login.tar.gz' }]
       : [409, { error: 'ignored_files', detail: 'The lane login is kept: it holds files that git ignores.',
