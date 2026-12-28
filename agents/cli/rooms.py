@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import uuid
 from urllib.parse import quote
 
 BASE = "/api/room-peers"
@@ -41,9 +42,9 @@ def register_parser(verbs):
     invite.add_argument("room_id")
     invite.add_argument("member_id")
     invite.add_argument("--tools", default="", help="comma-separated tools it may call")
-    invite.add_argument("--allow", action="append", choices=("follow", "stand-in", "message", "sessions"), default=[],
+    invite.add_argument("--allow", action="append", choices=("follow", "stand-in", "message", "read", "sessions"), default=[],
                         help="follow: its hub may keep a copy of the room; stand-in: and take the room over when this hub is gone; "
-                             "message: write in the room and get answers; sessions: hand conversations over to this hub")
+                             "message: write in the room and get answers; read: what is said in it from then on; sessions: hand conversations over to this hub")
     invite.add_argument("--url", required=True, help="this hub's address as the member hub reaches it")
     invite.add_argument("--status-only", action="store_true", help="it may read task status but not dispatch")
     invite.add_argument("--calls-per-hour", type=int, default=60)
@@ -65,6 +66,14 @@ def register_parser(verbs):
                              "That hub stops writing in the room after the same time without this one")
     sync = ops.add_parser("sync", help="bring that copy up to date now, and settle which hub holds the room")
     sync.add_argument("link_id")
+    say = ops.add_parser("say", help="write in the room behind a link; an agent there answers")
+    say.add_argument("link_id")
+    say.add_argument("text")
+    say.add_argument("--id", default="", help="8 to 80 letters and digits: sent again with the same one, it is one message")
+    read = ops.add_parser("read", help="what was said in the room behind a link, from the time this hub joined it")
+    read.add_argument("link_id")
+    read.add_argument("--after", type=int, default=0, help="only what came after this message")
+    read.add_argument("--wait", type=float, default=0, help="seconds to wait for something new, 15 at most")
     chats = ops.add_parser("chats", help="let the hub behind a link answer chats of this hub's bot")
     chats.add_argument("link_id")
     chats.add_argument("chats", nargs="*", metavar="CHANNEL:CHAT", help="all of them, such as telegram:1000; none ends it")
@@ -184,6 +193,11 @@ def run(ns: argparse.Namespace, ctx) -> int:
     elif op == "follow":
         method, path, body = "PUT", f"{BASE}/links/{quote(ns.link_id, safe='')}/follow", {
             "on": not ns.off, **({"wait_seconds": round(ns.wait_hours * 3600)} if ns.wait_hours is not None else {})}
+    elif op == "say":
+        method, path = "POST", f"{BASE}/links/{quote(ns.link_id, safe='')}/messages"
+        body = {"text": ns.text, "client_event_id": ns.id or uuid.uuid4().hex}
+    elif op == "read":
+        path = f"{BASE}/links/{quote(ns.link_id, safe='')}/messages?after={max(0, ns.after)}&wait={min(15.0, max(0.0, ns.wait))}"
     elif op == "chats":
         listed = [dict(zip(("channel", "chat"), text.partition(":")[::2], strict=True)) for text in ns.chats]
         method, path, body = "PUT", f"{BASE}/links/{quote(ns.link_id, safe='')}/chats", {"chats": listed}

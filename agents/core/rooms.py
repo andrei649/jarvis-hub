@@ -436,7 +436,7 @@ class RoomStore(JsonStore):
             if (room := self._rooms.get(room_id)) is not None:
                 self._require_authority(room_id, room)
 
-    def _say(self, room: dict[str, Any], role: str, text: str, agent: str) -> dict:
+    def _say(self, room: dict[str, Any], role: str, text: str, agent: str, answers: Optional[int] = None) -> dict:
         now = time.time()
         entry = self._append_log_entry(
             room,
@@ -453,18 +453,20 @@ class RoomStore(JsonStore):
             "ts": now,
             "seq": entry["seq"],
             "epoch": entry["epoch"],
+            **({"answers": answers} if answers else {}),        # H658: for this hub's readers; the log's digests do not know it
         }
         room["history"].append(msg)
         self._trim(room)
         return dict(msg)
 
-    def add_message(self, room_id: str, role: str, text: str, agent: str = "") -> Optional[dict]:
+    def add_message(self, room_id: str, role: str, text: str, agent: str = "", *, answers: Optional[int] = None) -> Optional[dict]:
+        """*answers*: the number of the message this one is the answer to."""
         with self._lock:
             room = self._rooms.get(room_id)
             if room is None:
                 return None
             self._require_authority(room_id, room)
-            msg = self._say(room, role, text, agent)
+            msg = self._say(room, role, text, agent, answers)
             self._save()
             return msg
 
@@ -497,6 +499,23 @@ class RoomStore(JsonStore):
             rows = room["history"]
             said = [at for at, row in enumerate(rows) if row.get("role") != "tool"]
             return list(rows if len(said) <= limit else rows[said[-max(1, limit)]:])
+
+    def said_since(self, room_id: str, since: int, after: int, limit: int) -> Optional[dict[str, Any]]:
+        """H658: what was said in the room after message *after*, for a reader who came in when *since* was the newest:
+        ``{"rows", "prev", "last", "missed"}``. *prev* is the message before the first row, *last* the newest there is,
+        and *missed* says that some between may be gone, because a room keeps its newest messages. Tool calls and the
+        steps of a discussion are not among them."""
+        with self._lock:
+            room = self._rooms.get(room_id)
+            if room is None:
+                return None
+            kept = [row for row in room["history"] if row.get("role") in ("user", "assistant")]
+            seen = [row for row in kept if int(row.get("seq") or 0) > since]
+            fresh = [row for row in seen if int(row["seq"]) > after]
+            before = [int(row["seq"]) for row in seen if int(row["seq"]) <= after]
+            missed = len(kept) >= _HISTORY_CAP and int(kept[0].get("seq") or 0) > max(after, since) + 1
+            return {"rows": [dict(row) for row in fresh[:limit]], "prev": before[-1] if before else since,
+                    "last": int(seen[-1]["seq"]) if seen else since, "missed": missed}
 
     # ── H656 a discussion between the agents ─────────────────────────────────
 

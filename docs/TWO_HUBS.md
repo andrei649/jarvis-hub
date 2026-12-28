@@ -70,6 +70,7 @@ Promote it once more on the one that should go on; what was written on the other
 | `holder_unconfirmed` | this hub holds the room, but has not heard from the one that may take it over: since it was started, or for too long. It goes on by itself when that hub answers |
 | `handed_over` | this hub let go of the room for the other one. If that did not take it, it goes on here at the next round |
 | `stand_in_taken` | another hub may take this room over already. Revoke that one first |
+| `out_of_order`, `room_went_back` | a message of the room is missing or came twice, or the room there is older than what you have read. Open it again |
 | `copy_only` | you allowed a copy and no more. Invite the hub again, or take it anyway if the first hub is gone for good |
 | `stale_epoch` | the room changed hands since you looked. Look again |
 | `epoch_regression`, `room_is_owner` | the page you pasted has an older number than this hub knows, or this hub holds the room and the number is no newer. It changes nothing |
@@ -79,6 +80,27 @@ Promote it once more on the one that should go on; what was written on the other
 
 **Rooms → delete the room…** or **delete the copy…** (`nerva rooms delete <room id> --confirm`) deletes a room from this hub.
 Where this hub holds the room, its messages are gone for good. Without `--confirm` the command says what would go.
+
+## Take part in a room of the other hub
+
+You need no copy to talk in a room over there. Invite the hub with "write in the room and get answers" and "read what is said in
+the room from then on" (`--allow message --allow read`); one works without the other.
+
+On the hub that was invited, **Remote Members → room** beside the link opens it: what is said there, as it is said, and a line to
+write in. `@` and a name asks that agent. In the terminal: `nerva rooms say <link id> "@friday when do we fly?"` and
+`nerva rooms read <link id> --after 12 --wait 15`.
+
+- **The order is that of the room.** Each message has its number there, each answer names the message it answers, and two
+  messages of one member are answered one after the other. When a message is missing on the way, this hub says so and shows
+  nothing out of its place. A message that is sent again, because the line broke, is one message.
+- **What a member reads** is what people and agents say in this one room, from the moment you accepted its key. It reads nothing
+  that was said before, no tool call, no step of a discussion, no description, and no other room or conversation. Its hub keeps none
+  of it.
+- **Whoever writes is a guest** at the hub with the room, as in a chat that is answered there (below). The agent goes on with a
+  conversation of its own for that member. It knows the name and the description of the room, so write nothing there
+  that the member may not hear. While somebody at another hub may read a room, the answers in it are given without your memory and
+  profile, as in a group.
+- **revoke** ends it at once, also an answer that is being written: nothing more leaves, and the room at home stays.
 
 ## A chat that the other hub answers
 

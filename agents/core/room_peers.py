@@ -121,7 +121,8 @@ H_PROOF = "x-nerva-room-proof"
 PERMISSION_WORDS = {
     "dispatch": "call those tools", "status": "read the state of what it asked for",
     "follow": "keep a copy of this room", "stand_in": "take the room over when this hub is gone",
-    "message": "write in this room and get an agent's answer", "sessions": "hand conversations over to this hub",
+    "message": "write in this room and get an agent's answer",
+    "read": "read what is said in this room from then on", "sessions": "hand conversations over to this hub",
 }
 PERMISSIONS = tuple(PERMISSION_WORDS)
 #: H475: what a hub still says when its membership is over, so that the holder of the room need not wait for it.
@@ -148,6 +149,7 @@ MAX_REFUSAL_CLIENTS = 1_024
 MAX_MEMBER_TASKS = 256
 DEFAULT_CALLS_PER_HOUR = 60
 MIN_OPS_PER_HOUR = 60          # status/renew budget floor (4 x the call budget above it)
+READS_PER_HOUR = 1_800         # a room that is open on the member's screen: a question every two seconds
 CODE_PROOF_CONTEXT = b"nerva-room-code-proof-v1"
 CODE_WRAP_CONTEXT = b"nerva-room-code-wrap-v1"
 
@@ -505,7 +507,7 @@ _INVITE_FIELDS = ("id", "room_id", "member_id", "policy", "status", "target_url"
                   "expires_at", "task_id", "membership_id", "bundle_issued")
 _MEMBER_FIELDS = ("id", "room_id", "member_id", "member_hub", "claimed_hub", "principal", "policy",
                   "status", "joined_at", "confirmed_at", "revoked_at", "joined_epoch", "calls",
-                  "confirm_task_id", "refused_reason", "copy")
+                  "confirm_task_id", "refused_reason", "copy", "joined_seq")
 _LINK_FIELDS = ("id", "room_id", "room_name", "member_id", "target_hub", "target_url",
                 "membership_id", "epoch", "policy_digest", "expires_at", "status_expires_at",
                 "status", "label", "joined_at", "last_reason", "permissions", "follow", "copy", "chats", "wait_seconds")
@@ -542,6 +544,9 @@ class RoomPeerService:
                  invite_ttl: float = INVITE_TTL, max_skew: float = MAX_SKEW) -> None:
         #: More that a member may ask for than its tools (``room_follow``): op → (permission, handler).
         self._offers: dict[str, tuple[str, Callable]] = {}
+        self._often: set[str] = set()              # operations with an hourly budget of their own (``READS_PER_HOUR``)
+        #: Told the id of a membership the owner just took back, so that what is being answered for it ends (H658).
+        self.on_revoked: list[Callable[[str], None]] = []
         #: H475 (``room_follow``): a member's hub no longer stands in for the room; this hub is to stop doing so.
         self.stands_down: Callable[[dict], None] | None = None
         self.stand_down: Callable[[dict], bool] | None = None
@@ -1036,6 +1041,7 @@ class RoomPeerService:
             else:
                 member["status"] = "active"
                 member["confirmed_at"] = self._now()
+                member["joined_seq"] = int((self._room(member["room_id"]) or {}).get("last_seq") or 0)      # H658: it reads from here on
                 self._state.save()
                 self._broker_token(member)
                 reason = ""
@@ -1079,6 +1085,8 @@ class RoomPeerService:
                 self._state.save()
             else:
                 epoch = self._epoch(member["room_id"])
+        for ended in self.on_revoked:
+            ended(membership_id)
         withdrawn = self._withdraw_tasks(member)
         self._record("roompeer.revoked", membership_id, room=member["room_id"], epoch=epoch,
                      withdrawn=withdrawn)
@@ -1312,11 +1320,14 @@ class RoomPeerService:
         self._take_call_budget(member)
         return await self._dispatch(member, tool, args)
 
-    def offer(self, op: str, permission: str, handler: Callable[[dict, dict], Any]) -> None:
-        """Let a member with *permission* ask for *op*: ``handler(member, body)`` answers with a JSON object."""
+    def offer(self, op: str, permission: str, handler: Callable[[dict, dict], Any], *, often: bool = False) -> None:
+        """Let a member with *permission* ask for *op*: ``handler(member, body)`` answers with a JSON object. *often*:
+        it is asked again and again while somebody looks on, and has a budget of its own."""
         if permission not in PERMISSIONS or op in ("dispatch", "status"):
             raise ValueError(f"{op}: no such permission, or an operation of this module's own")
         self._offers[op] = (permission, handler)
+        if often:
+            self._often.add(op)
 
     async def _offered(self, op: str, member: dict, claims: dict, body: dict) -> dict:
         permission, handler = self._offers[op]
@@ -1326,21 +1337,25 @@ class RoomPeerService:
             raise RoomPeerError("grant_expired", 403)
         if self._kill is not None and self._kill.is_halted(f"room:{member['room_id']}"):
             raise RoomPeerError("kill_switch_engaged", 403)
-        self._take_ops_budget(member)
+        self._take_ops_budget(member, often=op in self._often)
         answer = handler(member, body)
-        return {"ok": True, **(await answer if inspect.isawaitable(answer) else answer)}
+        answer = await answer if inspect.isawaitable(answer) else answer
+        if not self.is_active(member["id"]):       # taken back while it was being answered: it stays here
+            raise RoomPeerError("membership_revoked", 403)
+        return {"ok": True, **answer}
 
     def is_active(self, membership_id: str) -> bool:
         with self._lock:
             return (self._state.data["members"].get(membership_id) or {}).get("status") == "active"
 
     def shares(self, room_id: str) -> bool:
-        """H278 — whether another hub may keep a copy of the room, and so reads all of it: a member's, or
+        """H278 — whether somebody at another hub reads what is said in the room: a member who may read or copy it, or
         the hub the room came from, which goes on copying it while this one holds it (H245)."""
         with self._lock:
             return any(m.get("room_id") == room_id and m.get("status") == "active"
-                       and "follow" in ((m.get("policy") or {}).get("permissions") or ())
-                       for side in ("members", "links") for m in self._state.data[side].values())
+                       and reads & set((m.get("policy") or {}).get("permissions") or ())
+                       for side, reads in (("members", {"follow", "read"}), ("links", {"follow"}))
+                       for m in self._state.data[side].values())
 
     def stand_in_of(self, room_id: str) -> dict | None:
         """The one member whose hub may take the room over when this one is gone (H475)."""
@@ -1385,13 +1400,13 @@ class RoomPeerService:
             window.append(now)
             member["calls"] = int(member.get("calls", 0)) + 1
 
-    def _take_ops_budget(self, member: dict) -> None:
+    def _take_ops_budget(self, member: dict, *, often: bool = False) -> None:
         """Review m4: status reads and renewals count toward an hourly budget of their own
-        (four times the call budget, at least ``MIN_OPS_PER_HOUR``)."""
+        (four times the call budget, at least ``MIN_OPS_PER_HOUR``); reading along in a room (*often*) toward another."""
         now = self._now()
-        limit = max(MIN_OPS_PER_HOUR, 4 * int(member["policy"]["max_calls_per_hour"]))
+        limit = READS_PER_HOUR if often else max(MIN_OPS_PER_HOUR, 4 * int(member["policy"]["max_calls_per_hour"]))
         with self._lock:
-            window = self._ops.setdefault(member["id"], collections.deque())
+            window = self._ops.setdefault(f"{member['id']}:often" if often else member["id"], collections.deque())
             while window and window[0] <= now - 3_600:
                 window.popleft()
             if len(window) >= limit:

@@ -22,10 +22,10 @@ _running: dict[str, set[asyncio.Task]] = {}
 
 
 async def say(orch: Any, store: Any, room_id: str, text: str, *, again: bool = False, session_id: str | None = None,
-              said_by: str = "") -> dict:
+              answers: int | None = None) -> dict:
     """Keep *text* in the room, let an agent answer it, and keep the answer. *again*: the message is in the room
-    already. *said_by* and *session_id*: the member on another hub who wrote it, and the conversation of theirs that the
-    agent goes on with. Raises ``rooms.RoomAuthorityError`` when another hub holds the room, also when it took it
+    already, and *answers* is its number. *session_id*: the conversation that the agent goes on with, of the member on
+    another hub who wrote it. Raises ``rooms.RoomAuthorityError`` when another hub holds the room, also when it took it
     over meanwhile."""
     from . import agent_overrides
     from .turn_runtime import nothing_sent
@@ -38,7 +38,7 @@ async def say(orch: Any, store: Any, room_id: str, text: str, *, again: bool = F
     if again:
         store.require_authority(room_id)
     else:
-        store.add_message(room_id, "user", text, agent=said_by)
+        answers = (store.add_message(room_id, "user", text) or {}).get("seq")
     prompt = store.context_for(room_id) + text
     elsewhere = _read_elsewhere(orch, room_id)
     if elsewhere and session_id is None:
@@ -54,7 +54,7 @@ async def say(orch: Any, store: Any, room_id: str, text: str, *, again: bool = F
                 prompt, channel="room", agent_override=target if target != "jarvis" else None,
                 **({"session_id": session_id} if session_id else {})))
     except asyncio.CancelledError:
-        store.add_message(room_id, "assistant", STOPPED, agent="jarvis")
+        store.add_message(room_id, "assistant", STOPPED, agent="jarvis", answers=answers)
         raise
     except Exception as exc:  # noqa: BLE001
         # CWE-209: log the full detail server-side, never echo the raw exception
@@ -63,8 +63,8 @@ async def say(orch: Any, store: Any, room_id: str, text: str, *, again: bool = F
         reply = FAILED
     if off or reply == STOPPED or nothing_sent(reply):
         target = "jarvis"
-    store.add_message(room_id, "assistant", reply, agent=target)
-    return {"reply": reply, "agent": target, "mentioned": store.parse_mentions(text)}
+    kept = store.add_message(room_id, "assistant", reply, agent=target, answers=answers)
+    return {"reply": reply, "agent": target, "mentioned": store.parse_mentions(text), "seq": (kept or {}).get("seq")}
 
 
 class NoAnswer(Exception):

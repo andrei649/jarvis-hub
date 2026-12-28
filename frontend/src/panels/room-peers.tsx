@@ -16,11 +16,13 @@
    - Keep a copy of the room here, when the invitation allows it. The room itself is on the
      Rooms panel, where the copy can be promoted. A copy that is no copy of that room any more
      can be deleted here, and is then made anew.
+   - Open the room itself: read what is said in it, and write (remote-room.tsx).
    - Let the other hub answer a chat of this hub's bot, or go on with a conversation (H085,
      agents/core/room_relay.py and session_moves.py), each when the invitation allows it. */
 import React, { useState } from 'react';
 import { apiDelete, apiPost, apiPut } from '../api/client';
 import { showDateTime } from '../clock';
+import { RemoteRoom } from './remote-room';
 import { DeleteRoom } from './room-delete';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { Card, Tag, inpS, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
@@ -36,7 +38,7 @@ type Moved = { session_id: string; direction: 'given' | 'taken'; peer?: string; 
 
 /* What an invitation may allow beside tools, in the words of its approval card. */
 const MAY: [string, string][] = [['follow', 'keep a copy of the room'], ['stand_in', 'take the room over when this hub is gone'],
-  ['message', 'write in the room and get answers'], ['sessions', 'hand conversations over to this hub']];
+  ['message', 'write in the room and get answers'], ['read', 'read what is said in the room from then on'], ['sessions', 'hand conversations over to this hub']];
 const PROBLEMS: Record<string, string> = {
   transport_failed: 'the other hub does not answer', membership_revoked: 'the other hub took this membership back',
   permission_denied: 'the other hub did not allow this', kill_switch_engaged: 'stopped by the kill switch',
@@ -74,6 +76,7 @@ export function RoomPeersPanel() {
   const moved = useApi('/api/room-peers/conversations', moves, true);
   const recent = useApi('/sessions/page?limit=30', moves, true);
   const [picked, setPicked] = useState('');
+  const [opened, setOpened] = useState('');            // H658: the link whose room is on the screen
   const conversations: Moved[] = Array.isArray(moved.d?.conversations) ? moved.d.conversations : [];
   const sessions: { id: string; title?: string | null }[] = Array.isArray(recent.d?.sessions) ? recent.d.sessions : [];
   const nameOf = (id: string) => sessions.find((s) => s.id === id)?.title || id;
@@ -259,6 +262,8 @@ export function RoomPeersPanel() {
               <DeleteRoom room={lk.room_id} role={lk.copy.role || 'replica'} onDeleted={() => copyAnew(lk)}
                 onRefused={(reason) => setNote(`not deleted · ${reason}`)} />)}
             {(lk.chats || []).length > 0 && <span style={{ ...noteS, color: 'var(--ink-2)' }}>answers {lk.chats!.map((c) => `${c.channel}:${c.chat}`).join(', ')}</span>}
+            {(opened === lk.id || lk.status === 'active') && ['read', 'message'].some((right) => (lk.permissions || []).includes(right)) && (
+              <button className="tool-btn" aria-expanded={opened === lk.id} onClick={() => setOpened(opened === lk.id ? '' : lk.id)}>room</button>)}
             {(lk.permissions || []).includes('message') && <button className="tool-btn" onClick={() => giveChats(lk)}>chats…</button>}
             {lk.status === 'active' && (lk.permissions || []).includes('sessions') && <>
               <select aria-label={`Conversation for ${lk.room_name || lk.room_id}`} value={picked} onChange={(ev) => setPicked(ev.target.value)} style={{ ...inpS, maxWidth: 200 }}>
@@ -276,6 +281,8 @@ export function RoomPeersPanel() {
               <button className="tool-btn" onClick={() => call(lk)} disabled={!callTool.trim()}>call</button>
             </>}
             <button className="tool-btn" onClick={() => leave(lk)}>leave</button>
+            {opened === lk.id && <RemoteRoom key={lk.id} link={lk.id} name={lk.room_name || lk.room_id} read={(lk.permissions || []).includes('read')}
+              write={(lk.permissions || []).includes('message')} onClose={() => setOpened('')} />}
           </li>
         ))}
       </ul>

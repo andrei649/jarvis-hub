@@ -109,7 +109,7 @@ async def test_a_hub_that_ends_while_it_answers_does_not_answer_the_same_message
     assert await waiting == room_relay.LOST
     number = hashlib.sha256(b"1").hexdigest()[:40]
     again = await door.laptop.svc.ask(door.link, "message", {"id": number, "text": "Think", "chat": "x" * 12})
-    assert again["message"] == {"state": "failed", "reason": "hub_ended"} and len(door.asked) == 1
+    assert again["message"] == {"state": "failed", "reason": "hub_ended", "seq": 1} and len(door.asked) == 1
 
 
 async def test_what_cannot_be_answered_is_said_without_the_hubs_own_words(door):

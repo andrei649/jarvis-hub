@@ -291,6 +291,10 @@ h jobs create --name n --when daily --action {} --options {} --toolsets none --r
 h jobs edit 1 --action '{"type": "remind"}' --media-id m
 h rooms invite r m --url http://hub.example --allow stand-in
 h rooms delete r --confirm
+h rooms follow l --wait-hours 2
+h rooms promote r --confirm --holder-off
+h rooms say l hello --id event-0001
+h rooms read l --after 3 --wait 1
 h rooms discuss r topic --agents jarvis,friday --turns 4 --minutes 5
 h peers ask p/a hello --context c --wait 0
 h outside add x --host a.example --show /srv -- python3

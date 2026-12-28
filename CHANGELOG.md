@@ -8,6 +8,7 @@
 - A guest no longer reads what plays on a device when you marked it private. They read only that the device is in use.
 - The Creative page says in plain words how many targets and subtitle lines it takes, instead of naming a file of the program.
 - On Home in a window at least 1100 pixels wide, and in the floating window, **Stop this reply**, the text field and **Send** stay on screen together while messages wait on the hub or a long reply runs. The list of waiting messages scrolls in its own place. In a very low window Home itself scrolls.
+- **Somebody at another hub that you invite can take part in one room of this one.** They write in it, read what is said from the moment they joined, in its order, and see which message an answer belongs to. They see nothing else of this hub, and **revoke** ends it at once.
 - **A room that two of your hubs share takes messages on one of them at a time, also when they cannot reach each other.** A hub that comes back after it was replaced waits until it has heard from the other one. A hub that may only be out of reach is taken over after a time of silence that you choose, or at once when you say that it is switched off. See [Two hubs](docs/TWO_HUBS.md).
 - When Nerva finishes an answer after another page took its microphone and gave it back, the sign for an open microphone keeps saying what the microphone does now.
 - A card whose worker Nerva's rules refuse no longer leaves one more record on the board every minute.

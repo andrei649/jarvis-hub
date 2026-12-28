@@ -1,4 +1,4 @@
-"""H245, H085, H246 with two hubs a person runs: what one says to the other goes over HTTP between two processes."""
+"""H245, H085, H246, H475, H658 with two hubs a person runs: what one says to the other goes over HTTP between two processes."""
 from __future__ import annotations
 
 import json
@@ -49,7 +49,7 @@ def join(home, laptop, room: str, permissions: list[str]) -> str:
     accept(home, asked["task_id"], "invitations", "approved")
     bundle = home.json("POST", f"/api/room-peers/invitations/{asked['invitation']['id']}/bundle", {})
     link = laptop.json("POST", "/api/room-peers/links", {"bundle": bundle["bundle"]})["link"]
-    (member,) = home.json("GET", "/api/room-peers")["members"]
+    member = home.json("GET", "/api/room-peers")["members"][-1]
     assert member["key_fingerprint"] == laptop.json("GET", "/api/room-peers")["key_fingerprint"]
     accept(home, member["confirm_task_id"], "members", "active")
     return link["id"]
@@ -59,42 +59,99 @@ def said(hub, room: str) -> list[str]:
     return [row["text"] for row in hub.json("GET", f"/api/rooms/{room}/history")["history"]]
 
 
-def test_a_room_outlives_the_hub_that_held_it_and_goes_back_to_it(tmp_path):
-    with two_hubs(tmp_path) as (home, laptop):
-        room = home.json("POST", "/api/rooms", {"name": "Trip"})["room"]["id"]
-        home.json("POST", f"/api/rooms/{room}/message", {"message": "Lisbon in May?"})
-        link = join(home, laptop, room, ["follow", "stand_in"])
-        copied = laptop.json("PUT", f"/api/room-peers/links/{link}/follow", {"on": True})["link"]["copy"]
-        assert (copied["role"], copied["epoch"], copied["problem"]) == ("replica", 1, "") and said(laptop, room) == said(home, room)
-        status, answer = laptop.request("POST", f"/api/rooms/{room}/message", {"message": "a copy takes no message"})
-        assert (status, json.loads(answer)["error"]) == (409, "room_not_authority")
+@pytest.fixture(scope="module")
+def pair(tmp_path_factory):
+    """Two hubs for the stories that need nothing special of them; each makes a room of its own."""
+    with two_hubs(tmp_path_factory.mktemp("pair")) as hubs:
+        yield hubs
 
-        port = home.port
-        home.kill()
-        assert laptop.json("POST", f"/api/room-peers/links/{link}/sync")["link"]["copy"]["problem"] == "transport_failed"
-        status, answer = laptop.request("POST", f"/api/rooms/{room}/promote", {"confirm": True, "expected_epoch": 7})
-        assert (status, json.loads(answer)["error"]) == (409, "stale_epoch")
-        # H475: home may only be out of reach, and the laptop cannot tell. The owner can.
-        status, answer = laptop.request("POST", f"/api/rooms/{room}/promote", {"confirm": True, "expected_epoch": 1})
-        assert (status, json.loads(answer)["error"]) == (409, "holder_may_write")
-        assert laptop.json("POST", f"/api/rooms/{room}/promote", {
-            "confirm": True, "expected_epoch": 1, "holder_off": True})["authority_epoch"] == 2
-        laptop.json("POST", f"/api/rooms/{room}/message", {"message": "I booked it"})
 
-        # Home starts again, and the laptop's next round may come before or after this: home takes no message either way.
-        home.start(port=port)
-        status, answer = home.request("POST", f"/api/rooms/{room}/message", {"message": "I am back"})
-        assert status == 409 and json.loads(answer)["error"] in ("holder_unconfirmed", "room_not_authority", "room_fenced"), answer
-        assert laptop.json("POST", f"/api/room-peers/links/{link}/sync")["link"]["copy"]["problem"] == ""
-        assert len(home.json("GET", "/api/rooms")["rooms"]) == 1
-        assert said(home, room) == said(laptop, room) and "I booked it" in said(home, room)
-        status, answer = home.request("POST", f"/api/rooms/{room}/message", {"message": "I am back"})
-        assert (status, json.loads(answer)["error"]) == (409, "room_not_authority")
-        # The way back: home waits for the laptop's next round, half a minute at most, and the laptop lets go first.
-        assert home.json("POST", f"/api/rooms/{room}/promote", {"confirm": True, "expected_epoch": 2})["authority_epoch"] == 3
-        home.json("POST", f"/api/rooms/{room}/message", {"message": "I am back"})
-        assert laptop.json("POST", f"/api/room-peers/links/{link}/sync")["link"]["copy"]["role"] == "replica"
-        assert said(laptop, room) == said(home, room) and "I am back" in said(laptop, room)
+def test_a_room_outlives_the_hub_that_held_it_and_goes_back_to_it(pair):
+    home, laptop = pair
+    room = home.json("POST", "/api/rooms", {"name": "Trip"})["room"]["id"]
+    home.json("POST", f"/api/rooms/{room}/message", {"message": "Lisbon in May?"})
+    link = join(home, laptop, room, ["follow", "stand_in"])
+    copied = laptop.json("PUT", f"/api/room-peers/links/{link}/follow", {"on": True})["link"]["copy"]
+    assert (copied["role"], copied["epoch"], copied["problem"]) == ("replica", 1, "") and said(laptop, room) == said(home, room)
+    status, answer = laptop.request("POST", f"/api/rooms/{room}/message", {"message": "a copy takes no message"})
+    assert (status, json.loads(answer)["error"]) == (409, "room_not_authority")
+
+    port = home.port
+    home.kill()
+    assert laptop.json("POST", f"/api/room-peers/links/{link}/sync")["link"]["copy"]["problem"] == "transport_failed"
+    status, answer = laptop.request("POST", f"/api/rooms/{room}/promote", {"confirm": True, "expected_epoch": 7})
+    assert (status, json.loads(answer)["error"]) == (409, "stale_epoch")
+    # H475: home may only be out of reach, and the laptop cannot tell. The owner can.
+    status, answer = laptop.request("POST", f"/api/rooms/{room}/promote", {"confirm": True, "expected_epoch": 1})
+    assert (status, json.loads(answer)["error"]) == (409, "holder_may_write")
+    assert laptop.json("POST", f"/api/rooms/{room}/promote", {
+        "confirm": True, "expected_epoch": 1, "holder_off": True})["authority_epoch"] == 2
+    laptop.json("POST", f"/api/rooms/{room}/message", {"message": "I booked it"})
+
+    # Home starts again, and the laptop's next round may come before or after this: home takes no message either way.
+    home.start(port=port)
+    status, answer = home.request("POST", f"/api/rooms/{room}/message", {"message": "I am back"})
+    assert status == 409 and json.loads(answer)["error"] in ("holder_unconfirmed", "room_not_authority", "room_fenced"), answer
+    assert laptop.json("POST", f"/api/room-peers/links/{link}/sync")["link"]["copy"]["problem"] == ""
+    assert not [one["name"] for one in home.json("GET", "/api/rooms")["rooms"] if "only here" in one["name"]]
+    assert said(home, room) == said(laptop, room) and "I booked it" in said(home, room)
+    status, answer = home.request("POST", f"/api/rooms/{room}/message", {"message": "I am back"})
+    assert (status, json.loads(answer)["error"]) == (409, "room_not_authority")
+    # The way back: home waits for the laptop's next round, half a minute at most, and the laptop lets go first.
+    assert home.json("POST", f"/api/rooms/{room}/promote", {"confirm": True, "expected_epoch": 2})["authority_epoch"] == 3
+    home.json("POST", f"/api/rooms/{room}/message", {"message": "I am back"})
+    assert laptop.json("POST", f"/api/room-peers/links/{link}/sync")["link"]["copy"]["role"] == "replica"
+    assert said(laptop, room) == said(home, room) and "I am back" in said(laptop, room)
+
+
+def test_h658_two_running_hubs_exchange_messages_in_order_until_the_member_is_revoked(pair):
+    home, laptop = pair
+    # What the laptop is never to see: another room, an earlier message, what home knows about its owner, the room's description.
+    other = home.json("POST", "/api/rooms", {"name": "Private"})["room"]["id"]
+    home.json("POST", f"/api/rooms/{other}/message", {"message": "MARK-OTHER-ROOM"})
+    home.json("POST", "/chat", {"message": "Remember this: MARK-MEMORY is the code of the garage"})
+    room = home.json("POST", "/api/rooms", {"name": "Trip", "agents": ["jarvis", "friday"]})["room"]["id"]
+    home.json("POST", f"/api/rooms/{room}/message", {"message": "MARK-EARLIER"})
+    link = join(home, laptop, room, ["message", "read"])
+    path = f"/api/room-peers/links/{link}/messages"
+    assert laptop.json("GET", path)["said"] == []
+
+    # Two messages, the first of them sent twice, while home answers slowly.
+    asked = len(home.model.requests)
+    # The member's conversation goes on, so the second question comes with the first; the newest word decides.
+    home.model.reply = lambda _system, prompt: (time.sleep(0.4), "re bravo" if "bravo" in prompt else "re alpha")[1]
+    one = laptop.json("POST", path, {"text": "@friday alpha", "client_event_id": "event-0001"})["message"]
+    assert laptop.json("POST", path, {"text": "@friday alpha", "client_event_id": "event-0001"})["message"]["seq"] == one["seq"]
+    two = laptop.json("POST", path, {"text": "bravo", "client_event_id": "event-0002"})["message"]
+    assert two["seq"] > one["seq"]
+    said: list[dict] = []
+
+    def all_there():
+        said.extend(laptop.json("GET", f"{path}?after={said[-1]['seq'] if said else 0}&wait=5")["said"])
+        return len(said) >= 4
+
+    until(laptop, all_there)
+    assert [row["seq"] for row in said] == sorted({row["seq"] for row in said}) and len(said) == 4
+    assert [(row["text"], row["from"]) for row in said if row["from"]["kind"] == "member"] == [
+        (text, {"kind": "member", "name": "laptop", "you": True}) for text in ("@friday alpha", "bravo")]
+    answers = [row for row in said if row["from"]["kind"] == "agent"]
+    assert [(row["answers"], row["from"]["name"]) for row in answers] == [(one["seq"], "friday"), (two["seq"], "jarvis")]
+    assert "re alpha" in answers[0]["text"] and "re bravo" in answers[1]["text"]
+    read = json.dumps([row["body"] for row in home.model.requests[asked:]], ensure_ascii=False)
+    assert "MARK-" not in json.dumps(said) and "MARK-" not in read and "alpha" in read
+
+    # Revoked while an answer is being written and the laptop waits for it: it gets neither, and home keeps the room.
+    home.model.reply = lambda _system, _prompt: (time.sleep(3), "MARK-LATE")[1]
+    laptop.json("POST", path, {"text": "three", "client_event_id": "event-0003"})
+    member = home.json("GET", "/api/room-peers")["members"][-1]
+    home.json("DELETE", f"/api/room-peers/members/{member['id']}")
+    for method, body in (("GET", None), ("POST", {"text": "four", "client_event_id": "event-0004"})):
+        status, answer = laptop.request(method, path, body)
+        assert status in (403, 409) and json.loads(answer)["reason"] in ("membership_revoked", "link_revoked"), answer
+        assert b"MARK-LATE" not in answer
+    assert laptop.json("GET", "/api/room-peers")["links"][-1]["status"] == "revoked"
+    kept = [row["text"] for row in home.json("GET", f"/api/rooms/{room}/history")["history"]]
+    assert "three" in kept and "four" not in kept
 
 
 def test_a_message_to_the_bot_of_one_hub_is_answered_by_the_other(tmp_path):

@@ -18,14 +18,14 @@ All of it answers 404 while ``JARVIS_ROOM_PEERS`` is off.
 
 import json
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
 from agents.core.room_lease import MAX_SECONDS, MIN_SECONDS
 from agents.core.routers._deps import admin_guard, audit_door
-from agents.core.web_helpers import nocache_json
+from agents.core.web_helpers import nocache_json, shown_json
 
 router = APIRouter(tags=["room-peers"])
 
@@ -242,6 +242,45 @@ async def room_peers_chats(link_id: str, body: ChatsBody):
         return _unavailable()
     try:
         return nocache_json({"ok": True, "link": relay.give(link_id, [chat.model_dump() for chat in body.chats])})
+    except RoomPeerError as exc:
+        return _refusal(exc)
+
+
+class SayBody(BaseModel):
+    text: str = Field(..., min_length=1, max_length=16_000, pattern=r"\S")
+    client_event_id: str = Field(..., min_length=8, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")      # sent again, it is one message
+
+
+def _relay():
+    orch = get_orch()
+    return getattr(orch, "room_relay", None) if orch else None
+
+
+@router.get("/api/room-peers/links/{link_id}/messages", dependencies=[Depends(admin_guard)])
+async def room_peers_read(link_id: str, after: int = Query(0, ge=0), wait: float = Query(0, ge=0, le=15)):
+    """H658 — what was said in the room behind this link since this hub joined it, in its order, after message ``after``.
+    ``wait``: seconds to wait for something new. Nothing of it is kept on this hub."""
+    from agents.core.room_peers import RoomPeerError
+
+    relay = _relay()
+    if relay is None:
+        return _unavailable()
+    try:
+        return shown_json({"ok": True, **await relay.read(link_id, after=after, wait=wait)})
+    except RoomPeerError as exc:
+        return _refusal(exc)
+
+
+@router.post("/api/room-peers/links/{link_id}/messages", dependencies=[Depends(admin_guard)])
+async def room_peers_say(link_id: str, body: SayBody):
+    """H658 — write in the room behind this link, under the name this hub was invited by. An agent there answers."""
+    from agents.core.room_peers import RoomPeerError
+
+    relay = _relay()
+    if relay is None:
+        return _unavailable()
+    try:
+        return nocache_json({"ok": True, "message": await relay.say(link_id, body.text, event_id=body.client_event_id)})
     except RoomPeerError as exc:
         return _refusal(exc)
 
