@@ -189,7 +189,7 @@ nerva update repair                          # the same, while the command line 
 | Part | What the repair does |
 | --- | --- |
 | git | uses another git of this computer when the one on the PATH does not start; when there is none, says where to get one |
-| environment | makes a new `.venv` when its Python does not start, and keeps the old one as `.venv.damaged-<time>`; puts a missing pip back |
+| environment | makes a new `.venv` when its Python does not start, and keeps the old one as `.venv.damaged-<time>` (as big as a whole install: delete it when you like, an uninstall removes it); puts a missing pip back |
 | update | goes back from an update that was cut off, as above |
 | files | puts back code files that are empty or cut short; `--files` also puts back missing ones |
 | packages | installs what differs from the pinned lock, and again what has lost files |

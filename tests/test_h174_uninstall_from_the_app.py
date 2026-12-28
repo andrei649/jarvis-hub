@@ -580,6 +580,20 @@ def test_the_folder_of_the_copies_a_forget_keeps_is_no_profile(app):
     assert not list(mine.iterdir()) and not list(others.iterdir())
 
 
+def test_an_environment_that_a_repair_kept_aside_is_on_the_list_and_goes_with_the_program(app):
+    """H623 — it is as big as a whole install, and an uninstall left it there without a word."""
+    aside = app.checkout / ".venv.damaged-20260101-101010"
+    aside.mkdir()
+    (aside / "big").write_bytes(b"1234567")
+    rows = {row["path"]: row for row in _shown(app)["removes"]}
+    assert (rows[str(aside)]["what"], rows[str(aside)]["bytes"]) == ("program", 7)
+    assert str(aside) in {row["path"] for row in _shown(app, "desktop_app")["keeps"]}
+    asked = _ask(app).json()
+    _decide(app, asked["task_id"])
+    assert _helper(app, asked) == 0 and not aside.exists() and not (app.checkout / ".venv").exists()
+    assert f"removed: {aside}" in Path(asked["receipt"]).read_text(encoding="utf-8")
+
+
 def test_the_helper_removes_nothing_but_the_approved_list_and_names_what_is_left(app, monkeypatch):
     asked = _ask(app).json()
     _decide(app, asked["task_id"])

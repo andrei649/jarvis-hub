@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agents.core import install_method
+from agents.core import install_method, uninstall
 from scripts import bootstrap, doctor, install_acceptance
 from tests.test_h624_update_apply import _env, _wheel
 from tests.test_h695_repair_a_damaged_install import CODE
@@ -291,7 +291,8 @@ def test_the_command_the_doctor_prints_repairs_a_broken_install(unpacked):
     assert done.returncode == 0, done.stdout + done.stderr
     rows = i.check()
     assert (rows["venv"]["reason"], rows["packages"]["reason"]) == ("venv_ok", "packages_ok"), done.stdout
-    assert list(i.root.glob(".venv.damaged-*"))                               # kept aside, not deleted
+    (aside,) = i.root.glob(".venv.damaged-*")                                 # kept, until an uninstall
+    assert [row["path"] for row in uninstall.plan_uninstall(i.root)["targets"]] == [".venv", aside.name]
 
 
 def test_a_doctor_whose_own_package_is_damaged_still_names_the_command(unpacked):

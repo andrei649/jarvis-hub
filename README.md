@@ -144,7 +144,7 @@ only what ships: nothing of yours is deleted, the HUD says SAFE MODE, and a norm
 
 _Changed your mind?_ **Settings → Restart and update → Uninstall** shows what goes and removes it after
 your approval, or `./uninstall.sh --confirm` (`UNINSTALL.bat` on Windows) removes the
-installer-created Python environment (`.venv/`). Files outside the current installer footprint are preserved.
+installer-created Python environment (`.venv/`, and any damaged one a repair kept beside it). Files outside the current installer footprint are preserved.
 Your data stays unless you choose to erase it too (`--purge-data` in the terminal).
 
 - **HUD:** http://127.0.0.1:8080/ — the **V2 cockpit** (primary HUD; legacy HUD at `/v1`, override with `JARVIS_HUD=v1`)

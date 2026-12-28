@@ -115,7 +115,7 @@ Stdlib-only, so it runs before any dependency exists, and tested with fakes
 | step | what | named failure |
 |---|---|---|
 | `python` | floor check `>= 3.12` | `python_too_old:<have><<want>` |
-| `venv` | `python -m venv .venv` once; re-runs reuse it. One whose Python does not start any more (the system's Python was upgraded or removed) is kept as `.venv.damaged-<time>` and made again | `venv_create_failed`, `venv_in_use`, `venv_ownership_refused` |
+| `venv` | `python -m venv .venv` once; re-runs reuse it. One whose Python does not start any more (the system's Python was upgraded or removed) is kept as `.venv.damaged-<time>` and made again; an uninstall removes the kept one, and you may delete it sooner | `venv_create_failed`, `venv_in_use`, `venv_ownership_refused` |
 | `deps` | `pip install --require-hashes -r requirements-beta.lock` (`--unlocked` → `requirements-beta.txt`) | `pip_install_failed`, `requirements_missing`, `requirements_lock_unreadable` |
 | `clock` | starts the activation clock in the data folder the hub will use: the time to your first accepted action counts from here. Stays on this computer; a re-run or an update never resets it | never fails the install: `not_started:<why>` is a note, and the hub's first start makes a clock marked as inferred |
 | `runtimes` | loopback probes for Ollama / LM Studio + an accelerator hint; report only | never fails (`no_local_runtime` is a note) |
@@ -381,8 +381,8 @@ by the service manager.
   what went. Where this cannot work (a container, a Windows service or sign-in task, a hub that the desktop app
   runs, a timer set by `jobs.wake`), the page says why and what to do.
 - Uninstall in a terminal, with Nerva stopped: `./uninstall.sh --confirm` / `UNINSTALL.bat` removes
-  `.venv` and **never** touches your data root (`agents/core/uninstall.py`, cross-checked against
-  the installers by `tests/test_uninstall.py`).
+  `.venv`, and any `.venv.damaged-<time>` a repair kept beside it, and **never** touches your data root
+  (`agents/core/uninstall.py`, cross-checked against the installers by `tests/test_uninstall.py`).
 
 ## Troubleshooting by reason
 

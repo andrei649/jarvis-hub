@@ -112,6 +112,27 @@ def test_run_removes_only_installer_targets(app_root):
     assert (app_root / "memory_logs" / "settings.db").read_text() == "not-a-real-db"
 
 
+def test_environments_a_repair_kept_aside_go_too_and_a_folder_of_the_owner_with_a_like_name_stays(app_root, monkeypatch):
+    """H623 — each repair of a dead ``.venv`` keeps the old one, as big as a whole install, and nothing removed them."""
+    from scripts import bootstrap
+
+    made = []
+    for stamp in ("20260101-101010", "20260102-101010"):
+        monkeypatch.setattr(bootstrap.time, "strftime", lambda *_, at=stamp: at)
+        bootstrap._set_aside(app_root / ".venv", "the test says so")
+        made.append(f".venv.damaged-{stamp}")
+        (app_root / ".venv").mkdir()
+    mine = [app_root / name for name in (".venv.damaged-notes", ".venv.damaged-20260101-101010.bak", ".venv-browser")]
+    for folder in mine:
+        (folder / "x").mkdir(parents=True)
+    assert [row["path"] for row in un.plan_uninstall(app_root)["targets"]] == [".venv", *made]
+    report = un.run_uninstall(app_root, keep_venv=True)      # Windows without a Python of its own: .venv alone is locked
+    assert report["removed"] == made and report["not_removed"] == [".venv"]
+    report = un.run_uninstall(app_root)
+    assert report["ok"] is True and report["removed"] == [".venv"]
+    assert not list(app_root.glob(".venv.damaged-2026010?-101010")) and all((folder / "x").is_dir() for folder in mine)
+
+
 def test_run_is_idempotent(app_root):
     first = un.run_uninstall(app_root)
     assert first["ok"] is True

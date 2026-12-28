@@ -126,7 +126,7 @@ def removals(mode: str, root: Path, data: Path) -> list[dict]:
         for path in service_files(root):        # the file, and the link that starts it at sign-in
             rows += [_row(link, "service") for link in sorted(path.parent.glob(f"*.wants/{path.name}"))]
             rows.append(_row(path, "service"))
-        rows += [_row(root / name, "program") for name in uninstall.UNINSTALL_TARGETS
+        rows += [_row(root / name, "program") for name in uninstall.program_targets(root)
                  if uninstall._kind(root / name) != "absent"]
     rows += [_row(row["path"], _ROLE[row["role"]], row["action"])
              for row in uninstall.desktop_app_targets(app_root=root) if row["exists"] and row["action"] != "manual"]
@@ -207,7 +207,7 @@ def keeps(mode: str, root: Path, data: Path, erased: dict | None) -> list[dict]:
     rows = [_stay(row["path"], "package_manager", row.get("hint", ""))
             for row in uninstall.desktop_app_targets(app_root=root) if row["exists"] and row["action"] == "manual"]
     if mode == DESKTOP:
-        return [_stay(root / name, "program") for name in uninstall.UNINSTALL_TARGETS
+        return [_stay(root / name, "program") for name in uninstall.program_targets(root)
                 if uninstall._kind(root / name) != "absent"] + [_stay(data, "your_data")] + rows
     rows = [_stay(root, "code"), *rows, *_other_services(root)]
     env = root / ".env"

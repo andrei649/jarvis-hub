@@ -264,6 +264,8 @@ class Round:
         self.run(["cmd", "/d", "/c", "UNINSTALL.bat", "/CONFIRM"] if WINDOWS else ["bash", "./uninstall.sh", "--confirm"], root)
         if (root / ".venv").exists():
             raise StepFailed(".venv is still there after the uninstall")
+        if left := list(root.glob(".venv.damaged-*")):           # the repairs before it kept them aside
+            raise StepFailed(f"the uninstaller left {left}")
         self.data_is_there(root)
 
     # ── the parts of a round ──────────────────────────────────────────────────
