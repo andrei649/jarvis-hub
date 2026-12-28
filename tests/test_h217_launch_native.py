@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import ssl
 import subprocess
 import sys
@@ -56,9 +57,17 @@ def on_the_windows_drive():
         here, there = Path(wsl_paths.drives()["c"]) / name, f"C:\\{name}"
     here.mkdir()
     yield here, there
-    import shutil
-
     shutil.rmtree(here)
+
+
+def _how_the_folder_is_held(folder):
+    """What a failed write on the other side's drive is to be read against: the owner, the mode and the mount."""
+    if WINDOWS:
+        return None
+    info = os.stat(folder)
+    mounts = Path("/proc/self/mounts").read_text(encoding="utf-8").splitlines()
+    return {"user": os.getuid(), "owner": info.st_uid, "mode": oct(info.st_mode),
+            "mounts": [line for line in mounts if "drvfs" in line or line.split()[1].startswith("/mnt/")]}
 
 
 def test_nerva_knows_which_side_it_is_on():
@@ -94,12 +103,19 @@ async def test_a_sign_of_cmd_never_becomes_a_command_of_its_own(ask, tmp_path):
 
 
 async def test_dir_is_a_word_of_cmd_on_windows_and_a_program_here(ask, monkeypatch):
-    if WINDOWS:     # without the folders of Git for Windows, which has a dir.exe of its own
-        monkeypatch.setenv("PATH", os.path.join(os.environ["SYSTEMROOT"], "System32"))
+    if not WINDOWS:
+        assert (await ask("dir"))["ok"]
+        return
+    # Git for Windows has a dir.exe of its own, and a program that only the saved PATH of Windows names is still
+    # found, so this PATH alone does not take it away: "dir" is then that program.
+    system32 = os.path.join(os.environ["SYSTEMROOT"], "System32")
+    monkeypatch.setenv("PATH", system32)
+    installed = shutil.which("dir", path=os.pathsep.join((system32, host_programs.saved_path())))
     done = await ask("dir")
-    assert done.get("reason") == host_programs.SHELL_WORD if WINDOWS else done["ok"]
-    if WINDOWS:
-        assert (await ask("cmd /c dir"))["ok"]                     # the way out that the refusal names
+    assert done["ok"] if installed else done.get("reason") == host_programs.SHELL_WORD, (installed, done)
+    refused = await ask("ver")                                         # no program has this name
+    assert refused.get("reason") == host_programs.SHELL_WORD, refused
+    assert (await ask("cmd /c ver"))["ok"]                             # the way out that the refusal names
 
 
 async def test_a_name_that_is_nowhere_is_not_found_on_either_side(ask):
@@ -120,7 +136,7 @@ async def test_a_path_of_the_other_side_reaches_the_file_and_the_folder(ask, mon
     monkeypatch.setenv("JARVIS_FILE_ROOTS", there)
     tools = FileTools(FileScope.from_env(), snapshots=SnapshotStore(tmp_path / "kept"))
     wrote = await tools.write_file({"path": other + "ț.txt", "content": "ășț\r\n"}, approved=True)
-    assert wrote["ok"], wrote
+    assert wrote["ok"], (wrote, _how_the_folder_is_held(here))
     assert (here / "ț.txt").read_bytes() == "ășț\r\n".encode()
     assert "ășț" in str(await tools.read_file({"path": other + "ț.txt"}))
     assert (await tools.read_file({"path": other + ".." + other[-1] + "x"}))["reason"] == "outside_scope"
