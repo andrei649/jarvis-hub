@@ -135,6 +135,49 @@ def test_the_wake_word_and_a_stop_phrase_end_an_answer_that_is_not_heard_yet(hos
     assert host.model.ended == ["stopped"] and len(begun) == 1 and host.spoken == []
 
 
+def test_the_wake_word_and_a_stop_phrase_are_heard_while_another_question_waits_for_the_answer_to_be_written(
+        host, voice_settings):  # noqa: F811
+    voice_settings(talk_over="quiet")
+    host.asked[:] = ["tell me about the harbour", "and the lighthouse", "stop"]
+    ask(host)
+    talk_over(host, 0.8)
+    until(lambda: host.channel.pipeline._understood)       # it waits until the first answer is written
+    host.recordings.clear()
+    ask(host)
+    until(lambda: host.model.ended)
+    until(lambda: not host.channel.pipeline._exchanges)
+    assert host.model.ended == ["stopped"]
+    assert not [call for call in host.model.calls if "and the lighthouse" in call["prompt"]]
+
+
+def test_what_a_stopped_turn_left_running_can_still_speak_when_it_is_done(host, monkeypatch, voice_settings):  # noqa: F811
+    voice_settings(talk_over="quiet")
+    write, left = host.model.generate_stream, {}
+
+    async def with_work_beside(*args, **options):
+        done = asyncio.Event()
+
+        async def later():
+            await done.wait()
+            return await host.channel.send("Your export is ready.")
+
+        left.setdefault("work", (done, asyncio.create_task(later())))
+        return await write(*args, **options)
+
+    monkeypatch.setattr(host.model, "generate_stream", with_work_beside)
+    host.asked.append("stop")
+    ask(host)
+    talk_over(host, 0.8)
+    until(lambda: host.model.ended)
+    until(lambda: not host.channel.pipeline._exchanges)
+
+    async def finish():
+        left["work"][0].set()
+        return await left["work"][1]
+
+    assert host.call(finish).status == "sent" and host.spoken[-1] == "Your export is ready."
+
+
 async def test_a_satellite_that_heard_a_stop_phrase_gets_no_turn(app):  # noqa: F811
     from agents.core.voice.wyoming import WyomingEvent, WyomingServer
 

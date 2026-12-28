@@ -60,6 +60,7 @@ async function holdAndTalk(page: Page, room: Room) {
 async function letGo(page: Page) { await page.keyboard.up('Space'); await page.keyboard.up('Shift'); await page.keyboard.up('Control'); }
 
 test('one key talks from the Trust page and from the wall, and what was said is sent once', async ({ page }) => {
+  test.setTimeout(180_000);                        // the answer is written slowly, and this waits until it has been read
   const room = await furnish(page);
   try {
     const seen = await open(page, '/v2/trust', [{ text: 'tell me about the harbour' }, { text: 'and the lighthouse' }]);

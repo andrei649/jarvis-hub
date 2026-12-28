@@ -171,8 +171,8 @@ class VoiceChannel(ChannelAdapter):
             logger.warning("TTS not available")
             return SendResult.refused("no_speech_output")
         turn = _TURN.get()
-        if turn is not None and turn["over"]:
-            return SendResult.sent()             # H532: silence is what was asked for; the tone said that it ended
+        if turn is not None and turn["over"] and any(turn is other for other in self._turns):
+            return SendResult.sent()             # H532: silence is what was asked for; what outlives the turn does speak
         _said()
         try:
             audio_path = await self.pipeline.tts.speak(

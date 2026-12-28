@@ -50,7 +50,7 @@ To choose the words that end a conversation, or the key:
 
 ```bash
 nerva config set voice.stop_phrases "stop, that is all"
-nerva config set voice.talk_key alt+t
+nerva config set voice.talk_key mod+shift+l
 ```
 
 `voice.cues` switches the tones off, and `voice.silence_ms` is the pause that ends what you say. An open page takes a new key when it is loaded again. In one browser, **TONES** in **Voice settings…** and the list of keys (**Ctrl+/**) have their own choice.

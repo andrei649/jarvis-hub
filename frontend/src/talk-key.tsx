@@ -87,7 +87,7 @@ export function useTalkKey({ voice, overrides, mic, trusted, room = false, disab
       v.stop(true); void v.start();
       return;
     }
-    if (was.mine) { sent.current = true; v.finish(); }
+    if (was.mine) { sent.current = !!v.active; v.finish(); }     // before the microphone opened nothing was recorded
   };
   /** Not a letting go: what was recorded is thrown away. */
   const cut = useCallback(() => {
@@ -155,7 +155,7 @@ export function useTalkKey({ voice, overrides, mic, trusted, room = false, disab
       // Still held: the recording ended by itself, and nothing listens to the key any more.
       if (ended) setNote('over');
       else if (mine && (held || sent.current) && !heard && !failed) setNote('nothing');
-      end();
+      end(); sent.current = false;          // Escape is the page's again
       if (!failed) setMine(false);
     }
     wasActive.current = active; wasFinished.current = finished;

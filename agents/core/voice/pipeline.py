@@ -71,6 +71,7 @@ class Utterance:
         self.started = started
         self.done = asyncio.Event()
         self.deaf_until = 0.0                    # a tone sounds: what comes in is not somebody
+        self.beside: asyncio.Task | None = None  # what understands it while an answer is written to its end
         self._seconds = self._quiet = 0.0
         self._pause = client_config.silence_ms(client_config.HUB_SILENCE_MS) / 1000
 
@@ -157,16 +158,18 @@ class VoicePipeline:
     async def _capture_and_process(self, wake_word: str):
         # H222: say what the host's mic path is doing, and fall back when it is done.
         self._exchanges += 1
+        called = bool(wake_word)             # they speak after the word; what waits already was said before it
         try:
             while True:
                 listening.set_state(listening.HUB, "listening")
-                if self._understood is not None:
+                if self._understood is not None and not called:
                     self._interruption, text, self._understood = None, self._understood, None
                     await self._answer_one(text)
                 else:
-                    recording = await self._what_was_said()
+                    recording = await (self._record_audio() if called else self._what_was_said())
                     self._cue_beside("stop" if recording else "end")
                     await self._answer_one(recording=recording)
+                called = False
                 if self._interruption is None:
                     return
         finally:
@@ -207,6 +210,8 @@ class VoicePipeline:
         logger.info(f"STT: {text}")
         if not client_config.is_stop_phrase(text):
             return text
+        if self._interruption is not None and self._interruption.began <= self._heard_from:
+            self._interruption = self._understood = None     # a question from before the stop is not asked either
         if self.on_stop is not None:
             self.on_stop()
         await self._cue("end")
@@ -219,17 +224,21 @@ class VoicePipeline:
         try:
             return await self.on_transcription(text)
         finally:
-            if self._interruption is None or self._talk_over != "quiet":
+            said = self._interruption
+            if said is None or self._talk_over != "quiet" or said.beside not in (None, beside):
                 beside.cancel()
             else:
                 await beside
 
     async def _understand_beside(self) -> None:
-        while self._interruption is None or self._talk_over != "quiet":
+        while (said := self._interruption) is None or said.beside is not None or self._talk_over != "quiet":
             await asyncio.sleep(LOOK_S)
-        recording = await self._recorded(self._interruption)
+        said.beside = asyncio.current_task()     # once: a second exchange waits for its own
+        recording = await self._recorded(said)
         self._cue_beside("stop")
         words = await self._understand(recording) if recording else ""
+        if self._interruption is not said:       # a stop phrase came after it
+            return
         if words:
             self._understood = words
         else:

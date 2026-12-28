@@ -73,7 +73,7 @@ cases, `frontend/src/test/voice-control-cases.json`.
 |---------|---------|---------|
 | `voice.stop_phrases` | `stop`, `gata`, `oprește-te`, `stop listening` | Said alone, one ends the conversation. Case, accents and punctuation do not count; one more word makes it a question. Empty: none does. |
 | `voice.cues` | on | The tones. **TONES** in the ⚙ popover overrides it for one browser. |
-| `voice.talk_key` | `mod+shift+space` | `mod` is Ctrl, on a Mac also Cmd. Empty: no key. The Keyboard shortcuts panel (`mod+/`) overrides it for one browser. |
+| `voice.talk_key` | `mod+shift+space` | `mod` is Ctrl, on a Mac also Cmd. `alt` with a letter does not work on a Mac, where Option types another sign. Empty: no key. The Keyboard shortcuts panel (`mod+/`) overrides it for one browser. |
 | `voice.silence_ms` | 0 | The pause that ends a sentence. 0 is 1100 ms on a page and 1500 ms at the hub's microphone. |
 
 - **A stop phrase only ends things.** `POST /api/voice/stt` adds `"stop": true` to such a transcript and the client sends

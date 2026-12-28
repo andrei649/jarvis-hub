@@ -138,6 +138,22 @@ describe('the talk key', () => {
     expect(note()).toBe('Thrown away. Nothing was sent.');
   });
 
+  it('Escape is the page\'s again once that is over: it does not end a conversation that the button began', async () => {
+    await open('/v2');
+    down(); await tick(500); await speak(); up(); await tick(3000);
+    expect(asked).toHaveLength(1);
+    let understood = (_: any) => {};
+    const answers = vi.mocked(global.fetch).getMockImplementation()!;
+    vi.mocked(global.fetch).mockImplementation(((url: any, init: any) => String(url).includes('/api/voice/stt')
+      ? new Promise((done) => { understood = done; }) : answers(url, init)) as any);
+    await act(async () => { fireEvent.click(document.querySelector('.n-composer__voice')!); });
+    await tick(400); await speak(); await tick(1500);
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(true);
+    await act(async () => { understood(json({ text: 'and tomorrow' })); });
+    await tick(500);
+    expect(asked).toEqual(['what is on today', 'and tomorrow']);
+  });
+
   it('muting while it is held throws the recording away', async () => {
     await open();
     down(); await tick(500); await speak();
