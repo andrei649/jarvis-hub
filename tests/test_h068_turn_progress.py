@@ -7,10 +7,10 @@ gateway, the turn, the channel manager, the delivery ledger and the approval que
 from __future__ import annotations
 
 import asyncio
-import time
 import contextvars
 import json
 import threading
+import time
 
 import httpx
 import pytest
