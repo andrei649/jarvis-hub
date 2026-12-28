@@ -35,6 +35,7 @@ RULES = [
     # served shells / infra
     ("/v2", "shell"),
     ("/v1/capabilities", "NOT_IN_HUD"),  # external-client chat/session protocol discovery
+    ("/v1/runs", "NOT_IN_HUD"),  # H476: the owner's own programs; the conversation and the approvals show in the HUD
     ("/v1/nous", "NOT_IN_HUD"),  # H041: programs on this computer; Integrations opens and closes it
     ("/v1", "shell"),
     ("/static", "shell"),
@@ -681,6 +682,15 @@ MACHINE_FACING: dict[str, str] = {
     # on the box (python -m agents.core.openai_api keys issue). POST /v1/chat/completions is not
     # listed only because a client file already spells that path for an outbound provider.
     "/v1/models": "OpenAI-compatible API: model list for external chat apps (bearer API key)",
+    # H476: a run is started and followed by the owner's own program. The HUD talks through
+    # /chat/stream; the run's conversation is in History and its approvals are in the inbox.
+    "/v1/runs": "H476: the owner's programs start and list long agent runs (docs/RUNS_API.md)",
+    "/v1/runs/{run_id}": "H476: the owner's programs poll a run",
+    "/v1/runs/{run_id}/events": "H476: the owner's programs follow a run as SSE",
+    "/v1/runs/{run_id}/stop": "H476: the owner's programs stop a run",
+    "/v1/runs/{run_id}/steer": "H476: the owner's programs guide a run",
+    "/v1/runs/{run_id}/answer": "H476: the owner's programs answer a question of a run",
+    "/v1/runs/{run_id}/approval": "H476: the owner's programs answer an approval of a run; the inbox shows it too",
     "/v1/nous/chat/completions": "H041: replies from the owner's Nous Portal model, for programs on this computer "
                                  "(owner API key)",
     "/v1/nous/models": "H041: the model of the owner's Nous Portal account, for his own programs (bearer API key)",

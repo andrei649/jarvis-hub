@@ -262,6 +262,8 @@ class CheckpointManager:
         initialize_turn_events(self._conn)
         from .held_input import initialize as initialize_held_input
         initialize_held_input(self._conn)
+        from .http_runs import initialize as initialize_http_runs
+        initialize_http_runs(self._conn)
         from .own_messages import initialize as initialize_own_messages
         initialize_own_messages(self._conn)
         from .session_checkouts import initialize as initialize_checkouts

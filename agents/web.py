@@ -3257,13 +3257,19 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
 
 @app.post("/chat/stream", dependencies=[Depends(_user_guard), Depends(_same_profile)])
 async def chat_stream(req: ChatRequest, request: Request):
+    return await _stream_turn(req, request)
+
+
+async def _stream_turn(req: ChatRequest, request: Request, run=None):
+    """The checks of a streamed turn, then the turn. With *run* (``http_runs.Run``, H476) the hub holds
+    the turn and not this request: the events themselves are returned, or the response that refuses it."""
     _validate_strict_attachment_request(req)
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     req = _pin_sourced_destination(req, request)
     req = _held_request(req, request)
-    reconnect = "x-nerva-reconnect" in request.headers
-    binding = None
+    reconnect = run is None and "x-nerva-reconnect" in request.headers
+    binding = run.binding if run is not None else None
     if reconnect:
         # Without a conversation or a credential to check a later page against, the reply is
         # an ordinary stream: the missing response header tells the page it cannot resume.
@@ -3325,6 +3331,8 @@ async def chat_stream(req: ChatRequest, request: Request):
     pending_poll = request.headers.get("x-nerva-pending", "").strip().lower() == "poll"
     if not reads_questions(request):
         pending_poll = None         # H316: nobody reads a question there, so none is asked
+    if run is not None:
+        pending_poll = False        # H476: a run keeps its questions and says that it waits
     if reconnect and not (binding.bound() and chat_reconnect.make_room()):
         reconnect, binding = False, None
     from agents.core.memory.interrupted import copy_mode
@@ -3338,8 +3346,9 @@ async def chat_stream(req: ChatRequest, request: Request):
                            attached=expansion, own_words=req.message, pending_actor=actor, board_sources=verified_boards,
                            pending_current=lambda: actor is not None and http_actor(request) == actor,
                            refused=refused, tool_events=req.tool_events,
-                           turn_id=turn_interrupts.turn_id_from(request.headers.get(turn_interrupts.TURN_ID_HEADER)),
-                           pending_poll=pending_poll, pending_shows=shows_questions(request), pending_owner=lambda: http_owner(request),
+                           turn_id=(run.id if run is not None else
+                                    turn_interrupts.turn_id_from(request.headers.get(turn_interrupts.TURN_ID_HEADER))),
+                           pending_poll=pending_poll, pending_shows=run is not None or shows_questions(request), pending_owner=lambda: http_owner(request),
                             local_projects=direct_local_owner(request), still_bound=binding,
                             expected_session_instance=req.expected_session_instance,
                             entry=_held_entry(req, request),
@@ -3347,6 +3356,8 @@ async def chat_stream(req: ChatRequest, request: Request):
                                                 or request.headers.get("x-nerva-save-tool-outcomes") == "1"),
                             save_partial=keeps, message_model=model, read_as=_read_as(request),
                             turn_events=req.turn_events and _web_principal(request).admin)
+    if run is not None:
+        return stream
     if reconnect:
         return chat_reconnect.start(request, stream, binding)
     return StreamingResponse(
@@ -3467,6 +3478,8 @@ from agents.core.routers.chat_pending import router as _chat_pending_router  # n
 from agents.core.routers.chat_wire import router as _chat_wire_router  # noqa: E402
 app.include_router(_chat_pending_router)
 app.include_router(_chat_wire_router)   # H177: POST /chat/wire/ticket + the /chat/wire socket
+from agents.core.routers.http_runs import router as _http_runs_router  # noqa: E402
+app.include_router(_http_runs_router)   # H476: /v1/runs, one long agent run by its id
 # H165 — the owner's docs, read-only from an allowlist; user-guarded on the router.
 from agents.core.routers.help_docs import router as _help_docs_router  # noqa: E402
 

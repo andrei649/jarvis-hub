@@ -515,6 +515,9 @@ def running(session, instance) -> bool:
 
 def forget(session=None):
     """Invalidate before returning from erasure, even on a storage worker."""
+    from . import http_runs
+
+    http_runs.forget(session)
     with _lock:
         turns = [t for t in _live.values() if not session or session in t.still_bound.sessions]
         for turn in turns:
@@ -526,6 +529,9 @@ def forget(session=None):
 
 async def cancel(session=None):
     """Reap producers before erasure takes memory locks or shutdown closes stores."""
+    from . import http_runs
+
+    await http_runs.cancel(session)
     loop = asyncio.get_running_loop()
     with _lock:
         turns = [t for t in _live.values() if t.loop is loop and (not session or session in t.still_bound.sessions)]

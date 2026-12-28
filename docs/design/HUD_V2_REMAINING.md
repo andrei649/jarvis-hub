@@ -1063,6 +1063,8 @@ control or response schema is needed. See docs/project-session-id-validation-202
 
 Media catalog integrity (local backend candidate, 2026-10-09): new cloud-completion, ComfyUI and local OpenAI PNG catalog rows carry their producer SHA-256 checked on `md-*` delivery/export. Gallery previews remain metadata hints until download; export metadata distinguishes verified and unbound rows. No new HUD control or native negotiation is added, and legacy/other unsupplied producer rows plus standalone generated URLs remain outside this digest binding. H477 stays partial.
 
+Runs by id (H476): `/v1/runs` and its `/events`, `/stop`, `/steer`, `/answer` and `/approval` are for the owner's own programs (docs/RUNS_API.md). No page of their own: the run's conversation is in History and its approvals are on Decisions.
+
 Client protocol discovery (local candidate, 2026-10-09): `GET /v1/capabilities` now exposes the mounted chat/session wire contracts for external clients. This is a machine-readable API, with no new HUD control; existing browser and native transports keep their tested contracts. Live readiness remains `/api/capabilities`, and `/v1` remains the legacy HUD. Wider API discovery and compatibility negotiation remain open under H477.
 
 Native local integration (2026-10-09): completed command, memory-neighbor, advisory,

@@ -88,6 +88,7 @@
     {"slug": "admin-parity", "title": "The web pages and the terminal, compared", "path": "docs/ADMIN_PARITY.md", "group": "Settings and commands"},
     {"slug": "proxy", "title": "Behind a proxy", "path": "docs/PROXY.md", "group": "Settings and commands"},
     {"slug": "openai-api", "title": "Nerva for other programs", "path": "docs/OPENAI_COMPATIBLE_API.md", "group": "Settings and commands"},
+    {"slug": "runs-api", "title": "Long runs for your own programs", "path": "docs/RUNS_API.md", "group": "Settings and commands"},
     {"slug": "troubleshooting", "title": "Troubleshooting", "path": "docs/TROUBLESHOOTING.md", "group": "When something goes wrong"},
     {"slug": "credential-readiness", "title": "Which keys are missing", "path": "docs/credential-readiness.md", "group": "When something goes wrong"},
     {"slug": "logs", "title": "The log files", "path": "docs/cli-logs.md", "group": "When something goes wrong"}

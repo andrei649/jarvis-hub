@@ -1443,6 +1443,9 @@ class MemoryManager:
             else:
                 await self.conversation.clear()
             await self._clear_unfinished(session_id)
+            if (cp := getattr(self, "_checkpoint_mgr", None)) is not None and getattr(cp, "_conn", None) is not None:
+                from ..http_runs import clear as clear_runs
+                await asyncio.to_thread(clear_runs, cp, session_id)     # H476: what a run answered
 
     async def _clear_unfinished(self, session_id: str | None) -> None:
         cp = getattr(self, "_checkpoint_mgr", None)
