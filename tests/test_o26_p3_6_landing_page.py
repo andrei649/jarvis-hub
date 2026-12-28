@@ -89,11 +89,15 @@ def _agent_claims(text: str) -> list[int]:
 
 
 def _channels() -> set[str]:
-    """The channel adapters that ship, read from the code rather than listed again here."""
+    """The channel adapters that ship, read from the code rather than listed again here.
+
+    ``PackagedChannel`` carries the messenger of an extension that the owner adds; it is none by itself.
+    """
     names = set()
     for path in (ROOT / "agents" / "core" / "channels").glob("*.py"):
         names |= set(re.findall(r"^class (\w+)Channel\(ChannelAdapter\)", _read(path), re.M))
-    return {name.lower() for name in names}
+    assert "Packaged" in names
+    return {name.lower() for name in names - {"Packaged"}}
 
 
 def _is_true_floor(claim: int, actual: int) -> bool:
@@ -522,11 +526,38 @@ def _pages() -> tuple[dict[str, str], set[str]]:
     return modes, set(modes.values()) | set(area_names.values()) | panels
 
 
-def _drawn() -> str:
-    """Every word the interface can draw (its source without the tests), on one line."""
-    sources = [path for path in HUD_SRC.rglob("*.ts*")
-               if ".test." not in path.name and "test" not in path.relative_to(HUD_SRC).parts[:-1]]
-    return " ".join(_read(path) for path in sources if path.name != "schema.gen.ts").casefold()
+#: The pages with a register of their own, and the files that hold the words of what they show. A page that
+#: app.tsx draws with one component is read from there.
+WORDS_OF = {"Home": ("home/Home.tsx", "docket/strings.ts"), "Today": ("home/Home.tsx", "docket/strings.ts"),
+            "Trust": ("pages/TrustOverview.tsx",)}
+
+
+def _drawn(page: str) -> str:
+    """The code that draws *page*, without its comments: the words the page can show."""
+    if page in WORDS_OF:
+        code = " ".join(_read(HUD_SRC / name) for name in WORDS_OF[page])
+    else:
+        app = _read(HUD_SRC / "app.tsx")
+        (mode,) = [mode for mode, label in _pages()[0].items() if label == page] or [""]
+        component = re.search(rf"case '{mode}': return <(\w+)", app)
+        if component is None:
+            return ""                    # a panel, or an area: nothing here says what it draws
+        module = re.search(rf"const {component[1]} = lazy\(\(\) => import\('\./([\w/-]+)'\)", app)[1]
+        code = _read(HUD_SRC / f"{module}.tsx")
+        code = code[code.index(f"function {component[1]}("):].split("\n}")[0]
+    return re.sub(r"/\*.*?\*/|(?:^|\s)//[^\n]*", " ", code, flags=re.S).casefold()
+
+
+def _pages_in(sentence: str) -> list[str]:
+    """The page names in *sentence*: the words in italics."""
+    return re.findall(r"(?<!\*)\*([^*]+)\*(?!\*)", sentence)
+
+
+def _not_on_its_page(sentence: str, pages: list[str]) -> list[str]:
+    """What *sentence* quotes that none of *pages* draws."""
+    drawn = [_drawn(page) for page in pages]
+    return [words for words in re.findall(r'"([^"]+)"', sentence)
+            if not any(words.casefold() in page for page in drawn)]
 
 
 def _table(text: str, first: str) -> list[dict[str, str]]:
@@ -544,14 +575,14 @@ def _clip(cell: str) -> str:
     return re.match(r"`([\w-]+)`", cell)[1]
 
 
-def _on_screen() -> list[tuple[str, str]]:
-    """What the three guides say is on screen: (guide, the sentence)."""
+def _on_screen() -> list[tuple[str, str, list[str]]]:
+    """What the three guides say is on screen: (guide, the sentence, the pages it is about)."""
     section = _read(TEASER).split("## 6.")[1].split("\n\n> ")[0]
     return [
-        *(("runbook", row["On screen"]) for row in _table(_read(RUNBOOK), "Clip")),
-        *(("shot list", row["On screen"]) for row in _table(_read(SHOT_LIST), "Clip")),
-        *(("script", row["On screen"]) for row in _script()),
-        *(("asset list", item) for item in re.split(r"\n(?=\d+\. )", section)[1:]),
+        *(("runbook", row["On screen"], _pages_in(row["Page"])) for row in _table(_read(RUNBOOK), "Clip")),
+        *(("shot list", row["On screen"], _pages_in(row["Page"])) for row in _table(_read(SHOT_LIST), "Clip")),
+        *(("script", row["On screen"], _pages_in(row["On screen"])) for row in _script()),
+        *(("asset list", item, _pages_in(item)) for item in re.split(r"\n(?=\d+\. )", section)[1:]),
     ]
 
 
@@ -579,24 +610,34 @@ def test_every_guide_lists_exactly_the_shots_the_tool_records():
     assert "Demo mode must be clearly badged" in _read(SHOT_LIST)
 
 
-def test_every_page_and_every_quoted_word_in_the_guides_is_in_the_interface():
+def test_every_page_in_the_guides_exists_and_draws_what_they_quote():
     """In the "On screen" column a page name is in italics and what the page draws is in quotes."""
     _modes, names = _pages()
-    drawn = _drawn()
     sentences = _on_screen()
     assert len(sentences) == 7 + 7 + 9 + 7
-    for guide, sentence in sentences:
-        for page in re.findall(r"(?<!\*)\*([^*]+)\*(?!\*)", sentence):
-            assert page in names, (guide, page)
-        for words in re.findall(r'"([^"]+)"', sentence):
-            assert words.casefold() in drawn, (guide, words)
+    for guide, sentence, pages in sentences:
+        assert {*pages, *_pages_in(sentence)} <= names, (guide, pages, sentence)
+        assert _not_on_its_page(sentence, pages) == [], (guide, sentence)
     for old in ("cockpit", "neural mesh", "network brain", "ticker", "amber", "demo data", "dashboard"):
-        for guide, sentence in sentences:
+        for guide, sentence, _pages_named in sentences:
             assert old not in sentence.lower(), (guide, old)
     for path in (RUNBOOK, SHOT_LIST, TEASER, FOOTAGE_RUNNER):
         assert "DEMO DATA" not in _read(path), path.name
     notice = re.search(r"\bdemo: '(Demo sample on screen[^']+)'", _read(HUD_SRC / "frame" / "frame-strings.ts"))[1]
     assert notice in re.sub(r"\s+", " ", _read(RUNBOOK))
+
+
+@pytest.mark.parametrize(("clip", "promise", "missing"), [
+    ("governed-autonomy", '"Approval queue", "Morning brief", "Research queue" and "Chain intact"',
+     ["Approval queue", "Research queue", "Chain intact"]),
+    ("trust-center", '"Observer log" beside "The record", "Saved"', ["Observer log", "Saved"]),
+    ("strict-local", 'the banner "Local-only space" and the "Daily digest"', ["Daily digest"]),
+    ("morning-brief", '"Research queue" and "Autonomy mode"', ["Autonomy mode"]),
+    ("hero", 'a card that "awaits your signature" and "Where work ran"', ["Where work ran"])])
+def test_words_that_another_page_draws_are_no_proof_for_this_one(clip, promise, missing):
+    for guide in (RUNBOOK, SHOT_LIST):
+        (row,) = [row for row in _table(_read(guide), "Clip") if _clip(row["Clip"]) == clip]
+        assert _not_on_its_page(promise, _pages_in(row["Page"])) == missing
 
 
 def test_the_script_films_only_recorded_clips_or_says_by_hand():
