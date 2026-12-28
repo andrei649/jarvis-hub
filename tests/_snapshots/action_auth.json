@@ -97,5 +97,6 @@
   "tech_scout.finding": "kernel",
   "terminal.exec": "kernel",
   "tool.rpc": "kernel",
+  "ui_plugins.install": "kernel",
   "writeback.*": "kernel"
 }
