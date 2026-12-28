@@ -29,7 +29,7 @@ from agents.core.security.anchor import sign_with_key, signing_key_paths
 PRODUCER_KINDS = frozenset({
     "a2a.task", "agent_promotion", "ambient.action", "ambient.decision", "backup.restore", "call.outbound",
     "channel.reply", "checkpoint.maintenance", "checkpoint.restore", "create_task",
-    "extensions.install", "files.delete", "files.move", "files.rename", "files.trash", "git.action",
+    "extensions.install", "extensions.source_add", "files.delete", "files.move", "files.rename", "files.trash", "git.action",
     "goal.approve", "hermes.runtime",
     "hooks.define", "host.control", "hub.restart", "hub.update", "hub.update_channel", "hub.update_rollback",
     "hub.update_trust", "kanban.worker", "lsp.install", "media.image", "media.present", "media.restore",

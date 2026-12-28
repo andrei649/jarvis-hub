@@ -362,6 +362,31 @@ folders are refused.
 An extension that was installed at a commit has no branch, so say `--ref`, or it reads the default branch. It
 shows and asks like the first time, and refuses another extension under that address.
 
+## Find one in a source of yours (H356)
+
+```console
+nerva extensions source add https://github.com/acme/sea --path extensions   # reads it, queues a card
+nerva extensions search tide                                                # in what you approved; no network
+nerva extensions install --catalog sea/tides                                # shows it and asks, like --git
+nerva extensions source refresh sea                                         # a newer commit is a card again
+nerva extensions source remove sea                                          # at once; what is installed stays
+```
+
+A source is a repository of somebody whose extensions you want to find. Nerva ships none and has no list of its
+own. `source add` reads which extensions the repository holds at the commit its branch names now, and an
+`extensions.source_add` card lists them with that commit. Once you accept it, what the source holds at that commit
+can be found, also without a network, because a commit does not change. When the repository moves on, nothing
+changes for you until you ask for it: `source refresh` queues a card that says which extensions are new, which have
+another version and which are gone, and the earlier commit counts until you accept.
+
+**Indexed is not audited.** A source says what somebody published, not that anybody checked it. A folder whose
+descriptor does not hold up, or whose id another folder has already, is named with its reason and never offered. At
+most 32 sources, 100 extensions each.
+
+An extension out of a source goes the same road as one from an address. Its provenance is part of what the hub
+signs, and `show` gives it: the source by the name you gave it, the address, the commit and the folder. `update`
+takes the version that the source lists at the commit you approved, not the newest of the branch.
+
 ## Look at one, update it, remove it (H028)
 
 ```console
@@ -395,23 +420,35 @@ The rollback on the **Acquisition** page is something else: it brings an earlier
 
 ```console
 nerva extensions pack export nerva-pack.json ./boats ./tides
-nerva extensions pack install nerva-pack.json
+nerva extensions pack export nerva-pack.json --installed boats --installed tides  # by where they came from
+nerva extensions pack install nerva-pack.json     # one card each
+nerva extensions pack show nerva-pack.json        # is exactly the pinned package here, agreed to, active
+nerva extensions pack activate nerva-pack.json    # one question each
 ```
 
 A pack (`pack_version` 1, at most 1 MiB and 64 entries) pins each extension to its
 exact version and the sha256 of its `main.py`, its tests, its canonical descriptor
 (`version` and `requires` included) and its declared surface. A
 pin is 64 lowercase hex characters; there are no ranges, tags or "latest". Each entry
-names a folder beside the pack (relative, no `..`, not a symlink) or an installed
-distribution. A pack carries nothing but pins: `consent`, `granted_capabilities`,
+names a folder beside the pack (relative, no `..`, not a symlink), an installed
+distribution, or a Git repository at one commit (`"git": {"url", "commit", "path"}`, 40 lowercase hex
+characters; a branch or a tag is refused as `pin_not_exact`). The hub reads a Git entry, as for `--git`. A pack carries nothing but pins: `consent`, `granted_capabilities`,
 `capabilities_consent` and config seeds are refused by name — extensions have no host
 configuration, and an agreement cannot travel in a file.
 
 `pack install` verifies every entry against its pins first; any mismatch refuses the
 whole pack before anything is sent. It then submits each extension separately, in
 dependency order (`requires.extensions`), so a pack of N extensions is N install
-cards, each accepted on its own and each still needing its own consent. Nerva fetches
-code for a pack: a pack reproduces a set across machines from the bytes it is given.
+cards, each accepted on its own and each still needing its own consent.
+
+`pack activate` works through the members in the order they need each other. For each one it shows that
+member's own consent screen and asks; a yes agrees and activates it, and a no leaves out that member and what
+needs it. There is no yes for the whole pack: without a terminal, name each member with `--yes ID`. A member is
+activated only when exactly the pinned package is installed. The agreement alone would not say so, because it
+covers what an extension declares and not its version or its code.
+
+`--installed` pins an installed extension by the commit or the distribution it came from. One that came from a
+folder has no such place, so name the folder. Packs are for a terminal; the desktop has no page for them.
 
 ## Isolation, and what is not proven here
 

@@ -239,6 +239,7 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     # is implied.
     "backup.restore": Mediation.KERNEL,
     "extensions.install": Mediation.KERNEL,
+    "extensions.source_add": Mediation.KERNEL,
     "files.delete": Mediation.KERNEL,
     "files.move": Mediation.KERNEL,
     "files.rename": Mediation.KERNEL,

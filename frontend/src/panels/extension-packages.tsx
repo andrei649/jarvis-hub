@@ -1,4 +1,4 @@
-/* H028, H148 — the installed extensions: what each asked for beside what you granted, agree, activate,
+/* H028, H148, H356 — the installed extensions: what each asked for beside what you granted, agree, activate,
    update, remove; and an extension from a Git address, read here before anything is asked for.
    Asking only queues a card on the Decisions page. The code never runs outside the sealed container. */
 import React, { useState } from 'react';
@@ -7,6 +7,7 @@ import { ConfirmAction, RISK_TIER } from '../confirm';
 import { inTwo, useRomanian } from '../page-lang';
 import { Card, Row, SaidLine, State, Tag, arr, inpS, mono, note, refusalReason, useApi, type Said } from '../panel-kit';
 import { ExtensionInspectionPanel } from './extension-inspection';
+import { ExtensionSources, SOURCES_PATH, listed, type Offer } from './extension-sources';
 
 export const PACKAGES_PATH = '/api/plugins/extension-packages';
 const GIT_PREVIEW = '/api/plugins/extension-packages/git/preview';
@@ -28,6 +29,7 @@ type Detail = Pkg & {
 type FileView = { text: string; hidden: number; bytes: number; sha256: string };
 export type Review = {
   url: string; path: string; ref: string; commit: string; extension: string; version: string; provenance: string; pins: Record<string, string>;
+  source_name?: string;
   screen: { capabilities: Capability[]; tools: string[]; commands: string[]; events: string[]; channels: string[]; state: string;
     event_risks: { event: string; risk: string }[]; added_declarations: string[]; removed_declarations: string[] };
   source: FileView; test: FileView; checks: { ok: boolean; reason: string; detail: string }; installed: null | { version: string };
@@ -94,8 +96,8 @@ export function ExtensionReview({ review, busy, onAsk, onDrop }: { review: Revie
 
 /** The queued card of exactly what the review showed. */
 export async function askInstall(review: Review, updates: string | null, t: T): Promise<string> {
-  const { url, commit, path, ref, pins } = review;
-  const answer = await apiPost<{ pending: number }>(GIT_INSTALL, { url, commit, path, ref, pins, ...(updates ? { updates } : {}) }, { admin: true, timeoutMs: WAIT_MS });
+  const { url, commit, path, ref, pins, source_name: source } = review;
+  const answer = await apiPost<{ pending: number }>(GIT_INSTALL, { url, commit, path, ref, pins, ...(source ? { source } : {}), ...(updates ? { updates } : {}) }, { admin: true, timeoutMs: WAIT_MS });
   return t(`Request ${answer.pending} waits on the Decisions page. It is installed when you approve it there.`,
     `Cererea ${answer.pending} așteaptă pe pagina Decizii. Se instalează când o aprobați acolo.`);
 }
@@ -153,6 +155,16 @@ export function ExtensionPackages() {
     setReview({ seen, updates });
     return t('Read. Nothing is installed; look at the code below.', 'Citit. Nimic nu este instalat; uitați-vă la codul de mai jos.');
   });
+  /** A newer version: from the source at the commit you approved, else from the address it came from. */
+  const newer = async (row: Pkg) => {
+    const from = row.provenance!;
+    if (from.kind !== 'catalog') return look({ url: from.url, ref: from.ref || '', path: from.path || '' }, row.version, row.id);
+    let offer: Offer | undefined;
+    try { offer = arr(await apiGet(`${SOURCES_PATH}?q=${encodeURIComponent(row.id)}&source=${encodeURIComponent(from.source || '')}&limit=100`, { admin: true }), 'results').find((one) => one.id === row.id); }
+    catch (error) { setSaid({ text: `${t('Refused', 'Refuzat')}: ${why(error)}`, bad: true }); return undefined; }
+    if (!offer) { setSaid({ text: t(`Your source ${from.source} does not list ${row.id} any more.`, `Sursa ${from.source} nu mai listează ${row.id}.`), bad: true }); return undefined; }
+    return look(listed(offer), row.version, row.id);
+  };
   const show = async (id: string) => setOpen(await apiGet<Detail>(`${PACKAGES_PATH}/${id}`, { admin: true }));
   const remove = (id: string, hash = '') => run(async () => {
     setOpen(null);
@@ -174,7 +186,7 @@ export function ExtensionPackages() {
         <button type="button" className="tool-btn" disabled={busy} aria-expanded={open?.id === row.id} aria-label={`${t('Show', 'Arată')} ${row.id}`}
           onClick={() => (open?.id === row.id ? setOpen(null) : void run(async () => { await show(row.id); return ''; }))}>{open?.id === row.id ? t('hide', 'ascunde') : t('show', 'arată')}</button>
         {fetched(row.provenance) && <button type="button" className="tool-btn" disabled={busy} aria-label={`${t('Look for a newer version of', 'Caută o versiune nouă pentru')} ${row.id}`}
-          onClick={() => void look({ url: row.provenance!.url, ref: row.provenance!.ref || '', path: row.provenance!.path || '' }, row.version, row.id)}>{t('look for an update', 'caută o actualizare')}</button>}
+          onClick={() => void newer(row)}>{t('look for an update', 'caută o actualizare')}</button>}
         <ConfirmAction tier={RISK_TIER.REVERSIBLE} label={t('remove', 'elimină')} ariaLabel={`${t('Remove', 'Elimină')} ${row.id}`} disabled={busy} onConfirm={() => remove(row.id, row.package_hash)} />
       </Row>
       {open?.id === row.id && <DetailView key={open.package_hash} of={open} busy={busy}
@@ -206,6 +218,7 @@ export function ExtensionPackages() {
       <button type="submit" className="tool-btn" disabled={busy || !form.url.trim()}>{busy ? t('reading…', 'se citește…') : t('read it', 'citește')}</button>
     </form>
     <div style={{ ...note, color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)' }}>{t('The hub reads one public repository over https and shows its code. Nothing is installed or kept.', 'Hubul citește un depozit public prin https și îi arată codul. Nimic nu se instalează și nu se păstrează.')}</div>
+    <ExtensionSources busy={busy} onRead={(offer) => void look(listed(offer), packages.find((row) => row.id === offer.id)?.version || null, offer.id)} />
     <SaidLine said={said?.text ? said : null} />
     {review && <ExtensionReview review={review.seen} busy={busy} onDrop={() => setReview(null)}
       onAsk={() => void run(async () => { const words = await askInstall(review.seen, review.updates, t); setReview(null); return words; })} />}

@@ -354,6 +354,9 @@
    "actions": [
     {"route": "POST /api/plugins/extension-packages/git/preview", "what": "read an extension at a Git address and see its code", "terminal": "extensions install"},
     {"route": "POST /api/plugins/extension-packages/git/install", "what": "ask for the install card of exactly what was read", "terminal": "extensions install"},
+    {"route": "POST /api/plugins/extension-sources", "what": "ask to list the extensions of a repository, at one commit", "terminal": "extensions source add"},
+    {"route": "POST /api/plugins/extension-sources/{name}/refresh", "what": "look for a newer commit of a source", "terminal": "extensions source refresh"},
+    {"route": "DELETE /api/plugins/extension-sources/{name}", "what": "stop offering what a source lists", "terminal": "extensions source remove"},
     {"route": "DELETE /api/plugins/extension-packages/{extension_id}", "what": "remove an extension with its agreement, its tools and every version of it", "terminal": "extensions remove"},
     {"route": "POST /api/plugins/extensions/activate", "what": "prove a consented descriptor in the sandbox and expose its tools and commands", "terminal": "extensions activate"},
     {"route": "POST /api/plugins/extensions/consent", "what": "agree to exactly what a descriptor declares, or withdraw it", "terminal": "extensions consent"},

@@ -6,7 +6,9 @@ for hold here: an address is never a direct install, only a card in the same que
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import zlib
 
 import httpx
 import pytest
@@ -234,6 +236,43 @@ def test_a_server_without_filters_and_a_history_of_changes_are_read_the_same(tmp
     got, ids, held = asyncio.run(read())
     assert got == commit and held[ids["main.py"]].decode() == long + "# 3\n" and held[ids["copy1.txt"]].decode() == long + "# 1\n"
     assert len(server.asked) == 3                                              # nothing was asked for twice
+
+
+def _pack(*objects):
+    body = b"PACK\0\0\0\2" + len(objects).to_bytes(4, "big") + b"".join(objects)
+    return body + hashlib.sha1(body).digest()
+
+
+def _object(kind, data, *, size=None, base=b""):
+    size, first = len(data) if size is None else size, True
+    head, value = bytearray(), size
+    while first or value:
+        byte = (kind << 4 | value & 15) if first else value & 0x7F
+        value >>= 4 if first else 7
+        head.append(byte | (0x80 if value else 0))
+        first = False
+    return bytes(head) + base + zlib.compress(data)
+
+
+def test_a_hostile_pack_is_refused_and_does_not_grow_or_loop():
+    good = _object(3, b"hello")
+    oid = hashlib.sha1(b"blob 5\0hello").hexdigest()
+    assert git_read.unpack(_pack(good)) == {oid: ("blob", b"hello")}
+    insert = bytes([5, 6, 0x90, 5, 1]) + b"!"                                  # copy "hello", add "!"
+    assert (b"hello!" in {body for _kind, body in git_read.unpack(_pack(_object(7, insert, base=bytes.fromhex(oid)), good)).values()})
+    huge = git_read.MAX_OBJECT_BYTES + 1
+    bomb = bytes([5]) + bytes([huge >> shift & 0x7F | 0x80 for shift in (0, 7, 14)]) + bytes([huge >> 21]) + b"\x90\x05"
+    for name, pack in {
+        "says it is small": _pack(_object(3, b"a" * 5000, size=5)), "says it is huge": _pack(_object(3, b"a", size=huge)),
+        "a copy past the end": _pack(good, _object(7, bytes([5, 9, 0x90, 9]), base=bytes.fromhex(oid))),
+        "a base that is not there": _pack(_object(7, insert, base=b"x" * 20)), "itself as the base": _pack(_object(6, insert, base=b"\0")),
+        "a small delta of a huge file": _pack(good, _object(7, bomb, base=bytes.fromhex(oid))),
+        "more objects than it has": _pack(good)[:8] + (2).to_bytes(4, "big") + _pack(good)[12:],
+        "too many": b"PACK\0\0\0\2" + (1 << 31).to_bytes(4, "big") + b"\0" * 40, "cut short": _pack(good)[:-25], "nothing": b"",
+    }.items():
+        with pytest.raises(GitRefused):
+            git_read.unpack(pack)
+            pytest.fail(name)
 
 
 def test_the_kernel_the_owner_and_the_switch_decide_whether_anything_is_read(rig, monkeypatch):

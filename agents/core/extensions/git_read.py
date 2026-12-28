@@ -13,9 +13,11 @@ server says reaches an error message: a refusal is a code and a sentence of ours
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import re
 import zlib
+from collections import deque
 from collections.abc import Awaitable, Callable
 
 #: ``ask(method, url, body, limit)`` answers the body of a 200, or raises :class:`GitRefused`.
@@ -28,6 +30,11 @@ MAX_OBJECT_BYTES = 128 * 1024 * 1024
 MAX_OBJECTS = 200_000
 _FLUSH, _DELIM = object(), object()
 _WINDOW = 4096
+#: Far more than a real answer has, and few enough that a hostile one cannot keep the hub busy.
+MAX_PACKETS = 200_000
+MAX_VISITED = 400_000
+_DELTA_ROUNDS = 64
+_FOLDER = ("40000", "040000")
 _TYPES = {1: "commit", 2: "tree", 3: "blob", 4: "tag"}
 
 
@@ -62,6 +69,8 @@ def _line(text: str) -> bytes:
 def _packets(raw: bytes) -> list:
     found, at = [], 0
     while at < len(raw):
+        if len(found) >= MAX_PACKETS:
+            raise _broken()
         try:
             size = int(raw[at:at + 4], 16)
         except ValueError:
@@ -105,7 +114,7 @@ class GitRepository:
         return self
 
     async def _call(self, name: str, arguments: list[str], limit: int) -> list:
-        packets = _packets(await self._ask("POST", f"{self.url}/git-upload-pack", _command(name, arguments), limit))
+        packets = await asyncio.to_thread(_packets, await self._ask("POST", f"{self.url}/git-upload-pack", _command(name, arguments), limit))
         for item in packets:
             if isinstance(item, bytes) and item.startswith(b"ERR "):
                 raise _missing_commit() if name == "fetch" else _broken()
@@ -187,39 +196,44 @@ class Snapshot:
             space, end = body.find(b" ", at), body.find(b"\0", at)
             if space < 0 or end < space or end + 21 > len(body):
                 raise _broken()
-            try:
+            with contextlib.suppress(UnicodeDecodeError):
                 found[body[space + 1:end].decode("utf-8")] = (body[at:space].decode("ascii"), body[end + 1:end + 21].hex())
-            except UnicodeDecodeError:
-                pass
             at = end + 21
         return found
 
-    def folder(self, path: str) -> dict[str, tuple[str, str]] | None:
-        """The entries of the folder *path* ("" is the top), or None when there is no such folder."""
+    def _folder_id(self, path: str) -> str | None:
         oid = self._root
         for part in path.split("/") if path else []:
             mode, oid = self._entries(oid).get(part, ("", ""))
-            if mode not in ("40000", "040000"):
+            if mode not in _FOLDER:
                 return None
-        return self._entries(oid)
+        return oid
+
+    def folder(self, path: str) -> dict[str, tuple[str, str]] | None:
+        """The entries of the folder *path* ("" is the top), or None when there is no such folder."""
+        oid = self._folder_id(path)
+        return None if oid is None else self._entries(oid)
 
     def folders_with(self, name: str, under: str, limit: int) -> list[str]:
         """The folders below *under* that hold a file *name*, in order, at most *limit* and one more."""
-        found, waiting, seen = [], [(under, 0)], 0
+        start = self._folder_id(under)
+        found, waiting, seen = [], deque([(under, start, 0)] if start else []), 0
         while waiting and len(found) <= limit:
-            path, depth = waiting.pop(0)
-            entries = self.folder(path) or {}
-            seen += 1
-            if seen > 20_000:
+            path, oid, depth = waiting.popleft()
+            entries = self._entries(oid)
+            seen += len(entries) + 1
+            if seen > MAX_VISITED:
                 raise _too_large()
             if name in entries:
                 found.append(path)
-            waiting += [(f"{path}/{child}" if path else child, depth + 1) for child, (mode, _oid) in sorted(entries.items())
-                        if mode in ("40000", "040000") and depth < 6 and "/" not in child]
+            waiting.extend((f"{path}/{child}" if path else child, below, depth + 1)
+                           for child, (mode, below) in sorted(entries.items())
+                           if mode in _FOLDER and depth < 6 and "/" not in child)
         return found
 
-    async def files(self, wanted: list[str], limit: int) -> dict[str, bytes]:
-        """object id -> bytes of these files, each at most *limit* long."""
+    async def files(self, wanted: list[str], limit: int, *, leave_out: bool = False) -> dict[str, bytes]:
+        """object id -> bytes of these files, each at most *limit* long; a longer one is a refusal, or
+        with *leave_out* not in the answer."""
         absent = sorted({oid for oid in wanted if oid not in self._objects})
         if absent:
             # Compressed text is smaller than text; the room for headers is generous and still bounded.
@@ -229,9 +243,10 @@ class Snapshot:
             kind, body = self._objects.get(oid, ("", b""))
             if kind != "blob":
                 raise _broken()
-            if len(body) > limit:
+            if len(body) <= limit:
+                found[oid] = body
+            elif not leave_out:
                 raise GitRefused("file_too_large", "a file of the extension is larger than Nerva takes")
-            found[oid] = body
         return found
 
 
@@ -364,7 +379,9 @@ def unpack(pack: bytes) -> dict[str, tuple[str, bytes]]:
         raise _broken() from None
     if at != len(view):
         raise _broken()
-    while waiting:
+    for _ in range(_DELTA_ROUNDS):      # a base comes before what is made from it, all but always
+        if not waiting:
+            break
         left = []
         for start, base, delta in waiting:
             found = ready.get(base) if isinstance(base, int) else named.get(base)
@@ -374,9 +391,9 @@ def unpack(pack: bytes) -> dict[str, tuple[str, bytes]]:
             body = _apply(found[1], delta, room)
             room -= len(body)
             ready[start] = named[_name(found[0], body)] = (found[0], body)
-        if len(left) == len(waiting):
-            raise _broken()
         waiting = left
+    if waiting:
+        raise _broken()
     return named
 
 

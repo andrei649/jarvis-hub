@@ -684,6 +684,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/session_runtime.py",
         # H114: and its personality and skills, which the table of the channels says of each place.
         "agents/core/channels/profile.py",
+        # H028: the installed packages stay closed, and the refusal says that safe mode is why.
+        "agents/core/extensions/lifecycle.py",
         # H091: no request is made to a messenger that a package added.
         "agents/core/channels/packages.py",
         # H385: nothing is sent to the owner's Nous Portal account in safe mode.

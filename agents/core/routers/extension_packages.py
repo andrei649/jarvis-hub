@@ -9,13 +9,15 @@ H148: an extension from a Git address. ``git/preview`` reads it and shows the co
 and keeps nothing; ``git/install`` reads the same commit again, refuses anything but the bytes that
 were shown, and hands them to the pipeline an author's folder takes, card included. Every request goes
 through the kernel's ``plugin.egress`` gate to the one host of the address, which has to be public.
+
+H356: the owner's sources of extensions (``extensions/catalog.py``). Adding one reads which extensions
+a repository holds at a commit and queues a card; searching reads only what was approved.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-
 from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, Depends, Path, Query, Request
@@ -35,7 +37,7 @@ NAME_PATTERN = r"^[a-z][a-z0-9_]{0,63}$"
 _STATUS = {"git_egress_denied": 403, "git_unreachable": 502, "git_answer_damaged": 502, "address_moved": 422,
            "approval_queue_unavailable": 503,
            "not_installed": 404, "acquisition_unavailable": 503, "acquisition_disabled": 409,
-           "install_requests_unavailable": 503, "remove_incomplete": 503}
+           "install_requests_unavailable": 503, "source_not_found": 404, "sources_unavailable": 503, "remove_incomplete": 503}
 
 
 def _refused(exc, fallback: int = 409):
@@ -102,7 +104,11 @@ async def _asking(orch, host: str, what: str):
     """:data:`git_read.Ask` over the hub's governed client: this host only, public addresses only,
     no redirect, no sign-in, nothing kept."""
     from agents.core.extensions.git_read import GitRefused
-    from agents.core.http_client import PluginEgressError, RequiredEgressHTTPClient, name_lookup_failed
+    from agents.core.http_client import (
+        PluginEgressError,
+        RequiredEgressHTTPClient,
+        name_lookup_failed,
+    )
     from agents.core.resilience import CircuitBreaker
 
     from .skill_taps import _egress_gate
@@ -205,12 +211,21 @@ class GitAddressBody(BaseModel):
     url: StrictStr = Field(min_length=1, max_length=400)
     ref: StrictStr = Field(default="", max_length=200)
     path: StrictStr = Field(default="", max_length=256)
+    #: The approved source that lists it (H356); then ``ref`` is the commit the source is approved at.
+    source: StrictStr = Field(default="", max_length=40)
+
+
+def _vouched(source: str, url: str, commit: str, path: str) -> dict:
+    from agents.core.extensions.catalog import vouched
+
+    return vouched(source, url, commit, path) if source else {}
 
 
 @router.post("/api/plugins/extension-packages/git/preview", dependencies=WRITE_GUARDS)
 async def extension_git_preview(body: GitAddressBody):
     """Read an extension at a Git address and show it. Installs nothing and keeps nothing. It is a
     POST because it leaves the machine, which a page from another site must not make it do."""
+    from agents.core.extensions.catalog import SourceRefused
     from agents.core.extensions.git_read import GitRefused
     from agents.core.extensions.git_source import parse_address
     from agents.core.extensions.lifecycle import LifecycleRefused, opened
@@ -220,9 +235,10 @@ async def extension_git_preview(body: GitAddressBody):
     acquisition = getattr(orch, "acquisition", None)
     try:
         opened(acquisition)         # nothing is fetched for a hub that could not install it
-        fetched = await _fetched(orch, parse_address(body.url, body.ref, body.path), "extension review")
-        return nocache_json({"ok": True, **await asyncio.to_thread(_review, fetched, acquisition)})
-    except LifecycleRefused as exc:
+        listed = await asyncio.to_thread(_vouched, body.source, body.url, body.ref, body.path)
+        fetched = await _fetched(orch, parse_address(body.url, body.ref, body.path), "extension review", provenance=listed)
+        return nocache_json({"ok": True, "source_name": body.source, **await asyncio.to_thread(_review, fetched, acquisition)})
+    except (LifecycleRefused, SourceRefused) as exc:
         return _refused(exc)
     except (GitRefused, SubmissionError) as exc:
         return _refused(exc, 422)
@@ -245,6 +261,7 @@ class GitInstallBody(BaseModel):
     path: StrictStr = Field(default="", max_length=256)
     #: The branch or tag the owner named, so that an update asks for the same one. The commit decides.
     ref: StrictStr = Field(default="", max_length=200)
+    source: StrictStr = Field(default="", max_length=40)
     pins: Pins
     updates: StrictStr | None = Field(default=None, min_length=1, max_length=64)
 
@@ -253,6 +270,7 @@ class GitInstallBody(BaseModel):
 async def extension_git_install(body: GitInstallBody):
     """Queue the install card of exactly what a preview showed: the same commit, read again, with the
     same digests. The rest is the author's path: static checks, sandbox, card, signing."""
+    from agents.core.extensions.catalog import SourceRefused
     from agents.core.extensions.git_read import COMMIT, GitRefused
     from agents.core.extensions.git_source import parse_address, valid_ref
     from agents.core.extensions.lifecycle import LifecycleRefused, opened
@@ -267,14 +285,105 @@ async def extension_git_install(body: GitInstallBody):
         if not valid_ref(body.ref):
             raise GitRefused("invalid_git_address", "that is no name of a branch or a tag")
         named = {"ref": body.ref} if body.ref and COMMIT.fullmatch(body.ref) is None else {}
+        named |= await asyncio.to_thread(_vouched, body.source, body.url, body.commit, body.path)
         fetched = await _fetched(orch, parse_address(body.url, body.commit, body.path), "extension install", provenance=named)
         if _pins(fetched.authored) != body.pins.model_dump():
             raise GitRefused("pin_mismatch", "that commit does not hold what you reviewed; nothing was asked for. Review it "
                                              "again")
         result = await submit(acquisition, fetched.authored, orch=orch, runner=plugins._extension_sandbox_runner(),
                               updates=body.updates)
-    except LifecycleRefused as exc:
+    except (LifecycleRefused, SourceRefused) as exc:
         return _refused(exc)
     except (GitRefused, SubmissionError) as exc:
         return _refused(exc, 422)
     return nocache_json({"ok": True, **result, "commit": fetched.commit})
+
+
+# ── H356: the owner's sources ───────────────────────────────────────────────────
+
+SOURCE_PATTERN = r"^[a-z0-9][a-z0-9-]{0,39}$"
+
+
+@router.get("/api/plugins/extension-sources", dependencies=[Depends(admin_guard)])
+async def extension_sources(q: str = Query("", max_length=100), source: str = Query("", max_length=40),
+                            limit: int = Query(50, ge=1, le=100)):
+    """The owner's sources and what the approved ones offer for *q*. Reads only what is kept here."""
+    from agents.core.extensions import catalog
+
+    orch = get_orch()
+    try:
+        sources = await asyncio.to_thread(catalog.listing, orch)
+        found = await asyncio.to_thread(catalog.search, q, source=source, limit=limit)
+    except catalog.SourceRefused as exc:
+        return _refused(exc)
+    return nocache_json({"notice": catalog.NOTICE, "sources": sources, "results": found})
+
+
+class SourceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    url: StrictStr = Field(min_length=1, max_length=400)
+    ref: StrictStr = Field(default="", max_length=200)
+    path: StrictStr = Field(default="", max_length=256)
+    #: What the owner calls it; the last part of the address when he does not say.
+    name: StrictStr = Field(default="", max_length=40)
+
+
+async def _ask_for_source(orch, name: str, address):
+    from agents.core.extensions import catalog
+    from agents.core.extensions.git_read import GitRefused
+
+    try:
+        async with asyncio.timeout(GIT_SECONDS), _asking(orch, address.host, "extension source reading") as ask:
+            row = await catalog.read_index(address, ask)
+        result = await asyncio.to_thread(catalog.request_add, orch, name, row)
+    except TimeoutError:
+        raise GitRefused("git_unreachable", f"{address.host} took longer than {int(GIT_SECONDS)} seconds") from None
+    return nocache_json({"ok": True, **result, "notice": catalog.NOTICE}, status_code=202 if result["changed"] else 200)
+
+
+@router.post("/api/plugins/extension-sources", dependencies=WRITE_GUARDS)
+async def extension_source_add(body: SourceBody):
+    """Read which extensions a repository holds and queue the card that lists them. Nothing is offered
+    before a person accepts it."""
+    import re
+
+    from agents.core.extensions.catalog import SOURCE_NAME, SourceRefused
+    from agents.core.extensions.git_read import GitRefused
+    from agents.core.extensions.git_source import parse_address
+
+    try:
+        address = parse_address(body.url, body.ref, body.path)
+        name = body.name or re.sub(r"[^a-z0-9]+", "-", address.url.rsplit("/", 1)[1].removesuffix(".git").lower()).strip("-")[:40]
+        if SOURCE_NAME.fullmatch(name) is None:
+            raise SourceRefused("invalid_source_name", "a source is named with small letters, digits and -, at most 40 of them")
+        return await _ask_for_source(get_orch(), name, address)
+    except SourceRefused as exc:
+        return _refused(exc)
+    except GitRefused as exc:
+        return _refused(exc, 422)
+
+
+@router.post("/api/plugins/extension-sources/{name}/refresh", dependencies=WRITE_GUARDS)
+async def extension_source_refresh(name: str = Path(pattern=SOURCE_PATTERN)):
+    """Ask the repository of a source for a newer commit. A newer one is a card; the approved one stays
+    until it is accepted."""
+    from agents.core.extensions.catalog import SourceRefused, address_of
+    from agents.core.extensions.git_read import GitRefused
+
+    try:
+        return await _ask_for_source(get_orch(), name, await asyncio.to_thread(address_of, name))
+    except SourceRefused as exc:
+        return _refused(exc)
+    except GitRefused as exc:
+        return _refused(exc, 422)
+
+
+@router.delete("/api/plugins/extension-sources/{name}", dependencies=WRITE_GUARDS)
+async def extension_source_remove(name: str = Path(pattern=SOURCE_PATTERN)):
+    """Take a source off the list, its waiting card with it. Installed extensions stay."""
+    from agents.core.extensions import catalog
+
+    try:
+        return nocache_json({"ok": True, **await asyncio.to_thread(catalog.remove, get_orch(), name)})
+    except catalog.SourceRefused as exc:
+        return _refused(exc)

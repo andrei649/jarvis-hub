@@ -22,10 +22,17 @@ from agents.core.autonomy import irreversible
 from agents.core.commands import CommandRegistry
 from agents.core.extensions.activation_hints import ActivationHintStore
 from agents.core.extensions.consent import ExtensionConsentStore
-from agents.core.routers import extension_packages, plugins
+from agents.core.routers import autonomy, extension_packages, plugins
 from agents.core.skills.marketplace import SkillMarketplace
 from agents.core.tool_rpc import ToolRPCServer
-from tests.test_h566_h571_extension_install import DESCRIPTOR, PINNED_IMAGE, SOURCE, TEST, LocalRunner, author
+from tests.test_h566_h571_extension_install import (
+    DESCRIPTOR,
+    PINNED_IMAGE,
+    SOURCE,
+    TEST,
+    LocalRunner,
+    author,
+)
 
 ADMIN = {"X-Admin-Token": "a", "X-User-Token": "u"}
 
@@ -87,6 +94,7 @@ class Rig:
         app = FastAPI()
         app.include_router(plugins.router)
         app.include_router(extension_packages.router)
+        app.include_router(autonomy.router)
         self.http = TestClient(app)
         self.http.__enter__()
 

@@ -1,4 +1,5 @@
-"""H028: ``nerva extensions show | update | remove``, the installed extensions one by one.
+"""H028, H148, H356: ``nerva extensions show | update | remove | search | source`` and a pack's
+``show`` and ``activate``.
 
 * ``show`` lists them, with what was left over from ones that are gone; ``show ID`` puts what one
   asked for beside what you granted, with its signature, its source and its versions.
@@ -8,6 +9,11 @@
 * ``install --git URL`` (H148) reads an extension at a Git address through the hub, prints what it asks for
   and its code, and asks before it sends exactly that to an install card. ``update ID`` without a
   folder reads the address the installed one came from again.
+* ``source add URL`` (H356) asks for a repository whose extensions you want to find: the hub reads which it
+  holds at one commit and a card lists them. ``search`` looks through the approved ones without a network,
+  ``install --catalog SOURCE/ID`` reviews and asks for one, ``source refresh`` asks for a newer commit.
+* ``pack show`` says of each member whether exactly the pinned package is installed, agreed to and active.
+  ``pack activate`` shows each member's own consent screen and asks for each one; there is no yes for all.
 * ``remove ID`` takes away the agreement, the tools, the restart hint, a waiting install card and
   every version of the package. It asks first; without a terminal it needs ``--yes``.
 
@@ -21,6 +27,7 @@ import argparse
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 PACKAGES = "/api/plugins/extension-packages"
 GIT_PREVIEW = "/api/plugins/extension-packages/git/preview"
@@ -28,7 +35,8 @@ GIT_INSTALL = "/api/plugins/extension-packages/git/install"
 #: The hub reads a repository and runs the package in the sandbox before it answers.
 WAIT = 300.0
 NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
-VERBS = ("show", "update", "remove")
+SOURCES = "/api/plugins/extension-sources"
+VERBS = ("show", "update", "remove", "search", "source")
 
 
 def _plain(text: Any, width: int = 200) -> str:
@@ -55,11 +63,42 @@ def register(verbs) -> None:
     remove.add_argument("--json", action="store_true")
 
 
+    search = verbs.add_parser("search", help="find an extension in your approved sources (no network; owner)")
+    search.add_argument("words", nargs="*", metavar="WORD")
+    search.add_argument("--source", default="", metavar="NAME", help="only this source")
+    search.add_argument("--json", action="store_true")
+    sources = verbs.add_parser("source", help="repositories whose extensions you want to find, each at one commit (owner)")
+    source_verbs = sources.add_subparsers(dest="source_action", required=True, metavar="action")
+    source_verbs.add_parser("list", help="your sources, and the ones that wait for you").add_argument("--json", action="store_true")
+    add = source_verbs.add_parser("add", help="read which extensions a repository holds and ask to list them (an approval card)")
+    add.add_argument("url", metavar="URL", help="https://host/owner/repo, or owner/repo on GitHub")
+    add.add_argument("--ref", default="", metavar="BRANCH", help="a branch, a tag or a commit (default: the default branch)")
+    add.add_argument("--path", default="", metavar="FOLDER", help="look only below this folder of the repository")
+    add.add_argument("--name", default="", help="what you call it (default: the name of the repository)")
+    refresh = source_verbs.add_parser("refresh", help="look for a newer commit; a newer one waits for your card")
+    drop = source_verbs.add_parser("remove", help="stop offering what it lists (at once; installed extensions stay)")
+    for verb in (refresh, drop):
+        verb.add_argument("name", metavar="NAME")
+    for verb in (add, refresh, drop):
+        verb.add_argument("--json", action="store_true")
+
+
+def register_pack(pack_verbs) -> None:
+    show = pack_verbs.add_parser("show", help="of each member: is exactly the pinned package installed, agreed to, active (owner)")
+    show.add_argument("pack", metavar="PACK")
+    show.add_argument("--json", action="store_true")
+    activate = pack_verbs.add_parser("activate", help="agree to and activate the installed members, one question each (owner)")
+    activate.add_argument("pack", metavar="PACK")
+    activate.add_argument("--yes", action="append", default=[], metavar="ID",
+                          help="agree to this member without the question (repeatable; there is no yes for all)")
+
+
 def from_git(install) -> None:
     """The options of ``install`` for a Git address."""
     install.add_argument("--git", metavar="URL", help="read it from a public Git repository: https://host/owner/repo, or owner/repo on GitHub")
     install.add_argument("--ref", default="", metavar="BRANCH", help="with --git: a branch, a tag or a commit (default: the default branch)")
     install.add_argument("--path", default="", metavar="FOLDER", help="with --git: the folder of the extension inside the repository")
+    install.add_argument("--catalog", metavar="SOURCE/ID", help="one that an approved source of yours lists")
     reviewing(install)
 
 
@@ -240,11 +279,31 @@ def review_and_ask(ns: argparse.Namespace, ctx, body: dict, *, expected: str = "
             ctx.say("Nothing was asked for.")
         return 1
     report = client.post(GIT_INSTALL, {**{key: seen[key] for key in ("url", "commit", "path", "ref", "pins")},
+                                       **({"source": body["source"]} if body.get("source") else {}),
                                        **({"updates": updates} if updates else {})}, timeout=WAIT)
     if ns.json:
         ctx.dump(report)
         return 0 if report.get("ok") is True else 1
     return 0 if (said_update(ctx, report, updates, _say_install) if updates else _say_install(ctx, report)) else 1
+
+
+def _listed(ctx, source: str, ident: str) -> dict | None:
+    """What an approved source lists under this id now, as the request of a review."""
+    found = ctx.client().get(f"{SOURCES}?{urlencode({'q': ident, 'source': source, 'limit': 100})}")
+    row = next((row for row in found.get("results") or [] if row.get("id") == ident and row.get("source") == source), None)
+    if row is None:
+        ctx.err.write(f"your approved source {_plain(source, 40)} lists no {_plain(ident, 64)}; look with: nerva extensions search\n")
+        return None
+    return {"url": row["url"], "ref": row["commit"], "path": row["path"], "source": source}
+
+
+def install_listed(ns: argparse.Namespace, ctx) -> int:
+    source, _, ident = ns.catalog.partition("/")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", source) or not NAME.fullmatch(ident):
+        ctx.err.write("--catalog takes SOURCE/ID, such as acme/boats\n")
+        return 1
+    body = _listed(ctx, source, ident)
+    return 1 if body is None else review_and_ask(ns, ctx, body, expected=ident)
 
 
 def install_git(ns: argparse.Namespace, ctx) -> int:
@@ -257,7 +316,10 @@ def _update_from_source(ns: argparse.Namespace, ctx) -> int:
     if source.get("kind") == "distribution":
         ns.installed = True
         return _update(ns, ctx)
-    if source.get("kind") != "git":
+    if source.get("kind") == "catalog" and not ns.ref:
+        body = _listed(ctx, str(source.get("source")), ns.extension)
+        return 1 if body is None else review_and_ask(ns, ctx, body, expected=ns.extension, updates=str(found["version"]))
+    if source.get("kind") not in {"git", "catalog"}:
         ctx.err.write(f"{ns.extension} came from {came_from(source)}, so name the folder with the newer version: "
                       f"nerva extensions update {ns.extension} DIR\n")
         return 1
@@ -344,5 +406,178 @@ def _remove(ns: argparse.Namespace, ctx) -> int:
     return 0
 
 
+def _search(ns: argparse.Namespace, ctx) -> int:
+    query = {"q": " ".join(ns.words)[:100], **({"source": ns.source} if ns.source else {})}
+    found = ctx.client().get(f"{SOURCES}?{urlencode(query)}")
+    if ns.json:
+        ctx.dump(found)
+        return 0
+    rows = found.get("results") or []
+    for row in rows:
+        offers = ", ".join([*row.get("tools", []), *(f"/{name}" for name in row.get("commands", [])), *row.get("events", [])])
+        ctx.say(f"  {_plain(row['source'], 40)}/{_plain(row['id'], 64)} {_plain(row['version'], 64)}: {_plain(offers, 300)}")
+        ctx.say(f"    {_plain(row['url'], 400)} at commit {_plain(row['commit'], 40)}{', folder ' + _plain(row['path'], 256) if row.get('path') else ''}")
+    if rows:
+        ctx.say(f"  Read one and ask for it: nerva extensions install --catalog {_plain(rows[0]['source'], 40)}/{_plain(rows[0]['id'], 64)}")
+    else:
+        ctx.say("  Nothing found." if any(row.get("approved") for row in found.get("sources") or []) else
+                "  You have no approved source yet. Add one: nerva extensions source add URL")
+    ctx.say(_plain(found.get("notice"), 300))
+    return 0
+
+
+def _source(ns: argparse.Namespace, ctx) -> int:
+    client = ctx.client()
+    if ns.source_action == "list":
+        found = client.get(SOURCES)
+        if ns.json:
+            ctx.dump(found)
+            return 0
+        for row in found.get("sources") or []:
+            state = "approved" if row.get("approved") else "not approved yet"
+            card = f"; request #{row['waiting_card']} waits" if isinstance(row.get("waiting_card"), int) else ""
+            ctx.say(f"  {_plain(row['name'], 40)}: {state}{card}; {int(row['extensions'])} extension(s); "
+                    f"{_plain(row['url'], 400)} at commit {_plain(row['commit'], 40)}")
+            for entry in row.get("refused") or []:
+                where = "a folder with an unusual name" if entry.get("reason") == "unsafe_path" else (
+                    _plain(entry.get("path"), 256) or "the top folder")
+                ctx.say(f"    not offered: {where} ({_plain(entry.get('reason'), 64)})")
+        if not found.get("sources"):
+            ctx.say("  You have no source. Nerva ships none.")
+        ctx.say(_plain(found.get("notice"), 300))
+        return 0
+    if ns.source_action != "add" and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,39}", ns.name) is None:
+        ctx.err.write(f"{_plain(ns.name, 80)} is no name of a source\n")
+        return 1
+    if ns.source_action == "remove":
+        done = client.request("DELETE", f"{SOURCES}/{ns.name}")
+        ctx.dump(done) if ns.json else ctx.say(f"Removed {ns.name}. Extensions installed from it stay.")
+        return 0
+    if ns.source_action == "add":
+        done = client.post(SOURCES, {"url": ns.url, "ref": ns.ref, "path": ns.path, "name": ns.name}, timeout=WAIT)
+    else:
+        done = client.post(f"{SOURCES}/{ns.name}/refresh", {}, timeout=WAIT)
+    if ns.json:
+        ctx.dump(done)
+    elif done.get("changed") is not True:
+        ctx.say(f"{_plain(done.get('source'), 40)} is approved at the newest commit already ({_plain(done.get('commit'), 40)}).")
+    else:
+        ctx.say(f"{_plain(done['source'], 40)} at commit {_plain(done['commit'], 40)} holds: "
+                + ", ".join(f"{_plain(row['id'], 64)} {_plain(row['version'], 64)}" for row in done.get("extensions") or []))
+        ctx.say(f"Request #{int(done['pending'])} waits for you: nerva approvals accept {int(done['pending'])}. "
+                "Nothing of it is offered before that.")
+        ctx.say(_plain(done.get("notice"), 300))
+    return 0
+
+
+# ── packs (H356) ─────────────────────────────────────────────────────────────
+
+def read_member(ctx):
+    """How ``packs.load_pack`` has the hub read a Git entry at its pinned commit."""
+    return lambda git: ctx.client().post(GIT_PREVIEW, {"url": git["url"], "ref": git["commit"], "path": git.get("path", "")},
+                                         timeout=WAIT)
+
+
+def ask_member(ctx, member) -> Any:
+    """The install card of one Git member: the hub reads the commit again and holds it to the pins."""
+    return ctx.client().post(GIT_INSTALL, {**member.git, "pins": member.pins}, timeout=WAIT)
+
+
+def _members(ns: argparse.Namespace, ctx) -> list[dict] | None:
+    """Each member of a pack with what the hub has of it."""
+    from agents.core.extensions.packs import PackError, read_pack
+
+    from .client import HubError
+
+    try:
+        entries = read_pack(ns.pack)
+    except PackError as exc:
+        ctx.err.write(f"{exc.reason}{f' (entry {exc.index})' if exc.index is not None else ''}\n")
+        return None
+    rows = []
+    for entry in entries:
+        try:
+            found = ctx.client().get(f"{PACKAGES}/{entry['id']}")
+        except HubError as exc:
+            if exc.status != 404:
+                raise
+            found = None
+        same = found is not None and found.get("pins") == {name: entry[name] for name in (
+            "declared_digest", "descriptor_sha256", "source_sha256", "test_sha256")}
+        rows.append({"id": entry["id"], "version": entry["version"], "found": found, "pinned": same, "state": (
+            "not installed" if found is None else
+            f"another package is installed ({_plain(found['version'], 64)}), not the pinned one" if not same else _state(found))})
+    return rows
+
+
+def _pack_show(ns: argparse.Namespace, ctx) -> int:
+    rows = _members(ns, ctx)
+    if rows is None:
+        return 1
+    if ns.json:
+        ctx.dump([{key: row[key] for key in ("id", "version", "pinned", "state")} for row in rows])
+        return 0
+    for row in rows:
+        ctx.say(f"  {row['id']} {_plain(row['version'], 64)}: {row['state']}")
+        if row["pinned"]:
+            ctx.say(f"    from {came_from(row['found'].get('provenance'))}")
+    return 0
+
+
+def _pack_activate(ns: argparse.Namespace, ctx) -> int:
+    """One consent screen and one question a member, in the order they need each other. A no, a member
+    that is not installed or one that is not the pinned package holds back what needs it, and only that."""
+    from .client import HubError
+    from .nerva import _extension_consent_screen
+
+    rows = _members(ns, ctx)
+    if rows is None:
+        return 1
+    known = {row["id"]: row for row in rows}
+    if unknown := [ident for ident in ns.yes if ident not in known]:
+        ctx.err.write(f"{', '.join(_plain(item, 64) for item in unknown)} is not in this pack\n")
+        return 1
+    needs = {row["id"]: [name for name in ((((row["found"] or {}).get("descriptor") or {}).get("requires") or {})
+                                           .get("extensions") or {}) if name in known] for row in rows}
+    said: dict[str, str] = {}
+    waiting = list(known)
+    while waiting:
+        # Installing the pack refused a cycle; if one is here all the same, nobody in it goes first.
+        ident = next((name for name in waiting if all(other in said for other in needs[name])), waiting[0])
+        waiting.remove(ident)
+        row, held = known[ident], [name for name in needs[ident] if said.get(name) != "active"]
+        if held:
+            said[ident] = f"left out: it needs {', '.join(held)}"
+        elif not row["pinned"]:
+            said[ident] = f"left out: {row['state']}"
+        elif row["found"].get("active"):
+            said[ident] = "active"
+        else:
+            said[ident] = _activate_member(ctx, row["found"], ident in ns.yes, _extension_consent_screen, HubError)
+    for ident, words in said.items():
+        ctx.say(f"  {ident}: {words}")
+    return 0 if all(words == "active" for words in said.values()) else 1
+
+
+def _activate_member(ctx, found: dict, yes: bool, screen, hub_error) -> str:
+    descriptor = found["descriptor"]
+    agreed = screen(argparse.Namespace(preview=False, json=False, yes=yes), ctx, descriptor)
+    if agreed is not True:
+        return "left out: you did not agree"
+    try:
+        ctx.client().post("/api/plugins/extensions/consent", {"manifest": descriptor, "revoke": False})
+        ctx.client().post("/api/plugins/extensions/activate",
+                          {"manifest": descriptor, "package_hash": found["package_hash"]}, timeout=WAIT)
+    except hub_error as exc:
+        if exc.status in (0, 401, 403):
+            raise
+        return f"you agreed, but it did not start: {_plain(exc.reason, 300)}"
+    return "active"
+
+
+def run_pack(ns: argparse.Namespace, ctx) -> int:
+    return {"show": _pack_show, "activate": _pack_activate}[ns.pack_action](ns, ctx)
+
+
 def run(ns: argparse.Namespace, ctx) -> int:
-    return {"show": _show, "update": _update, "remove": _remove}[ns.action](ns, ctx)
+    return {"show": _show, "update": _update, "remove": _remove, "search": _search, "source": _source}[ns.action](ns, ctx)

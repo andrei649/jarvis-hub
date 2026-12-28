@@ -1412,6 +1412,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
     elif kind in {
         "backup.restore",
         "extensions.install",
+        "extensions.source_add",
         "files.delete",
         "files.move",
         "files.rename",

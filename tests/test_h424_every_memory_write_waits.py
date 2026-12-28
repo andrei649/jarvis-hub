@@ -1071,6 +1071,10 @@ NOT_MEMORY = {
     "agents/core/workspace/extract.py: stack[-1]",
     "agents/core/workspace/win_job_process.py: live_stdio",
     # The four everyday names, on something that is no memory store: logs, meters, queues, routes, catalogs.
+    "agents/cli/extension_packages.py: waiting",                           # the members of a pack still to be asked about
+    "agents/core/acquisition/runtime.py: self.ensure_promotion()",         # the installed packages (H028)
+    "agents/core/routers/extension_packages.py: catalog",                  # the owner's sources of extensions (H356)
+    "agents/core/routers/extension_packages.py: lifecycle",
     "agents/cli/nerva.py: guards",
     "agents/cli/nerva.py: settings_audit",
     "agents/core/acquisition/research.py: self",

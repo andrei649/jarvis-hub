@@ -506,6 +506,7 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "backup.restore": (),
     # The promotion it runs declines before any install work (as for ``skill.install``).
     "extensions.install": ("promotion_refused",),
+    "extensions.source_add": (),
     "files.delete": (),
     "files.move": (),
     "files.rename": (),

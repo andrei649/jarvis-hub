@@ -13,6 +13,7 @@ repository, a commit that belongs to a copy of it by somebody else.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
@@ -152,7 +153,7 @@ async def read_extension(address: Address, ask: Ask, *, provenance: dict | None 
     """The extension at *address*, at the commit its branch, tag or commit names now."""
     address, repository = await open_repository(address, ask)
     snapshot = await repository.at(await repository.resolve(address.ref))
-    ids = three_files(snapshot, address.path)
+    ids = await asyncio.to_thread(three_files, snapshot, address.path)
     held = await snapshot.files(list(ids.values()), MAX_SOURCE_BYTES)
     descriptor = held[ids[DESCRIPTOR_FILE]]
     if len(descriptor) > MAX_MANIFEST_BYTES:

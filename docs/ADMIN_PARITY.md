@@ -5,8 +5,8 @@ What only the owner may do, on the web pages and with `nerva` in a terminal, and
 two still lacks. Nerva's tests hold this list against the running program: they fail when an
 action is missing here, when a command named here is gone, and when a page no longer has its side.
 
-The hub takes 532 kinds of request that change something and that it takes from the owner alone.
-317 can be made in both places, 193 only on a page and 16 only in a terminal;
+The hub takes 535 kinds of request that change something and that it takes from the owner alone.
+320 can be made in both places, 193 only on a page and 16 only in a terminal;
 6 come from another program or are sent by hand. What a guest may ask for too is not listed.
 
 | Area | Actions | In both | Only on a page | Only in a terminal |
@@ -24,7 +24,7 @@ The hub takes 532 kinds of request that change something and that it takes from 
 | Boards and projects | 35 | 25 | 8 | 2 |
 | Agents | 24 | 8 | 16 | 0 |
 | Skills | 53 | 33 | 18 | 2 |
-| Extensions and packages | 18 | 6 | 11 | 1 |
+| Extensions and packages | 21 | 9 | 11 | 1 |
 | MCP servers | 26 | 24 | 2 | 0 |
 | Webhooks | 9 | 8 | 1 | 0 |
 | Hooks | 5 | 5 | 0 | 0 |
@@ -431,6 +431,9 @@ To look, in a terminal: `nerva extensions list`, `nerva extensions show`
 |---|---|---|---|
 | Read an extension at a Git address and see its code | `nerva extensions install` | the hub | yes |
 | Ask for the install card of exactly what was read | `nerva extensions install` | the hub | yes |
+| Ask to list the extensions of a repository, at one commit | `nerva extensions source add` | the hub | yes |
+| Look for a newer commit of a source | `nerva extensions source refresh` | the hub | yes |
+| Stop offering what a source lists | `nerva extensions source remove` | the hub | yes |
 | Remove an extension with its agreement, its tools and every version of it | `nerva extensions remove` | the hub | yes |
 | Prove a consented descriptor in the sandbox and expose its tools and commands | `nerva extensions activate` | the hub | yes |
 | Agree to exactly what a descriptor declares, or withdraw it | `nerva extensions consent` | the hub | yes |

@@ -66,6 +66,8 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     "hooks.define": ("agents.core.hooks.store", "apply_approved"),
     # H566: installing a third-party author's extension package (signed, sandbox-verified).
     "extensions.install": ("agents.core.extensions.submission", "apply_approved"),
+    # H356: a repository whose extensions may be found and asked for, at one commit.
+    "extensions.source_add": ("agents.core.extensions.catalog", "apply_approved"),
     # H211: a page by somebody else, whose scripts run in a sealed frame.
     "ui_plugins.install": ("agents.core.ui_plugins.store", "apply_approved"),
     # H353: installing a capability Nerva generated itself, signed and sandbox-only.

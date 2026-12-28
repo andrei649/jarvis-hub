@@ -170,7 +170,19 @@ h extensions activate extension.json
 h extensions show boats
 h extensions remove boats --yes
 - extensions update boats --installed  # asks the hub when the extension is there
+h extensions show
+h extensions search boats --source sea
+h extensions source list
+h extensions source add https://git.example/a/b --ref main --path ext --name sea
+h extensions source refresh sea
+h extensions source remove sea
+h extensions install --git https://git.example/a/b --ref main --path ext --preview --yes
+h extensions install --catalog sea/boats --yes
+h extensions update boats --ref main --preview --yes
+- extensions pack show extension.json  # reads the hub when the pack is valid
+- extensions pack activate extension.json --yes boats  # the same
 - extensions pack export out/pack.zip old  # writes the file it is given
+h extensions pack export out/pack.zip --installed boats
 - extensions pack install extension.json  # posts to the hub when the pack is valid
 r config list --reveal
 r config get llm.tool_loop_max_iterations --reveal

@@ -432,7 +432,7 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     expect(region.textContent).toContain('clip md-bbbbbbbbbbbb, 5 s');
   });
 
-  it.each(['skills.publish', 'skills.publish_target', 'ui_plugins.install', 'git.action'])('the preview of a %s card shows every line of what goes to GitHub', async (kind) => {
+  it.each(['skills.publish', 'skills.publish_target', 'ui_plugins.install', 'git.action', 'extensions.install', 'extensions.source_add'])('the preview of a %s card shows every line of what it approves', async (kind) => {
     const effects = ['repository', 'folder', 'licence', 'file', 'file', 'check'].map((field, i) => ({ field, value: `value ${i}` }));
     mockFetch({ tasks: [{ id: 7, title: 'Publish', kind, risk_tier: 3, status: 'blocked' }], summary: 'Read it', effects });
     render(<DecisionInboxPanel />);

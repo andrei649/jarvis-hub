@@ -173,15 +173,21 @@ def _review_publication(preview: dict, payload: dict) -> None:
     """Everything a skill publishing card binds (H352): the repository, each file with its
     digest, the package check and the text of the pull request, in the parts Docket shows uncut.
     A card for a UI plugin (H211) the same: where it is from, its files, what it may read and ask.
-    And one for a git action (H186): the files, the message, the address and what an undo does."""
+    And one for a git action (H186): the files, the message, the address and what an undo does.
+    For an extension and for a source of them (H148, H356): where it is from, what it asks for, its digests."""
     card = payload.get("preview")
-    if (preview["kind"] not in ("skills.publish", "skills.publish_target", "ui_plugins.install", "git.action")
+    if (preview["kind"] not in ("skills.publish", "skills.publish_target", "ui_plugins.install", "git.action",
+                                "extensions.install", "extensions.source_add")
             or not isinstance(card, dict)):
         return
     preview["summary"] = ("Read where the plugin is from and what it may do before approving. Its files are on the UI plugins page."
                           if preview["kind"] == "ui_plugins.install" else
                           "Read what is done, and to which files and branch, before approving. It is done only while everything is as shown here."
-                          if preview["kind"] == "git.action" else "Read what goes to GitHub, and where, before approving.")
+                          if preview["kind"] == "git.action" else
+                          "Read what the extension asks for and where it is from before approving. Its code was shown before this was asked."
+                          if preview["kind"] == "extensions.install" else
+                          "Read which extensions this repository offers before approving. " + str(card.get("notice") or "")
+                          if preview["kind"] == "extensions.source_add" else "Read what goes to GitHub, and where, before approving.")
     lines: list[tuple[str, str]] = []
     for name, value in card.items():
         if name == "files" and payload.get("action") == "publish" and isinstance(payload.get("files"), list):

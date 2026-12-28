@@ -37,7 +37,7 @@ function hub(answers) {
   global.fetch = vi.fn(async (url, init = {}) => {
     const path = String(url).replace(/^https?:\/\/[^/]+/, ''), method = init.method || 'GET';
     calls.push({ method, path, body: init.body ? JSON.parse(init.body) : null, admin: init.headers?.['X-Admin-Token'] });
-    const found = answers[`${method} ${path}`];
+    const found = answers[`${method} ${path}`] ?? (path.startsWith('/api/plugins/extension-sources') && method === 'GET' ? { notice: '', sources: [], results: [] } : undefined);
     const [body, status = 200] = Array.isArray(found) ? found : [found ?? { detail: 'no such route in this test' }, found ? 200 : 404];
     return { ok: status < 400, status, json: async () => body, text: async () => JSON.stringify(body), clone() { return this; }, headers: new Headers() };
   });
@@ -140,5 +140,41 @@ describe('Installed extensions', () => {
     render(<ExtensionPackages />);
     expect((await screen.findByRole('alert')).textContent).toContain('switched off (acquisition.enabled)');
     expect(screen.queryByText('No extension is installed.')).toBeNull();
+  });
+
+  it('finds one in an approved source, reads it at the approved commit and asks for it out of that source', async () => {
+    const SOURCES = '/api/plugins/extension-sources';
+    const offer = { source: 'sea', id: 'boats', version: '1.3.0', url: 'https://github.com/acme/sea', commit: COMMIT, path: 'ext', tools: ['boats.summarize'], commands: [], events: [] };
+    const sea = { name: 'sea', url: offer.url, path: '', commit: COMMIT, approved: true, waiting_card: 9, extensions: 1, refused: [{ path: 'ext/bad', reason: 'invalid_extension_id' }] };
+    const installed = { ...boats, provenance: { kind: 'catalog', source: 'sea', entry: 'boats', url: offer.url, commit: 'e'.repeat(40), path: 'ext' } };
+    const calls = hub({ [`GET ${PACKAGES_PATH}`]: { packages: [installed], leftovers: [] }, [`GET ${SOURCES}`]: { sources: [sea], results: [offer] },
+      [`GET ${SOURCES}?q=boat`]: { sources: [sea], results: [offer] }, [`GET ${SOURCES}?q=boats&source=sea&limit=100`]: { sources: [sea], results: [offer] },
+      [`POST ${PACKAGES_PATH}/git/preview`]: { ...review, source_name: 'sea', ref: '' }, [`POST ${PACKAGES_PATH}/git/install`]: { ok: true, pending: 11 },
+      [`POST ${SOURCES}/sea/refresh`]: [{ ok: false, reason: 'source_waits', detail: 'request 9 about sea waits for you already' }, 409],
+      [`POST ${SOURCES}`]: { ok: true, changed: true, pending: 12, source: 'hills', commit: COMMIT, extensions: [{ id: 'winds', version: '1.0.0' }] } });
+    render(<ExtensionPackages />);
+    const part = within(await screen.findByRole('region', { name: 'Sources of extensions' }));
+    expect(await part.findByText(/Indexed is not audited/)).toBeTruthy();
+    expect(part.getByText(/ext\/bad \(invalid_extension_id\)/)).toBeTruthy();
+    fireEvent.change(part.getByLabelText('Search your sources'), { target: { value: ' boat ' } });
+    fireEvent.click(part.getByRole('button', { name: 'search' }));
+    await waitFor(() => expect(sent(calls, 'GET', '?q=boat')).toHaveLength(1));
+    await waitFor(() => expect(part.getByRole('button', { name: 'Read boats from sea' }).disabled).toBe(false));
+    fireEvent.click(part.getByRole('button', { name: 'Read boats from sea' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'ask to install' }));
+    await screen.findByText(/Request 11 waits/);
+    expect(sent(calls, 'POST', 'preview')[0].body).toEqual({ url: offer.url, ref: COMMIT, path: 'ext', source: 'sea' });
+    expect(sent(calls, 'POST', 'git/install')[0].body).toMatchObject({ source: 'sea', updates: '1.2.0', pins });
+    // The update of one that came from a source reads the source, not the branch of the address.
+    fireEvent.click(screen.getByRole('button', { name: 'Look for a newer version of boats' }));
+    await waitFor(() => expect(sent(calls, 'POST', 'preview')).toHaveLength(2));
+    expect(sent(calls, 'POST', 'preview')[1].body.ref).toBe(COMMIT);
+    await screen.findByRole('button', { name: 'ask to install' });
+    fireEvent.click(part.getByRole('button', { name: 'Look for a newer commit of sea' }));
+    expect(await part.findByText(/request 9 about sea waits for you already/)).toBeTruthy();
+    fireEvent.change(part.getByLabelText('Source: address of the repository'), { target: { value: 'acme/hills' } });
+    fireEvent.click(part.getByRole('button', { name: 'ask to add it' }));
+    expect(await part.findByText(/Request 12 waits on the Decisions page\. hills holds: winds 1\.0\.0/)).toBeTruthy();
+    expect(sent(calls, 'POST', SOURCES).at(-1).body).toEqual({ url: 'acme/hills', ref: '', path: '', name: '' });
   });
 });

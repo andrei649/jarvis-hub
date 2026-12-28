@@ -10,6 +10,7 @@ import json
 
 import pytest
 
+from agents.core.extensions.capabilities import CAPABILITY_REGISTRY
 from tests.support.extension_rig import ADMIN, DESCRIPTOR, SOURCE, TEST, Rig, author
 
 COMMANDS_SOURCE = SOURCE.replace('"commands": []', '"commands": ["boat_report"]') + '''
@@ -44,7 +45,7 @@ def test_a_reviewed_package_is_installed_inspected_updated_and_removed_from_the_
     shown = rig.nerva("show", "boats")
     assert shown.code == 0, shown.all
     assert "boats 1.2.0" in shown.out and "signed by this hub" in shown.out
-    assert "Provide tools" in shown.out or "tools" in shown.out
+    assert CAPABILITY_REGISTRY["tools"].risk in shown.out
     detail = json.loads(rig.nerva("show", "boats", "--json").out)
     assert detail["signed"] is True and detail["active"] is True and detail["callable_tools"] == ["boats.summarize"]
     assert [(row["id"], row["granted"]) for row in detail["declared"]["capabilities"]] == [("tools", True)]
@@ -121,7 +122,12 @@ def test_remove_closes_the_waiting_card_and_refuses_what_another_extension_needs
     gone = rig.nerva("remove", "boats", "--yes")
     assert gone.code == 0 and f"#{card}" in gone.out
     late = rig.accept(card)
-    assert late["status"] == "refused" and rig.packages.get("boats") is None
+    assert late == {"status": "refused", "reason": "card_removed"} and rig.packages.get("boats") is None
+    # One that was only asked for so far: the same command takes the request back.
+    assert rig.nerva("install", tmp_path / "boats").code == 0
+    assert rig.nerva("remove", "boats", "--yes").code == 0
+    assert rig.accept()["reason"] == "card_removed" and rig.packages.get("boats") is None
+    assert list((tmp_path / "home").rglob("descriptors/*.json")) == []
 
 
 def test_remove_during_an_in_flight_call_and_after_a_crash_leaves_nothing_callable(tmp_path, rig, monkeypatch):

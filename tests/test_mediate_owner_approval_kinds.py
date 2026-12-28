@@ -9,6 +9,7 @@ executor are the hub's own; only the network, the installers and the clock are r
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import time
@@ -48,7 +49,7 @@ COMMIT = "c" * 40
 #: ``report.export``, ``settings.voice_command``, ``skills.publish``, ``git.action`` and ``ui_plugins.install``, which have
 #: their own test files.
 OWNER_KINDS = (
-    "backup.restore", "extensions.install", "files.delete", "files.move", "files.rename", "files.trash",
+    "backup.restore", "extensions.install", "extensions.source_add", "files.delete", "files.move", "files.rename", "files.trash",
     "hooks.define", "hub.update_channel", "hub.update_rollback", "hub.update_trust", "lsp.install", "session.purge", "settings.retention",
     "skills.publish_target", "skills.tap_add", "system.uninstall",
 )
@@ -269,8 +270,20 @@ def _ask_uninstall(rig):
     return asked["task_id"], lambda: stopped == ["software"]
 
 
+def _ask_extension_source(rig):
+    from agents.core.extensions import catalog
+    from agents.core.routers import extension_packages
+    from tests.support.git_server import GitServer
+
+    server = GitServer(rig.tmp / "server")
+    server.commit("acme/sea", {"extension.json": json.dumps(DESCRIPTOR), "main.py": SOURCE, "test_extension.py": TEST})
+    rig.patch.setattr(extension_packages, "_git_transport", server.seam)
+    asked = _post(rig, "/api/plugins/extension-sources", {"url": server.url("acme/sea")})
+    return asked["pending"], lambda: [row["id"] for row in catalog.search()] == ["boats"]
+
+
 ASK = {
-    "backup.restore": _ask_restore, "extensions.install": _ask_extension, "files.delete": _ask_delete,
+    "backup.restore": _ask_restore, "extensions.install": _ask_extension, "extensions.source_add": _ask_extension_source, "files.delete": _ask_delete,
     "files.move": _ask_move, "files.rename": _ask_rename, "files.trash": _ask_trash, "hooks.define": _ask_hook, "hub.update_rollback": _ask_rollback,
     "hub.update_channel": _ask_channel, "hub.update_trust": _ask_trust, "lsp.install": _ask_language_server,
     "session.purge": _ask_erase_chats, "settings.retention": _ask_retention, "skills.tap_add": _ask_skill_source,

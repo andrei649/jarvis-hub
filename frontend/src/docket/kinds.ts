@@ -88,6 +88,7 @@ const SENTENCES = {
   'files.trash': ['Moves a file or a folder to the trash of the computer Nerva runs on.', 'Mută un fișier sau un dosar la coșul de gunoi al calculatorului pe care rulează Nerva.'],
   'lsp.install': ['Installs a language server.', 'Instalează un server de limbaj.'],
   'extensions.install': ['Installs an extension.', 'Instalează o extensie.'],
+  'extensions.source_add': ['Lists the extensions of a repository, at one commit.', 'Listează extensiile unui depozit, la un singur commit.'],
   'skills.tap_add': ['Trusts a new source of skills.', 'Acordă încredere unei surse noi de abilități.'],
   'skills.publish_target': ['Allows skills to be published to a GitHub repository.', 'Permite publicarea abilităților într-un depozit GitHub.'],
   'skills.publish': ['Opens or closes a pull request with a skill on GitHub.', 'Deschide sau închide un pull request cu o abilitate pe GitHub.'],
