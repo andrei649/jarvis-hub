@@ -224,6 +224,22 @@ MORE = {
                                                   CALC.replace("        result = a + b", "        if a:\n            result = a + b")),
     "one line becomes a block": (CALC, swap("return result", "if result:\n    return result"),
                                  CALC.replace("return result", "if result:\n            return result")),
+    "one line, then lines that already have the file's depth": (CALC, swap("result = a + b", "if a:\n            result = a + b\n        log()"),
+                                                               CALC.replace("result = a + b", "if a:\n            result = a + b\n        log()")),
+    "one line, then lines at two depths": (CALC, swap("return result", "log()\n        return result\n\ndef top():\n    return 1"), "patch_unclear"),
+    "one line, then a block at two depths": (CALC, swap("return result", "if a:\n            return result\n\ndef top():\n    return 1"), "patch_unclear"),
+    "one line, then a function that may stand outside": (CALC, swap("return result", "return result\n\n\ndef top():\n    return 1"), "patch_unclear"),
+    "a line that is not exact, then lines at two depths": (
+        CALC, swap("result = a +  b", "log()\n        result = a - b\ntop()"), "patch_unclear"),
+    "a line that is not exact, then a line that has the file's depth": (
+        CALC, swap("result = a +  b", "result = a - b\n        log()"), CALC.replace("a + b", "a - b\n        log()")),
+    "a hunk of one line that has no indentation, then a line that has it": (
+        CALC, v4a("@@", "-result = a + b", "+result = a - b", "+        log()"), CALC.replace("a + b", "a - b\n        log()")),
+    "the same with the indentation of the line": (CALC, swap("        return result", "        return result\n\n\ndef top():\n    return 1"),
+                                                  CALC + "\n\ndef top():\n    return 1\n"),
+    "only the first line lost its indentation, and a space differs": (
+        CALC, swap("result = a +  b\n        return result", "result = a +  b\n        return -result\n\ntotal = 1"),
+        CALC.replace("return result", "return -result") + "\ntotal = 1\n"),
     "a depth the edit does not explain": ("  a:\n      b\n", swap("a:\n   b", "a:\n   b\n  c"), "patch_unclear"),
     "loosely repeated": ("  go( 1)\nx\n    go(  1)\n", swap("go(   1)", "stop()"), "ambiguous_patch"),
 }
@@ -282,6 +298,12 @@ def test_the_result_says_that_the_text_was_not_found_word_for_word_and_where(des
     assert exact["fuzzy_matched"] is False and "match_note" not in exact and exact["matched_lines"] == [[3, 3]]
 
 
+def test_an_exact_edit_that_moves_the_new_lines_to_the_files_depth_says_so(desk):
+    after, said = desk.edit(CALC.encode(), swap("return result", "log()\nreturn result"))
+    assert after.decode() == CALC.replace("return result", "log()\n        return result")
+    assert said["fuzzy_matched"] is False and "indentation of line 4" in said["match_note"], said
+
+
 def test_a_file_the_checker_cannot_read_is_still_reported_as_written(desk):
     deep = "[" * 100_000
     after, said = desk.edit(b"x\n", swap("x", deep), "deep.json")
@@ -301,11 +323,25 @@ def test_a_large_file_full_of_near_matches_is_answered_soon(tmp_path):
     assert time.process_time() - started < 8
 
 
+def test_the_look_before_the_card_does_not_hold_the_hub(desk):
+    """It runs on the event loop, so a small call must not buy seconds of it."""
+    lines = [*["-}"] * 1_500, *["+}" if i % 3 else "+q" for i in range(1_500)], " z"]
+    (desk.root / "a.txt").write_bytes(b"}\n" * 1_500 + b"z\n")
+    (desk.root / "b.txt").write_bytes(b"}\n" * 900_000)
+    many = [swap(f"never {i}", "x") for i in range(63)]
+    started = time.process_time()
+    for args, name in ((v4a("@@", *lines), "a.txt"), (v4a("@@", *[" }"] * 2_000, "-never", name="b.txt"), "b.txt"),
+                       ({"patches": [swap("}\nz", "z"), *many]}, "a.txt")):
+        assert desk.ask(args, name)["reason"] == "approval_required", name
+    assert time.process_time() - started < 2.5
+
+
 # ── the card ─────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("args, says", [
     (swap("result = a + b", "result = b + a"), None),
     (swap("result  =  a + b\nreturn result", "result = b + a\nreturn result"), "number of spaces"),
+    (swap("return result", "log()\nreturn result"), "indentation of line 4"),
     (swap("nothing like it", "x"), "would be refused (patch_not_found)"),
 ])
 def test_the_owner_reads_before_the_yes_how_the_text_was_found(desk, monkeypatch, args, says):

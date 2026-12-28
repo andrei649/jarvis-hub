@@ -77,6 +77,8 @@ class Applied:
     strategies: list[str] = field(default_factory=list)
     #: First and last line of each place, counted when its edit was made.
     lines: list[tuple[int, int]] = field(default_factory=list)
+    #: Lines found word for word whose indentation the new lines below them were given.
+    deepened: list[int] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -215,6 +217,22 @@ def _reindenter(pairs: Sequence[tuple[str, str]]) -> Callable[[str], str]:
     return convert
 
 
+def _moves(first: str, more: Sequence[str], depth: str) -> bool:
+    """Whether the new lines below *first*, which stands for one line given without its
+    indentation *depth*, lack it too. Lines that can be read both ways are refused."""
+    full = [line for line in more if line.strip()]
+    opened = first.rstrip().endswith((":", "{", "(", "["))
+    if opened and full and _indent(full[0]) == depth:
+        return True
+    if all(line.startswith(depth) for line in full):
+        return False
+    apart = any(line.strip() and not line.startswith(depth) and not above.strip() for above, line in zip(more, more[1:], strict=False))
+    if full[0].startswith(depth) or apart and not opened:
+        raise PatchRefused("patch_unclear", "The text to find is one line without its indentation, and the new lines below it can "
+                           "be meant at two depths. Send the old and the new text with the indentation of the file.")
+    return True
+
+
 def _block_splices(doc: _Lines, at: Sequence[int], old: Sequence[str], new: Sequence[str],
                    typography: bool) -> list[tuple[int, int, str]]:
     """The parts of file lines *at* (one for each line of *old*) that change into *new*."""
@@ -229,13 +247,18 @@ def _block_splices(doc: _Lines, at: Sequence[int], old: Sequence[str], new: Sequ
         base = real                     # the new text already has the file's own spelling
     ops = [op for op in difflib.SequenceMatcher(None, base, lines, autojunk=False).get_opcodes() if op[0] != "equal"]
     reindent = _reindenter(list(zip(old, real, strict=True))) if base is not real else (lambda line: line)
+    # The text was copied from the middle of its first line: every other line has its own depth.
+    others = [_indent(o) == _indent(f) for o, f in list(zip(old, real, strict=True))[1:] if o.strip()]
+    first_only = base is not real and all(others) and _indent(old[0]) != _indent(real[0])
+    if first_only and not others and lines and old[0].strip():
+        first_only = not _indent(old[0]) and not _moves(lines[0], lines[1:], _indent(real[0]))
     out = []
     for _tag, a, b, c, d in ops:
         gaps = [j for j in range(max(a, 1), min(b + 1, len(at))) if at[j] - at[j - 1] > 1]
         if any(a < j < b for j in gaps) or gaps and d - c > b - a:
             raise PatchRefused("patch_unclear", "The file has blank lines where the edit changes or adds lines, and the text to "
                                "find leaves them out. Copy the lines from the file with its blank lines.")
-        text = [reindent(line) if line.strip() else line for line in lines[c:d]]
+        text = [reindent(line) if line.strip() and not (first_only and j) else line for j, line in enumerate(lines[c:d], c)]
         if typography and d - c == b - a:
             text = [_indent(n) + _keep_typography(old[a + k].strip(), n.strip(), real[a + k].strip()) if n.strip() else n
                     for k, n in enumerate(text)]
@@ -250,17 +273,14 @@ def _block_splices(doc: _Lines, at: Sequence[int], old: Sequence[str], new: Sequ
 
 def _exact_splices(doc: _Lines, start: int, end: int, old: str, new: str) -> list[tuple[int, int, str]]:
     """One exact place. A single line given without (all of) its indentation takes the lines
-    that replace it to the same depth."""
+    that replace it to the same depth, unless they already have it."""
     line_start = doc.text.rfind("\n", 0, start) + 1
     before, body = doc.text[line_start:start], old.removesuffix("\n")
     ends = old.endswith("\n") or doc.text[end:end + 1] in ("", "\n")
-    more = new.split("\n")[1:]
-    if before and not before.strip() and ends and body.strip() and "\n" not in body and any(line.strip() for line in more):
-        depth = before + _indent(body)
-        follows = next(line for line in more if line.strip())
-        opened = new.split("\n", 1)[0].rstrip().endswith((":", "{", "(", "[")) and _indent(follows) == depth
-        if opened or not all(line.startswith(depth) for line in more if line.strip()):
-            new = "\n".join([new.split("\n", 1)[0], *(before + line if line.strip() else line for line in more)])
+    first, *more = new.split("\n")
+    if (before and not before.strip() and ends and body.strip() and "\n" not in body and any(line.strip() for line in more)
+            and _moves(first, more, before + _indent(body))):
+        new = "\n".join([first, *(before + line if line.strip() else line for line in more)])
     return [(start, end, new)]
 
 
@@ -369,7 +389,11 @@ def _readings(doc: _Lines, edit: Edit, *, exact_only: bool = False) -> Iterator[
 
     late: list[_Place] = []
     if edit.whole_lines:
-        yield "exact", blocks(_windows(doc.lines, old, edit), old, new)
+        exact = blocks(_windows(doc.lines, old, edit), old, new)
+        if exact_only:          # which of the lines change is slow to say, and nothing is written now
+            text = "".join(line + "\n" for line in new)
+            exact = [_Place(p.start, p.end, lambda p=p: [(p.start, p.end, text)]) for p in exact]
+        yield "exact", exact
     else:
         exact = [_Place(s, e, lambda s=s, e=e: _exact_splices(doc, s, e, edit.old, edit.new)) for s, e in _find_exact(doc, edit)]
         if len(old) > 1 and exact and all(_inside_word(doc.text, p.start, p.end) for p in exact):
@@ -520,7 +544,7 @@ def _choose(doc: _Lines, edit: Edit, *, exact_only: bool) -> tuple[str, list[_Pl
                        + " Read the file again and copy the text from it.")
 
 
-def _apply_one(current: str, edit: Edit, *, exact_only: bool = False) -> tuple[str, str, list[tuple[int, int]]]:
+def _apply_one(current: str, edit: Edit, *, exact_only: bool = False) -> tuple[str, str, list[tuple[int, int]], list[int]]:
     if edit.old == edit.new:
         raise PatchRefused("patch_changes_nothing", "The new text is the same as the old one.")
     if not edit.old.strip():
@@ -549,9 +573,11 @@ def _apply_one(current: str, edit: Edit, *, exact_only: bool = False) -> tuple[s
         i = bisect_left(breaks, nearest)
         return "\r\n" if i < len(breaks) and breaks[i] == nearest else "\n"
 
-    out, done = [], 0
+    out, done, deepened = [], 0, []
     for place in places:
         for start, end, text in place.splices():
+            if name == "exact" and not plain.whole_lines and text != plain.new:
+                deepened.append(doc.number(start))
             was = doc.text[start:end]
             head = next((i for i, (a, b) in enumerate(zip(was, text, strict=False)) if a != b), min(len(was), len(text)))
             was, text, start = was[head:], text[head:], start + head
@@ -560,7 +586,7 @@ def _apply_one(current: str, edit: Edit, *, exact_only: bool = False) -> tuple[s
             out += [current[done:real(start)], text.replace("\n", line_end(start)) if breaks else text]
             done = real(end)
     lines = [(doc.number(p.start), doc.number(max(p.start, p.end - 1))) for p in places]
-    return "".join(out) + current[done:], name, lines
+    return "".join(out) + current[done:], name, lines, deepened
 
 
 def apply_edits(original: str, edits: Sequence[Edit]) -> Applied:
@@ -569,7 +595,7 @@ def apply_edits(original: str, edits: Sequence[Edit]) -> Applied:
     result = Applied(original[len(mark):])
     for i, edit in enumerate(edits, 1):
         try:
-            result.text, name, lines = _apply_one(result.text, edit)
+            result.text, name, lines, deepened = _apply_one(result.text, edit)
         except PatchRefused as exc:
             if len(edits) == 1:
                 raise
@@ -577,15 +603,29 @@ def apply_edits(original: str, edits: Sequence[Edit]) -> Applied:
         result.replacements += len(lines)
         result.strategies.append(name)
         result.lines += lines
+        result.deepened += deepened
     result.text = mark + result.text
     if result.text == original:
         raise PatchRefused("patch_changes_nothing", "The file already reads as the edit would leave it.")
     return result
 
 
+def depth_note(applied: Applied) -> str:
+    """What an exact edit does not show by itself, or ``""``."""
+    at = applied.deepened
+    return f"The new lines below the first one take the indentation of line {_numbers(at)}." if at else ""
+
+
+#: Characters of the file times lines of the edit: more than this is not looked through early.
+_MAX_EARLY_WORK = 500_000_000
+
+
 def refuse_repeated(original: str, edits: Sequence[Edit]) -> None:
     """Raise ``ambiguous_patch`` when the exact text of an edit stands in several places. The cheap
-    part of :func:`apply_edits`, for a look before anyone is asked: any other doubt waits for it."""
+    part of :func:`apply_edits`, for a look before anyone is asked: any other doubt waits for it,
+    and so does an edit that is slow to look for."""
+    if len(original) * sum(20 + edit.old.count("\n") for edit in edits) > _MAX_EARLY_WORK:
+        return
     current = original.removeprefix(_BOM)
     for i, edit in enumerate(edits, 1):
         if edit.replace_all or edit.anchors:
@@ -598,4 +638,4 @@ def refuse_repeated(original: str, edits: Sequence[Edit]) -> None:
             raise PatchRefused(str(exc), (f"Change {i} of {len(edits)}: " if len(edits) > 1 else "") + exc.detail) from None
 
 
-__all__ = ["Applied", "Edit", "PatchRefused", "STRATEGIES", "apply_edits", "refuse_repeated", "split_lines"]
+__all__ = ["Applied", "Edit", "PatchRefused", "STRATEGIES", "apply_edits", "depth_note", "refuse_repeated", "split_lines"]

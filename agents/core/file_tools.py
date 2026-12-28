@@ -172,6 +172,7 @@ from agents.core.patch_match import (
     Edit,
     PatchRefused,
     apply_edits,
+    depth_note,
     refuse_repeated,
     split_lines,
 )
@@ -1995,6 +1996,8 @@ class FileTools:
             if loose:
                 result["matched_by"] = loose
                 result["match_note"] = "The text was found " + "; ".join(STRATEGIES[name] for name in loose) + "."
+            elif note := depth_note(applied):
+                result["match_note"] = note
             result["diff"] = await asyncio.to_thread(_unified_diff_preview, target.name, original, applied.text)
             result.update(await asyncio.to_thread(_post_edit_syntax_check, target, applied.text))
         return result
@@ -2025,8 +2028,8 @@ class FileTools:
 
     def patch_outlook(self, args: Mapping[str, Any]) -> str | None:
         """What the owner cannot see in a waiting ``file_patch`` request: that its text is not
-        exactly the file's, or that the edit would be refused as the file is now. No text of the
-        file is in it."""
+        exactly the file's, that new lines are moved to its depth, or that the edit would be
+        refused as the file is now. No text of the file is in it."""
         try:
             target = self.scope.resolve(args.get("path"))
         except FileScopeError:
@@ -2037,7 +2040,7 @@ class FileTools:
         applied = planned[2]
         loose = [STRATEGIES[name] for name in dict.fromkeys(applied.strategies) if name != "exact"]
         if not loose:
-            return None
+            return depth_note(applied) or None
         spans = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in applied.lines[:8]) + (" and more" if len(applied.lines) > 8 else "")
         return (f"Not an exact match: the text was found {'; '.join(loose)} (lines {spans}). "
                 "New lines take the indentation of the file, and what the edit leaves alone stays as the file has it.")
