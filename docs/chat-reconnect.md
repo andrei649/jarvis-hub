@@ -81,7 +81,8 @@ goes on with the same reply; it prints nothing twice. After each drop both keep
 trying for up to 5 minutes, also while the hub is unreachable. After that, or if
 the hub restarted, they say that the reply stopped. **Stop** in the editor and `Ctrl+C`
 in the terminal still end the turn on the hub at once. If the terminal is
-killed instead, the hub goes on with the reply for the time described above.
+killed instead, the hub goes on with the reply for the time described above, and
+the next `nerva chat -i` [offers to read it on](cli-chat-receipts.md#after-a-crash-h223).
 
 If the conversation open in `nerva chat -i` was deleted in another window, the
 terminal says so at your next message. That message was not sent and waits, with

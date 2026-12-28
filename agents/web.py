@@ -3159,7 +3159,10 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
     warming = WARMUP.warming          # H677: served before the boot warm-up finished
     task = asyncio.create_task(runner())
     try:
-        yield f"data: {json.dumps({'type': 'start', 'agent': agent})}\n\n"
+        # H223: a turn the hub keeps names its conversation at once, so a client that dies before
+        # the end can be told where its answer went.
+        kept = {"session_id": session_id} if still_bound is not None else {}
+        yield f"data: {json.dumps({'type': 'start', 'agent': agent, **kept})}\n\n"
         while True:
             try:
                 kind, data = await asyncio.wait_for(queue.get(), _CHAT_STREAM_PING_SECONDS)

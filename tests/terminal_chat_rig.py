@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -176,13 +177,16 @@ class Chat:
     configuration folder, so two chats with the same one are the same person's. *from_a_shell*
     keeps the terminal, whose settings before the chat are ``modes``, after the program's end."""
 
-    def __init__(self, hub, config: Path, *args: str, python: str = sys.executable, from_a_shell: bool = False, **env: str):
+    #: Another Python for the program alone, such as one built with libedit, to try macOS's line editor elsewhere.
+    python = os.environ.get("TERMINAL_CHAT_PYTHON") or sys.executable
+
+    def __init__(self, hub, config: Path, *args: str, from_a_shell: bool = False, **env: str):
         self.text, self.code, self.pid = "", None, None
         kept = {name: value for name, value in os.environ.items()
                 if not name.upper().startswith(("JARVIS_", "NERVA_"))}
         self._env = {**kept, "XDG_CONFIG_HOME": str(config), "NERVA_HUB_URL": hub.url, "NERVA_ADMIN_TOKEN": TOKEN,
                      "JARVIS_HOME": str(config / "home"), "PYTHONUTF8": "1", "INPUTRC": os.devnull, **env}
-        self._argv = [python, "-m", "agents.cli", "chat", "-i", *args]
+        self._argv = [self.python, "-m", "agents.cli", "chat", "-i", *args]
         self._shell = from_a_shell                    # POSIX: the terminal stays when the program ends
         if from_a_shell:
             self._argv = ["/bin/sh", "-c", 'echo READY; read _; "$@"; echo "ENDED $?"; read _', "sh", *self._argv]
@@ -196,16 +200,29 @@ class Chat:
             self.process = await spawn(*self._argv, env=self._env, cwd=str(REPO))
             self.pid = self.process.pid
             self._started.set()
-            while data := await self.terminal.read():
-                self.text += data.decode("utf-8", "replace")
+            self._reading = asyncio.ensure_future(self._read())
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._reading
+            self.terminal.close()
             self.code = await self.process.wait()
         finally:
             self._started.set()
             self._ended.set()
 
+    async def _read(self):
+        while data := await self.terminal.read():
+            self.text += data.decode("utf-8", "replace")
+
     def __enter__(self):
-        self._thread.start()
-        assert self._started.wait(20) and self.pid, "the program did not start"
+        # A test run under nohup hands on that a closed terminal is ignored; a person's shell does not.
+        hangup = getattr(signal, "SIGHUP", None)
+        before = signal.signal(hangup, signal.SIG_DFL) if hangup is not None else None
+        try:
+            self._thread.start()
+            assert self._started.wait(20) and self.pid, "the program did not start"
+        finally:
+            if hangup is not None:
+                signal.signal(hangup, before)
         assert self.terminal.real, "this computer gave no terminal"
         if self._shell:
             import termios
@@ -214,6 +231,7 @@ class Chat:
             self.modes = termios.tcgetattr(self.terminal._master)
             self.send("")
         self.shows("Nerva chat. Enter sends")
+        self.shows("nerva> ")                         # before that, the terminal itself echoes what is typed
         return self
 
     def __exit__(self, *_):
@@ -255,6 +273,8 @@ class Chat:
 
     def close_window(self) -> None:
         """The terminal goes away under the program."""
-        end = getattr(self.terminal, "end", None) or self.terminal.close
-        self._loop.call_soon_threadsafe(end)
+        if end := getattr(self.terminal, "end", None):                    # a console of Windows
+            self._loop.call_soon_threadsafe(end)
+        else:
+            self._loop.call_soon_threadsafe(self._reading.cancel)
         self._ended.wait(20)

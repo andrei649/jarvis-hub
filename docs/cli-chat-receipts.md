@@ -189,7 +189,8 @@ client sends `X-Nerva-Pending: poll`, so
 the turn's questions (a clarify question, a missing key) still arrive through
 `GET /chat/pending` as below. A hub without the stream route gets `POST /chat`. Every exit
 prints `resume this conversation: nerva chat -i -r <id>`; an internal error in the client
-ends the chat with one line, exit 1, and the same hint.
+ends the chat with one line, exit 1, and the same hint. See
+[After a crash](#after-a-crash-h223) for a chat that could print nothing.
 
 **Tools as they run (H003).** Each call is a line when it starts and one when it ends. The hub
 sends the tool's name and how the call stands, never what it was given or what it found.
@@ -249,6 +250,45 @@ without the route says so, and the turn runs to its end.
 next message; the running turn finishes (or is stopped) in its own conversation, and its
 reply does not switch you back.
 
+### After a crash (H223)
+
+A chat that was killed, lost its power or had its window closed is offered at the next start:
+
+```text
+a chat here ended without closing: /switch web_1a2b goes on with it
+```
+
+`/switch` with that id, or `nerva chat -i -r <id>`, opens the conversation as the hub kept it.
+
+- **A reply that was being written goes on.** The hub writes it without a terminal for the time in
+  `channels.web_detached_seconds` (30 minutes as shipped) and keeps it that long. The chat then
+  shows it from its first word and draws the rest as it comes. Your question is not sent again.
+  Later, the finished reply is in the conversation: `/recap` shows the last of it.
+- **A message that waited behind that reply was not sent.** The chat says how many there were. Press
+  Up to find them. A line you had not sent with Enter is gone.
+- **It is offered until you go on with it or close a later chat** with `/exit`, Ctrl+D or Ctrl+C
+  twice. Three are named at most, the newest first, and only those of the same hub.
+- SIGTERM and a closed terminal end the program with the resume line where it can still be read,
+  the terminal's settings put back, and exit code 128 plus the signal's number.
+
+For this each open chat keeps a small file, `open_chats/` beside the history: the hub, the
+conversation's id, the number of waiting messages and the process. No word of the conversation is
+in it. It is owner-only (0600) and removed when the chat closes. `--no-history` and
+`NERVA_CHAT_HISTORY=off` keep none, so nothing is offered then.
+
+### Where it runs
+
+The same tests drive the chat in the terminal of each system
+(`.github/workflows/h223-terminal-native.yml`).
+
+| System | Line editor | What differs |
+|---|---|---|
+| Linux | GNU readline | nothing: every key of the table above |
+| macOS | GNU readline, or the libedit that Python comes with there | with libedit: no Alt+Enter and no Ctrl+X Ctrl+E (end a line with `\` or type `/edit`), and a paste of several lines is several messages |
+| Windows 10 1809 and later | the console's own | as with libedit, and no Tab completion. Ctrl+Z and Enter leaves; Esc clears the line. Ctrl+C drops the draft and at once does what it does on an empty line. A draft typed while a reply is drawn is kept, but not drawn again |
+
+`/keys` lists the keys of the terminal you are in. On a phone (Termux) it is not tested.
+
 **History** is kept in your own config directory, not the hub's data folder (so it is
 in no hub backup): `$XDG_CONFIG_HOME/nerva/chat_history.jsonl`, else
 `~/.config/nerva/chat_history.jsonl`; `%APPDATA%\Nerva\chat_history.jsonl` on Windows,
@@ -262,5 +302,4 @@ never written. To keep no history: `--no-history` for one chat, or
 Questions a turn asks while it runs, and the approval cards it queued, are shown when
 they arrive; press Enter to answer them (the same prompts as above). Not available:
 Up/Down through a completion menu (readline has none), detecting an image pasted with
-Cmd/Ctrl+V, and the mouse. With macOS's libedit Python only Tab completion is bound,
-and without readline (Windows) the prompt is plain input.
+Cmd/Ctrl+V, and the mouse.

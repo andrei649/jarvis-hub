@@ -80,7 +80,7 @@ waiting, and so does a full buffer of 2048 events.
 
 | `event.type` | Meaning |
 | --- | --- |
-| `start` | The hub accepted the question. |
+| `start` | The hub accepted the question. `session_id` names the conversation it goes to. |
 | `token` | More text, in `text`. |
 | `tool` | A tool started, finished or failed. |
 | `turn_event` | A step of the reply, in `event`: a tool call, the model's thinking or an approval, by its number `seq`. Only for the owner, with `turn_events: true` in `request`. See [Read what a reply did](chat-reconnect.md#read-what-a-reply-did-in-order). |

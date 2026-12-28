@@ -373,11 +373,13 @@ class HubClient:
         connection. The hub keeps the turn for a while and this picks it up after the last
         event it yielded, so none is lost or repeated; the prompt is never sent twice. A
         ``{"type": "reconnecting"}`` event of the client's own marks each attempt after a
-        drop. A hub without that support answers as before. *on_response* receives each open
+        drop. A hub without that support answers as before. ``/chat/stream/attach`` (H223)
+        reads a turn that lost its terminal the same way, from its first word. *on_response* receives each open
         connection (to close it from another thread) and *stopped* says that was deliberate."""
         kept = {k: v for k, v in (headers or {}).items() if k.lower() not in _OWN_HEADERS}
         kept |= self._announce("POST", path, body)
-        turn = path == "/chat/stream" and any(k.lower() == "x-nerva-turn-id" for k in kept)
+        again = path == "/chat/stream/attach"
+        turn = (again or path == "/chat/stream") and any(k.lower() == "x-nerva-turn-id" for k in kept)
         if turn:
             kept["X-Nerva-Reconnect"] = secrets.token_hex(32)
 
@@ -409,7 +411,7 @@ class HubClient:
         try:
             response = dial(path, body if body is not None else {}, {}, limit)
         except HubError as exc:
-            if not turn or not reached:
+            if again or not turn or not reached:
                 raise
             response, lost = None, exc
         window = _replay_window(response) if turn and response is not None else 0.0
@@ -417,13 +419,15 @@ class HubClient:
             with response:
                 yield from _sse_events(response, self.base_url, largest)
             return
-        yield from self._kept_turn(response, lost, dial, window or 10.0, stopped or (lambda: False), largest)
+        yield from self._kept_turn(response, lost, dial, window or 10.0, stopped or (lambda: False), largest,
+                                   -1 if again else 0)
 
     def _kept_turn(self, response: Any, lost: HubError | None, dial: Callable[..., Any], window: float,
-                   stopped: Callable[[], bool], largest: int) -> Iterator[dict[str, Any]]:
+                   stopped: Callable[[], bool], largest: int, cursor: int = 0) -> Iterator[dict[str, Any]]:
         """Read one kept turn to its end over as many connections as that takes. *lost* is
-        why the last one ended; it is what the caller sees when the turn cannot be reached."""
-        cursor, deadline, pause, seen = 0, 0.0, STREAM_RETRY_SECONDS, _Seen()
+        why the last one ended; it is what the caller sees when the turn cannot be reached.
+        *cursor* is the last event the caller has: -1 when it has none, not even the start."""
+        deadline, pause, seen = 0.0, STREAM_RETRY_SECONDS, _Seen()
         try:
             while True:
                 if response is not None:
