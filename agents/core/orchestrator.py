@@ -6656,6 +6656,8 @@ class Orchestrator:
         run: with ``llm.backend_type`` on one server only that one counts. A hub that never had a local
         model is told nothing: there the provider is what the owner set up."""
         router = getattr(self, "llm_router", None)
+        if router is None:
+            return
         told = self.__dict__.setdefault("_told_that_it_left", {})
         if getattr(router, "_local_available", False):
             told.clear()

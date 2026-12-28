@@ -561,9 +561,9 @@ def test_sessions_and_chat_use_the_user_routes():
 def test_a_retry_from_a_script_says_on_stderr_where_the_conversation_is_now():
     moved = "Sent your last message again; the earlier reply stays in the previous session. Session: session_new."
     hub = _FakeHub({"POST /chat": {"reply": "answer", "session_id": "session_new", "notices": [
-        {"code": "session.retry", "text": moved}, {"code": "other", "text": "not for a script"}]}})
+        {"code": "session.retry", "text": moved}, {"code": "other", "text": "a second notice"}]}})
     code, out, err, _hub = _run(["chat", "/retry", "--session", "s"], hub)
-    assert (code, out, err) == (EXIT_OK, "answer\n", moved + "\n")
+    assert (code, out, err) == (EXIT_OK, "answer\n", moved + "\na second notice\n")     # all of it, never on stdout
 
 
 def test_a_script_reads_on_stderr_what_stood_in_for_a_summary_and_why_its_message_was_refused():
@@ -571,7 +571,7 @@ def test_a_script_reads_on_stderr_what_stood_in_for_a_summary_and_why_its_messag
 
     def hub(reply, code):
         return _FakeHub({"POST /chat": {"reply": reply, "notices": [
-            {"code": code, "text": "The reason."}, {"code": "other", "text": "not for a script"}]}})
+            {"code": code, "text": "The reason."}, {"code": "other", "text": "a second notice"}]}})
 
     for argv, reply, code, expected in (
             (["chat", "hello"], "answer", "context_digest", (EXIT_OK, "answer\n")),
@@ -580,7 +580,7 @@ def test_a_script_reads_on_stderr_what_stood_in_for_a_summary_and_why_its_messag
             (["chat", "-z", "hello"], CONTEXT_REFUSED_REPLY, "context_refused", (EXIT_FAILED, ""))):
         exit_code, out, err, _hub = _run(argv, hub(reply, code))
         assert (exit_code, out) == expected, argv
-        assert err.endswith("The reason.\n") and "not for a script" not in err
+        assert err.count("The reason.\n") == 1 and err.endswith("a second notice\n") and "a second notice" not in out
 
 
 def test_sessions_show_each_title_after_the_start_time():

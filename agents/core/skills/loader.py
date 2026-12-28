@@ -1778,7 +1778,8 @@ class SkillLoader:
         except Exception:
             logger.warning("the settings of drafted skills could not be read; none is drafted", exc_info=True)
             return False
-        rows, own = getattr(self._usage, "list", None), getattr(self._usage, "curatable", None)
+        usage = getattr(self, "_usage", None)
+        rows, own = getattr(usage, "list", None), getattr(usage, "curatable", None)
         if most <= 0 or not callable(rows) or not callable(own):
             return True
         return sum(1 for name in rows() if own(name)) < most

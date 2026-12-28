@@ -103,6 +103,7 @@ def hub(tmp_path_factory):
             router._backend, router._backend_name, router._detected_model = model, "fake-local", FAKE_MODEL
             router._local_model, router._local_available = FAKE_MODEL, True
             router._ollama_available = router._cloud_available = router._claude_available = False
+            router._served_models_known = False   # an empty list left by another file would make it look again
 
         client.portal.call(detect)
         api.model, api.orch = model, web.orch

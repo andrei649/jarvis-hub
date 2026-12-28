@@ -339,7 +339,7 @@ def _defaults() -> dict:
         "NERVA_LOCAL_IMAGE_GENERATION": ComfyUIConfig.from_env({}) is not None,
         "NERVA_MCP_SAMPLING_DAILY_TOKENS": host_requests.DEFAULT_DAILY_TOKENS,
         "NERVA_MODEL_INFO": model_info.default_registry_if_enabled({}) is not None,
-        "NERVA_MODEL_PULL": model_setup._enabled(),
+        "NERVA_MODEL_PULL": {name: on for name, _why, on in model_setup._switches()}["JARVIS_MODEL_PULL"],
         "NERVA_NOUS_PORTAL_URL": nous_auth.PORTAL_URL,
         "NERVA_OS_PROJECT_INDEX_PATH": vault["projectIndexPath"],
         "NERVA_OS_PROJECT_INDEX_SCHEMA": vault["projectIndexSchema"],

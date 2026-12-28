@@ -196,6 +196,9 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
         "PluginHTTPClient._request_pinned/stream after _guard records the plugin egress row",
     ("agents/core/llm/router.py", "LLMRouter._check"):
         "router health check: GET with its own key at most, on the configured LM Studio/Ollama URL; no prompt",
+    ("agents/core/llm/router.py", "LLMRouter._look_once.answers"):
+        "one brief look for a model server: hands _check the router's own lm_studio_url/ollama_url "
+        "+ /v1/models or /api/tags; GETs with its own key at most, no prompt",
     ("agents/core/llm/router.py", "LLMRouter._fetch_loaded_model"):
         "router model detection: GET with its own key at most, /v1/models or /api/tags; no prompt",
     # The callers of every send-through (a sender whose host its caller decides), checked
@@ -255,6 +258,9 @@ PROMPT_SCOPE_ALLOWLIST: dict[tuple[str, str], str] = {
     ("agents/core/media_backends/comfyui.py", "ComfyUIBackend.answers"):
         "H515: GET /queue of the same loopback ComfyUI server (ComfyUIBackend._url), to see "
         "that it runs before a chat model is unloaded; no prompt",
+    ("agents/core/media_backends/comfyui.py", "ComfyUIBackend.stop"):
+        "H598: GET /queue and POST /interrupt or /queue on the same loopback ComfyUI server "
+        "(ComfyUIBackend._url), to end this instance's own cancelled job; a job id, no prompt",
     ("agents/core/media_backends/comfyui.py", "ComfyUIBackend.settled"):
         "H515: GET /queue of the same loopback ComfyUI server (ComfyUIBackend._url), until the "
         "picture's job is over; no prompt",

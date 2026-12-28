@@ -150,6 +150,8 @@ async def test_tools_switched_on_and_narrowed_mid_conversation_reach_the_next_me
     assert "next message" in answer["applies"]["llm.tool_loop_enabled"]["text"]
     _said, _notes, [body] = await say(chat)
     assert {"time", "echo"} <= offered(body)
+    await put(chat, "llm", channel_tools={"web": ["time", "echo"]})
+    await say(chat)                                   # the many others that left are named once, cut to a few
     await put(chat, "llm", channel_tools={"web": ["time"]})
     _said, notes, [body] = await say(chat)
     assert offered(body) == {"time"}
