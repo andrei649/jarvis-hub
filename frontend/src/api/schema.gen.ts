@@ -3925,7 +3925,9 @@ export interface paths {
         put?: never;
         /**
          * Rooms Promote
-         * @description H657 — promote a surviving replica host to owner at ``epoch + 1`` (explicit confirm).
+         * @description H657 — promote a surviving replica host to owner at ``epoch + 1`` (explicit confirm). H475 — only once no other
+         *     hub writes in the room: the one that holds it lets go when it can be reached (that may take half a minute), or has
+         *     stopped by itself after a while. ``holder_off`` is the owner's word that it is switched off.
          */
         post: operations["rooms_promote_api_rooms__room_id__promote_post"];
         delete?: never;
@@ -22224,6 +22226,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/room-peers/links/{link_id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Room Peers Read
+         * @description H658 — what was said in the room behind this link since this hub joined it, in its order, after message ``after``.
+         *     ``wait``: seconds to wait for something new. Nothing of it is kept on this hub.
+         */
+        get: operations["room_peers_read_api_room_peers_links__link_id__messages_get"];
+        put?: never;
+        /**
+         * Room Peers Say
+         * @description H658 — write in the room behind this link, under the name this hub was invited by. An agent there answers.
+         */
+        post: operations["room_peers_say_api_room_peers_links__link_id__messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/room-peers/conversations": {
         parameters: {
             query?: never;
@@ -27989,6 +28016,8 @@ export interface components {
         FollowBody: {
             /** On */
             on: boolean;
+            /** Wait Seconds */
+            wait_seconds?: number | null;
         };
         /** FunnelBody */
         FunnelBody: {
@@ -30718,6 +30747,11 @@ export interface components {
              * @default false
              */
             force: boolean;
+            /**
+             * Holder Off
+             * @default false
+             */
+            holder_off: boolean;
         };
         /** RoomRenameBody */
         RoomRenameBody: {
@@ -30878,6 +30912,13 @@ export interface components {
         SavedChatFacts: {
             /** Entries */
             entries: components["schemas"]["SavedChatFact"][];
+        };
+        /** SayBody */
+        SayBody: {
+            /** Text */
+            text: string;
+            /** Client Event Id */
+            client_event_id: string;
         };
         /**
          * SceneBody
@@ -67768,6 +67809,75 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ChatsBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    room_peers_read_api_room_peers_links__link_id__messages_get: {
+        parameters: {
+            query?: {
+                after?: number;
+                wait?: number;
+            };
+            header?: never;
+            path: {
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    room_peers_say_api_room_peers_links__link_id__messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                link_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SayBody"];
             };
         };
         responses: {

@@ -170,7 +170,7 @@ class RoomFollow:
         if holds:
             if says.get("holding") is None:
                 store.lease.promised(room_id, member["id"], says.get("promise"), who=member["member_id"])
-            return {"ticket": store.lease.ticket(room_id), "held": store.lease.armed(room_id) and store.lease.may_write(room_id)}
+            return {"ticket": store.lease.ticket(room_id), "held": store.lease.armed(room_id, member["id"]) and store.lease.may_write(room_id)}
         seconds = says.get("seconds")
         if says.get("holding") != epoch or type(seconds) is not int or not MIN_SECONDS <= seconds <= MAX_SECONDS:
             return {}
@@ -191,8 +191,12 @@ class RoomFollow:
         if body.get("epoch") != state.get("authority_epoch"):
             raise RoomPeerError("stale_epoch", 409)
         if state.get("authority_role") != "owner":
+            if body.get("holding") is not True:        # a third hub holds it, and has not let go
+                return {"yielded": False}
             store.lease.give_up(room_id)
         else:
+            if store.lease.owed_to_another(room_id, member["id"]):
+                raise RoomPeerError("stand_in_taken", 409)
             # Both under one number: their logs have parted, and one more claim is what settles it.
             if body.get("holding") is not True and body.get("last_digest") != state.get("last_digest"):
                 return {"yielded": False}
@@ -205,10 +209,13 @@ class RoomFollow:
         """The other hub has let go of the room, because the owner wants it here."""
         store, room_id = self._store(), member["room_id"]
         want, state = self._wanted.get(room_id), store.replica_state(room_id) or {}
-        if want is None or body.get("id") != want["id"] or state.get("authority_epoch") != want["epoch"]:
+        if want is None or want["taken"].done() or body.get("id") != want["id"] or state.get("authority_epoch") != want["epoch"]:
             return {"taken": False}
-        if state.get("authority_role") != "owner" and body.get("last_digest") != state.get("last_digest"):
-            raise RoomPeerError("copy_behind", 409)
+        if state.get("authority_role") != "owner":
+            if body.get("held") is not True:           # a third hub holds it, and has not let go
+                return {"taken": False}
+            if body.get("last_digest") != state.get("last_digest"):
+                raise RoomPeerError("copy_behind", 409)
         self._wanted.pop(room_id)
         try:
             want["taken"].set_result(want["claim"](alone=True))
@@ -227,9 +234,11 @@ class RoomFollow:
         """This hub stops standing in for the room of a link. Whether the other hub is to be told."""
         if "stand_in" not in (link.get("permissions") or ()):
             return False
-        self._store().lease.give_up(link["room_id"])
+        store = self._store()
+        store.lease.give_up(link["room_id"])
         self._tickets.pop(link["id"], None)
-        return True
+        # A hub that has taken the room over has nothing to give back: the other one, which may not know, would write again.
+        return (store.replica_state(link["room_id"]) or {}).get("authority_role") != "owner"
 
     def _hear_claim(self, member: dict, body: dict) -> dict:
         """The member's hub took the room over. The proof came over its own signed channel, so it is its claim."""
@@ -243,7 +252,7 @@ class RoomFollow:
             raise _refused(exc) from None
         if given is None:
             raise RoomPeerError("room_gone", 410)
-        if (want := self._wanted.pop(room_id, None)) is not None:
+        if (want := self._wanted.pop(room_id, None)) is not None and not want["taken"].done():
             want["taken"].set_exception(RoomAuthorityError("stale_epoch", detail="the other hub had taken the room over by then; look again"))
         aside = None
         with contextlib.suppress(RoomAuthorityError):      # both had gone on: the one that asks finds where they parted
@@ -351,7 +360,7 @@ class RoomFollow:
             return {"standing": {}}                  # nothing to take over yet
         seconds = link.get("wait_seconds") or HOLD_SECONDS
         if state["authority_role"] == "owner":
-            return {"standing": {"holding": state["authority_epoch"], "armed": store.lease.armed(room_id), "seconds": seconds,
+            return {"standing": {"holding": state["authority_epoch"], "armed": store.lease.armed(room_id, link["id"]), "seconds": seconds,
                                  "ticket": store.lease.ticket(room_id)}}
         if (known := self._tickets.get(link["id"])) is None:
             return {"standing": {}}
@@ -372,7 +381,7 @@ class RoomFollow:
                 return answer
             if mine.get("authority_role") == "owner":
                 store.lease.promised(room_id, link_id, heard.get("promise"), who=heard.get("who"))
-                if says["standing"]["armed"] or not store.lease.armed(room_id):
+                if says["standing"]["armed"] or not store.lease.armed(room_id, link_id):
                     return answer
             else:
                 self._tickets.pop(link_id, None)
@@ -394,6 +403,8 @@ class RoomFollow:
             epoch, want = theirs.get("authority_epoch"), answer["standing"].get("wants")
             if type(epoch) is not int or not isinstance(page, dict):
                 raise RoomPeerError("bad_answer")
+            if want and (store.lease.owed_to_another(room_id, link_id) if holding else theirs.get("authority_role") != "owner"):
+                want = None                                            # it is not only for these two hubs to say: a third may write
             if want and mine is not None and epoch == mine["authority_epoch"]:
                 # The owner asked for the room over there. This hub writes no more in it from here on.
                 (store.lease.let_go if holding else store.lease.give_up)(room_id)
@@ -452,7 +463,8 @@ class RoomFollow:
 
     async def _yielded(self, link_id: str, room_id: str, want: str) -> None:
         state = self._store().replica_state(room_id) or {}
-        await self._ask(link_id, "room_yielded", id=want, last_digest=state.get("last_digest"))
+        await self._ask(link_id, "room_yielded", id=want, last_digest=state.get("last_digest"),
+                        held=state.get("authority_role") == "owner")
 
     async def _shared(self, link_id: str, room_id: str) -> tuple[int, str]:
         """The last entry both logs have: ``(seq, digest)``, from the start of the shorter memory on, or
@@ -502,12 +514,14 @@ class RoomFollow:
             return claim(alone=True)
         if store.lease.may_write(room_id):
             return claim()
-        link = self.link_of(room_id)
-        if link is not None:
+        link, first = self.link_of(room_id), self._peers.stand_in_of(room_id)
+        if store.lease.owed_to_another(room_id, (link or first or {}).get("id", "")):
+            pass                                # the hub that can be asked now is not the one that may have taken the room
+        elif link is not None:
             async with self._locks.setdefault(link["id"], asyncio.Lock()):       # no round of the watch in between
                 if await self._ask_for(link["id"], room_id):
                     return claim(alone=True)
-        elif store.lease.wait_left(room_id) != 0 and self._peers.stand_in_of(room_id) is not None:
+        elif store.lease.wait_left(room_id) != 0 and first is not None:
             taken = await self._wait_for(room_id, claim)
             if taken is not None:
                 return taken
@@ -533,6 +547,10 @@ class RoomFollow:
         except RoomPeerError as exc:
             if exc.reason == "room_gone":
                 return True
+            if exc.reason == "stand_in_taken":
+                raise RoomAuthorityError(exc.reason, detail=(
+                    "a hub that could take this room over before has not heard yet that it may not any more. If it is switched off "
+                    "for good, say so on the hub that holds the room: nerva rooms promote <room id> --confirm --holder-off")) from None
             if exc.reason in ("stale_epoch", "wanted_there"):
                 raise RoomAuthorityError(exc.reason, detail="the other hub took the room meanwhile, or is about to; look again") from None
         return False

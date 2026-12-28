@@ -90,10 +90,18 @@ class RoomLease:
                 self._store._save()
             return True
 
-    def armed(self, room_id: str) -> bool:
-        """Whether this hub keeps to the promises of the other."""
+    def armed(self, room_id: str, peer: str = "") -> bool:
+        """Whether this hub keeps to the promises of the other: of *peer*, when that one is named."""
         with self._store._lock:
-            return self._now(self._room(room_id), "lease") is not None
+            lease = self._now(self._room(room_id), "lease")
+            return lease is not None and peer in ("", lease["peer"])
+
+    def owed_to_another(self, room_id: str, peer: str) -> bool:
+        """Whether a hub other than *peer* may still take the room over by itself. Letting go for *peer* would then make
+        two that write: this one writes no more, and that one has not heard of it."""
+        with self._store._lock:
+            lease = self._now(self._room(room_id), "lease")
+            return lease is not None and lease["peer"] != peer
 
     def _left(self, room_id: str) -> float:
         held = self._held.get(room_id)

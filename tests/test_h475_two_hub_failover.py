@@ -20,6 +20,7 @@ from agents.core.room_peers import RoomPeerError
 from agents.core.rooms import RoomStore
 from agents.core.routers import rooms as rooms_router
 from tests.test_h245_one_room_two_hubs import BOTH, TARGET_URL, hubs, join, role, said  # noqa: F401
+from tests.test_h658_remote_members import _approve_invite, _hub
 
 DAY = 86_400
 _here: contextvars.ContextVar = contextvars.ContextVar("hub")
@@ -261,6 +262,76 @@ async def test_only_one_hub_at_a_time_may_stand_in_for_a_room(two):
         two.home.svc.invite(two.room, "tablet", [], target_url=TARGET_URL, permissions=BOTH)
     copy = two.home.svc.invite(two.room, "tablet", [], target_url=TARGET_URL, permissions=["follow"])
     assert copy["task_id"]
+
+
+@pytest.mark.parametrize("end", ["revoke", "stop copying"])
+async def test_a_hub_that_took_the_room_over_does_not_give_it_back_by_ending_the_link(two, end):
+    """Home was dead and is started again. The link ends before home has heard that the laptop goes on with the room."""
+    two.wire.down = True
+    assert (await two.promote(two.laptop, holder_off=True))[1]["authority_epoch"] == 2
+    two.restart("home")
+    two.wire.down = False
+    if end == "revoke":
+        two.home.svc.revoke_member(two.home.svc.stand_in_of(two.room)["id"])
+        assert await two.sync() == "membership_revoked"
+    else:
+        await two.laptop.follow.follow(two.link, False)
+    assert await two.say(two.laptop, "I hold it") == "" and await two.say(two.home, "so do I") == "holder_unconfirmed"
+
+
+async def _tablet_instead(two, tmp_path):
+    """The owner takes the right away from the laptop, which does not hear of it, and gives it to a tablet: ``(tablet, link)``."""
+    two.home.svc.revoke_member(two.home.svc.stand_in_of(two.room)["id"])
+    tablet = _hub(tmp_path, "tablet", "c" * 32, two.clock, two.wire)
+    tablet.store = RoomStore(tmp_path / "tablet_rooms.json", host_id="tablet", signing_secret="", lease_clock=two.time)
+    tablet.svc._rooms = lambda: tablet.store
+    tablet.orch = SimpleNamespace(rooms=tablet.store, name="tablet", agents={"jarvis": object()}, handle_input=two.home.orch.handle_input)
+    tablet.follow = tablet.orch.room_follow = RoomFollow(lambda: tablet.orch, tablet.svc, clock=two.clock)
+    tablet.web, two.hubs.floors["tablet"] = two.home.web, {}
+    out = two.home.svc.invite(two.room, "tablet", [], target_url=TARGET_URL, permissions=BOTH)
+    await _approve_invite(two.home, out)
+    link = (await tablet.svc.join(two.home.svc.issue_bundle(out["invitation"]["id"])["bundle"]))["id"]
+    assert (await tablet.follow.follow(link, True, wait_seconds=600))["copy"]["problem"] == ""
+    return tablet, link
+
+
+async def _writers(two, *hubs) -> list[str]:  # noqa: F811
+    return [hub.orch.name for hub in hubs if await two.say(hub, f"{hub.orch.name}?") == ""]
+
+
+@pytest.mark.parametrize("cut", [True, False])
+async def test_a_new_hub_that_stands_in_does_not_count_on_what_was_promised_to_the_one_before(two, tmp_path, cut):
+    """The laptop is out of reach and may still take the room over in a day. The tablet stands in from the time that is settled."""
+    tablet, link = await _tablet_instead(two, tmp_path)
+    two.wire.down = cut
+    two.clock.t += 700                                                          # the tablet's own ten minutes are through
+    refused = (await two.promote(tablet))[1]
+    assert refused["error"] == ("holder_may_write" if cut else "stand_in_taken") and await _writers(two, two.home, tablet) == ["home"]
+    two.wire.down = True
+    two.clock.t += DAY * 1.02
+    assert (await two.promote(two.laptop))[1]["authority_epoch"] == 2          # it heard nothing, and its wait is over
+    assert (await two.promote(tablet))[1]["error"] == "holder_may_write"
+    assert await _writers(two, two.home, tablet, two.laptop) == ["laptop"]
+
+
+async def test_the_new_hub_stands_in_once_the_owner_has_said_that_the_old_one_is_off(two, tmp_path):
+    tablet, link = await _tablet_instead(two, tmp_path)
+    assert (await two.promote(two.home, holder_off=True))[1]["authority_epoch"] == 2
+    assert (await tablet.follow.sync(link))["copy"]["problem"] == "" and await _writers(two, two.home, tablet) == ["home"]
+    two.wire.down = True
+    two.clock.t += 700
+    assert (await two.promote(tablet))[1]["authority_epoch"] == 3 and await _writers(two, two.home, tablet) == ["tablet"]
+
+
+async def test_two_copies_do_not_take_the_room_from_the_third_hub_that_holds_it(two, tmp_path):
+    assert (await two.promote(two.laptop))[0] == 200 and await two.sync() == ""
+    tablet, link = await _tablet_instead(two, tmp_path)                         # home and the tablet have copies, the laptop writes
+    assert (await two.promote(tablet))[1]["error"] == "holder_may_write"
+    asked = asyncio.create_task(two.promote(two.home))
+    await asyncio.sleep(0.02)
+    assert (await tablet.follow.sync(link))["copy"]["problem"] == ""
+    assert (await asked)[1]["error"] == "holder_may_write"
+    assert await _writers(two, two.home, tablet, two.laptop) == ["laptop"]
 
 
 async def test_two_hubs_that_were_both_told_the_other_is_off_stop_as_soon_as_they_meet(two):

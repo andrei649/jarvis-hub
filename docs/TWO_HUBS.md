@@ -39,7 +39,8 @@ also when they cannot reach each other.
   - When the hub that holds the room answers, it lets go of it first, and you go on with everything that was said.
   - When it does not answer, it may be off, or it may only be out of reach and still take messages. The hub in front of you cannot
     tell. If it is switched off, say so with **the other hub is switched off, take it** (`--holder-off`), and you go on at once. Say
-    it only when it is true: it is the one way in which both could write.
+    it only when it is true and stays true: if that hub runs after all, or is started again later and cannot reach this one, both
+    could end up writing. There is no other way to that.
   - If you do not know, wait: see "a day of silence" below.
 - **When the first hub comes back** it takes no message in the room before it has heard from the other one, half a minute at
   most. If the room was taken over, it becomes the copy and gets what was said meanwhile. Anything only it had is moved into a room
@@ -54,12 +55,16 @@ also when they cannot reach each other.
   coming to a stop. A longer time that was agreed before runs out first.
 - **Go on without the other hub.** When the room at home has stopped because the laptop is off, open **Rooms → failover** at home,
   promote it there and say that the other hub is switched off. Revoking the laptop, or ending the copy there, frees the room as
-  soon as both have heard of it.
+  soon as both have heard of it, unless the laptop has taken the room over by then.
+- **Another hub in the laptop's place.** Revoke the laptop, then invite the new one. If the laptop is off and never hears of it, say so
+  at home: `nerva rooms promote <room id> --confirm --holder-off`. Until then the laptop may still take the room over, so the new hub
+  cannot, and the room at home stops after the agreed silence.
 - **A long absence.** A room keeps its newest messages, about 800. A copy that missed more goes on from the oldest one the
   holder still has.
 
 Every takeover has a number, one higher than the last, shown as *epoch*. A hub that asks with an older number is refused.
-If you said on both hubs that the other is switched off while it was not, both stop as soon as they reach each other, and say so.
+If both hold the room under one number, both stop as soon as they reach each other, and say so. That is so when you said on both that
+the other is switched off, or promoted the room on the hub that held it already and the other one never heard of that.
 Promote it once more on the one that should go on; what was written on the other is kept apart as above.
 
 | What the page says | What it means |
@@ -69,7 +74,7 @@ Promote it once more on the one that should go on; what was written on the other
 | `holder_may_write` | the hub that holds the room does not answer and may still take messages. Wait as long as it says, or say that it is switched off |
 | `holder_unconfirmed` | this hub holds the room, but has not heard from the one that may take it over: since it was started, or for too long. It goes on by itself when that hub answers |
 | `handed_over` | this hub let go of the room for the other one. If that did not take it, it goes on here at the next round |
-| `stand_in_taken` | another hub may take this room over already. Revoke that one first |
+| `stand_in_taken` | another hub may take this room over already. Revoke that one first. If you did and it is off for good, say so at home (above) |
 | `out_of_order`, `room_went_back` | a message of the room is missing or came twice, or the room there is older than what you have read. Open it again |
 | `copy_only` | you allowed a copy and no more. Invite the hub again, or take it anyway if the first hub is gone for good |
 | `stale_epoch` | the room changed hands since you looked. Look again |
