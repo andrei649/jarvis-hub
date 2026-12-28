@@ -71,10 +71,10 @@ class MaskedEdit(ValueError):
 
 def _own_mark(*, make: bool = True) -> str:
     """The mark of this data folder's key, which is made when it is first needed for writing."""
-    from ..env_config import env_str
+    from ..env_provenance import store_key
     from ..paths import data_path
 
-    return _mark_of(data_path("security", "secrets.enc"), env_str("JARVIS_SECRET_KEY"), make=make)
+    return _mark_of(data_path("security", "secrets.enc"), store_key(), make=make)
 
 
 def _mark_of(path: Path, given: str, *, make: bool) -> str:

@@ -45,7 +45,7 @@ from agents.core.host_programs import ProgramRefused
 from agents.core.wsl_paths import OtherDistribution, local_spelling
 
 from .output_limits import read_capped_stream, render_capped
-from .target_limits import LOOK_SECONDS, TargetLimits, Watch, program_problem
+from .target_limits import LOOK_SECONDS, TargetLimits, Watch, end_program, program_problem
 from .terminal_contract import (
     DEFAULT_TIMEOUT_S,
     MAX_ARG_CHARS,
@@ -250,9 +250,9 @@ class LocalHostTransport:
 
         ``stdin_data`` (G17 owner hooks) is written to the child's stdin, which is then
         closed; without it stdin is ``/dev/null`` as before. It is data, never argv: no byte
-        of it reaches the command line. ``process_group`` (G17 owner hooks; off for every other
-        caller) starts the child in its own session, and a timeout or a cancellation kills
-        that whole process group, so nothing the child started outlives it. ``background``
+        of it reaches the command line. A timeout or a cancellation kills the child and all it
+        started, also what sits in a process group of its own. ``process_group`` (G17 owner hooks;
+        off for every other caller) starts the child in its own session. ``background``
         (H302) takes the started program over, in a group of its own and with one pipe for all
         its output, and what it answers is the result; no time limit of a command applies to it. It
         is told the ``mark`` in the program's environment, by which what it started is known later.
@@ -463,7 +463,7 @@ class LocalHostTransport:
                 stderr=asyncio.subprocess.PIPE if background is None else asyncio.subprocess.STDOUT,
                 stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,
                 cwd=str(workdir),
-                env=env if background is None and watch is None else {**env, MARK: mark},
+                env={**env, MARK: mark},
                 **({"start_new_session": True} if process_group and os.name == "posix" else {}),
             )
         except (child_network.ChildNetworkRefused, ProgramRefused) as refusal:
@@ -502,9 +502,12 @@ class LocalHostTransport:
             watch.began(proc.pid, mark)
 
         async def stop() -> bool:
+            pid = getattr(proc, "pid", None)
             if watch is not None:
                 await asyncio.to_thread(watch.end)
-            return await self._kill(proc, group=process_group)
+            elif os.name == "posix" and type(pid) is int and pid > 0:
+                await asyncio.to_thread(end_program, pid, mark, running=proc.returncode is None)
+            return await self._kill(proc, group=process_group or os.name == "nt")
 
         if asyncio.current_task().cancelling():
             reaped = await stop()

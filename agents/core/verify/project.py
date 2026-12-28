@@ -192,6 +192,25 @@ class ConfinedFS:
             raise FileExistsError(str(pure))
 
 
+class _RecipeFS(ConfinedFS):
+    """What the adopted recipe code reads. It takes each file for UTF-8 and each script of ``package.json`` for
+    text; a project's files may hold anything, and one that does not is to cost no more than what is in it."""
+
+    def read_text(self, pure, encoding: str, errors: str) -> str:
+        text = super().read_text(pure, encoding, "replace")
+        if not str(pure).endswith(".json"):
+            return text
+        try:
+            parsed = json.loads(text)
+            scripts = parsed.get("scripts") if isinstance(parsed, dict) else None
+        except (ValueError, RecursionError):
+            return ""
+        if isinstance(scripts, dict) and not all(isinstance(script, str) for script in scripts.values()):
+            parsed["scripts"] = {name: script for name, script in scripts.items() if isinstance(script, str)}
+            return json.dumps(parsed)
+        return text
+
+
 def file_scope():
     from agents.core.file_tools import FileScope
 
@@ -265,11 +284,11 @@ def detect_facts(root: Path, *, git: bool = False) -> ProjectFacts:
         try:
             parsed = json.loads(_read_small(root, "package.json") or "{}")
             scripts = parsed.get("scripts") if isinstance(parsed, dict) else None
-        except ValueError:
+        except (ValueError, RecursionError):
             scripts = None
         scripts = scripts if isinstance(scripts, dict) else {}
         js_pm = next((pm for lock, pm in _JS_LOCKFILES if _is_file(root, lock)), "npm")
-        verify.extend(f"{js_pm} run {name}" for name in VERIFY_TARGETS if name in scripts)
+        verify.extend(f"{js_pm} run {name}" for name in VERIFY_TARGETS if isinstance(scripts.get(name), str))
     if _is_file(root, "pytest.ini") or "[tool.pytest" in _read_small(root, "pyproject.toml"):
         verify.append("pytest")
     makefile = _read_small(root, "Makefile")
@@ -306,7 +325,7 @@ def load_recipe(root: Path):
     from agents.vendor.hermes_compat.verify_fs import Path as VPath
     from agents.vendor.hermes_compat.verify_fs import bound
 
-    with bound(ConfinedFS(root)):
+    with bound(_RecipeFS(root)):
         return load_or_detect(VPath(root))
 
 
@@ -329,7 +348,7 @@ def detect_recipe(root: Path):
     from agents.vendor.hermes_compat.verify_fs import Path as VPath
     from agents.vendor.hermes_compat.verify_fs import bound
 
-    with bound(ConfinedFS(root)):
+    with bound(_RecipeFS(root)):
         return _detect(VPath(root))
 
 

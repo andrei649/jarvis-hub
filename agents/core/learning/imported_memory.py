@@ -44,6 +44,9 @@ MAX_OFFERED = 20
 #: One entry of the agent notes (``memory_tool.MAX_FACT_CHARS``). A longer line is saved as
 #: several entries, all or none.
 ENTRY_CHARS = 300
+#: Where an import cut a longer line before it kept the line itself (``imported_line``), without saying so.
+OLD_CUT_CHARS = 500
+CUT_NOTE = " (an earlier version of Nerva cut lines at 500 characters, so the end of this one may be missing)"
 
 #: What a remover answers when the text is not in the agent notes any more (:func:`take_back`).
 ABSENT = "absent"
@@ -119,6 +122,7 @@ class PendingMemoryStore:
             item = dict(row)
             item["injection_flags"] = json.loads(item["injection_flags"])
             item["metadata"] = taint.mark({}, item["taint_source"])
+            item["may_be_cut"] = item["line"] is None and len(item["object"]) == OLD_CUT_CHARS
             # A row queued before the line itself was kept: the closest reading of its parts.
             item["line"] = item["line"] or (item["object"] if item["predicate"] == "note" else
                                             f"{item['predicate'].replace('_', ' ')}: {item['object']}")
@@ -242,7 +246,7 @@ def _offer(store: Any, queue: Any, path: Path) -> dict:
             except sqlite3.Error:
                 # The ledger holds the decision; the next pass writes it here.
                 logger.warning("an imported fact's decision could not be written to %s yet", path.name)
-        elif row["fingerprint"] not in offered:
+        elif row["fingerprint"] not in offered and any(map(str.isalnum, row["line"])):   # "---": an earlier import took it for a fact
             waiting.setdefault(" ".join(row["line"].split()), []).append(row)
     for text in list(waiting):
         if count >= MAX_OFFERED:
@@ -253,7 +257,7 @@ def _offer(store: Any, queue: Any, path: Path) -> dict:
         rec = store.propose([{"target": "memory", "text": piece} for piece in pieces],
                             origin=ORIGIN, session_id="", reason=REASON, tainted=True,
                             imported=[{"fingerprint": row["fingerprint"], "source": row["source"],
-                                       "file": file or "unknown file"}
+                                       "file": (file or "unknown file") + (CUT_NOTE if row["may_be_cut"] else "")}
                                       for row in waiting[text] for file in row["origin_file"].split("\n")])
         if rec is None:             # the review is full: it stays in the file
             break

@@ -77,6 +77,13 @@ except Exception:  # pragma: no cover - exercised only without the dep
 _KEY_WAIT_SECONDS = 2.0
 
 
+def _key_of_the_hub() -> str:
+    # That module is loaded only where a store is opened.
+    from .env_provenance import store_key
+
+    return store_key()
+
+
 class SecretStoreError(Exception):
     """Raised when a secret cannot be decrypted (wrong key / corruption)."""
 
@@ -116,7 +123,7 @@ class SecretStore:
 
     def _resolve_key(self, explicit: Optional[str]) -> bytes:
         """Return a 32-byte urlsafe-base64 key, deriving/persisting as needed."""
-        env_key = explicit if explicit is not None else os.environ.get("JARVIS_SECRET_KEY", "")
+        env_key = explicit if explicit is not None else _key_of_the_hub()
         if env_key:
             if names_secret(env_key):           # H272: it would be read as a passphrase
                 raise SecretStoreError("the key of the secret store may not name a stored secret")

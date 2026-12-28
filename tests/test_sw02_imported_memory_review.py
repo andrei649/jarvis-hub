@@ -13,6 +13,7 @@ import json
 import os
 import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -228,6 +229,22 @@ def test_the_same_line_in_two_projects_of_one_assistant_names_both_files(hub):  
     said = _say(hub, "/memory pending")
     assert all(f"from claude-code: {file}" in said for file in files)
     assert _decide(hub, row["id"], False)["status"] == "rejected" and _texts(hub) == {}
+
+
+def test_a_line_that_an_earlier_version_queued_says_that_it_may_be_cut_and_a_separator_is_not_asked(hub):  # noqa: F811
+    """That version kept no line of its own, took "---" for a fact and cut a line at 500 characters."""
+    long = ("The boiler is serviced in " + "May and again in " * 40)[:500]
+    source, _said = _import(hub, f"- {KEEP}", "- \u00a7x", f"- {long}", f"- {'y' * 499}")
+    with closing(sqlite3.connect(hub.tmp / "imports" / "imports.db")) as db:
+        db.execute("DELETE FROM imported_line")
+        db.execute("UPDATE pending_memory SET object = '---' WHERE object = '\u00a7x'")
+        db.commit()
+    rows = {" ".join(op["text"] for op in row["operations"]): row["imported"][0]["file"] for row in _body(hub)["pending"]}
+    assert len(rows) == 3 and "---" not in rows
+    assert [text.replace(" ", "") for text, file in rows.items() if file != str(source)] == [long.replace(" ", "")]
+    (note,) = {file.removeprefix(str(source)) for file in rows.values()} - {""}
+    assert "cut lines at 500 characters" in note and note in _say(hub, "/memory pending")
+    assert _body(hub)["imports"] == {"waiting": 0}
 
 
 def test_a_decision_the_import_queue_did_not_hear_of_is_not_asked_again(hub, monkeypatch):  # noqa: F811

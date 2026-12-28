@@ -80,7 +80,7 @@ class Box:
         ep.load_hub_env()
         return bk.create_backup(label="nightly")
 
-    def nerva(self, *argv: str) -> tuple[int, str, str]:
+    def nerva(self, *argv: str, inp: str = "") -> tuple[int, str, str]:
         from agents.cli.nerva import Context, HubUnavailable, main
 
         class Down:
@@ -89,7 +89,7 @@ class Box:
 
         self.shell()
         out, err = io.StringIO(), io.StringIO()
-        ctx = Context(environ=os.environ, out=out, err=err, inp=io.StringIO(""),
+        ctx = Context(environ=os.environ, out=out, err=err, inp=io.StringIO(inp),
                       client_factory=lambda env: Down())
         return main(list(argv), context=ctx), out.getvalue(), err.getvalue()
 
@@ -127,6 +127,33 @@ def test_with_the_hub_down_the_cli_opens_the_backups_the_hub_made(box, name, cap
     code, out, err = box.nerva("backup", "restore", archive.name, "--confirm", "RESTORE")
     assert code == 0 and "restored" in out, err
     assert not box.keyfile.exists()
+
+
+@pytest.mark.parametrize("name", ["NERVA_SECRET_KEY", "JARVIS_SECRET_KEY"])
+@pytest.mark.parametrize("key", [KEY_A, "a passphrase of the owner"], ids=["key", "passphrase"])
+def test_what_a_command_stores_beside_the_hub_opens_with_the_key_in_its_env(box, name, key, tmp_path):
+    """`nerva import apply` and `nerva secrets token` made a key of their own, and the hub could not open
+    what they wrote."""
+    box.env(f'{name}="{key}"')
+    store = box.root / "security" / "secrets.enc"
+    store.unlink()
+    store.with_name("secrets.enc.key").unlink()
+    claw = tmp_path / "other" / ".openclaw"
+    claw.mkdir(parents=True)
+    (claw / ".env").write_text("TELEGRAM_BOT_TOKEN=7000000001:made-up-for-this-test-0123456789\n", encoding="utf-8")
+    code, out, err = box.nerva("import", "apply", "--from", "openclaw", "--home", str(claw.parent), "--only", "tokens")
+    assert code == 0 and "1 stored" in out, out + err
+    code, _, err = box.nerva("secrets", "bitwarden", "token", "--token-stdin", "--no-verify", inp="made-up-vault-value\n")
+    assert code == 0, err
+    code, out, _ = box.nerva("secrets", "keychain", "status")
+    assert code == 0 and out.startswith("NERVA_SECRET_KEY gives the key")
+    assert "1 skipped" in box.nerva("import", "plan", "--from", "openclaw", "--home", str(claw.parent), "--only", "tokens")[1]
+    assert not store.with_name("secrets.enc.key").exists()          # no second key was made
+
+    box.shell()                                                     # the hub's own process
+    ep.load_hub_env()
+    held = SecretStore(path=store)
+    assert {held.get(entry) for entry in held.names()} == {"7000000001:made-up-for-this-test-0123456789", "made-up-vault-value"}
 
 
 @KEY_IN_ENV

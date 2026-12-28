@@ -329,6 +329,16 @@ class Watch:
         return SAID[reason].format(**self.limits.shown())
 
 
+def end_program(pid: int, mark: str, *, running: bool) -> None:
+    """Kill the program *pid* and all it started, also what moved into a group or a session of its own (POSIX;
+    blocks). *running*: the program itself has not been waited for, so its number is still its own."""
+    watch = Watch(TargetLimits(), "")
+    watch.began(pid, mark)
+    if running and (row := _table().get(pid)) is not None:
+        watch._known = {pid: row[2]}
+    watch.end()
+
+
 def program_problem(argv: list[str], folder: Path, env: Mapping[str, str]) -> str:
     """Why *argv* cannot be started, as a direct start would say it: the launcher starts always."""
     if shutil.which(argv[0] if os.sep not in argv[0] else str(folder / argv[0]), path=env.get("PATH")) is not None:

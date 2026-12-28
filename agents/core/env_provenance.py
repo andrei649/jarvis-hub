@@ -1220,6 +1220,17 @@ def hub_value(key: str, environ: Mapping[str, str] | None = None) -> str | None:
     return _folded_value(parsed[1], merged, key)
 
 
+def store_key() -> str:
+    """The key (or passphrase) of the encrypted store as the hub has it, or "" when none is set. A command that
+    works on the files beside the hub has not loaded ``.env``, where the key may be alone: without it the command
+    would make a key of its own, and the hub could not open what it wrote."""
+    from . import env_config
+
+    if _HUB_LOADED is None and "JARVIS_SECRET_KEY" not in env_alias.normalized(os.environ):
+        return hub_value("JARVIS_SECRET_KEY") or ""
+    return env_config.env_str("JARVIS_SECRET_KEY")
+
+
 def _folded_value(raw, environ: Mapping[str, str], key: str) -> str | None:
     """*key* as a file's bindings set it — None for a pair the load refuses (set under both
     spellings, differently): no process may act on one of its two values."""

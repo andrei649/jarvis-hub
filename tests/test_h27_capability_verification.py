@@ -198,8 +198,12 @@ async def test_all_executable_capability_cases_pass_hermetically_without_flag_le
     assert {case.capability_id for case in ACTION_CAPABILITY_CASES if
             case.capability_id == "action:plugin.load"} == {"action:plugin.load"}
     assert any(case.capability_id == "action:memory.forget" for case in ACTION_CAPABILITY_CASES)
-    assert result["total"] == 105
-    assert result["passed"] == 105, rh.format_reality_failures(result)
+    # Every action has its case (the three of a provider have one of their own). Which actions there are is reviewed
+    # in tests/_snapshots/action_auth.json; a count here only failed for the next slice that added one.
+    assert {case.capability_id for case in ACTION_CAPABILITY_CASES + CREDENTIAL_ACTION_CASES + SELECTION_ACTION_CASES
+            + CUSTOM_ENDPOINT_ACTION_CASES} == {manifest.id for manifest in ACTION_CAPABILITY_MANIFESTS.values()}
+    assert result["total"] == len(ACTION_CAPABILITY_MANIFESTS) - 3 + len(TOOL_CAPABILITY_CASES)
+    assert result["passed"] == result["total"], rh.format_reality_failures(result)
     assert result["skipped"] == 0
     assert result["promoted"] == []
     assert all(item["passed"] for item in result["results"]), rh.format_reality_failures(result)
@@ -343,14 +347,8 @@ def test_every_boot_registry_verification_ref_matches_one_real_case():
     assert ("reality-v1:action-provider-selection-kernel-halt", "action:provider.selection") in verification_pairs
     assert ("reality-v1:action-provider-custom_endpoint-owner-receipt-unavailable",
             "action:provider.custom_endpoint") in verification_pairs
-    assert len(ACTION_CAPABILITY_MANIFESTS) == 106
     assert len(tool_records) == 2
-    # + the three default-off cloud video providers, + channel_sms (G16), + hook.exec (G17),
-    # + plugin:room-peers (H658), browser_broker, pets, and 47 DRA-59 task kinds; - osint_enrich (F25)
-    # + skills.publish_target (H352), admin.provider_key_pool (H033), a2a.task (H246), session.board_wake (H472), hub.update_channel (H173),
-    # + system.uninstall (H174), admin.maintenance (H190), ui_plugins.install (H211), git.action (H186),
-    # + files.move (H142), files.trash (H184), room.discussion_turn (H656), admin.execution_target (H219) and extensions.source_add (H356)
-    assert len(verification_pairs) == 106 + 2 + 80 == 188
+    assert len(verification_pairs) == len(set(verification_pairs)) == len(ACTION_CAPABILITY_MANIFESTS) + 2 + 80
     for verification_ref, capability_id in verification_pairs:
         matches = [case for case in combined if case.ref == verification_ref]
         assert len(matches) == 1

@@ -153,9 +153,9 @@ def _others(root: Path) -> Iterator[Path]:
 
 
 def _given() -> bool:
-    from agents.core.env_config import env_str
+    from agents.core.env_provenance import store_key
 
-    return bool(env_str("JARVIS_SECRET_KEY"))
+    return bool(store_key())
 
 
 def _refuse_given() -> None:

@@ -100,6 +100,49 @@ async def test_a_stop_ends_all_of_it_and_a_closing_hub_too(tmp_path):
         assert not alive(record["pid"])
 
 
+#: Starts a child in a group of its own and, through a program that ends at once, one that has no parent left to
+#: find it by; writes their pids and sleeps.
+FOREGROUND = '''\
+import subprocess, sys, time
+sleeper = [sys.executable, "-c", "import time; time.sleep(600)"]
+pids = [subprocess.Popen(sleeper, process_group=0 if sys.platform != "win32" else None).pid]
+if sys.platform != "win32":
+    code = f"import subprocess; print(subprocess.Popen({sleeper!r}, start_new_session=True, stdout=2).pid)"
+    pids.append(int(subprocess.run([sys.executable, "-c", code], stdout=subprocess.PIPE).stdout))
+open("pids.new", "w").write(" ".join(map(str, pids)))
+__import__("os").replace("pids.new", "pids")
+time.sleep(600)
+'''
+
+
+@pytest.mark.parametrize("group", [False, True], ids=["terminal", "hook"])
+@pytest.mark.parametrize("cut", ["time", "stop"])
+async def test_a_command_in_the_foreground_that_is_cut_off_ends_all_it_started(tmp_path, cut, group):
+    """Its time ran out, or the turn was stopped. A program beside it, which another command started, goes on."""
+    beside = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+    transport, written = LocalHostTransport([tmp_path]), tmp_path / "pids"
+    running = asyncio.create_task(transport.run([sys.executable, "-c", FOREGROUND], cwd=str(tmp_path),
+                                                timeout=6 if cut == "time" else 60, process_group=group))
+    pids: list[int] = []
+    try:
+        await asyncio.to_thread(until, written.exists)
+        pids = [int(pid) for pid in written.read_text(encoding="utf-8").split()]
+        assert all(map(alive, pids))
+        if cut == "stop":
+            running.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await running
+        else:
+            assert (await running)["reason"] == "timeout"
+        await asyncio.to_thread(until, lambda: not any(map(alive, pids)), 5)
+        assert beside.poll() is None
+    finally:
+        beside.kill()
+        beside.wait()
+        for pid in filter(alive, pids):
+            os.kill(pid, signal.SIGTERM)
+
+
 async def test_a_stop_asked_for_while_the_hub_looks_whether_it_may_go_on_counts(tmp_path):
     """Once a second the hub reads the stop switch and the run it belongs to; a stop comes at any time."""
     held, looking, loop = Processes(tmp_path / "held"), asyncio.Event(), asyncio.get_running_loop()
