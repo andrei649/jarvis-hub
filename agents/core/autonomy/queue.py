@@ -65,6 +65,7 @@ from agents.core.kernel.budget import CALLER_TOO_OFTEN
 from agents.core.live_changes import asked_under
 from agents.core.paths import data_path
 
+from .. import owner_events
 from ..security.log_redaction import scrub_record
 from ..security.store_seal import SealedConnection, SealUnavailable, seal_earlier, unopened
 from ..subagent_delivery import was_interrupted
@@ -78,7 +79,7 @@ from .consent_types import (
     ConsentOffer,
     OwnerConsentActor,
 )
-from .decision_reasons import normalize_reason, responder_fields
+from .decision_reasons import answer_request_for, normalize_reason, responder_fields
 from .owner_once import OwnerOnceClaim, OwnerOnceOffer, OwnerOnceOwner
 from .smart_approvals import CHILD_TREE, SmartApprovalResult, board_request, edit_args, own_tree
 
@@ -791,6 +792,10 @@ class TaskQueue:
             task_id INTEGER PRIMARY KEY, decision_id TEXT NOT NULL,
             principal_key TEXT, surface TEXT
         )""")
+        # H559 — the ids clients gave their answers, each good for one decision.
+        self._conn.execute("""CREATE TABLE IF NOT EXISTS task_answer_requests (
+            request_id TEXT PRIMARY KEY, task_id INTEGER NOT NULL, fingerprint TEXT NOT NULL, at TEXT NOT NULL
+        )""")
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS task_approval_group_state (
                 key TEXT PRIMARY KEY, value TEXT NOT NULL
@@ -900,6 +905,7 @@ class TaskQueue:
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_kernel_intake "
             "ON tasks(kernel_intake_id) WHERE kernel_intake_id IS NOT NULL"
         )
+        owner_events.initialize_cards(self._conn)          # H559: after every column it reads is there
         had_events_table = (
             self._conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='task_mediation_events'"
@@ -2701,6 +2707,27 @@ class TaskQueue:
                 (task_id, decision_id if isinstance(decision_id, str) else "")).fetchone()
         return dict(row) if row is not None else {}
 
+    def _keep_answer_request_locked(self, task_id: int, at: str) -> None:
+        """H559 — in the transaction of the decision: either both are written or neither is."""
+        request = answer_request_for(task_id)
+        if request is None:
+            return
+        if self._conn.execute("INSERT OR IGNORE INTO task_answer_requests VALUES (?,?,?,?)",
+                              (request.request_id, task_id, request.fingerprint, at)).rowcount != 1:
+            raise TaskQueueError(f"this request already answered a card (task {task_id})")
+
+    def answer_request(self, request_id: str) -> dict | None:
+        """``task_id``, ``fingerprint`` and ``at`` of the decision *request_id* made, or None."""
+        with self._lock:
+            row = self._conn.execute("SELECT task_id,fingerprint,at FROM task_answer_requests WHERE request_id=?",
+                                     (request_id,)).fetchone()
+        return dict(row) if row is not None else None
+
+    def read_card_events(self, work: Callable[[sqlite3.Connection], object]) -> object:
+        """Run *work*, which only reads, on the log of the cards (``owner_events``)."""
+        with self._lock:
+            return work(self._conn)
+
     def transition(
         self, task_id: int, new_status: TaskStatus, *, decided_by: str = None,
         decision: str = None, result: dict = None,
@@ -2814,6 +2841,7 @@ class TaskQueue:
                                                            previous=row['human_decision'])
                     sets.append("human_decision=?")
                     params.append(json.dumps(metadata, ensure_ascii=False))
+                    self._keep_answer_request_locked(task_id, now)
                 if kernel_answer is not None:
                     sets.append("kernel_answer_evidence=?")
                     params.append(_intake_evidence_columns(kernel_answer)[1])

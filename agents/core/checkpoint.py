@@ -270,6 +270,8 @@ class CheckpointManager:
         initialize_access(self._conn)
         from .session_titles import initialize_title_index
         initialize_title_index(self._conn)
+        from .owner_events import initialize_conversations
+        initialize_conversations(self._conn)
         # list_sessions() orders by started_at and the table grows one row per
         # session; index started_at so the ordered scan stays cheap as history
         # accumulates.

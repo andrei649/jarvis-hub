@@ -233,9 +233,11 @@ class NotifyingServer(uvicorn.Server):
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         from . import hub_restart, hub_update
+        from .mcp import event_waits
 
         restarting = hub_restart.requested()
         hub_update.stop_followers()   # H160: an open action log never holds the drain
+        event_waits.end_all()          # H559: nor does a program that waits for the next event
         if restarting:
             lifecycle_ledger.stopping(lifecycle_ledger.RESTART, f"restarted itself ({restarting})")
         else:

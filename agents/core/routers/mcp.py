@@ -28,7 +28,8 @@ The orchestrator is reached via `get_orch()`.
 import asyncio
 import logging
 import sys
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -39,6 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from agents.core.app_state import get_orch
 from agents.core.autonomy.decision_reasons import Responder, responder_scope
 from agents.core.env_config import names_secret
+from agents.core.mcp import scopes as token_scopes
 from agents.core.routers._deps import admin_guard, audit_client, audit_door
 from agents.core.secret_refs import HOLDS_THE_VALUE
 from agents.core.security.auth_audit import AUDIT_SURFACE_KEY, claim_failure_row, submit_auth_event
@@ -1959,7 +1961,8 @@ async def mcp_protected_resource_metadata(request: Request):
         configured = orch.get_setting("mcp.authorization_servers", None)
         if isinstance(configured, list):
             auth_servers = configured
-    return nocache_json(protected_resource_metadata(resource, auth_servers or [resource]))
+    return nocache_json(protected_resource_metadata(resource, auth_servers or [resource],
+                                                     list(token_scopes.SCOPES)))
 
 
 def _stdio_bridge(hub: str) -> dict | None:
@@ -1985,6 +1988,7 @@ async def admin_mcp_inbound(request: Request):
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
     from agents.core.llm.hybrid_router import LOCAL_ONLY_AGENTS
+    from agents.core.mcp.route_tools import route_tools_enabled
 
     server = _web()._build_mcp_server()
     offered = set(server._exposed())
@@ -1996,13 +2000,15 @@ async def admin_mcp_inbound(request: Request):
                    for aid in server.agents],
         "chosen": orch.get_setting("mcp.exposed_agents", None) is not None,
         "tools": [tool["name"] for tool in server.list_tools(owner_tools=False)],
+        # H558: without these a token for reading or for events opens nothing.
+        "route_tools": route_tools_enabled(),
         "bridge": await asyncio.to_thread(_stdio_bridge, str(request.base_url).rstrip("/")),
     })
 
 
-#: The scopes ``POST /api/mcp/token`` may mint (G10 review m1).
-MCP_TOKEN_SCOPES = ("mcp", "mcp:owner")
-#: Lifetime caps: an owner token (approvals, conversations) 30 days, any other 90 days.
+#: The scopes ``POST /api/mcp/token`` may mint (G10 review m1); what each opens is in ``scopes.py``.
+MCP_TOKEN_SCOPES = token_scopes.SCOPES
+#: Lifetime caps: a token that tells of the owner's approvals or conversations 30 days, any other 90 days.
 #: ``DELETE /api/mcp/tokens/{token_id}`` takes one back sooner.
 MCP_OWNER_TOKEN_MAX_TTL = 30 * 24 * 3600
 MCP_TOKEN_MAX_TTL = 90 * 24 * 3600
@@ -2021,15 +2027,14 @@ async def mcp_issue_token(req: Request):
     if not isinstance(body, dict):
         body = {}
     resource = _mcp_resource(req)
-    # G10 review m1: only the scopes the hub reads may be minted; ``mcp`` is implied
-    # (the RPC transport requires it), ``mcp:owner`` opens the owner's inbox tools.
+    # G10 review m1: only the scopes the hub reads may be minted.
     scopes = body.get("scopes") or ["mcp"]
     if (not isinstance(scopes, list) or len(scopes) > len(MCP_TOKEN_SCOPES)
             or any(not isinstance(s, str) or s not in MCP_TOKEN_SCOPES for s in scopes)):
         return JSONResponse({"error": "scopes must be a list drawn from "
                                       + ", ".join(MCP_TOKEN_SCOPES)}, status_code=400)
-    scopes = ["mcp"] + sorted(set(scopes) - {"mcp"})
-    owner_token = "mcp:owner" in scopes
+    scopes = token_scopes.to_mint(scopes)
+    owner_token = not {token_scopes.OWNER, token_scopes.EVENTS}.isdisjoint(scopes)
     subject = body.get("subject", "local-client")
     if not isinstance(subject, str) or not subject.strip() or len(subject) > 128:
         return JSONResponse({"error": "subject must be a non-empty string of at most 128 characters"},
@@ -2046,7 +2051,7 @@ async def mcp_issue_token(req: Request):
     cap = MCP_OWNER_TOKEN_MAX_TTL if owner_token else MCP_TOKEN_MAX_TTL
     if ttl > cap:
         return JSONResponse({"error": f"ttl must be at most {cap} seconds"
-                                      + (" for an mcp:owner token" if owner_token else "")},
+                                      + (" for an mcp:owner or mcp:events token" if owner_token else "")},
                             status_code=400)
     from agents.core.mcp.token_registry import TokenRecordError
 
@@ -2055,8 +2060,8 @@ async def mcp_issue_token(req: Request):
         token = rs.issue_token(subject=subject, resource=resource, scopes=scopes, ttl=ttl)
     except TokenRecordError as exc:
         return _token_record_refusal(exc)
-    # Signing succeeded; audit delivery is best-effort and cannot hold the token. An
-    # owner token opens approvals and conversations: it is recorded at the admin tier.
+    # Signing succeeded; audit delivery is best-effort and cannot hold the token. A token that
+    # tells of the owner's approvals and conversations is recorded at the admin tier.
     with suppress(Exception):
         submit_auth_event(
             "token_issued", tier="admin" if owner_token else "user", reason="issue", count=1,
@@ -2127,16 +2132,83 @@ async def mcp_revoke_token(token_id: str):
     return nocache_json({"ok": True, "revoked": 1})
 
 
+@asynccontextmanager
+async def _hang_up_ends_it(request: Request):
+    """A call that waits is given up when its client goes away. Only those: an answer to an
+    approval card that is under way finishes whether or not anybody still listens."""
+    from agents.core.mcp.event_waits import CLIENT_GONE
+
+    gone = False
+
+    async def watch() -> None:
+        nonlocal gone
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+        gone = True
+
+    before = CLIENT_GONE.set(lambda: gone)
+    watcher = asyncio.create_task(watch(), name="mcp-wait-disconnect")
+    try:
+        yield
+    finally:
+        CLIENT_GONE.reset(before)
+        watcher.cancel()
+        await asyncio.gather(watcher, return_exceptions=True)
+
+
 @router.post("/api/mcp/server/rpc")
 async def mcp_server_rpc(message: dict, request: Request):
-    """JSON-RPC 2.0 entry point (HTTP transport). Disabled by default; LAN-only.
-
-    When ``mcp.oauth_required`` is set, requires an OAuth 2.1 bearer token bound to
-    this resource (RFC 8707) with the ``mcp`` scope.
-    """
+    """JSON-RPC 2.0 entry point (HTTP transport). Disabled by default; LAN-only."""
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
+    request.scope[AUDIT_SURFACE_KEY] = "mcp"   # the door of any row written about this request
+    caller = _mcp_caller(request, orch)
+    if isinstance(caller, Response):
+        return caller
+    _audit_mcp_auth(request, success=True, reason=caller.reason)
+    from agents.core.mcp.protocol import HANDSHAKE_VERSIONS, UNSUPPORTED_PROTOCOL_VERSION
+    version = request.headers.get("mcp-protocol-version")
+    if version is not None and version not in HANDSHAKE_VERSIONS:
+        # H618: said as the spec says it, so a newer client can choose a version of these.
+        return nocache_json({"jsonrpc": "2.0", "id": message.get("id"), "error": {
+            "code": UNSUPPORTED_PROTOCOL_VERSION, "message": "Unsupported protocol version",
+            "data": {"supported": list(HANDSHAKE_VERSIONS), "requested": version[:64]}}}, status_code=400)
+    from agents.core.kernel.unattended import through_door
+    from agents.core.mcp.inbox_tools import transport_owner
+    from agents.core.mcp.server import is_wait
+    # H676: a program is on the line, not a person who could answer an approval card.
+    waits = is_wait(message)
+    with transport_owner(caller.owner), through_door("mcp-owner" if caller.owner else "mcp-guest"):
+        async with _hang_up_ends_it(request) if waits else nullcontext():
+            response = await _web()._build_mcp_server().handle(message, identity=caller.identity)
+    if waits:
+        # H559: minutes may have passed. Whoever was shut out meanwhile is told nothing more.
+        now = _mcp_caller(request, orch)
+        if isinstance(now, Response):
+            return now
+        if (now.identity, now.owner) != (caller.identity, caller.owner):
+            return JSONResponse({"error": "unauthorized: this credential changed while the call waited"},
+                                status_code=401)
+    # JSON-RPC notifications produce no response body.
+    return nocache_json(response) if response is not None else Response(status_code=202)
+
+
+@dataclass(frozen=True)
+class _MCPCaller:
+    """Who the transport let in: what mutating tools check, and whether it is the owner."""
+
+    identity: object | None
+    owner: bool
+    reason: str
+
+
+def _mcp_caller(request: Request, orch) -> _MCPCaller | Response:
+    """Who sends this request, or the answer that turns it away.
+
+    When ``mcp.oauth_required`` is set, requires an OAuth 2.1 bearer token bound to
+    this resource (RFC 8707) with a scope this hub knows (``agents/core/mcp/scopes.py``).
+    """
     if not bool(orch.get_setting("mcp.server_enabled", False)):
         return nocache_json(
             {"error": "MCP server mode disabled (set mcp.server_enabled)",
@@ -2145,7 +2217,6 @@ async def mcp_server_rpc(message: dict, request: Request):
             status_code=403,
         )
     w = _web()
-    request.scope[AUDIT_SURFACE_KEY] = "mcp"   # the door of any row written about this request
     verified_identity = None
     owner = False
     success_reason = "credential"
@@ -2153,8 +2224,10 @@ async def mcp_server_rpc(message: dict, request: Request):
         from agents.core.mcp.oauth import MCPResourceServer
         from agents.core.mcp.server import VerifiedMCPIdentity
         resource = _mcp_resource(request)
-        result = w._get_mcp_rs().validate(
-            request.headers.get("authorization", ""), resource, required_scope="mcp")
+        result = w._get_mcp_rs().validate(request.headers.get("authorization", ""), resource)
+        granted = token_scopes.of_token(result.get("claims"))
+        if result["ok"] and not granted:
+            result = {"ok": False, "error": "missing required scope 'mcp'"}
         if not result["ok"]:
             _audit_mcp_auth(
                 request, success=False,
@@ -2164,13 +2237,10 @@ async def mcp_server_rpc(message: dict, request: Request):
                 {"error": f"unauthorized: {result['error']}"}, status_code=401,
                 headers={"WWW-Authenticate": MCPResourceServer.challenge(resource)})
         verified_identity = VerifiedMCPIdentity(
-            subject=str((result.get("claims") or {}).get("sub") or "").strip()
-        )
+            subject=str((result.get("claims") or {}).get("sub") or "").strip(), scopes=granted)
         # G10: an OAuth token is the owner's only when the owner minted it with the
         # ``mcp:owner`` scope (``POST /api/mcp/token`` is itself admin-guarded).
-        from agents.core.mcp.inbox_tools import OWNER_SCOPE
-        scope = (result.get("claims") or {}).get("scope")
-        owner = isinstance(scope, str) and OWNER_SCOPE in scope.split()
+        owner = token_scopes.OWNER in granted
         if not verified_identity.subject:
             _audit_mcp_auth(request, success=False, reason="invalid")
             return JSONResponse(
@@ -2221,21 +2291,7 @@ async def mcp_server_rpc(message: dict, request: Request):
     identity = verified_identity or (
         request.headers.get("x-user-token") or request.headers.get("x-admin-token")
     )
-    _audit_mcp_auth(request, success=True, reason=success_reason)
-    from agents.core.mcp.protocol import HANDSHAKE_VERSIONS, UNSUPPORTED_PROTOCOL_VERSION
-    version = request.headers.get("mcp-protocol-version")
-    if version is not None and version not in HANDSHAKE_VERSIONS:
-        # H618: said as the spec says it, so a newer client can choose a version of these.
-        return nocache_json({"jsonrpc": "2.0", "id": message.get("id"), "error": {
-            "code": UNSUPPORTED_PROTOCOL_VERSION, "message": "Unsupported protocol version",
-            "data": {"supported": list(HANDSHAKE_VERSIONS), "requested": version[:64]}}}, status_code=400)
-    from agents.core.kernel.unattended import through_door
-    from agents.core.mcp.inbox_tools import transport_owner
-    # H676: a program is on the line, not a person who could answer an approval card.
-    with transport_owner(owner), through_door("mcp-owner" if owner else "mcp-guest"):
-        response = await w._build_mcp_server().handle(message, identity=identity)
-    # JSON-RPC notifications produce no response body.
-    return nocache_json(response) if response is not None else Response(status_code=202)
+    return _MCPCaller(identity, owner, success_reason)
 
 
 # After ``DELETE …/{name}/oauth``: that one is answered first for a server named "reviews".

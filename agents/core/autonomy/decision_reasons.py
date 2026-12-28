@@ -58,6 +58,34 @@ def responder_scope(responder: Responder | None):
         _RESPONDER.reset(token)
 
 
+@dataclass(frozen=True)
+class AnswerRequest:
+    """The client's own id for one answer to one card (H559); *fingerprint* names what it said."""
+
+    task_id: int
+    request_id: str
+    fingerprint: str
+
+
+_ANSWER_REQUEST: ContextVar[AnswerRequest | None] = ContextVar("approval_answer_request", default=None)
+
+
+@contextmanager
+def answer_request_scope(task_id: int, request_id: str | None, fingerprint: str):
+    """The queue keeps *request_id* with the decision it makes on *task_id* in here, and
+    makes no second one for it."""
+    token = _ANSWER_REQUEST.set(AnswerRequest(task_id, request_id, fingerprint) if request_id else None)
+    try:
+        yield
+    finally:
+        _ANSWER_REQUEST.reset(token)
+
+
+def answer_request_for(task_id: int) -> AnswerRequest | None:
+    request = _ANSWER_REQUEST.get()
+    return request if request is not None and request.task_id == task_id else None
+
+
 def responder_fields() -> dict:
     """What the current responder adds to a durable decision record ({} when unknown)."""
     responder = _RESPONDER.get()

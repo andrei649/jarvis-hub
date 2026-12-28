@@ -53,12 +53,13 @@ REPO = Path(__file__).resolve().parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from agents.core.mcp.event_waits import DEFAULT_WAIT_S, MAX_WAIT_S  # noqa: E402
 from agents.core.mcp.http_transport import (  # noqa: E402
     MCPTransportError,
     StreamableHttpTransport,
     validate_mcp_url,
 )
-from agents.core.mcp.server import open_stdio_streams, run_stdio_loop  # noqa: E402
+from agents.core.mcp.server import is_wait, open_stdio_streams, run_stdio_loop  # noqa: E402
 
 DEFAULT_HUB_URL = "http://127.0.0.1:8080"
 DEFAULT_RPC_PATH = "/api/mcp/server/rpc"
@@ -127,7 +128,14 @@ def why_not(failure: str | None) -> str:
     return f"Nerva gave no usable answer ({failure or 'no reply'}). Is the hub running at this address?"
 
 
-def make_forwarder(transport: StreamableHttpTransport):
+def wait_seconds(params: dict) -> float:
+    """How long the hub may take over this ``events_wait``: its own limit and some time to answer."""
+    asked = (params.get("arguments") or {}).get("timeout_s") if isinstance(params.get("arguments"), dict) else None
+    known = isinstance(asked, (int, float)) and not isinstance(asked, bool) and 0 < asked <= MAX_WAIT_S
+    return (float(asked) if known else DEFAULT_WAIT_S) + 10.0
+
+
+def make_forwarder(transport: StreamableHttpTransport, beside=None):
     """Build the ``run_stdio_loop`` handler that proxies one frame to the hub.
 
     The transport numbers its own requests; the hub's reply comes back carrying
@@ -135,6 +143,9 @@ def make_forwarder(transport: StreamableHttpTransport):
     before it is written to stdout. Notifications (no ``id``) are forwarded and
     produce no frame. A transport refusal (egress guard, oversized reply) is
     surfaced as a JSON-RPC error rather than a dead pipe.
+
+    *transport* sends one request after the other. ``beside(seconds)`` makes another one for a call
+    that waits (``events_wait``), so that it holds up no other call and may take that long.
     """
 
     async def _forward(message: dict) -> dict | None:
@@ -148,24 +159,28 @@ def make_forwarder(transport: StreamableHttpTransport):
                 logger.warning("notification refused: %s", exc.reason)
             return None
         client_id = message.get("id")
+        way = beside(wait_seconds(params)) if beside is not None and is_wait(message) else transport
         try:
-            response = await transport.request(method, params)
+            response = await way.request(method, params)
         except MCPTransportError as exc:
             said = why_not("http_status:401") if exc.reason == "unauthorized" else f"transport: {exc.reason}"
             return {"jsonrpc": "2.0", "id": client_id, "error": {"code": -32000, "message": said}}
+        finally:
+            if way is not transport:
+                await way.close()
         if not isinstance(response, dict) or not response:
             return {"jsonrpc": "2.0", "id": client_id,
-                    "error": {"code": -32000, "message": why_not(getattr(transport, "last_failure", None))}}
+                    "error": {"code": -32000, "message": why_not(getattr(way, "last_failure", None))}}
         return {**response, "id": client_id}
 
     return _forward
 
 
-async def serve(transport: StreamableHttpTransport, reader=None, writer=None) -> int:
+async def serve(transport: StreamableHttpTransport, reader=None, writer=None, beside=None) -> int:
     if reader is None or writer is None:
         reader, writer = await open_stdio_streams()
     try:
-        return await run_stdio_loop(make_forwarder(transport), reader, writer)
+        return await run_stdio_loop(make_forwarder(transport, beside), reader, writer)
     finally:
         await transport.close()
 
@@ -210,16 +225,19 @@ def main(argv: list[str] | None = None) -> int:
             "no token in $%s — the hub accepts unauthenticated MCP only from localhost "
             "with JARVIS_USER_TOKEN unset", args.token_env,
         )
+    headers = auth_headers(token, admin=args.admin, client=args.client_token)
+
+    def connect(seconds: float) -> StreamableHttpTransport:
+        return StreamableHttpTransport(url, headers, name="stdio-bridge", timeout=seconds)
+
     try:
-        transport = StreamableHttpTransport(
-            url, auth_headers(token, admin=args.admin, client=args.client_token), name="stdio-bridge", timeout=args.timeout,
-        )
+        transport = connect(args.timeout)
     except MCPTransportError as exc:
         logger.error("cannot build transport (%s)", exc.reason)
         return 2
     logger.info("bridging stdio ⇄ %s", url)
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(serve(transport))
+        asyncio.run(serve(transport, beside=connect))
     return 0
 
 

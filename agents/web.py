@@ -4084,6 +4084,7 @@ def _build_mcp_server():
         # H558: built per request, so the quotas are the process-wide ones.
         write_quota=shared_quota("write"),
         ask_quota=shared_quota("ask"),
+        refusals=_mcp_refusals(),
     )
 
 
@@ -4097,6 +4098,12 @@ def _mcp_exposed_agents(agents) -> list[str]:
     if chosen is None:
         return [aid for aid in agents if aid not in LOCAL_ONLY_AGENTS]
     return [aid for aid in chosen if isinstance(aid, str)] if isinstance(chosen, list) else []
+
+
+def _mcp_refusals():
+    from agents.core.mcp.inbox_tools import HUB_REFUSALS, RefusalLog
+
+    return RefusalLog(orch.audit if orch else None, HUB_REFUSALS)
 
 
 def _build_mcp_inbox_tools():
@@ -4118,7 +4125,7 @@ def _build_mcp_inbox_tools():
     return InboxTools(
         build_orch_backend(get_orch),
         writes_enabled=lambda: route_tools_enabled() and mutating_tools_enabled(),
-        auditor=orch.audit if orch else None,
+        refusals=_mcp_refusals(),
     )
 
 
