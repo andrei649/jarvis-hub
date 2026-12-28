@@ -17796,9 +17796,9 @@ export interface paths {
          *     comes back `{"ok": false, "reason": ...}` with 200: a refusal is a real
          *     answer from this surface, not a transport error.
          *
-         *     A returned step can be sent to `/api/desktop/run` unchanged, where a launch
-         *     waits for approval. An allowlisted action that no desktop driver performs yet
-         *     is refused with that reason.
+         *     A returned step can be sent to `/api/desktop/run` unchanged, where every step
+         *     that changes something waits for approval, and one that this computer's system
+         *     does not have is refused before a card.
          */
         post: operations["desktop_plan_api_desktop_plan_post"];
         delete?: never;
@@ -27015,11 +27015,6 @@ export interface components {
              * @default
              */
             action: string;
-            /**
-             * Op
-             * @default
-             */
-            op: string;
             /** Value */
             value?: unknown;
         };
@@ -32358,8 +32353,8 @@ export interface components {
          * @description T-0.50 — one finished asset's publish-readiness request.
          *
          *     Deliberately carries no credentials and no destination account: this surface
-         *     computes *readiness*, it never uploads. The terminal publish needs
-         *     per-platform OAuth the owner provisions, and stays approval-held.
+         *     computes *readiness*, it never uploads. The owner publishes by hand, on the
+         *     platform itself.
          */
         agents__core__routers__creative__PublishBody: {
             /** Platform */

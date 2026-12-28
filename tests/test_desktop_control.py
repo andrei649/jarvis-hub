@@ -447,6 +447,22 @@ async def test_where_no_driver_has_the_action_it_is_refused_before_a_card_and_no
     assert "click" in offered and not set(SYSTEM) & set(offered)
 
 
+@pytest.mark.parametrize("system", ["linux-x11", "linux-wayland", "macos", "windows"])
+@pytest.mark.parametrize("action, value", [("volume_set", {"level": 30}), ("lock_screen", {}), ("launch", {"app": "browser"})])
+async def test_a_mac_or_linux_whose_driver_cannot_start_yet_refuses_what_it_will_never_do(
+        hub, monkeypatch, system, action, value):
+    """Without its permission a Mac has no driver to ask. A card for the volume could still never be carried out."""
+    from agents.core.desktop_drivers import DriverChoice
+    from agents.core.routers import multimodal
+
+    monkeypatch.setattr(multimodal, "driver_for_host", lambda *a, **k: DriverChoice(
+        False, system, reason="accessibility_permission_missing"))
+    answer = await _http("/api/desktop/run", {"steps": [{"action": action, "args": value}]})
+    waits = system == "windows"                      # there the driver can be ready by the time of the yes
+    assert answer["reason"] == ("approval_required" if waits else "unsupported_action")
+    assert len(hub.queue.list()) == waits
+
+
 def test_desktop_plan_tool_is_registered_on_the_real_toolrpc_surface():
     """The T-0.25 row's own 'model ToolRPC registration (so an agent can call it)'."""
     source = (

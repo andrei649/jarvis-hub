@@ -241,7 +241,7 @@ class Trial:
             self.note = "this computer has no sound output, so only the refusal was tried"
             answer = await self.plan(("volume_set", {"level": 30}))
             return "" if answer["ran"][-1].get("reason") == exc.reason else json.dumps(answer)
-        level = 30 if before["level"] != 30 else 40
+        level = 30 if abs(before["level"] - 30) > 10 else 50              # far enough to tell that it changed
         try:
             answer = await self.plan(("volume_set", {"level": level}), ("volume_mute", {"on": before["muted"]}))
             now = await asyncio.to_thread(windows_system.sound_now)
@@ -249,7 +249,7 @@ class Trial:
             back = await self.plan(("volume_set", {"level": before["level"]}))
         if not answer["ok"] or not back["ok"]:
             return json.dumps([answer, back])
-        if now != {"level": level, "muted": before["muted"]}:
+        if abs(now["level"] - level) > windows_system.ROUNDS_BY or now["muted"] != before["muted"]:
             return f"asked for {level}, and the computer says {now}"
         return "" if await asyncio.to_thread(windows_system.sound_now) == before else "the volume did not go back"
 

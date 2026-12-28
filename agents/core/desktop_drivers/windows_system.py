@@ -38,6 +38,9 @@ _GET_DEFAULT_ENDPOINT = 4
 _ACTIVATE = 3
 _SET_LEVEL, _GET_LEVEL, _SET_MUTE, _GET_MUTE = 7, 9, 14, 15
 
+#: How far the volume may end from the level asked for: a device that only has steps rounds a little.
+ROUNDS_BY = 2
+
 _KEY_EXTENDED, _KEY_UP = 0x0001, 0x0002
 _NEXT, _PREVIOUS, _PLAY_PAUSE = 0xB0, 0xB1, 0xB3
 _EVERY_WINDOW, _SYSTEM_COMMAND, _MONITOR_POWER, _POWER_OFF = 0xFFFF, 0x0112, 0xF170, 2
@@ -131,7 +134,7 @@ def volume_set(level: int) -> dict[str, Any]:
     with _sound() as volume:
         _call(volume, _SET_LEVEL, (ctypes.c_float, _POINTER), level / 100, None)
         now = _level(volume)
-        if abs(now - level) > 2:                           # a device that only has steps rounds a little
+        if abs(now - level) > ROUNDS_BY:
             raise DriverError("sound_not_changed")
         return {"level": now, "muted": _muted(volume)}
 
@@ -200,5 +203,5 @@ def sleep_display() -> None:
         raise DriverError("display_sleep_refused")
 
 
-__all__ = ["brightness_set", "lock_screen", "media_next", "media_playpause", "media_prev", "sleep_display",
+__all__ = ["ROUNDS_BY", "brightness_set", "lock_screen", "media_next", "media_playpause", "media_prev", "sleep_display",
            "sound_now", "volume_mute", "volume_set"]

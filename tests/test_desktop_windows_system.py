@@ -29,6 +29,7 @@ class Audio:
     def __init__(self) -> None:
         self.level, self.muted, self.open, self.set_up = 0.7, False, 0, 0
         self.output, self.deaf, self.begun = True, False, 0
+        self.steps = 0                                       # a device that has only so many levels
         self._kept = []
         self.volume = self._object({
             7: ((ctypes.c_float, ctypes.c_void_p), self._set_level), 9: ((ctypes.POINTER(ctypes.c_float),), self._get_level),
@@ -62,6 +63,7 @@ class Audio:
         return self._hand_out(out, self.volume) if _id(wanted) == VOLUME else -2147467262           # E_NOINTERFACE
 
     def _set_level(self, level, _by):
+        level = round(level * self.steps) / self.steps if self.steps else level
         self.level = self.level if self.deaf else level
         return 0
 
@@ -187,8 +189,8 @@ def test_a_powershell_that_is_missing_or_hangs_is_a_named_refusal(user32, monkey
         windows_system.brightness_set(55)
 
 
-@pytest.mark.parametrize("output", [True, False])
-async def test_the_trial_on_a_real_screen_puts_the_volume_back(audio, monkeypatch, tmp_path, output):
+@pytest.mark.parametrize("output, steps", [(True, 0), (True, 24), (False, 0)])
+async def test_the_trial_on_a_real_screen_puts_the_volume_back(audio, monkeypatch, tmp_path, output, steps):
     """The check of ``scripts/desktop_acceptance.py``, over the driver and the pretend sound."""
     from agents.core import desktop_session
     from agents.core.autonomy.policy import AutonomyPolicy
@@ -210,9 +212,12 @@ async def test_the_trial_on_a_real_screen_puts_the_volume_back(audio, monkeypatc
     trial = object.__new__(Trial)                                # without the two real windows
     trial._policy, trial._authorize, trial.rows = AutonomyPolicy(), authorize, []
     trial.one = trial.two = SimpleNamespace(title="Nerva test")
-    audio.output = output
+    audio.output, audio.steps = output, steps
+    if steps:
+        audio.level = 17 / steps                             # 71 percent, and 30 becomes 29
+    was = round(audio.level * 100)
     await trial.check("the volume", trial.sets_the_volume_and_puts_it_back)
     [row] = trial.rows
     assert row["holds"] is True, row
     assert ("no sound output" in row.get("note", "")) is not output
-    assert levels == ([30, 70] if output else [30]) and round(audio.level * 100) == 70
+    assert levels == ([30, was] if output else [30]) and round(audio.level * 100) == was

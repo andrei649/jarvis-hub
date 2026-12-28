@@ -104,8 +104,8 @@ task has been executed.
   by UIPI.
 - **Nerva path:** `GET /api/desktop/allowlist`, `POST /api/desktop/plan`, then
   `POST /api/desktop/preview` and `POST /api/desktop/run`, with `JARVIS_DESKTOP_HOST=1` and
-  `JARVIS_DESKTOP_ISOLATED=1`. The run accepts a planned launch or screenshot step as the plan
-  returned it, and a launch waits for approval. Write read and click steps by hand; the plan route
+  `JARVIS_DESKTOP_ISOLATED=1`. The run accepts a planned step as the plan returned it, and one that
+  changes something waits for approval. Write read and click steps by hand; the plan route
   does not make them.
 - **Hermes equivalent:** its computer-use path against the same window.
 - **Pass bar:** the target UI element is actually actuated (verify by side effect, not screenshot).

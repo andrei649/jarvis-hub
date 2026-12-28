@@ -249,15 +249,19 @@ def desktop_launch_refusal(steps) -> dict | None:
     on Windows no program is set for the app), or None. The approved run asks again, with
     the setting as it is then.
     """
-    from agents.core.desktop_drivers.contract import SYSTEM_ACTIONS
+    from agents.core.desktop_drivers.contract import SUPPORTED_ACTIONS, SYSTEM_ACTIONS
     from agents.core.desktop_drivers.linux import X11_ONLY
 
     apps = [step["args"]["app"] for step in steps if step["action"] == "launch"]
     differ = [step["action"] for step in steps if step["action"] in X11_ONLY | SYSTEM_ACTIONS | {"launch"}]
     if not differ or not desktop_host_enabled():
         return None
-    driver = driver_for_host().driver
+    choice = driver_for_host()
+    driver = choice.driver
     performs = getattr(driver, "supported_actions", None)
+    if driver is None and choice.platform != "windows":
+        # A Mac without its permission yet, for example: the driver it gets then has no more than these.
+        performs = SUPPORTED_ACTIONS
     missing = next((action for action in differ if performs is not None and action not in performs), None)
     if missing is not None:
         return {"reason": "unsupported_action", "detail": f"Nerva cannot do `{missing}` on this computer's system."}
