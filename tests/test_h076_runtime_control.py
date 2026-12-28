@@ -469,11 +469,12 @@ async def test_a_chosen_local_model_that_is_down_refuses_and_nothing_goes_elsewh
 @on_the_hub
 async def test_a_refused_message_does_not_use_up_its_one_message_choice(hub):
     await hub.say(f"/model ollama:{SHARED} --once")
+    hub.ollama.stop()                                  # really gone: the hub looks again before it refuses
     hub.orch.llm_router._ollama_available = False
     assert "Nothing was sent" in await hub.say("private")
     assert "Nothing was sent" in await hub.say("private, again")
     assert hub.lm.requests == []
-    hub.orch.llm_router._ollama_available = True
+    hub.ollama.start()                                 # the hub finds it at the next message by itself
     assert "answer from ollama" in await hub.say("private, once more")
     assert "answer from lm-studio" in await hub.say("ordinary")
 
@@ -488,7 +489,10 @@ async def test_a_one_message_choice_waits_until_its_model_has_answered(hub, stre
     await hub.say("/personality concise --once")
     hub.ollama.stop()                                  # the hub has not noticed yet
     for _ in range(2):
-        assert "can't reach the local Ollama" in await hub.say("a private question", stream=stream)
+        said = await hub.say("a private question", stream=stream)
+        # Refused, cut on a connection kept from before, or already noticed: each is no answer.
+        assert any(words in said for words in ("can't reach the local Ollama", "local Ollama model hit an error",
+                                               "Nothing was sent: Ollama")), said
     assert "Set for the next message only: model, personality" in await hub.say("/model")
     hub.ollama.start()
     assert "answer from ollama" in await hub.say("a private question", stream=stream)
@@ -1214,3 +1218,12 @@ def test_a_terminal_sends_the_conversations_choices_to_the_hub():
         assert route_line(line) == ("send", line)
     for line in ("/model", "/model 2", "/model qwen3:8b"):
         assert route_line(line) == ("local", line)
+
+
+@on_the_hub
+async def test_looking_for_the_servers_again_does_not_cut_off_what_holds_the_old_one(hub):
+    router = hub.orch.llm_router
+    held = (router._backend, router._ollama_backend)    # what a turn under way is answering with
+    await router.detect()
+    assert router._backend is not held[0] and router._ollama_backend is not held[1]
+    assert not any(backend.client.is_closed for backend in held)
