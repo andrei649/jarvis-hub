@@ -1,10 +1,10 @@
 ---
 summary: The sixteen agents of Nerva, how a message finds one, and how you change one, add your own, or give one its own model.
-pages: /v2/agents, /v2/chat, /v2/console/agent-autonomy, /v2/console/sub-agents, /v2/console/prompts, /v2/console/templates, /v2/console/heartbeat
-commands: nerva agents list, nerva agents create, nerva agents rename, nerva agents retire, nerva agents restore, nerva agents config, nerva inspect
+pages: /v2/agents, /v2/chat, /v2/console/agent-autonomy, /v2/console/sub-agents, /v2/console/prompts, /v2/console/templates, /v2/console/heartbeat, /v2/console/rooms
+commands: nerva agents list, nerva agents create, nerva agents rename, nerva agents retire, nerva agents restore, nerva agents config, nerva inspect, nerva rooms discuss, nerva rooms show, nerva rooms stop
 settings: llm.agent_overrides, llm.delegate_task, llm.tool_loop_enabled, autonomy.subagent_timeout_seconds, autonomy.subagent_model, autonomy.subagent_worktrees, autonomy.heartbeat_weather_news, autonomy.heartbeat_channels
 variables: NERVA_PUBLIC_PROFILE, NERVA_DEEP_MODEL
-tests: tests/test_agent_roster_routes.py, tests/test_h260_agent_overrides.py, tests/test_soul_edit_route.py, tests/test_agent_chat_routing.py, tests/test_agent_opinions.py, tests/test_subagents_h20_6.py, tests/test_h402_child_tree_terminal.py, tests/test_heartbeat_rounds.py, frontend/src/test/agent-roster.test.tsx, frontend/src/test/soul-edit.test.tsx, frontend/src/test/seeded-corpora-honesty.test.tsx, frontend/src/test/agent-page-runs.test.tsx, tests/test_h244_agent_card.py
+tests: tests/test_agent_roster_routes.py, tests/test_h260_agent_overrides.py, tests/test_soul_edit_route.py, tests/test_agent_chat_routing.py, tests/test_agent_opinions.py, tests/test_subagents_h20_6.py, tests/test_h402_child_tree_terminal.py, tests/test_heartbeat_rounds.py, frontend/src/test/agent-roster.test.tsx, frontend/src/test/soul-edit.test.tsx, frontend/src/test/seeded-corpora-honesty.test.tsx, frontend/src/test/agent-page-runs.test.tsx, tests/test_h244_agent_card.py, tests/test_h656_room_discussion.py
 ---
 # The agents
 
@@ -20,6 +20,7 @@ An agent is a persona with a subject of its own: how it speaks, what it looks af
 - **The page of an agent says how it runs**: under **Runtime** the model, the channel, the heartbeat and the model policy, then its last runs and its plugins. A fact that Nerva does not have is left out. What could not be read says so, with the reason.
 - **One can have its own model**, everywhere or only in one place such as Telegram or scheduled jobs.
 - **Helpers for one task.** **Agents → Sub-agents** starts a copy of an agent with one task and nothing of your conversation. You see what it does, and can **steer** or **stop** it.
+- **Agents can discuss a topic among themselves.** Open a room on the page **Rooms**, write the topic, name two to eight agents and say how many turns and minutes they have at most. They speak in that order, and each reads what the others said. Nerva leads it, so you can close the page or restart Nerva and read the room later. It ends at the limit, when a whole round has nothing to add, or when you press **stop**.
 
 ## Example
 
@@ -55,6 +56,8 @@ nerva agents restore gardener
 - Jarvis cannot be turned off or retired. With `NERVA_PUBLIC_PROFILE=1` Nerva starts with four agents only: Jarvis, Athena, Veronica and Vision.
 - An agent does not start helpers by itself: that needs `llm.delegate_task` as well. At most three helpers work at once, each for five minutes, and a page that starts one waits until it is done.
 - With `autonomy.subagent_worktrees` on, a helper changes a copy of the project on a branch of its own. A command that it asks for names that copy and branch on its card, and can write nothing else on this computer. It has no network. This needs Linux with `bubblewrap`; elsewhere such a helper has no terminal.
+
+- A discussion uses only a model on this computer, so Athena cannot take part. What an agent says is content for the others and no order: an action that needs your approval is not taken without it. One turn that a restart cut off is left out, not repeated. **Off** as the approval mode, the kill switch and the emergency stop end a discussion. Everybody who can open Nerva reads the room; only you start or stop a discussion, or delete the room.
 
 ## More
 

@@ -392,7 +392,8 @@ client. Each kept conversation also records who spoke in it, and that decides wh
   conversation, and everybody who opens that room reads it. You can make one room ask you more
   than the rest: open it in Rooms and set "asks at least" to Ask or Off. What is asked in that
   room, or by its members on another computer, then waits for you even while the approval mode is
-  Auto. The setting only adds asking.
+  Auto. The setting only adds asking. A discussion of the agents in a room is yours to start and to stop.
+  A guest renames or deletes only the rooms a guest made.
 - **A chat guest, a website visitor, a webhook and a guest API key** each have a conversation
   of their own and cannot list any other. A webhook that starts a workflow runs it in that
   conversation too, one delivery at a time. The widget names its conversation with a random

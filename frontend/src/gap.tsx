@@ -29,6 +29,7 @@ import { AccountConnect, signInWord } from './panels/account-connect';
 import { ProcessesPanel } from './panels/processes';
 import { DeleteRoom } from './panels/room-delete';
 import { TerminalPanel } from './panels/terminal';
+import { RoomDiscussion } from './panels/room-discussion';
 import { WebhooksPanel } from './panels/webhooks';
 import { McpPanel } from './panels/mcp';
 import { SavedFacts } from './panels/saved-facts';
@@ -4170,9 +4171,9 @@ function PromptsPanel() {
 }
 // The last eight messages with the tool calls between them (D18), so a turn with many calls
 // does not push its own question out of sight.
-function roomRowsStart(turns: any[]) {
+function roomRowsStart(turns: any[], shown = 8) {
   let messages = 0;
-  for (let i = turns.length - 1; i >= 0; i -= 1) if (turns[i].role !== 'tool' && ++messages === 8) return i;
+  for (let i = turns.length - 1; i >= 0; i -= 1) if (turns[i].role !== 'tool' && ++messages === shown) return i;
   return 0;
 }
 export function RoomsPanel() {
@@ -4234,14 +4235,14 @@ export function RoomsPanel() {
       });
   };
   const roomStep = (step: Promise<unknown>, done: (r: any) => string) => { step
-    .then((r: any) => { setFailoverNote(done(r)); hist.reload(); })
+    .then((r: any) => { setFailoverNote(done(r)); hist.reload(); reload(); })
     .catch((err: any) => setFailoverNote(whyNot(err, 'refused'))); };
   const selRoom = rooms.find((r) => r.id && r.id === sel);
   const renameRoom = () => {
     const was = rooms.find((r) => r.id === sel)?.name || '';
     const next = window.prompt('name of this room', was);
     if (!next?.trim() || next.trim() === was) return;
-    apiPatch(`/api/rooms/${encodeURIComponent(sel)}`, { name: next.trim() }).then(() => { setFailoverNote(''); reload(); })
+    apiPatch(`/api/rooms/${encodeURIComponent(sel)}`, { name: next.trim() }, { admin: true }).then(() => { setFailoverNote(''); reload(); })
       .catch((err: any) => setFailoverNote(whyNot(err, 'not renamed')));
   };
   const demoteRoom = () => {
@@ -4280,12 +4281,13 @@ export function RoomsPanel() {
       <input value={msg} onChange={(ev) => setMsg(ev.target.value)} placeholder={'message ' + sel + ' (@agent)'} onKeyDown={(ev) => { if (ev.key === 'Enter') send(); }} style={{ ...inp, fontFamily: 'var(--n-font-ui)' }} />
       <button className="tool-btn" onClick={send}>send</button>
       <button className="tool-btn" onClick={() => roomStep(apiPost(`/api/rooms/${encodeURIComponent(sel)}/retry`, {}), () => '')} title="let an agent answer the last message once more">retry</button>
-      <button className="tool-btn" onClick={() => roomStep(apiPost(`/api/rooms/${encodeURIComponent(sel)}/stop`, {}), (r) => (r?.stopped ? 'stopped' : 'nothing is being answered here'))} title="end the answer that is being written">stop</button>
+      <button className="tool-btn" onClick={() => roomStep(apiPost(`/api/rooms/${encodeURIComponent(sel)}/stop`, {}, { admin: true }), (r) => (r?.stopped || r?.discussion_ended ? 'stopped' : 'nothing is being answered here'))} title="end the answer that is being written, or the discussion of the agents">stop</button>
       <button className="tool-btn" onClick={renameRoom}>rename…</button>
       {selRoom && <DeleteRoom room={selRoom.id} role={selRoom.authority_role} onRefused={(reason) => setFailoverNote(`not deleted · ${reason}`)}
         onDeleted={() => { setSel(''); setFailoverNote(''); reload(); }} />}
       <button className="tool-btn" onClick={() => setShowFailover((v) => !v)} title="which hub holds this room, and taking it over">{showFailover ? 'hide failover' : 'failover'}</button>
     </div>}
+    {selRoom && <RoomDiscussion key={selRoom.id} room={selRoom} onChange={() => { reload(); hist.reload(); }} />}
     {sel && selMode && <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center', flexWrap: 'wrap' }}>
       <label style={{ ...noteS, color: 'var(--ink-2)' }}>asks at least{' '}
         <select value={looserRoom?.room === sel ? looserRoom.mode : selMode} aria-label="Approval floor of this room"
@@ -4324,7 +4326,7 @@ export function RoomsPanel() {
         <button className="tool-btn" style={{ marginLeft: 'auto' }} title="reload room history" onClick={hist.reload}>↻</button>
       </div>
       <State e={hist.e} loading={hist.loading} n={turns.length} />
-      {turns.slice(roomRowsStart(turns)).map((t, i) => {
+      {turns.slice(roomRowsStart(turns, Math.max(8, (selRoom?.discussion?.replies ?? 0) + 1))).map((t, i) => {
         if (t.role === 'tool') return <Row key={i}>
           <Tag c={t.outcome === 'ok' ? 'var(--ink-2)' : 'var(--amber)'}>{t.outcome || 'tool'}</Tag>
           <span style={{ ...noteS, color: 'var(--ink-2)', flex: 1, whiteSpace: 'normal', overflowWrap: 'anywhere' }}>

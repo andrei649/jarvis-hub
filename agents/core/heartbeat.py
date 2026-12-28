@@ -556,7 +556,7 @@ class HeartbeatScheduler:
         # One instance at a time: a long tick makes the next scan wait, never overlap.
         # No orchestrator, no conversations to drive (and no job).
         if orchestrator is not None:
-            from . import session_background
+            from . import room_discussion, session_background
             from .session_heartbeat import scan as scan_heartbeats
             from .session_loops import SCAN_SECONDS
 
@@ -578,6 +578,11 @@ class HeartbeatScheduler:
             self.scheduler.add_job(
                 session_background.scan, "interval", seconds=3, args=[orchestrator],
                 id=session_background.JOB, replace_existing=True, max_instances=3, coalesce=True,
+            )
+            # H656: a discussion between a room's agents goes on after the hub was started again.
+            self.scheduler.add_job(
+                room_discussion.scan, "interval", seconds=room_discussion.SCAN_SECONDS, args=[orchestrator],
+                id=room_discussion.JOB, replace_existing=True, max_instances=1, coalesce=True,
             )
         self.scheduler.start()
         logger.info("Heartbeat scheduler started")

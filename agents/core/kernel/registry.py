@@ -68,6 +68,7 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     # switch, plan mode, approval mode, the loop's own budget); a denial pauses the loop.
     "session.loop_tick": Mediation.KERNEL,
     "session.board_wake": Mediation.KERNEL,      # H472: a finished card wakes the chat that asked
+    "room.discussion_turn": Mediation.KERNEL,    # H656: each turn the hub gives an agent of a room
     # R1 residual hardening — an external GitHub trigger asking Oracle to pull/rebase
     # and run tests is host execution. It is default-refused when the kernel is off,
     # and when enabled it crosses kernel.authorize before any git/pytest subprocess.

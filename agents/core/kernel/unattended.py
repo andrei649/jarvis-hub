@@ -44,7 +44,7 @@ started, and the plain origin cannot tell those apart (the owner's own Telegram 
   :data:`MAX_WAITING` cards of one of these doors wait at once; past that a request is
   refused, so a stranger cannot fill the inbox.
 * *The owner's own work with nobody watching* (``own_work``): ``mcp-owner``, ``api-owner``,
-  ``job-turn``, ``heartbeat``, ``loop``, ``board``. What the owner's own policy lets through without asking
+  ``job-turn``, ``heartbeat``, ``loop``, ``board``, ``discussion``. What the owner's own policy lets through without asking
   still goes through; only a request that would wait for an answer is queued or refused.
 
 A door name that is not in the table is refused.
@@ -139,6 +139,7 @@ TURN_DOORS: dict[str, UnattendedDoor] = {door.name: door for door in (
     UnattendedDoor("heartbeat", "a heartbeat", QUEUE, own_work=True),
     UnattendedDoor("loop", "a repeating chat loop", QUEUE, own_work=True),
     UnattendedDoor("board", "a board task", QUEUE, own_work=True),
+    UnattendedDoor("discussion", "a discussion between agents in a room", QUEUE, own_work=True),
 )}
 
 #: The door a turn's channel names, for an entry point that only passes its channel on.

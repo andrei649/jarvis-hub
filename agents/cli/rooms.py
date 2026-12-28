@@ -1,5 +1,5 @@
 """`nerva rooms` — remote room members (H658), copies of a room on another hub (H245), chats and conversations another hub
-answers (H085), and failover/fencing (H657).
+answers (H085), failover/fencing (H657), and a discussion of the room's agents (H656).
 
 Online verbs over the same admin routes the HUD's Remote Members and Rooms panels use.
 A bundle carries a one-time invitation code, so `join` reads it from stdin, never from argv.
@@ -101,8 +101,15 @@ def register_parser(verbs):
     delete = ops.add_parser("delete", help="delete a room from this hub: its own, or the copy it keeps")
     delete.add_argument("room_id")
     delete.add_argument("--confirm", action="store_true", help="delete it; without this only what would go is said")
-    for verb, text in (("retry", "let an agent answer the last message once more"), ("stop", "end the answers being written now")):
+    for verb, text in (("retry", "let an agent answer the last message once more"), ("stop", "end the answers being written now, and the discussion of the agents"),
+                       ("show", "the room, and how the discussion of its agents stands")):
         ops.add_parser(verb, help=text).add_argument("room_id")
+    discuss = ops.add_parser("discuss", help="let agents of the room discuss a topic; the hub leads it, also when you leave")
+    discuss.add_argument("room_id")
+    discuss.add_argument("topic")
+    discuss.add_argument("--agents", default="", help="who speaks, in this order, comma-separated (the room's agents)")
+    discuss.add_argument("--turns", type=int, default=8, help="how many turns in all, 2 to 24 (8)")
+    discuss.add_argument("--minutes", type=int, default=10, help="how long at most, 1 to 60 (10)")
     promote = ops.add_parser("promote", help="promote this replica to authority at epoch+1")
     promote.add_argument("room_id")
     promote.add_argument("--epoch", type=int, default=None, help="the epoch you saw: refused when the room has moved on since")
@@ -211,6 +218,11 @@ def run(ns: argparse.Namespace, ctx) -> int:
             print(_say_what_goes(ctx.client().request("GET", f"{path}/replica-state", None)), file=ctx.err)
             return 2
         method = "DELETE"
+    elif op == "show":
+        path = f"{ROOMS_BASE}/{quote(ns.room_id, safe='')}"
+    elif op == "discuss":
+        method, path = "POST", f"{ROOMS_BASE}/{quote(ns.room_id, safe='')}/discussions"
+        body = {"topic": ns.topic, "agents": _tools(ns.agents) or None, "max_turns": ns.turns, "max_seconds": ns.minutes * 60}
     elif op in ("retry", "stop"):
         method, path, body = "POST", f"{ROOMS_BASE}/{quote(ns.room_id, safe='')}/{op}", {}
     elif op == "demote":

@@ -2927,7 +2927,7 @@ There is no third value: nothing here can approve a request.
 | `a2a` | another agent (A2A): its task, and what an agent of yours asks for while it answers one |
 | `job-task`, `job-script`, `job-url-monitor` | a scheduled job's `task` action, script or watched address |
 | `api-owner`, `mcp-owner` | an API or MCP client that holds your own key |
-| `job-turn`, `heartbeat`, `loop`, `board` | your own scheduled prompts, heartbeats, `/loop` and board tasks |
+| `job-turn`, `heartbeat`, `loop`, `board`, `discussion` | your own scheduled prompts, heartbeats, `/loop`, board tasks and the discussions of agents in a room |
 
 For the first seven rows the approval mode alone never approves a request, whatever it is set to.
 The last two rows are your own work: what your approval mode lets through without asking still runs,

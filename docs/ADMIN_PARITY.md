@@ -5,8 +5,8 @@ What only the owner may do, on the web pages and with `nerva` in a terminal, and
 two still lacks. Nerva's tests hold this list against the running program: they fail when an
 action is missing here, when a command named here is gone, and when a page no longer has its side.
 
-The hub takes 528 kinds of request that change something and that it takes from the owner alone.
-311 can be made in both places, 193 only on a page and 18 only in a terminal;
+The hub takes 529 kinds of request that change something and that it takes from the owner alone.
+312 can be made in both places, 193 only on a page and 18 only in a terminal;
 6 come from another program or are sent by hand. What a guest may ask for too is not listed.
 
 | Area | Actions | In both | Only on a page | Only in a terminal |
@@ -33,7 +33,7 @@ The hub takes 528 kinds of request that change something and that it takes from 
 | Backup | 6 | 4 | 2 | 0 |
 | Update, restart, uninstall and support | 7 | 5 | 1 | 1 |
 | Profiles and moving in | 6 | 4 | 2 | 0 |
-| Other hubs and devices | 60 | 37 | 20 | 0 |
+| Other hubs and devices | 61 | 38 | 20 | 0 |
 | Code, files and programs | 16 | 7 | 9 | 0 |
 | Browser and desktop control | 14 | 6 | 8 | 0 |
 | Editors and other agent programs | 12 | 3 | 5 | 4 |
@@ -633,6 +633,7 @@ To look, in a terminal: `nerva peers list`, `nerva peers inbox`, `nerva rooms st
 | Share one skill with the organisation, or stop | `nerva sync skill --org` | the hub | yes |
 | Send one skill to your other hubs, or stop | `nerva sync skill` | the hub | yes |
 | Name this computer | `nerva sync label` | the hub | yes |
+| Let the agents of a room discuss a topic among themselves | `nerva rooms discuss` | the hub | yes |
 | Set how much one room asks | `nerva config set` | this computer | yes |
 
 **No command yet:** stop sending to another hub; save another hub you own; change it; forget it; test it; open it first; start its hub over SSH; choose which hub a new window opens; ask every saved hub to update; ask one hub to update; see what an update would change there; follow that update again; suspend another hub, or limit it; copy to the second store now; settle what differs there.

@@ -730,6 +730,7 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/heartbeat.py",
         # Saved Chat work stays dormant. The owner can still inspect or clear it.
         "agents/core/session_background.py",
+        "agents/core/room_discussion.py",       # H656: none is started, and one that ran is ended
         "agents/core/session_heartbeat.py",
         # H472: a conversation that asked about a card is neither told nor woken; it waits.
         "agents/core/kanban/chats.py",

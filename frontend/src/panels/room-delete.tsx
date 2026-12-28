@@ -12,7 +12,7 @@ export function DeleteRoom({ room, role, onDeleted, onRefused }: {
   return <ConfirmAction key={room} tier={RISK_TIER.IRREVERSIBLE_OR_MONEY} phrase="DELETE" repeatConfirms={false}
     label={held ? 'delete the room…' : 'delete the copy…'} armedLabel="delete"
     prompt={held ? 'All messages of this room are deleted for good. Type DELETE' : 'The copy here is deleted, with anything only this hub has of the room. Type DELETE'}
-    onConfirm={() => apiDelete(`/api/rooms/${encodeURIComponent(room)}`)
+    onConfirm={() => apiDelete(`/api/rooms/${encodeURIComponent(room)}`, { admin: true })
       .then(() => { onDeleted(); return true; })
       .catch((err: any) => { onRefused(refusalReason(err, String(err?.status || 'error'))); return false; })} />;
 }

@@ -1179,3 +1179,4 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-28 (H091):** the desktop **Channels** card shows the messengers that extensions add, takes their keys and turns each on or off (`GET /api/admin/channels/packages`, `PUT`/`DELETE …/{channel_id}/secret`, `POST …/{channel_id}/enable|disable`, admin). mobile: frozen, 2026-11-25.
 
 **2026-12-28 (H212):** colour themes made for VS Code, installed, used and removed on the desktop's **Personalisation** (`/api/preferences/appearance/themes`). mobile: frozen, 2026-11-25.
+**2026-12-28 (H656):** the agents of a room discuss a topic among themselves, led by the hub, with a limit and a stop (`POST /api/rooms/{room_id}/discussions`, `nerva rooms discuss`, the Rooms page). mobile: frozen, 2026-11-25.

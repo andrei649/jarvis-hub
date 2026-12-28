@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any, Literal
 
@@ -10,13 +11,14 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from agents.core import room_follow, room_turns
+from agents.core import room_discussion, room_follow, room_turns
+from agents.core import room_discussion_state as talk
 from agents.core.app_state import get_orch
 from agents.core.autonomy import mode as approval_mode
 from agents.core.rooms import RoomAuthorityError
 from agents.core.routers._component import require_component
 from agents.core.routers._deps import admin_guard, user_guard
-from agents.core.session_access import kept_apart
+from agents.core.session_access import kept_apart, may_see, signature
 from agents.core.web_helpers import nocache_json, shown_json
 
 logger = logging.getLogger("jarvis.web")
@@ -54,6 +56,14 @@ class RoomApprovalModeBody(BaseModel):
     mode: Literal["auto", "ask", "off"]
 
 
+class RoomDiscussionBody(BaseModel):
+    topic: str = Field(..., min_length=1, max_length=talk.TOPIC_CHARS, pattern=r"\S")
+    agents: list[str] | None = Field(None, max_length=talk.MAX_AGENTS)      # who speaks, in this order; else the room's
+    max_turns: int = Field(talk.DEFAULT_TURNS, ge=talk.MIN_TURNS, le=talk.MAX_TURNS)
+    max_seconds: int = Field(talk.DEFAULT_SECONDS, ge=talk.MIN_SECONDS, le=talk.MAX_SECONDS)
+    client_event_id: str = Field("", max_length=80, pattern=r"^[A-Za-z0-9_-]*$")   # sent again, it starts no second one
+
+
 class RoomDemoteBody(BaseModel):
     proof: dict[str, Any] = Field(default_factory=dict)
 
@@ -83,6 +93,7 @@ async def rooms_create(req: Request):
         (body or {}).get("description", ""),
         (body or {}).get("agents"),
         (body or {}).get("default_agent", "jarvis"),
+        **signature(),
     )
     return shown_json({"ok": True, "room": room})
 
@@ -124,8 +135,11 @@ async def rooms_approval_mode(room_id: str, body: RoomApprovalModeBody):
 async def rooms_delete(room_id: str):
     orch = get_orch()
     store = getattr(orch, "rooms", None) if orch else None
+    if store is not None and (theirs := _not_yours(store, room_id)):
+        return theirs
     if store is None or not store.delete(room_id):
         return JSONResponse({"error": "not found"}, status_code=404)
+    await room_discussion.leave(room_id)
     return shown_json({"ok": True, "deleted": room_id})
 
 
@@ -242,6 +256,14 @@ async def rooms_demote(room_id: str, body: RoomDemoteBody):
     return shown_json(result)
 
 
+def _not_yours(store, room_id: str):
+    """H656: everybody signed in reads and writes in a room, and its transcript is its maker's: a guest takes
+    away or renames only a room a guest made."""
+    if (room := store.get(room_id)) is None or may_see(room):
+        return None
+    return shown_json({"error": "not_yours", "detail": "Only the owner can rename or delete this room."}, status_code=403)
+
+
 def _held_elsewhere(exc: RoomAuthorityError):
     return shown_json({"ok": False, "error": exc.reason, "detail": exc.detail}, status_code=exc.status)
 
@@ -286,8 +308,34 @@ async def rooms_retry(room_id: str):
 
 @router.post("/api/rooms/{room_id}/stop", dependencies=[Depends(user_guard)])
 async def rooms_stop(room_id: str):
-    """H245 — end the answers that are being written in the room now."""
-    return shown_json({"ok": True, "stopped": room_turns.stop(room_id)})
+    """H245 — end the answers that are being written in the room now, and (H656) the discussion of its agents, which
+    is the owner's to end."""
+    orch = get_orch()
+    store = getattr(orch, "rooms", None) if orch else None
+    ended = False
+    if store is not None and not kept_apart():
+        with contextlib.suppress(RoomAuthorityError):       # another hub holds the room and leads its discussion
+            ended = await room_discussion.stop(store, room_id, by="owner")
+    return shown_json({"ok": True, "stopped": room_turns.stop(room_id), "discussion_ended": ended})
+
+
+@router.post("/api/rooms/{room_id}/discussions", dependencies=[Depends(admin_guard)])
+async def rooms_discuss(room_id: str, body: RoomDiscussionBody):
+    """H656 — let agents of the room discuss a topic among themselves, within a number of turns and a time. The hub
+    leads it: it goes on when the page is closed. ``GET /api/rooms/{id}`` says how it stands, and what is said is in
+    the room's history."""
+    orch, store, err = require_component("rooms", "rooms not available")
+    if err is not None:
+        return err
+    try:
+        out = await room_discussion.start(
+            orch, store, room_id, topic=body.topic.strip(), agents=body.agents or None, max_turns=body.max_turns,
+            max_seconds=body.max_seconds, by="owner", request=body.client_event_id)
+    except RoomAuthorityError as exc:
+        return _held_elsewhere(exc)
+    if out is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return shown_json({"ok": True, **out})
 
 
 @router.patch("/api/rooms/{room_id}", dependencies=[Depends(user_guard)])
@@ -296,6 +344,8 @@ async def rooms_rename(room_id: str, body: RoomRenameBody):
     _, store, err = require_component("rooms", "rooms not available")
     if err is not None:
         return err
+    if theirs := _not_yours(store, room_id):
+        return theirs
     try:
         room = store.rename(room_id, name=body.name.strip(), description=body.description)
     except RoomAuthorityError as exc:

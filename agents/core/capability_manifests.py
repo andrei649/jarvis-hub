@@ -314,6 +314,19 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
         ),
         implementation="agents.core.kanban.chats:scan",
     ),
+    "room.discussion_turn": _action(
+        "room.discussion_turn",
+        "Give an agent of a room its local turn in a discussion the owner started there.",
+        required=("session_id", "tick"),
+        risk="reversible",
+        supports=("rooms",),
+        rollback=RollbackContract(
+            mode="cancel",
+            description="Stop the discussion (Stop in the room, nerva rooms stop) or engage the emergency stop.",
+            limitations="What the tools of a turn already did has their own rollback.",
+        ),
+        implementation="agents.core.room_discussion:scan",
+    ),
     "repo.sync": _action(
         "repo.sync",
         "Pull and validate an externally triggered repository update.",

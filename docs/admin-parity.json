@@ -565,6 +565,7 @@
     {"route": "DELETE /api/gateways/{gateway_id}/hub/{path:path}", "what": "the same, for a removal", "why": "window"},
     {"route": "POST /api/a2a/card", "what": "set the card this hub shows to other agents", "why": "program"},
     {"route": "POST /api/a2a/peers/{peer_id}/policy", "what": "suspend another hub, or limit it", "why": "gap"},
+    {"route": "POST /api/rooms/{room_id}/discussions", "what": "let the agents of a room discuss a topic among themselves", "terminal": "rooms discuss"},
     {"route": "POST /api/rooms/{room_id}/approval-mode", "what": "set how much one room asks", "terminal": "config set", "how": "here"},
     {"route": "POST /api/nodes/register", "what": "register a computer that does work for this hub", "why": "program"},
     {"route": "DELETE /api/nodes/{node_id}", "what": "withdraw it", "why": "program"},

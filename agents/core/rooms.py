@@ -20,6 +20,10 @@ an ordinary copy (:meth:`RoomStore.rejoin`).
 D18 adds the tool calls a turn completed (:meth:`RoomStore.add_tool_result`): one bounded
 entry each, in the same log, so replicas carry them too. ``room_tool_log`` decides what an
 entry may say. They are never part of what the next agent is sent (:meth:`context_for`).
+
+H656 adds a discussion between the room's agents that the hub leads by itself (``room_discussion``). Each step of
+it is an entry of the same log, and what it is now is read from there (``room_discussion_state``). A turn is taken
+by one holder: only that one writes its answer, and nobody does once the discussion has ended.
 """
 
 from __future__ import annotations
@@ -38,6 +42,7 @@ from agents.core.env_config import env_plain, env_str
 from agents.core.paths import data_path, profile_name
 from agents.core.secret_refs import reference_in_env
 
+from . import room_discussion_state as talk
 from .config import ROOM_HISTORY_CAP as _HISTORY_CAP  # Q4: centralized limit
 from .persistence import JsonStore
 
@@ -236,6 +241,8 @@ class RoomStore(JsonStore):
                 prev = entry["digest"]
                 log.append(entry)
             room["event_log"] = log
+        if "discussion" not in room:
+            room["discussion"] = talk.replay(room["event_log"])
         if "lineage" not in room or not isinstance(room["lineage"], list):
             room["lineage"] = [
                 {
@@ -325,6 +332,7 @@ class RoomStore(JsonStore):
         default_agent: str = "jarvis",
         *,
         room_id: Optional[str] = None,
+        made_by: str = "",
     ) -> dict:
         rid = (room_id or uuid.uuid4().hex[:12]).strip()
         now = time.time()
@@ -352,6 +360,7 @@ class RoomStore(JsonStore):
                     "ts": now,
                 }
             ],
+            **({"made_by": made_by} if made_by else {}),      # H435: a guest's room, else the owner's
         }
         with self._lock:
             self._rooms[rid] = room
@@ -383,9 +392,10 @@ class RoomStore(JsonStore):
         out = {
             k: v
             for k, v in room.items()
-            if k not in {"history", "event_log", "base_seq", "base_digest", "claim"}
+            if k not in {"history", "event_log", "base_seq", "base_digest", "claim", "discussion"}
         }
         out["last_seq"] = last_seq
+        out["discussion"] = talk.view(room.get("discussion"))
         return out
 
     # ── messages ─────────────────────────────────────────────────────────────
@@ -416,41 +426,46 @@ class RoomStore(JsonStore):
             if (room := self._rooms.get(room_id)) is not None:
                 self._require_authority(room_id, room)
 
+    def _say(self, room: dict[str, Any], role: str, text: str, agent: str) -> dict:
+        now = time.time()
+        entry = self._append_log_entry(
+            room,
+            kind="message",
+            role=role,
+            agent=agent,
+            text=text,
+            ts=now,
+        )
+        msg = {
+            "role": role,
+            "agent": agent,
+            "text": text,
+            "ts": now,
+            "seq": entry["seq"],
+            "epoch": entry["epoch"],
+        }
+        room["history"].append(msg)
+        self._trim(room)
+        return dict(msg)
+
     def add_message(self, room_id: str, role: str, text: str, agent: str = "") -> Optional[dict]:
         with self._lock:
             room = self._rooms.get(room_id)
             if room is None:
                 return None
             self._require_authority(room_id, room)
-            now = time.time()
-            entry = self._append_log_entry(
-                room,
-                kind="message",
-                role=role,
-                agent=agent,
-                text=text,
-                ts=now,
-            )
-            msg = {
-                "role": role,
-                "agent": agent,
-                "text": text,
-                "ts": now,
-                "seq": entry["seq"],
-                "epoch": entry["epoch"],
-            }
-            room["history"].append(msg)
-            self._trim(room)
+            msg = self._say(room, role, text, agent)
             self._save()
-            return dict(msg)
+            return msg
 
     def add_tool_result(self, room_id: str, *, agent: str, child: str, tool: str, outcome: str,
-                        summary: str) -> Optional[dict]:
+                        summary: str, held: Optional[tuple[str, str]] = None) -> Optional[dict]:
         """Record one tool call an agent, or the child it started, completed in this room.
-        The caller has already taken credentials and arguments out of *summary*."""
+        The caller has already taken credentials and arguments out of *summary*. *held*: the discussion and the
+        holder of its turn; a turn that is over writes nothing more."""
         with self._lock:
             room = self._rooms.get(room_id)
-            if room is None:
+            if room is None or (held is not None and not self._holds(room, *held)):
                 return None
             self._require_authority(room_id, room)
             said = {"child": child, "tool": tool, "outcome": outcome, "summary": summary}
@@ -472,6 +487,142 @@ class RoomStore(JsonStore):
             rows = room["history"]
             said = [at for at, row in enumerate(rows) if row.get("role") != "tool"]
             return list(rows if len(said) <= limit else rows[said[-max(1, limit)]:])
+
+    # ── H656 a discussion between the agents ─────────────────────────────────
+
+    def _note(self, room: dict[str, Any], what: str, agent: str = "", **said: Any) -> dict[str, Any]:
+        entry = self._append_log_entry(
+            room, kind=talk.KIND, agent=agent,
+            text=json.dumps({"what": what, **said}, sort_keys=True, ensure_ascii=False))
+        room["discussion"] = talk.fold(room.get("discussion"), entry)
+        return room["discussion"]
+
+    @staticmethod
+    def _running(room: Optional[dict[str, Any]], ident: str) -> bool:
+        state = (room or {}).get("discussion")
+        return bool(state and state["running"] and state["id"] == ident)
+
+    @classmethod
+    def _holds(cls, room: Optional[dict[str, Any]], ident: str, holder: str) -> bool:
+        """Under the claim on the room it was started under: a newer one, also of this host, ends its turns."""
+        return (cls._running(room, ident) and (room["discussion"]["open"] or {}).get("holder") == holder
+                and room["discussion"]["epoch"] == int(room["authority_epoch"]))
+
+    def holds_turn(self, room_id: str, ident: str, holder: str) -> bool:
+        with self._lock:
+            return self._holds(self._rooms.get(room_id), ident, holder)
+
+    def discussions_running(self) -> list[tuple[str, str]]:
+        """``(room, discussion)`` of each that runs in a room this host holds."""
+        with self._lock:
+            return [(rid, room["discussion"]["id"]) for rid, room in self._rooms.items()
+                    if room.get("authority_role", "owner") == "owner" and (room.get("discussion") or {}).get("running")]
+
+    def discussion(self, room_id: str, ident: str = "") -> Optional[dict[str, Any]]:
+        """The room's discussion as a page shows it; None when it is not (or no longer) the one *ident* names."""
+        with self._lock:
+            state = (self._rooms.get(room_id) or {}).get("discussion")
+            return talk.view(state) if state and ident in ("", state["id"]) else None
+
+    def discussion_asked(self, room_id: str, request: str, topic: str) -> Optional[dict[str, Any]]:
+        """The discussion a client already started with this *request* id, so that sending it again starts no other."""
+        with self._lock:
+            return self._asked(self._rooms.get(room_id), request, topic)
+
+    @staticmethod
+    def _asked(room: Optional[dict[str, Any]], request: str, topic: str) -> Optional[dict[str, Any]]:
+        state = talk.replay(room["event_log"], request=request) if room and request else None
+        if state is not None and state["topic"] != topic:
+            raise RoomAuthorityError("request_reused", detail="this client_event_id started a discussion of another topic")
+        return talk.view(state)
+
+    def start_discussion(self, room_id: str, *, topic: str, agents: list[str], max_turns: int, max_seconds: int,
+                         by: str, request: str = "") -> Optional[tuple[dict[str, Any], bool]]:
+        """``(discussion, whether it is new)``. The topic is kept as the owner's message."""
+        with self._lock:
+            room = self._rooms.get(room_id)
+            if room is None:
+                return None
+            if asked := self._asked(room, request, topic):
+                return asked, False
+            self._require_authority(room_id, room)
+            if (room.get("discussion") or {}).get("running"):
+                raise RoomAuthorityError("discussion_running", detail="the agents of this room are in a discussion; stop it first")
+            self._say(room, "user", topic, "")
+            state = self._note(room, "started", id=uuid.uuid4().hex[:12], topic=topic, agents=agents,
+                               max_turns=max_turns, max_seconds=max_seconds, by=by, request=request)
+            self._save()
+            return talk.view(state), True
+
+    def adopt_discussion(self, room_id: str, ident: str, alive: set[str]) -> bool:
+        """Whether a driver may go on with it. A turn whose holder is not among the *alive* was cut off: it is
+        noted as such and not run again."""
+        with self._lock:
+            room = self._rooms.get(room_id)
+            if not self._running(room, ident):
+                return False
+            held = room["discussion"]["open"]
+            if held is None:
+                return True
+            if held.get("holder") in alive:
+                return False
+            self._require_authority(room_id, room)
+            self._note(room, talk.INTERRUPTED, held["agent"], id=ident, turn=held["turn"])
+            self._save()
+            return True
+
+    def next_turn(self, room_id: str, ident: str, *, now: float) -> talk.Speak | talk.End | None:
+        """What :meth:`take_turn` would do as things stand; nothing is taken."""
+        with self._lock:
+            room = self._rooms.get(room_id)
+            if not self._running(room, ident):
+                return None
+            return talk.next_step(room["discussion"], epoch=int(room["authority_epoch"]), now=now)
+
+    def take_turn(self, room_id: str, ident: str, holder: str, *, now: float) -> Optional[talk.Speak]:
+        """Take the next turn for *holder*, or end the discussion when there is none. One step under the lock, so
+        two drivers never take the same turn."""
+        with self._lock:
+            room = self._rooms.get(room_id)
+            if not self._running(room, ident):
+                return None
+            self._require_authority(room_id, room)
+            step = talk.next_step(room["discussion"], epoch=int(room["authority_epoch"]), now=now)
+            if step is None:
+                return None
+            if isinstance(step, talk.End):
+                self._note(room, "ended", id=ident, reason=step.reason)
+            else:
+                self._note(room, "turn", step.agent, id=ident, turn=step.turn)["open"]["holder"] = holder
+            self._save()
+            return step if isinstance(step, talk.Speak) else None
+
+    def settle_turn(self, room_id: str, ident: str, holder: str, outcome: str, *, text: str = "", detail: str = "") -> bool:
+        """Write how the turn of *holder* came out, with what the agent said. False, and nothing is written, when
+        the turn is no longer that holder's."""
+        with self._lock:
+            room = self._rooms.get(room_id)
+            if not self._holds(room, ident, holder):
+                return False
+            self._require_authority(room_id, room)
+            held = room["discussion"]["open"]
+            if outcome == talk.SPOKE:
+                self._say(room, "assistant", text, held["agent"])
+            self._note(room, outcome, held["agent"], id=ident, turn=held["turn"], **({"detail": detail} if detail else {}))
+            self._save()
+            return True
+
+    def end_discussion(self, room_id: str, ident: str = "", *, reason: str, detail: str = "", by: str = "") -> bool:
+        """End the running discussion (*ident*: only that one). From then on no turn of it writes in the room."""
+        with self._lock:
+            room = self._rooms.get(room_id)
+            running = (room or {}).get("discussion") or {}
+            if not self._running(room, ident or running.get("id", "")):
+                return False
+            self._require_authority(room_id, room)
+            self._note(room, "ended", id=running["id"], reason=reason, detail=detail, by=by)
+            self._save()
+            return True
 
     # ── H657 replication, promotion & fencing ────────────────────────────────
 
@@ -722,9 +873,11 @@ class RoomStore(JsonStore):
                 self._rooms[room_id] = room
             if anew and staged:
                 room["event_log"], (room["base_seq"], room["base_digest"]) = [], base
+                room["discussion"] = None
                 room["authority_role"], room["fenced_by"] = "replica", None
             for entry in staged:
                 room["event_log"].append(entry)
+                room["discussion"] = talk.fold(room.get("discussion"), entry)
                 if entry["kind"] == "message":
                     room["history"].append(
                         {
@@ -1051,6 +1204,7 @@ class RoomStore(JsonStore):
                 aside["history"] = [{**row, "epoch": 1, "seq": placed[int(row["seq"])]} for row in room["history"]
                                     if int(row.get("seq") or 0) in placed]
             room["event_log"] = before
+            room["discussion"] = talk.replay(before)
             if anew:
                 room["base_seq"], room["base_digest"] = NOTHING_SHARED
             room["history"] = [row for row in room["history"] if int(row.get("seq") or 0) < at]

@@ -1554,8 +1554,8 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         asyncio.run(runner.before_tool("terminal_run", {"command": "ls"}, orch=orch))
         if spy.calls and spy._verdict is not Verdict.GRANT:
             assert not ran
-    elif kind in {"session.loop_tick", "session.board_wake"}:
-        # H460/H578, H472: every turn Nerva starts in a conversation by itself asks the kernel first.
+    elif kind in {"session.loop_tick", "session.board_wake", "room.discussion_turn"}:
+        # H460/H578, H472, H656: every turn Nerva starts in a conversation by itself asks the kernel first.
         from types import SimpleNamespace
 
         from agents.core.session_loops import tick_decision

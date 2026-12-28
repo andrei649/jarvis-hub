@@ -351,6 +351,8 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "session.loop_tick": (),
     # session.board_wake — so is the turn a finished card starts in the chat that asked (H472).
     "session.board_wake": (),
+    # room.discussion_turn — and so is an agent's turn in a room's discussion (H656).
+    "room.discussion_turn": (),
     "admin.kill_switch": (),
     "admin.capability_issue": (),
     # admin.agent_roster — H202's roster changes run only from admin routes and the CLI,
