@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import plistlib
 import sys
 from datetime import UTC, datetime, timedelta
@@ -310,6 +311,24 @@ def test_a_hub_that_launchd_started_never_takes_its_own_agent_out_which_would_en
     ran.clear()
     timer.disarm()
     assert list(folder.iterdir()) == [] and [Path(argv[-1]).name for argv in ran] == [path.stem]
+
+
+def test_a_woken_hub_knows_its_agent_by_its_process_number_when_the_name_did_not_reach_it(ran, tmp_path, monkeypatch):
+    known = iter([False, True] * 2)
+    monkeypatch.setattr(jobs_wake, "_answers", lambda argv: next(known))
+    monkeypatch.setattr(jobs_wake.LaunchdTimer, "_now", staticmethod(lambda: AT - timedelta(days=1)))
+    monkeypatch.delenv("XPC_SERVICE_NAME", raising=False)
+    timer, folder = jobs_wake.LaunchdTimer(tmp_path / "data"), tmp_path / "home/Library/LaunchAgents"
+    timer.arm(AT, ["/python", "jobs"])
+    (path,) = folder.iterdir()
+    own = path.stem                                         # launchd started this very process as it
+    monkeypatch.setattr(jobs_wake, "_printed",
+                        lambda argv: f"{{\n\tpid = {os.getpid()}\n}}" if argv[-1].endswith(f"/{own}") else "")
+    ran.clear()
+    timer.arm(AT, ["/python", "jobs"])
+    (path,) = folder.iterdir()
+    assert path.stem != own                                 # the next time is set with the other name
+    assert {Path(argv[-1]).name.removesuffix(".plist") for argv in ran} == {path.stem}    # nothing ends its own
 
 
 def test_windows_gets_a_task_that_wakes_the_computer_and_runs_late(ran, tmp_path, monkeypatch):

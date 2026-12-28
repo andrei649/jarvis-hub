@@ -120,6 +120,15 @@ def _answers(argv: Sequence[str]) -> bool:
         return False
 
 
+def _printed(argv: Sequence[str]) -> str:
+    """What the command wrote, or nothing when it did not run."""
+    try:
+        return subprocess.run(list(argv), capture_output=True, text=True, timeout=_COMMAND_SECONDS, check=False,  # nosec B603
+                              errors="replace").stdout or ""
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
 class _Files:
     """The files of one timer, named after the data folder, so that two hubs keep apart."""
 
@@ -211,10 +220,20 @@ class LaunchdTimer(_Files):
 
         return env_str("XPC_SERVICE_NAME", "").strip()
 
+    def _mine(self, path: Path) -> bool:
+        """Whether this process runs as that agent. launchd names the agent in ``XPC_SERVICE_NAME``, but that did
+        not reach a hub that a wake started, so the process number launchd has for the agent is asked too."""
+        from agents.cli.service_install import LAUNCHCTL
+
+        if path.stem == self._own():
+            return True
+        said = _printed([LAUNCHCTL, "print", f"{self._domain()}/{path.stem}"])
+        return any(line.strip() == f"pid = {os.getpid()}" for line in said.splitlines())
+
     def _drop(self, path: Path) -> None:
         from agents.cli.service_install import LAUNCHCTL
 
-        if path.stem != self._own():
+        if not self._mine(path):
             _run([LAUNCHCTL, "bootout", f"{self._domain()}/{path.stem}"], may_fail=True)
         self.remove(path)
 
@@ -245,7 +264,7 @@ class LaunchdTimer(_Files):
     def arm(self, at: datetime, command: Sequence[str]) -> None:
         from agents.cli.service_install import LAUNCHCTL
 
-        path = next(one for one in self._paths() if one.stem != self._own())
+        path = next(one for one in self._paths() if not self._mine(one))
         local = at.astimezone()                                  # launchd counts in the computer's own time
         if local.replace(second=0, microsecond=0) <= self._now().astimezone():
             local += timedelta(minutes=1)                        # and in full minutes: one that has begun comes back next year
