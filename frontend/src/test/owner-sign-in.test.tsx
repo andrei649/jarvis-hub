@@ -247,6 +247,25 @@ describe('owner browser sign-in (H509)', () => {
     expect(write[0][1].headers['X-Admin-Token']).toBeUndefined();
   });
 
+  it('a refused guest token left in the browser goes, and the read is made with the owner session', async () => {
+    setHost('nerva.lan');
+    localStorage.setItem('hud.user_token', 'last-year');
+    const fetchMock = vi.fn().mockImplementation((url, init) => String(url).endsWith('/api/auth/session')
+      ? Promise.resolve(ok({ signed_in: true, csrf: 'c' }))
+      : Promise.resolve(init.headers['X-User-Token'] ? ok({ detail: 'user token required' }, 401) : ok({ notes: [1] })));
+    global.fetch = fetchMock;
+    const { client } = await fresh();
+    expect(await client.apiGet('/api/notes')).toEqual({ notes: [1] });
+    expect(client.getToken()).toBe('');
+    // With no session there is nothing better to send: the token stays and the refusal is told.
+    localStorage.setItem('hud.user_token', 'last-year');
+    const answer = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation((url, init) => String(url).endsWith('/api/auth/session') ? Promise.resolve(ok({ signed_in: false })) : answer(url, init));
+    const second = await fresh();
+    await expect(second.client.apiGet('/api/notes')).rejects.toMatchObject({ status: 401 });
+    expect(second.client.getToken()).toBe('last-year');
+  });
+
   it('uses the stream session for a one-attempt interrupt without retrying its POST', async () => {
     setHost('nerva.lan');
     const fetchMock = vi.fn().mockImplementation((url) => String(url).endsWith('/api/auth/session')

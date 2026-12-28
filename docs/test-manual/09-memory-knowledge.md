@@ -28,8 +28,9 @@
 >    second LAN device (🌐) or a non-loopback interface.
 > 4. Know your data root: `$JARVIS_HOME` → else `$JARVIS_MEMORY_DIR` → else `~/Documents/Nerva/memory` in a
 >    frozen build → else `<repo>/memory_logs` (`agents/core/paths.py` `data_root()`). Almost every store in
->    this section is a JSON file there. **Exception:** the structured `MemoryStore` DB is
->    `agents/data/memory.db` and ignores `JARVIS_HOME` (`agents/core/memory/store.py` `DEFAULT_DB_PATH`).
+>    this section is a JSON file there. **Exception:** where the structured `MemoryStore` DB was already
+>    `agents/data/memory.db`, the default profile keeps using that file (`agents/core/memory/store.py`
+>    `facts_path()`). Everywhere else it is `memory.db` in the data root.
 > 5. Take a copy of the data root **before** you start and restore it after — several cases delete memory.
 > 6. For anything marked 🤖 you need a live LM Studio/Ollama; for 🔑 you need Qdrant (`:6333`) and/or Neo4j
 >    (`:7474`) actually running, plus `VECTOR_BACKEND=qdrant` / `KNOWLEDGE_GRAPH_BACKEND=neo4j` in the env.
@@ -232,7 +233,8 @@ is hard-coded, a "recall" that is hash noise, a cost that is invented, a "live" 
 > live in **§04.4** (PNL-047…050); here we prove the *enforcement*.
 
 **Seed step (required, and itself a finding).** `memory.db` has no production writer (MEM-029), so a real
-scope test needs rows. Insert them directly — this is the only way to exercise the feature at all:
+scope test needs rows. Insert them directly — this is the only way to exercise the feature at all (use
+`memory_logs/memory.db` where there is no `agents/data/memory.db`):
 
 ```
 python - <<'PY'
@@ -842,9 +844,9 @@ pointer, for the owner to triage.
   notes (20 000) and capture (100 000).
 - **G-09-14 — Re-indexing duplicates the corpus.** `LocalDocsIndexer.index` mints a fresh `mem-<uuid4>` per
   chunk, so indexing the same folder N times stores N copies and biases retrieval.
-- **G-09-15 — `agents/data/memory.db` ignores `JARVIS_HOME`.** `agents/core/memory/store.py`
-  `DEFAULT_DB_PATH` resolves to `agents/data/memory.db` — *inside the checkout* — while every other store
-  honours `paths.data_root()`. Backup, purge and relocation therefore miss it.
+- **G-09-15 — An older `agents/data/memory.db` stays in the checkout.** A new installation and every named
+  profile keep the saved facts in `memory.db` in the data root. The default profile of an installation that
+  already has `agents/data/memory.db` goes on using it. Backup, purge and relocation miss that file.
 - **G-09-16 — Two dead read surfaces.** `MemoryManager.update_agent_context` has no caller, so
   `GET /memory/{agent_id}` and `/memory/stats.agent_contexts` are structurally always empty; and
   `memory/profile_extractor.py` `legacy_status()` self-declares `active: false, production_callers: []`, so

@@ -16,6 +16,7 @@ export function SearchMemoryPlaces({ onMoved }: { onMoved: () => void }) {
   const ro = useRomanian();
   const { d, e, reload } = useApi('/api/memory/providers');
   const [asked, setAsked] = useState<Place | null>(null);
+  const [gone, setGone] = useState('');           // the address of the service whose end waits to be confirmed
   const [agreed, setAgreed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
@@ -50,6 +51,17 @@ export function SearchMemoryPlaces({ onMoved }: { onMoved: () => void }) {
     } finally { setBusy(false); reload(); }
   };
 
+  const giveUp = async (address: string) => {
+    setBusy(true); setSaid(null);
+    try {
+      await apiPost('/api/memory/provider/gone', { address }, { admin: true });
+      setSaid({ ok: true, text: ro ? `Nerva nu mai așteaptă după ${address}. Ce era acolo nu a fost șters.` : `Nerva does not wait for ${address} any more. What was there was not erased.` });
+      onMoved();
+    } catch (err: any) {
+      setSaid({ ok: false, text: String(err?.body?.error || (ro ? 'Nu este confirmat. Reîncarcă pagina înainte să încerci din nou.' : 'Not confirmed. Reload the page before trying again.')) });
+    } finally { setGone(''); setBusy(false); reload(); }
+  };
+
   return <div role="group" aria-label={ro ? 'Unde se păstrează memoria pentru căutare' : 'Where search memory is kept'}>
     {e && <p>{ro ? 'Lista locurilor nu se poate citi acum.' : 'The list of places cannot be read now.'}</p>}
     {places.map((p) => <div key={p.name} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '4px 0', flexWrap: 'wrap' }}>
@@ -63,7 +75,16 @@ export function SearchMemoryPlaces({ onMoved }: { onMoved: () => void }) {
       {p.in_use ? <span>{ro ? 'folosit acum' : 'in use'}</span>
         : p.kept_after_restart && <button className="tool-btn" disabled={busy} onClick={() => { setAsked(p); setAgreed(false); setSaid(null); }}>
           {ro ? `mută în ${p.name}` : `move to ${p.name}`}</button>}
+      {!p.in_use && (p.holds || []).map((h) => <button key={h.address} className="tool-btn" disabled={busy} onClick={() => { setGone(h.address); setAsked(null); setSaid(null); }}>
+        {ro ? `${h.address} nu mai există` : `${h.address} is gone for good`}</button>)}
     </div>)}
+    {gone && <div>
+      <p>{ro ? `Nerva uită serviciul ${gone} și ce mai avea de șters acolo, ca ștergerile să nu mai aștepte după el. Dacă pornește din nou, are toate textele și trebuie să le ștergi tu.`
+        : `Nerva forgets ${gone} and what it still had to delete there, so that deletions stop waiting for it. If it ever starts again, it has every text it had, and you have to delete them.`}</p>
+      <ConfirmAction tier={RISK_TIER.REVERSIBLE} label="gone" armed armedLabel={ro ? 'da, nu mai există' : 'yes, it is gone'}
+        cancelLabel={ro ? 'renunță' : 'cancel'} disabled={busy} busy={busy} repeatConfirms={false}
+        onConfirm={() => giveUp(gone)} onCancel={() => setGone('')} groupLabel={ro ? 'Confirmă că serviciul nu mai există' : 'Confirm that the service is gone'} />
+    </div>}
     {asked && <div>
       <p>{ro ? 'Fiecare text este copiat, ambele locuri primesc aceleași întrebări, apoi copia veche este ștearsă. Dacă ceva nu merge înainte de asta, nu se schimbă nimic.'
         : 'Every text is copied, both places are asked the same questions, and then the old copy is erased. If something fails before that, nothing changes.'}</p>

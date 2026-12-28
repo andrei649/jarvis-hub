@@ -84,4 +84,4 @@ def report(root: Path, *, facts: Path | None = None) -> dict[str, str]:
     from . import store
 
     return {"chats": _state(session_index.index_path(Path(root)), _chats),
-            "facts": _state(Path(facts or store.DEFAULT_DB_PATH), _facts)}
+            "facts": _state(Path(facts or store.facts_path()), _facts)}

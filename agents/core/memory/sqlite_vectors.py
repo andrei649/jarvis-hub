@@ -23,9 +23,22 @@ from typing import Any
 
 from . import fact_rules
 from .private_db import ensure_private
+from .session_index import is_corrupt_error
 from .store import VectorRecord, VectorStore
 
 _SIDECARS = ("-journal", "-wal", "-shm")
+
+
+class DamagedSearchFile(sqlite3.DatabaseError):
+    """SQLite cannot read this file any more. Its text names the file and the way out, for the owner."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(
+            f"The search memory file {path} is damaged, so what it holds can be neither read nor deleted. Stop Nerva, "
+            f"move that file and any other whose name begins with {path.name} to another folder, start Nerva and try "
+            "again. What only that file held is not found any more. The moved file can still hold text of your chats: "
+            "erase it when you do not need it.")
+        self.path = path
 
 
 def _files(path: Path) -> tuple[Path, ...]:
@@ -82,6 +95,17 @@ def _connection(path: Path, *, create: bool) -> Iterator[sqlite3.Connection | No
     _harden_files(path)
     _guard_files(path)
     # mode=rw prevents SQLite from silently creating a file after a failed private create.
+    try:
+        with _open(path) as conn:
+            yield conn
+    except sqlite3.DatabaseError as exc:
+        if isinstance(exc, DamagedSearchFile) or not is_corrupt_error(exc):
+            raise
+        raise DamagedSearchFile(path) from exc
+
+
+@contextmanager
+def _open(path: Path) -> Iterator[sqlite3.Connection]:
     with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True, timeout=5)) as conn:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA secure_delete=ON")

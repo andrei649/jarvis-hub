@@ -308,7 +308,8 @@ async def get_sessions_page(
     latest saved assistant reply. Listing never marks a reply or selects a chat.
     Each row's ``delivery_channel`` is ``telegram`` when a Telegram message is recorded in
     the chat and ``unknown`` otherwise; it says nothing about where a chat was imported from
-    (``source``). ``telegram=only`` or ``telegram=hide`` filters by it before pagination,
+    (``source``). A row that continues other chats names them in ``earlier_parts``, the nearest
+    first: older messages can be there alone, and such a chat is mostly in no row of its own. ``telegram=only`` or ``telegram=hide`` filters by it before pagination,
     together with the project and archive filters, and is echoed in the response.
 
     H435: website visitors', webhooks' and other people's MCP conversations are listed only
@@ -341,9 +342,12 @@ async def get_sessions_page(
     others = others_fn(ids) if callable(others_fn) else {}
     continued_fn = getattr(orch.checkpoints, "continued_sessions", None)
     continued = continued_fn(ids) if callable(continued_fn) else set()
+    parts_fn = getattr(orch.checkpoints, "earlier_parts", None)
+    parts = parts_fn(ids) if callable(parts_fn) else {}
     holders = _live_holders(orch)
     enriched = [{**row, **title_fields(row.get("metadata")), **_stamp_fields(row),
-                 **_lineage_fields(sid, others, continued), "holder": holders.get(sid)}
+                 **_lineage_fields(sid, others, continued), "holder": holders.get(sid),
+                 **({"earlier_parts": parts[sid]} if sid in parts else {})}
                 for sid, row in zip(ids, rows, strict=True)]
     import asyncio
 
@@ -793,8 +797,8 @@ async def delete_session(session_id: str, confirm: str = "", lineage: bool = Fal
     except session_archive.SessionDeleteError as exc:
         gone = ({"deleted": exc.deleted, "backups": getattr(exc, "backups", []), "pruned": getattr(exc, "pruned", [])}
                 if getattr(exc, "deleted", None) else {})
-        said = ("the chat changed while it was being deleted, so it was kept; try again"
-                if exc.reason == "changed" else exc.reason.replace("_", " "))
+        said = exc.detail or ("the chat changed while it was being deleted, so it was kept; try again"
+                              if exc.reason == "changed" else exc.reason.replace("_", " "))
         return JSONResponse({"error": said, "reason": exc.reason, **gone},
                             status_code=_DELETE_STATUS.get(exc.reason, 500))
     from agents.core.lifecycle_sweep import compact_after_delete

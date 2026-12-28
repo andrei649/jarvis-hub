@@ -307,7 +307,24 @@ class InMemoryVectorStore(VectorStore):
 # H8.2 — Structured memory store (SQLite-backed key/value)
 # ---------------------------------------------------------------------------
 
-DEFAULT_DB_PATH = Path(__file__).parent.parent.parent / "data" / "memory.db"
+#: Where the facts were before they had a place in the data folder.
+_IN_THE_CHECKOUT = Path(__file__).parent.parent.parent / "data" / "memory.db"
+#: A file named here is used in place of :func:`facts_path`.
+DEFAULT_DB_PATH: Path | None = None
+
+
+def facts_path() -> Path:
+    """The saved facts of the active profile: ``memory.db`` in its data folder.
+
+    An installation that already has the file inside the checkout keeps it there: it is the only copy.
+    That file is the default profile's; a named profile never opens it."""
+    from ..paths import data_path, profile_name
+
+    if DEFAULT_DB_PATH is not None:
+        return Path(DEFAULT_DB_PATH)
+    if profile_name() is None and _IN_THE_CHECKOUT.is_file():
+        return _IN_THE_CHECKOUT
+    return data_path("memory.db")
 
 
 def leave_out_broken_index(copy: Path) -> bool:
@@ -342,7 +359,7 @@ class MemoryStore:
     """
 
     def __init__(self, db_path: Optional[Path] = None):
-        self._path = Path(db_path or DEFAULT_DB_PATH)
+        self._path = Path(db_path or facts_path())
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._init_db()

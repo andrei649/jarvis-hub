@@ -1745,6 +1745,36 @@ async def memory_providers():
         chosen_in_the_environment=getattr(memory, "_chosen_by", "") == "VECTOR_BACKEND")})
 
 
+class MemoryGoneBody(BaseModel):
+    #: The address of the service (``name:port``), or one of the places the list names.
+    address: str = Field(min_length=1, max_length=300)
+
+
+@router.post("/api/memory/provider/gone", dependencies=[Depends(admin_guard)])
+async def memory_provider_gone(body: MemoryGoneBody):
+    """The owner says a service that search memory was kept in is gone for good. It is forgotten with the
+    deletions it owes, so that a later deletion does not wait for it. One that is in use or that answers is not
+    given up (409). Nothing is erased there. Admin-only, recorded in the intent log as ``memory.service_gone``."""
+    from agents.core import safe_mode
+    from agents.core.memory import providers
+
+    memory = getattr(get_orch(), "memory", None)
+    if not callable(getattr(memory, "give_up_service", None)):
+        return shown_json({"ok": False, "reason": "memory_unavailable", "error": "the hub is not ready"}, status_code=503)
+    if safe_mode.enabled():
+        return shown_json({"ok": False, "reason": "safe_mode", "error": "safe mode changes no memory"}, status_code=409)
+    try:
+        gone = await memory.give_up_service(body.address)
+    except providers.NotGone as exc:
+        return shown_json({"ok": False, "reason": exc.reason, "error": str(exc)},
+                          status_code=404 if exc.reason == "not_found" else 409)
+    with contextlib.suppress(Exception):
+        get_orch().intent_log.record(actor="owner", action="memory.service_gone", cause="",
+                                     why="the owner said that a service with search memory is gone for good",
+                                     metadata={"given_up": gone})
+    return shown_json({"ok": True, "given_up": gone})
+
+
 class MemoryMoveBody(BaseModel):
     provider: Literal["sqlite", "qdrant"]
     #: The address (``name:port``) of a service on another computer, repeated by the owner.

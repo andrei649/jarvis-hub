@@ -36,6 +36,7 @@ from .providers import (
     Beside,
     DeletedLater,
     Places,
+    give_up,
     leaves_this_computer,
     left_behind,
     marked_left,
@@ -1190,6 +1191,11 @@ class MemoryManager:
         failed = await asyncio.to_thread(forget)
         if failed:
             raise DeletedLater("; ".join(failed))
+
+    async def give_up_service(self, named: str) -> list[dict]:
+        """The owner says a service this profile used is gone for good (``providers.give_up``)."""
+        async with self._store_lock:
+            return await asyncio.to_thread(give_up, self.vectors, self._places, named)
 
     def _open_kept(self, name: str) -> VectorStore:
         """The store *name*, checked to work now; raises with the reason in the owner's words."""

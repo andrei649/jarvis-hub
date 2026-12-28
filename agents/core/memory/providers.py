@@ -146,7 +146,8 @@ class Places(JsonStore):
     """The services that hold texts of this profile, and the deletions they still owe.
 
     A place is written down before the first text is sent there, so a provider the owner left, or
-    one that was off when they deleted something, is never forgotten about."""
+    one that was off when they deleted something, is never forgotten about. One that was only configured
+    and never answered is written down too, ``seen: false``: nobody knows whether it holds anything."""
 
     def __init__(self, path: str | Path | None = None) -> None:
         super().__init__(data_path("cognition", "search_memory_places.json") if path is None else path)
@@ -165,11 +166,23 @@ class Places(JsonStore):
     def key(url: str, name: str) -> str:
         return f"{host_of(url)}/{name}"
 
-    def note(self, provider: str, url: str, name: str) -> None:
+    def note(self, provider: str, url: str, name: str, *, seen: bool = True) -> None:
         key = self.key(url, name)
         with self._lock:
-            if key not in self._places:
-                self._places[key] = {"provider": provider, "url": url, "collection": name, "since": time.time(), "owes": []}
+            row = self._places.get(key)
+            if row is None:
+                self._places[key] = {"provider": provider, "url": url, "collection": name, "since": time.time(),
+                                     "owes": [], "seen": seen}
+            elif seen and row.get("seen") is False:
+                row["seen"] = True
+            else:
+                return
+            self._save()
+
+    def give_up(self, key: str) -> None:
+        """The owner says this service is gone for good: nothing waits for it any more."""
+        with self._lock:
+            if self._places.pop(key, None) is not None:
                 self._save()
 
     def owe(self, key: str, *deletions: dict) -> None:
@@ -205,6 +218,11 @@ class Places(JsonStore):
     def rows(self) -> dict[str, dict]:
         with self._lock:
             return {key: {**row, "owes": list(row["owes"])} for key, row in self._places.items()}
+
+
+def holding(row: dict | None) -> str:
+    """How sure it is that the place *row* has texts of this profile, in the owner's words."""
+    return "may still hold" if (row or {}).get("seen") is False else "still holds"
 
 
 def pay(store: VectorStore, owes: list[dict], done: Callable[[dict], None]) -> None:
@@ -284,7 +302,7 @@ class Beside(VectorStore):
         nothing down, so one that was not seen since the start is looked at; while it does not answer
         it counts as holding some. One the owner never agreed to is not asked."""
         if self.key not in self.places.rows() and not self._looked and not self._ready(now=True) and not self.refused:
-            self.places.note("qdrant", self.url, self.collection)
+            self.places.note("qdrant", self.url, self.collection, seen=False)
         return self.key in self.places.rows()
 
     def _catch_up(self) -> None:
@@ -393,8 +411,11 @@ class Beside(VectorStore):
             there = do(self.service)
         except Exception as exc:
             self.places.owe(self.key, what)
-            raise DeletedLater(f"Qdrant at {host_of(self.url)} still holds it and deletes it when it answers "
-                               f"again ({exc})") from exc
+            host = host_of(self.url)
+            raise DeletedLater(
+                f"Qdrant at {host} {holding(self.places.rows().get(self.key))} it and deletes it when it answers again "
+                f"({exc}). If that service is gone for good: nerva memory provider sqlite, restart Nerva, then "
+                f"nerva memory provider --gone {host}") from exc
         return (done or 0) + (there or 0)
 
     def remove(self, record_id: str):
@@ -497,11 +518,51 @@ def settle_left(current: VectorStore | None, places: Places, what: dict | None =
             pay(service, owes, lambda done, key=key: places.paid(key, done))
         except Exception as exc:
             logger.warning("search memory left at %s could not be deleted yet (%s)", key, type(exc).__name__)
-            failed.append(f"Qdrant at {host_of(row['url'])} still holds search memory you left there; "
-                          "it is deleted as soon as it answers")
+            host = host_of(row["url"])
+            failed.append(f"Qdrant at {host} {holding(row)} search memory you left there; it is deleted as soon as it "
+                          f"answers. If that service is gone for good: nerva memory provider --gone {host}")
         finally:
             service.close()
     return failed
+
+
+class NotGone(ValueError):
+    """Why a service was not given up, in the owner's words. ``reason`` is for a program."""
+
+    def __init__(self, reason: str, said: str) -> None:
+        super().__init__(said)
+        self.reason = reason
+
+
+def give_up(current: VectorStore | None, places: Places, named: str) -> list[dict]:
+    """The owner says the service at *named* (``name:port``, or the place's own key) is gone for good:
+    forget it and what it still owes, so that a deletion does not wait for it. One that is in use, or that
+    answers, is not given up; one that answers does what it owes now. Returns what was given up."""
+    named = named.strip().lower()
+    rows = {key: row for key, row in places.rows().items() if named in (key.lower(), host_of(row["url"]))}
+    if not rows:
+        raise NotGone("not_found", f"This profile left no search memory at {named}. Nothing was changed.")
+    used = getattr(current, "url", None)             # also a service without its file beside it, which has no key
+    if used and any(Places.key(used, current.collection) == key for key in rows):
+        raise NotGone("in_use", f"Search memory uses {named} now. Choose another store first: nerva memory provider "
+                                "sqlite, then restart Nerva. Nothing was changed.")
+    for key, row in rows.items():
+        service = open_place(row)
+        try:
+            if not service.answers():
+                continue
+            said = "What you had deleted is deleted there now."
+            try:
+                pay(service, row["owes"], lambda done, key=key: places.paid(key, done))
+            except Exception as exc:
+                logger.warning("search memory left at %s could not be deleted yet (%s)", key, type(exc).__name__)
+                said = "It refused a deletion, which is tried again."
+        finally:
+            service.close()
+        raise NotGone("answers", f"Qdrant at {host_of(row['url'])} answers, so it was not given up. {said}")
+    for key in rows:
+        places.give_up(key)
+    return [{"address": key, "deletions_owed": len(row["owes"])} for key, row in rows.items()]
 
 
 def listed(used: str | None, places: Places, *, chosen_in_the_environment: bool = False) -> list[dict]:
@@ -536,6 +597,6 @@ def same_answers(old: VectorStore, new: VectorStore, rows: list[dict], *, most: 
     return {"asked": len(asked), "same": sum(agree(scores(old, row), scores(new, row)) for row in asked)}
 
 
-__all__ = ["CONSENT", "PROVIDERS", "Beside", "DeletedLater", "Places", "Provider", "address", "agreement", "collection", "host_of",
-           "left_behind", "leaves_this_computer", "listed", "marked_left", "open_place", "pay", "put_back", "refusal",
+__all__ = ["CONSENT", "PROVIDERS", "Beside", "DeletedLater", "NotGone", "Places", "Provider", "address", "agreement", "collection",
+           "give_up", "holding", "host_of", "left_behind", "leaves_this_computer", "listed", "marked_left", "open_place", "pay", "put_back", "refusal",
            "same_answers", "settle_left", "withdraw"]

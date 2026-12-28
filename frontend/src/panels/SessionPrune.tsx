@@ -24,7 +24,7 @@ export type PruneSelection = { session_ids: string[] } | {
   min_tokens?: number; max_tokens?: number; min_tool_calls?: number; max_tool_calls?: number };
 type Chat = { session_id: string; title: string; revision: string; turns: number; last_activity: string | null;
   source: string; archived: boolean; pinned: boolean; scheduled: boolean; sessions: number; empty: boolean };
-type Left = { session_id: string; title?: string; reason: string };
+type Left = { session_id: string; title?: string; reason: string; detail?: string };
 /** A chat a delete did not finish: `sessions` of its `parts` are gone. */
 type Stopped = Left & { sessions: number; parts: number };
 type Changed = { reason: 'changed'; changed: Stopped[]; left: string[]; set_id: string | null };
@@ -45,7 +45,7 @@ const WHY: Record<string, string> = {
   imported_again: 'the same chat was imported again since', parent_missing: 'the chat it continues is gone',
   copy_unreadable: 'its kept copy cannot be read',
 };
-export const whyLeft = (row: Left) => WHY[row.reason] || row.reason;
+export const whyLeft = (row: Left) => row.detail || WHY[row.reason] || row.reason;
 const stopped = (row: Stopped) => {
   const name = row.title || row.session_id;
   if (!row.sessions) return `Not deleted: ${name} (${whyLeft(row)})`;

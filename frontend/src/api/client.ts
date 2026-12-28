@@ -267,6 +267,13 @@ async function request(
     }
     if (res.status === 401) {
       const sent = !!mergedHeaders['X-Admin-Token'];
+      // A guest token from an earlier day hides the owner's session: one that the hub refuses goes.
+      const guest = mergedHeaders['X-User-Token'];
+      if (!sent && guest && guest === getToken() && !opts._retried && (await loadOwnerSession()).signed_in
+        && await tokenRefused(guest)) {
+        if (getToken() === guest) setToken('');
+        return request(method, path, body, { ...opts, _retried: true });
+      }
       const works = await ownerTokenWorks(sent);
       if (sent && !works && !opts._retried && (await loadOwnerSession()).signed_in)
         return request(method, path, body, { ...opts, _retried: true });

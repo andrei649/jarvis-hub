@@ -98,6 +98,11 @@ def project_page(raw, requested_limit, *, activity=False, telegram=None):
                 if type(raw_row[field]) is not int or not 0 <= raw_row[field] <= 2**63 - 1:
                     raise ValueError(_INVALID)
                 row[field] = raw_row[field]
+        if "earlier_parts" in raw_row:
+            parts = raw_row["earlier_parts"]
+            if not isinstance(parts, list) or not all(map(valid_session_id, parts)):
+                raise ValueError(_INVALID)
+            row["earlier_parts"] = list(parts)
         if "delivery_channel" in raw_row or telegram is not None:
             delivery = raw_row.get("delivery_channel")
             if delivery not in DELIVERY.values() or (telegram is not None and delivery != DELIVERY[telegram]):

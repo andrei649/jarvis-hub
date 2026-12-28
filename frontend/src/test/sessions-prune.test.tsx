@@ -104,6 +104,16 @@ describe('Sessions — delete several, undo', () => {
     const [first, second] = to('/sessions/prune'); expect(second.body).toEqual(first.body);
   });
 
+  it('names the file that stops a delete, in the words of the hub', async () => {
+    const detail = 'The search memory file C:\\Nerva\\vectors.db is damaged, so what it holds can be neither read nor deleted.';
+    on['/sessions/prune'] = () => reply(200, { ok: false, set_id: null, deleted: [], undo: { kept_until_newer_deletes: 10 },
+      failed: [{ session_id: 'a', title: 'Trip', sessions: 0, parts: 1, left: 'a', reason: 'recall_unavailable', detail }] });
+    render(<SessionsPanel />); await screen.findByText('Trip');
+    fireEvent.click(screen.getByLabelText('select a')); press('delete selected (1)…');
+    await screen.findByText('1 chat will be deleted'); press('confirm: delete 1 chat');
+    expect(await screen.findByText(`Not deleted: Trip (${detail})`)).toBeTruthy();
+  });
+
   it('does not say nothing was deleted when an earlier try of the request deleted something', async () => {
     let lose = true;
     on['/sessions/prune'] = () => { if (lose) { lose = false; throw new TypeError('network'); }

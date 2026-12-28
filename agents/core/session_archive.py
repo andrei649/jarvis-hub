@@ -96,9 +96,19 @@ def _publish_removal(session_id: str) -> None:
 class SessionDeleteError(RuntimeError):
     """A permanent delete refused, with a reason a route can name."""
 
-    def __init__(self, reason: str) -> None:
+    def __init__(self, reason: str, detail: str = "") -> None:
         super().__init__(reason)
         self.reason = reason
+        #: Which file or service stands in the way and what to do about it, for the owner; "" when not known.
+        self.detail = detail
+
+
+def _in_the_way(exc: Exception) -> str:
+    """The text of *exc* when it was written for the owner, else ``""``."""
+    from .memory.providers import DeletedLater
+    from .memory.sqlite_vectors import DamagedSearchFile
+
+    return str(exc) if isinstance(exc, (DamagedSearchFile, DeletedLater)) else ""
 
 
 def _now() -> datetime:
@@ -644,7 +654,7 @@ async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = Non
             except Exception as exc:
                 logger.warning("session delete refused: its turn embeddings could not be removed (%s)",
                                type(exc).__name__)
-                raise SessionDeleteError("recall_unavailable") from exc
+                raise SessionDeleteError("recall_unavailable", _in_the_way(exc)) from exc
             removed = await asyncio.to_thread(_delete_traces, session_id, checkpoints,
                                               _files(session_id, archive_root), expired, unchanged)
         except Exception as exc:       # not a cancellation: the thread may still be deleting then

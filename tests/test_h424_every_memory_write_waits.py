@@ -956,7 +956,7 @@ READS = {"get", "search", "search_by_sender", "search_by_text_subset", "get_all"
          "added_path", "chars", "digest_path", "list", "lock_path", "render", "source_for", "source_map",
          "has_text_digest", "status", "answered_or_waiting", "ended_with", "full_kinds", "holds_several",
          "kept_from", "knows", "proposals", "records_where", "resolve", "review_merge", "review_retraction", "rows_of", "slot_state",
-         "trouble", "would_replace", "every", "search_words", "waiting", "texts_in",
+         "trouble", "would_replace", "every", "search_words", "waiting", "texts_in", "answers",
          "relation_type"}
 #: H447, too common as names to scan for: the timeline's own waiting list (a statement put
 #: there is filed by nobody but the owner, who decides it), and drawing on the map what the

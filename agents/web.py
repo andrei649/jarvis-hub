@@ -560,7 +560,8 @@ async def _authorize_user(request: Request):
 # a user/admin token) from unauthenticated network clients. Localhost and
 # *validly* authenticated requests are exempt, so the single-user HUD is never
 # throttled — but a wrong-token attempt is NOT exempt, nor is a wrong owner token
-# beside a valid guest one: past the limit each is answered 429. It is no cap on
+# beside a valid guest one: past the limit each is answered 429. (A stale guest token beside
+# the owner's live browser session is: that is the owner.) It is no cap on
 # guessing: every token is still compared, because an address that floods the hub
 # must not shut out the owner who shares it, so a right one passes after any number of
 # wrong ones, and only a long token keeps guessing hopeless. WebSocket upgrades are not
@@ -616,6 +617,14 @@ def _request_is_authed(request: Request) -> bool:
     if isinstance(scope, dict):
         scope[_SESSION_SEEN_KEY] = session   # for the limiter's row, not for a decision
     return session == _browser_session.OK
+
+
+def _owner_beside_a_stale_guest(request: Request) -> bool:
+    """A live owner session came with a guest token the hub does not know: a browser keeps the token it was
+    once given. The owner is not counted for it. A wrong owner secret beside the session is still a guess.
+    Only the limiter asks this; every guard judges the header as before."""
+    return bool(request.headers.get("x-user-token")) and not request.headers.get("x-admin-token") \
+        and _owner_session_ok(request)
 
 
 def _rate_limited(ip: str, now: float) -> bool:
@@ -1362,7 +1371,7 @@ async def _rate_limit(request: Request, call_next):
     It compares the header secrets and the owner cookie to decide who is exempt, so each
     wrong one leaves a row here when no guard writes it (H512): on a 429, and on a route
     without a guard. A wrong owner secret counts against the address although a valid guest
-    token came with it."""
+    token came with it. A stale guest token beside a live owner session does not."""
     if (RATE_LIMIT_PER_MIN > 0 and request.url.path not in _PROBE_PATHS
             and not _is_workspace_path(request.url.path)):
         ip = _client_ip(request)
@@ -1375,7 +1384,9 @@ async def _rate_limit(request: Request, call_next):
             # One right header is nothing to look at twice; two may hide a wrong one.
             both = "x-user-token" in request.headers and "x-admin-token" in request.headers
             wrong = _wrong_header(request, refused=not authed) if both or not authed else ""
-            if ((not authed or wrong == "admin") and _rate_limited(ip, time.time())
+            known = authed or _owner_beside_a_stale_guest(request)
+            counted = wrong == "admin" or not known
+            if (counted and _rate_limited(ip, time.time())
                     and (wrong or not _carries_a_waiting_ticket(request))):
                 logger.warning("Rate limit exceeded for %s on %s",
                                log_safe(ip), log_safe(request.url.path))
@@ -1392,7 +1403,7 @@ async def _rate_limit(request: Request, call_next):
                     return await call_next(request)
                 finally:
                     if wrong:
-                        _note_wrong_secret(request, wrong, merge=authed and wrong == "user")
+                        _note_wrong_secret(request, wrong, merge=known and wrong == "user")
                     elif claim_failure_row(request):
                         submit_auth_event("auth_failure", tier="admin", reason="session_invalid",
                                           **_audit_origin(request))

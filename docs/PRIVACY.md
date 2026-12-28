@@ -62,6 +62,8 @@ What it does **not** prove, stated plainly rather than implied:
 All runtime data lives under the **gitignored data root** (`agents/data/`, `memory_logs/`):
 conversation transcripts, `memory.db` + the knowledge graph, the embedding cache, Howard's
 raw `ingestion/` drop and derived `archive/`, the local analytics table, and the audit log.
+An installation that already had its saved facts in `agents/data/memory.db` keeps that file for the default
+profile. The backup made in the app and "forget everything" do not reach it. A named profile never opens it.
 Legacy repo-local `data/` is also gitignored. If it contains imports from an existing install,
 Howard keeps watching it rather than orphaning it, but it is outside the configured data-root
 authority: Nerva does not silently move or erase it and marks export/forget incomplete until the

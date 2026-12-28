@@ -479,6 +479,7 @@ class _Asked:
     gone: dict[str, Path] = field(default_factory=dict)  # parts this same request deleted before, by id
     title: str = ""
     reason: str = ""                                    # why it is not what was confirmed
+    detail: str = ""                                    # what stood in the way of the delete, in the owner's words
 
     def row(self, **more: Any) -> dict:
         left = self.chat.sessions if self.chat else []
@@ -568,6 +569,7 @@ async def _delete_chat(orch: Any, asked: _Asked, batch: str) -> str:
                 batch=batch, matches=lambda record, was=chat.digests[session.id]: archive.record_digest(record) == was)
         except archive.SessionDeleteError as exc:
             # approval_outcomes_unavailable: the chat itself is gone, only those records stayed.
+            asked.detail = exc.detail
             reason = {"no_longer_expired": "changed", "has_continuations": "changed", "active_session": "in_use",
                       "not_found": "changed", "approval_outcomes_unavailable": ""}.get(exc.reason, exc.reason)
         except (OSError, sqlite3.Error, PruneRefused):
@@ -658,7 +660,7 @@ async def prune(orch: Any, chats: list[dict], request_id: str) -> dict:
             earlier = asked.chat is None
             reason = await _delete_chat(orch, asked, batch)
             if reason:
-                failed.append(asked.row(reason=reason))
+                failed.append(asked.row(reason=reason, **({"detail": asked.detail} if asked.detail else {})))
             else:
                 deleted.append(asked.row(**({"earlier": True} if earlier else {})))
         any_gone = any(asked.gone for asked in current)

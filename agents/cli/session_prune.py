@@ -18,6 +18,7 @@ from agents.core.validation import is_valid_session_id
 
 from . import owner_time
 from .client import HubError, HubUnavailable
+from .session_history import display_text
 
 _SHA = re.compile(r"[0-9a-f]{64}\Z")
 _SET = re.compile(r"[bc]-[0-9a-f]{16}\Z")
@@ -69,7 +70,7 @@ def _name(row: dict) -> str:
 
 
 def _why(row: dict) -> str:
-    return _WHY.get(row.get("reason"), str(row.get("reason")))
+    return display_text(row.get("detail") or _WHY.get(row.get("reason"), row.get("reason")))
 
 
 def _stopped(row: dict) -> str:

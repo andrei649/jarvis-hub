@@ -104,6 +104,13 @@ class QdrantVectorStore(VectorStore):
         except Exception:
             return 0
 
+    def answers(self) -> bool:
+        """Whether a service is there that this profile can read. One read, whatever it holds."""
+        try:
+            return self._client.get(f"{self.url}/collections/{self.collection}").status_code in (200, 404)
+        except Exception:
+            return False
+
     def trouble(self) -> str | None:
         """Why nothing could be stored or found here now, or None (H045). One read: nothing is made
         or dropped, and the address is named without the user and password it may hold."""

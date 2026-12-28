@@ -86,4 +86,29 @@ describe('where search memory is kept', () => {
     expect(screen.getByLabelText('Sunt de acord ca textele mele să fie trimise la nas.example:6333')).toBeTruthy();
     expect(screen.getByText('folosit acum')).toBeTruthy();
   });
+
+  it('gives up a service that is gone only after the owner confirms, and says why when the hub refuses', async () => {
+    const moved = vi.fn();
+    answer = { status: 200, body: { ok: true, given_up: [{ address: 'nas.example:6333/jarvis_memory', deletions_owed: 1 }] } };
+    render(<SearchMemoryPlaces onMoved={moved} />);
+    const gone = { name: 'nas.example:6333/jarvis_memory is gone for good' };
+    fireEvent.click(await screen.findByRole('button', gone));
+    expect(sent).toEqual([]);
+    expect(screen.getByText(/it has every text it had, and you have to delete them/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'yes, it is gone' }));
+    await waitFor(() => expect(moved).toHaveBeenCalledTimes(1));
+    expect(sent).toEqual([['/api/memory/provider/gone', { address: 'nas.example:6333/jarvis_memory' }]]);
+    expect(screen.getByRole('status').textContent).toMatch(/does not wait for .* any more\. What was there was not erased/);
+    answer = { status: 409, body: { ok: false, reason: 'answers', error: 'Qdrant at nas.example:6333 answers, so it was not given up.' } };
+    fireEvent.click(screen.getByRole('button', gone));
+    fireEvent.click(screen.getByRole('button', { name: 'yes, it is gone' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('answers, so it was not given up');
+  });
+
+  it('does not offer to give up the service in use', async () => {
+    list = [{ ...PLACES[2], in_use: true }];
+    render(<SearchMemoryPlaces onMoved={() => {}} />);
+    await screen.findByText('in use');
+    expect(screen.queryByRole('button', { name: /gone for good/ })).toBeNull();
+  });
 });

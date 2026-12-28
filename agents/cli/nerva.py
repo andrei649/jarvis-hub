@@ -1103,6 +1103,10 @@ def build_parser() -> argparse.ArgumentParser:
                                  help="agree that a service on another computer gets the texts, by its address (H600)")
     memory_provider.add_argument("--revoke", action="store_true",
                                  help="take that yes back: a running hub sends nothing more there, at once (H600)")
+    memory_provider.add_argument("--gone", metavar="HOST:PORT",
+                                 help="say that a service you no longer use is gone for good: deletions stop waiting for "
+                                      "it (admin; asks first)")
+    memory_provider.add_argument("--yes", action="store_true", help="with --gone: do not ask")
     memory_provider.add_argument("--json", action="store_true")
     memory_move = memory_verbs.add_parser(
         "move", help="take search memory to another store now: copy it, check that it answers the same, use it and "
@@ -7464,6 +7468,14 @@ def _memory_provider(ns: argparse.Namespace, ctx: Context) -> int:
     from agents.core.env_provenance import load_hub_env
     from agents.core.memory import provider_check
 
+    if ns.gone is not None:
+        if ns.choice or ns.allow or ns.revoke or ns.force:
+            ctx.err.write("--gone stands alone: nerva memory provider --gone HOST:PORT\n")
+            return EXIT_USAGE
+        return _memory_gone(ns, ctx)
+    if ns.yes:
+        ctx.err.write("--yes goes with --gone.\n")
+        return EXIT_USAGE
     load_hub_env()                          # QDRANT_URL and EMBED_* may be only in .env
     if ns.revoke:
         if ns.choice or ns.allow:
@@ -7553,6 +7565,32 @@ def _memory_revoke(ctx: Context) -> int:
             "and erase it there: nerva memory move sqlite" if was else "You had agreed to no address. Nothing was changed.")
     if unasked:
         ctx.say(unasked)
+    return EXIT_OK
+
+
+def _memory_gone(ns: argparse.Namespace, ctx: Context) -> int:
+    """``nerva memory provider --gone``: the hub forgets a service that never comes back."""
+    client = ctx.client()
+    if not ns.yes:
+        ctx.say(f"Nerva forgets {ns.gone} and what it still had to delete there. If that service ever starts again, it has "
+                "every text it had: Nerva does not delete them any more, and you have to.")
+        if not _typed_yes(ctx):
+            ctx.say("\nCancelled — nothing was changed.")
+            return EXIT_FAILED
+    try:
+        done = client.post("/api/memory/provider/gone", {"address": ns.gone})
+    except HubError as exc:
+        if exc.status in (401, 403):
+            raise
+        ctx.err.write(f"{exc.reason}\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump(done)
+        return EXIT_OK
+    for row in done["given_up"]:
+        owed = row["deletions_owed"]
+        ctx.say(f"Given up: {row['address']}" + (f", with {owed} deletion{'' if owed == 1 else 's'} it never did" if owed else "")
+                + ". Deletions do not wait for it any more.")
     return EXIT_OK
 
 
@@ -9030,6 +9068,8 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
                            row["tool_calls"] if row["tool_calls"] is not None else "unknown")
             if row.get("delivery_channel") == "telegram":
                 fields += ("[telegram]",)
+            if row.get("earlier_parts"):
+                fields += (f"[continues {', '.join(row['earlier_parts'])}]",)
             lines.append("  ".join(display_text(value) for value in fields).rstrip())
         ctx.say("\n".join(lines) if lines else "No matching sessions in this scan.")
         ctx.err.write(f"Bounded client-side metadata scan: {document['scanned_pages']} pages, "

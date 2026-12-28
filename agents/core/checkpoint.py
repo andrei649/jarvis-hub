@@ -717,6 +717,32 @@ class CheckpointManager:
             return {}
         return {sid: others for sid, others in sizes.items() if others > 0}
 
+    def earlier_parts(self, session_ids) -> dict[str, list[str]]:
+        """For each of ``session_ids`` that continues another chat: the ids of the chats it goes on from, the
+        nearest first. A copy starts with at most the newest messages that fit, and its source is mostly in
+        no list (``_LISTED_SQL``), so this names where the older messages are."""
+        ids = [sid for sid in session_ids if isinstance(sid, str)]
+        if not self._conn or not ids:
+            return {}
+        found: dict[str, list[str]] = {}
+        try:
+            with reading(self) as conn:
+                for sid in ids:
+                    parts, at = [], sid
+                    while row := conn.execute("SELECT parent_id FROM session_continuations WHERE session_id=?",
+                                              (at,)).fetchone():
+                        at = row[0]
+                        if at == sid or at in parts or conn.execute(
+                                "SELECT 1 FROM sessions WHERE id=?", (at,)).fetchone() is None:
+                            break
+                        parts.append(at)
+                    if parts:
+                        found[sid] = parts
+        except Exception as e:
+            logger.warning(f"Failed to read session lineage: {e}")
+            return {}
+        return found
+
     def continued_sessions(self, session_ids) -> set[str]:
         """H440 third review — which of ``session_ids`` somebody continued. A listed row
         that is one of them is an earlier part of its conversation that is still in use
