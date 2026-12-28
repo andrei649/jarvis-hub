@@ -15,6 +15,7 @@ import signal
 import sys
 import threading
 import time
+import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -153,7 +154,10 @@ def served(home: Path):
         with TestClient(web.app) as client:
             client.portal.call(web.orch.heartbeat_scheduler.scheduler.pause)
             server = uvicorn.Server(uvicorn.Config(web.app, host="127.0.0.1", port=0, lifespan="off",
-                                                   log_level="error", proxy_headers=False))
+                                                   log_level="error", proxy_headers=False,
+                                                   # Bounded as serve.py bounds it: uvicorn waits for every connection to
+                                                   # close, forced or not, and a chat that was killed may leave one open.
+                                                   timeout_graceful_shutdown=5))
             server.install_signal_handlers = lambda: None
             serving = client.portal.start_task_soon(server._serve)
             until(lambda: server.started)
@@ -167,6 +171,10 @@ def served(home: Path):
                 server.should_exit = server.force_exit = True
                 with contextlib.suppress(Exception):
                     serving.result(10)
+                if left := list(server.server_state.connections):     # said aloud: which request did not end
+                    warnings.warn("the hub closed with connections still open: " + "; ".join(
+                        f"{(getattr(one, 'scope', None) or {}).get('path')} closing={one.transport.is_closing()}"
+                        for one in left), stacklevel=1)
     model.stop()
     os.environ.clear()
     os.environ.update(before)
