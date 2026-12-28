@@ -27,7 +27,7 @@ number of starts beside it. A start written in a way the search does not know is
 | `code-held` | The same for code the agent wrote, where it runs on this machine instead of in a container. | `agents/core/sandbox.py` | `tests/test_h645_child_network.py::test_code_the_agent_wrote_is_held_to_the_same_list` |
 | `server-held` | The same for a local MCP server. One that was already running is restarted within a minute, and before its next call. | `agents/core/mcp/client.py` | `tests/test_h645_child_network.py::test_a_running_local_server_is_held_from_its_next_call_and_keeps_its_bound_key` |
 | `hook-held` | The same for an owner hook. | `agents/core/hooks/runner.py` | `tests/test_h645_child_network.py::test_an_owner_hook_is_held_too` |
-| `helpers-held` | The same for a language server without bubblewrap, its installation, and a shell script outside a container. | `agents/core/codeintel/lsp/client.py` | `tests/test_h645_child_network.py::test_a_language_server_its_installer_and_a_shell_script_do_not_reach_it_either` |
+| `helpers-held` | The same for a language server without a sandbox, its installation, and a shell script outside a container. | `agents/core/codeintel/lsp/client.py` | `tests/test_h645_child_network.py::test_a_language_server_its_installer_and_a_shell_script_do_not_reach_it_either` |
 | `pulled-code-held` | The same for the tests of a repository Oracle pulls and for the pull itself, for your Second Brain's memory script, and for the Drive import. | `agents/core/security/child_network.py` | `tests/test_h645_child_network.py::test_a_memory_script_a_pull_its_tests_and_a_drive_import_are_held` |
 | `worker-not-started` | The Hermes worker, an agent with web tools of its own, does not start while you restrict, unless you name it. | `agents/core/hermes_runtime/process.py` | `tests/test_h645_child_network.py::test_the_hermes_worker_is_not_started_while_the_owner_restricts` |
 | `worker-ends` | One that was already running ends within a minute, and its next tool and your next request to it are refused. | `agents/core/hermes_runtime/service.py` | `tests/test_h645_child_network.py::test_a_running_hermes_worker_ends_when_the_owner_begins_to_restrict` |
@@ -95,7 +95,7 @@ that; neither list applies to it from its next start.
 | A local MCP server | `mcp:` and its name (`mcp:acp:NAME` for one an editor brings) |
 | Owner hooks | `hooks` |
 | Agent code that runs on this machine instead of in a container | `code` |
-| Language servers without bubblewrap, and their installation | `lsp` |
+| Language servers without a sandbox, and their installation | `lsp` |
 | Oracle's pull of a repository and the run of its tests | `oracle` |
 | Your Second Brain's memory script (`NERVA_SECOND_BRAIN_MCP_SCRIPT`) | `second-brain` |
 | The Google Drive import (`rclone`) | `drive-sync` |

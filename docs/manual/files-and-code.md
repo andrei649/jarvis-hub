@@ -1,10 +1,10 @@
 ---
 summary: Let Nerva read and change files in the folders you name, run commands and scripts, and give work to a coding agent of your choice.
 pages: /v2/console/terminal, /v2/console/processes, /v2/console/files, /v2/console/outside-agents, /v2/console/sandbox, /v2/console/code-intel, /v2/console/decision-inbox
-commands: nerva chat, nerva processes list, nerva processes show, nerva processes stop, nerva processes restart, nerva outside add, nerva outside login, nerva outside run, nerva outside show, nerva lsp list, nerva lsp install, nerva lsp trust, nerva kernel explain
+commands: nerva chat, nerva processes list, nerva processes show, nerva processes stop, nerva processes restart, nerva outside add, nerva outside login, nerva outside run, nerva outside show, nerva lsp list, nerva lsp install, nerva lsp trust, nerva lsp definition, nerva kernel explain
 settings: llm.tool_loop_enabled, llm.project_dir, llm.execute_code, llm.execute_code_image, security.sandbox_timeout, security.sandbox_memory
 variables: NERVA_FILE_TOOLS, NERVA_FILE_ROOTS, NERVA_FILE_WRITE_ROOTS, NERVA_TERMINAL_TARGETS, NERVA_TERMINAL_LOCAL_HOST, NERVA_TERMINAL_LOCAL_ROOTS
-tests: tests/test_file_tools.py, tests/test_h505_file_tool_confinement.py, tests/test_local_transport.py, tests/test_h302_background_processes.py, tests/test_h138_browser_terminal.py, frontend/src/panels/terminal.test.tsx, tests/test_code_tools.py, tests/test_h421_outside_agents.py, tests/test_lsp_rows.py, tests/test_h564_edit_diagnostics.py, tests/test_h405_verification_gate.py, frontend/src/panels/files.test.tsx, tests/test_h216_file_preview.py, tests/test_h474_worktree_lifecycle.py, tests/test_h217_windows_wsl_launch.py
+tests: tests/test_file_tools.py, tests/test_h505_file_tool_confinement.py, tests/test_local_transport.py, tests/test_h302_background_processes.py, tests/test_h138_browser_terminal.py, frontend/src/panels/terminal.test.tsx, tests/test_code_tools.py, tests/test_h421_outside_agents.py, tests/test_lsp_rows.py, tests/test_h564_edit_diagnostics.py, tests/test_h055_lsp_cross_os.py, tests/test_h405_verification_gate.py, frontend/src/panels/files.test.tsx, tests/test_h216_file_preview.py, tests/test_h474_worktree_lifecycle.py, tests/test_h217_windows_wsl_launch.py
 ---
 # Files, terminal and code
 
@@ -64,7 +64,11 @@ nerva lsp install pyright
 nerva lsp trust /home/me/project
 ```
 
-After a change with a mistyped name, the model then reads `shop.py:4:16-20` and `"itens" is not defined`. If you approve the change later, it reads that at the start of its next turn.
+After a change with a mistyped name, the model then reads `shop.py:4:16-20` and `"itens" is not defined`. If you approve the change later, it reads that at the start of its next turn. You can ask the server too, here where the name at line 4, column 16 is defined:
+
+```bash
+nerva lsp definition /home/me/project/shop.py 4 16
+```
 
 To start a chat in its own copy of the project, begun at the newest main branch, and to go on in it later:
 
@@ -86,7 +90,7 @@ The first line says where the copy is and at which commit it began.
 - At most eight programs run in the background, each for a day at most. They end with Nerva, and with `/pause` in a chat. **Stop all agents** in the app does not end them.
 - Scripts in a container need Docker, `llm.execute_code` on, and a restart of Nerva. To keep values between two scripts, also name an image with its digest in `llm.execute_code_image`.
 - Coding agents of others need Linux with `bubblewrap`, a git project in `llm.project_dir`, and usually an account of yours with their maker. Nerva installs none of them. What such an agent does inside its copy is not asked for step by step, and it can send your project to the hosts you allow. The tests use a small program in place of a real agent.
-- Language servers start only in a git project that you trusted, and as shipped only on a computer with `bubblewrap`, which means Linux. `pyright` also needs Node.js.
+- Language servers start only in a git project that you trusted, and each is shut in: it reads that project, writes only a folder of its own and has no internet. Linux needs `bubblewrap` for that; macOS and Windows bring what is needed. `pyright` also needs Node.js. On Windows only the servers that `nerva lsp list` shows as "via npm" can start.
 
 ## More
 

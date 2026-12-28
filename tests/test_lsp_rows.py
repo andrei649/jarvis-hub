@@ -189,8 +189,10 @@ def _lsp_on(monkeypatch, tmp_path):
 
 @pytest.fixture
 def no_bwrap(monkeypatch):
-    """No bubblewrap, and the owner's explicit opt-out of the sandbox requirement."""
+    """No sandbox of the platform, and the owner's explicit opt-out of the sandbox requirement."""
     monkeypatch.setattr(confine, "_bwrap", lambda: None)
+    monkeypatch.setattr(confine.confine_macos, "available", lambda: False)
+    monkeypatch.setattr(confine.confine_windows, "available", lambda: False)
     monkeypatch.setenv("JARVIS_LSP_REQUIRE_SANDBOX", "0")
 
 
@@ -818,8 +820,7 @@ def test_install_needs_admin_and_a_person_accepting_a_pinned_card(tmp_path, monk
 def test_install_plans_pin_one_registry_and_never_run_install_scripts(tmp_path):
     from agents.core.codeintel.lsp.registry import BY_ID
 
-    npm = install.plan(BY_ID["pyright"], tmp_path)[0]
-    assert "--ignore-scripts" in npm and "--registry" in npm and "pyright@1.1.389" in npm
+    assert install.plan(BY_ID["pyright"], tmp_path) == []       # no installer runs: see test_h055_lsp_cross_os.py
     pip = install.plan(BY_ID["pylsp"], tmp_path)[-1]
     assert ":all:" in pip and "https://pypi.org/simple" in pip and "python-lsp-server==1.12.0" in pip
     assert install.plan(BY_ID["clangd"], tmp_path) == []
@@ -910,7 +911,7 @@ def test_nerva_lsp_verbs(tmp_path, no_bwrap):
     code, out = _cli(["lsp", "which", "gopls"], hub)
     assert code == 1 and "not installed" in out
     code, out = _cli(["lsp", "status"], hub)
-    assert code == 0 and f"isolation: {confine.isolation()}" in out and "warning: no namespace sandbox" in out
+    assert code == 0 and f"isolation: {confine.isolation()}" in out and "warning: no sandbox" in out
     code, out = _cli(["lsp", "install", "pyright"], hub)
     assert code == 0 and "approval card #7" in out
     code, out = _cli(["lsp", "start", "pyright", "--root", "/w"], hub)
@@ -919,7 +920,7 @@ def test_nerva_lsp_verbs(tmp_path, no_bwrap):
     assert "stopped 2" in out and hub.posts[-1] == ("/api/codeintel/lsp/stop", {})
     from agents.cli.nerva import command_tree
 
-    assert command_tree()["lsp"] == ["clear", "install", "install-all", "list", "restart", "start", "status",
+    assert command_tree()["lsp"] == ["clear", "definition", "install", "install-all", "list", "restart", "start", "status",
                                      "stop", "trust", "untrust", "which"]
 
 
@@ -1131,7 +1132,7 @@ def test_diagnostic_code_and_source_are_injection_guarded_too():
     assert item["code"].startswith("[BLOCKED") and item["source"].startswith("[BLOCKED")
 
 
-def test_a_failed_install_ends_failed_and_can_be_cleared(tmp_path, monkeypatch):
+def test_a_failed_install_ends_failed_and_can_be_cleared(tmp_path, monkeypatch, no_bwrap):
     from fastapi.testclient import TestClient
 
     import agents.web as web
@@ -1142,11 +1143,14 @@ def test_a_failed_install_ends_failed_and_can_be_cleared(tmp_path, monkeypatch):
     orch = _orch(monkeypatch)
     monkeypatch.setattr(install, "toolchain", lambda kind: "/usr/bin/" + kind)
     task = orch.autonomy.tasks[install.request_install(orch, "gopls")["pending"]]
-    monkeypatch.setattr(confine, "_bwrap", lambda: None)                 # and the sandbox required
+    monkeypatch.delenv("JARVIS_LSP_REQUIRE_SANDBOX")                     # required again, and there is none
     task.decided_by, task.decision = "owner", "accept"
     assert asyncio.run(irreversible.execute(task, orch=orch))["status"] == "failed"
     row = install.install_state(tools)["gopls"]
     assert row["status"] == "failed" and row["error"] == "sandbox_unavailable"
+    with pytest.raises(install.InstallRefused, match="sandbox_unavailable"):   # said before a card is made
+        install.request_install(orch, "gopls")
+    monkeypatch.setenv("JARVIS_LSP_REQUIRE_SANDBOX", "0")
     install.request_install(orch, "gopls")                               # not "already_pending"
     # An install interrupted mid-run (the hub stopped) reads as failed once stale.
     rows = install.install_state(tools)

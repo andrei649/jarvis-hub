@@ -990,6 +990,10 @@ def build_parser() -> argparse.ArgumentParser:
     lsp_trust.add_argument("root")
     lsp_untrust = lsp_verbs.add_parser("untrust", help="stop allowing them there, and stop its servers (admin)")
     lsp_untrust.add_argument("root")
+    lsp_definition = lsp_verbs.add_parser("definition", help="where the name at a line and column is defined (admin)")
+    lsp_definition.add_argument("path", help="a file in the file roots")
+    lsp_definition.add_argument("line", type=int)
+    lsp_definition.add_argument("column", type=int, help="counted in characters, from 1")
     lsp_clear = lsp_verbs.add_parser("clear", help="forget a failed install (admin)")
     lsp_clear.add_argument("server")
 
@@ -7186,6 +7190,17 @@ def cmd_lsp(ns: argparse.Namespace, ctx: Context) -> int:
         else:
             ctx.say(f"{reply.get('root')} no longer trusted; stopped {reply.get('stopped', 0)} server(s)")
         return EXIT_OK
+    if ns.action == "definition":
+        found = client.post("/api/codeintel/lsp/definition",
+                            {"path": os.path.abspath(ns.path), "line": ns.line, "column": ns.column}) or {}
+        for place in found.get("places") or []:
+            ctx.say(str(place.get("location")))
+        if found.get("elsewhere"):
+            ctx.say(f"{found['elsewhere']} more outside {found.get('root')} (a library or the language itself)")
+        if not found.get("places") and not found.get("elsewhere"):
+            ctx.say("the server knows no definition for that place")
+            return EXIT_FAILED
+        return EXIT_OK
     if ns.action == "clear":
         client.request("DELETE", f"/api/codeintel/lsp/install/{quote(ns.server, safe='')}")
         ctx.say(f"install record for {ns.server} cleared")
@@ -7249,12 +7264,12 @@ def cmd_lsp(ns: argparse.Namespace, ctx: Context) -> int:
     state = "on" if status.get("enabled") else "off (JARVIS_LSP=0)"
     ctx.say(f"diagnostics on write: {state} · isolation: {status.get('isolation')} · "
             f"idle kill after {status.get('idle_seconds')}s · tools: {status.get('tools_dir')}")
-    if status.get("isolation") != "bwrap":
-        ctx.say("  warning: no namespace sandbox — servers run with resource limits and a scrubbed "
-                "environment only")
     if not status.get("can_start", True):
-        ctx.say("  no server will start: bubblewrap is unavailable and JARVIS_LSP_REQUIRE_SANDBOX is on "
+        ctx.say("  no server will start: this computer has no sandbox that works for one (Linux: bubblewrap, "
+                "macOS: sandbox-exec, Windows: AppContainer) and NERVA_LSP_REQUIRE_SANDBOX is on "
                 "(set it to 0 to run servers with limits only)")
+    elif not status.get("sandboxed", True):
+        ctx.say("  warning: no sandbox — servers run with resource limits and a scrubbed environment only")
     ctx.say(f"  available: {', '.join(s['id'] for s in servers if s.get('available')) or 'none'}")
     trusted = [row.get("root") for row in status.get("trusted_workspaces") or []]
     ctx.say(f"  trusted workspaces: {', '.join(trusted) or 'none (`nerva lsp trust <git root>`)'}")

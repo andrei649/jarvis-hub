@@ -87,7 +87,8 @@ class Project:
 async def project(tmp_path, monkeypatch):
     monkeypatch.setenv("JARVIS_LSP", "1")
     monkeypatch.setenv("JARVIS_FILE_TOOLS", "1")
-    monkeypatch.setattr(confine, "_bwrap", lambda: None)          # the sandbox has tests of its own
+    for sandbox in ((confine, "_bwrap"), (confine.confine_macos, "available"), (confine.confine_windows, "available")):
+        monkeypatch.setattr(*sandbox, lambda: None)               # it has tests of its own
     monkeypatch.setenv("JARVIS_LSP_REQUIRE_SANDBOX", "0")
     monkeypatch.setattr(lsp_client, "SETTLE_SECONDS", 0.1)
     async with make_pipeline(tmp_path, monkeypatch) as (orch, root, _snapshots, _sid):
@@ -332,6 +333,12 @@ async def test_a_check_that_times_out_costs_only_its_own_report_and_the_next_one
     report = await project.write("pkg/b.py", "USE(total)\n")
     assert report["new"] == [] and [places(row) for row in report["other_files"]] == [["pkg/slow.py:2:13-18"]]
     assert "other_files" not in await project.write("pkg/b.py", "USE(total)\n\n")
+
+
+@checkpoint_history_posix
+async def test_an_answer_that_spells_the_file_in_another_way_is_still_about_it(project):
+    report = await project.write("pkg/a.py", "# ESCAPED\nUSE(nobody)\n")
+    assert report["status"] == "ok" and places(report) == ["pkg/a.py:2:5-10"]
 
 
 @checkpoint_history_posix

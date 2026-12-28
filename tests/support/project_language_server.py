@@ -4,7 +4,7 @@ unless some file of the project says ``DEF(name)``.
 Like the real ones it believes the text of an open document over the disk, reads each file from the
 disk once and again only when it is told that it changed, checks every open file after any change
 and publishes each answer with the version it is about. A text that says ``SLOW`` is answered only with the
-next change, ``DEAF`` makes it stop reading. Each start appends its process id to ``starts`` in its state directory.
+next change, ``DEAF`` makes it stop reading, ``ESCAPED`` makes it spell the file's address in another way. Each start appends its process id to ``starts`` in its state directory.
 """
 from __future__ import annotations
 
@@ -64,6 +64,8 @@ def check():
                                             "end": {"line": n, "character": units(line[:use.end(1)])}},
                                   "severity": 1, "code": "undefined", "source": "fake",
                                   "message": '"%s" is not defined' % use[1]})
+        if "ESCAPED" in text:             # the same file, spelled as another library would
+            uri = uri[:-1] + "%%%02x" % ord(uri[-1])
         send({"method": "textDocument/publishDiagnostics",
               "params": {"uri": uri, "version": version, "diagnostics": found}})
 
@@ -97,15 +99,16 @@ while True:
     elif method == "textDocument/definition":
         uri, at = params["textDocument"]["uri"], params["position"]
         line = docs[uri][1].splitlines()[at["line"]]
-        name = next((m[1] for m in re.finditer(r"USE\((\w+)\)", line) if m.start(1) <= at["character"] <= m.end(1)), None)
+        name = next((m[1] for m in re.finditer(r"USE\((\w+)\)", line) if units(line[:m.start(1)]) <= at["character"] <= units(line[:m.end(1)])), None)
         texts = {**disk, **{path_of(u): t for u, (_, t) in docs.items()}}
         places = []
         for path, text in texts.items():
             for n, row in enumerate(text.splitlines()):
                 for m in re.finditer(r"DEF\((\w+)\)", row):
                     if m[1] == name:
-                        places.append({"uri": path.as_uri(), "range": {"start": {"line": n, "character": m.start(1)},
-                                                                       "end": {"line": n, "character": m.end(1)}}})
+                        places.append({"uri": path.as_uri(), "range": {
+                            "start": {"line": n, "character": units(row[:m.start(1)])},
+                            "end": {"line": n, "character": units(row[:m.end(1)])}}})
         if name == "outside":
             places.append({"uri": pathlib.Path(os.path.abspath(os.sep), "etc", "hosts").as_uri(), "range": {
                 "start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}})

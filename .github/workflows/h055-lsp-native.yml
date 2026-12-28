@@ -1,0 +1,68 @@
+name: H055 language servers in the sandbox of each system (native)
+
+# agents/core/codeintel/lsp holds a language server in bubblewrap on Linux, in a Seatbelt profile on macOS and
+# in an AppContainer on Windows. Only each system can say whether that holds and whether a real server works in
+# it: pyright is installed from its approval card, checks an edit and finds a definition, and a program in its
+# place tries what it must not do. A skipped case is not a pass, so this job fails on any.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - "agents/core/codeintel/lsp/**"
+      - "agents/core/file_tools.py"
+      - "tests/test_h055_*.py"
+      - "tests/support/project_language_server.py"
+      - ".github/workflows/h055-lsp-native.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: h055-lsp-native-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  language-servers:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-beta.lock
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install --require-hashes -r requirements-beta.lock
+      - run: pip install --require-hashes -r requirements-dev.lock
+      - name: bubblewrap, and Ubuntu's permission for it to make a sandbox
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: A real server, and a program that tries to get out
+        run: >-
+          python -m pytest tests/test_h055_lsp_native.py tests/test_h055_lsp_cross_os.py -v --tb=short -s
+          --junitxml=h055-native-junit.xml
+        env:
+          JARVIS_TESTING: "1"
+          NERVA_LSP_NATIVE: "1"
+      - name: Require that every native case ran here
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          cases = [case for case in ET.parse('h055-native-junit.xml').getroot().iter('testcase')
+                   if 'native' in case.get('classname', '')]
+          bad = [case.get('name') for case in cases if any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped'))]
+          print('H055 native:', len(cases) - len(bad), 'of', len(cases), bad)
+          assert len(cases) == 3 and not bad
+          PY

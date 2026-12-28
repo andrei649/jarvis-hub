@@ -170,7 +170,7 @@ PURPOSES = {
     "LSP_DISABLED": "Comma-separated language server IDs explicitly disabled on this host.",
     "LSP_IDLE_SECONDS": "Seconds without use after which a language server is stopped (at least 30).",
     "LSP_MEMORY_MB": "Memory in megabytes one language server may use (at least 256).",
-    "LSP_REQUIRE_SANDBOX": "Start a language server only inside the bubblewrap sandbox, which exists on Linux; "
+    "LSP_REQUIRE_SANDBOX": "Start a language server only inside the system's sandbox (bubblewrap, sandbox-exec or an AppContainer); "
                            "elsewhere none starts until you set 0.",
     "LSP_TIMEOUT_SECONDS": "Seconds a language server may take to answer (at most 120).",
     "LSP_TOOLS_DIR": "Folder in which language servers you approved are installed (an absolute path).",

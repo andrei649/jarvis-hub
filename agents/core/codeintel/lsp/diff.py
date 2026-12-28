@@ -147,6 +147,18 @@ def _characters(line: str, units: int) -> int:
     return len(line.encode("utf-16-le")[: 2 * units].decode("utf-16-le", "ignore"))
 
 
+def utf16_units(line: str, characters: int) -> int:
+    """How many UTF-16 units the first *characters* of *line* are: a column as the protocol counts it."""
+    return len(line[:characters].encode("utf-16-le")) // 2
+
+
+def place(diag: dict, lines: Sequence[str], path: str) -> dict:
+    """A range of the protocol as Nerva shows it: the file, both ends from 1, and all of it in one text."""
+    line, column, end_line, end_column = _range(diag, lines)
+    return {"location": _location(path, line, column, end_line, end_column), "path": path,
+            "line": line, "column": column, "end_line": end_line, "end_column": end_column}
+
+
 def _range(diag: dict, lines: Sequence[str]) -> tuple[int, int, int, int]:
     """``(line, column, end line, end column)``, from 1 and with both ends in the range."""
     span = diag.get("range")
@@ -261,4 +273,5 @@ def problems(report: object, *, limit: int = 5, max_bytes: int = 1600) -> list[d
     return found
 
 
-__all__ = ["MAX_REPORTED", "clean", "introduced", "line_map", "problems", "text_lines", "untold"]
+__all__ = ["MAX_REPORTED", "clean", "introduced", "line_map", "place", "problems", "text_lines", "untold",
+           "utf16_units"]

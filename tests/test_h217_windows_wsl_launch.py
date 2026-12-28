@@ -292,17 +292,19 @@ def test_what_a_feature_needs_by_name_is_never_the_program_of_windows(wsl, tmp_p
     from agents.core.outside_agents import OutsideRefused, _checked_command
 
     program(wsl.windows, "pyright-langserver"), program(wsl.windows, "pyright-langserver.cmd")
+    program(wsl.windows, "node", windows=True)                  # a server from npm needs Node, not npm (H055)
     wsl.on("wsl", wsl.windows)
     assert toolchain("npm") is None
     manager = LspManager(tools=tmp_path / "tools", search_path=str(wsl.windows))
     assert manager.locate(spec("pyright")) == (None, None)
     with pytest.raises(OutsideRefused, match="no program npm"):
         _checked_command(["npm", "exec", "agent"])
-    ours = program(wsl.linux, "npm")
+    ours, node = program(wsl.linux, "npm"), program(wsl.linux, "node")
     wsl.on("wsl", wsl.windows, wsl.linux)
-    assert toolchain("npm") == _checked_command(["npm"])[0] == str(ours)
+    assert _checked_command(["npm"])[0] == str(ours)
+    assert toolchain("npm") == str(node)
     wsl.on("", wsl.windows)                                     # on Linux itself a folder is a folder
-    assert toolchain("npm") == str(wsl.windows / "npm")
+    assert toolchain("npm") == str(wsl.windows / "node")
 
 
 # ── paths ────────────────────────────────────────────────────────────────────

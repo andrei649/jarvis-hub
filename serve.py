@@ -30,6 +30,12 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--nerva-skill-scan-worker"]:
     _score_skill_package()
     raise SystemExit(0)
 
+# H055: the same for the process that holds a language server in a container on Windows.
+if __name__ == "__main__" and sys.argv[1:2] == ["--nerva-windows-box"]:
+    from agents.core.codeintel.lsp.windows_box import main as _in_a_box
+
+    os._exit(_in_a_box("".join(sys.argv[2:3])))
+
 # H222: the same for the small window that says a microphone is open.
 if __name__ == "__main__" and sys.argv[1:2] == ["--nerva-mic-cue"]:
     from agents.core.voice.cue_window import main as _show_mic_cue

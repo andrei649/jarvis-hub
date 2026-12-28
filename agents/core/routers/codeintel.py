@@ -78,6 +78,7 @@ async def codeintel_reindex(request: Request = None):
 #                                          nothing is fetched until a person accepts it
 #   * `POST /api/codeintel/lsp/start`   — start a server for a workspace inside the file roots
 #   * `POST /api/codeintel/lsp/stop`    — stop running servers (all, one server, one root)
+#   * `POST /api/codeintel/lsp/definition` — where the name at a line and column is defined
 #   * `POST /api/codeintel/lsp/trust`   — the owner trusts (or stops trusting) a git workspace
 #                                          for language servers; nothing starts elsewhere
 #   * `DELETE /api/codeintel/lsp/install/{server}` — forget a failed install
@@ -86,10 +87,12 @@ _LSP_STATUS = {"unknown_server": 404, "manual_only": 409, "toolchain_missing": 4
                "already_pending": 409, "not_installed": 409, "outside_scope": 403,
                "symlink_escape": 403, "secret_path": 403, "bad_path": 422, "not_a_directory": 422,  # nosec B105 - refusal code -> HTTP status, not a password
                "approval_queue_unavailable": 503, "approval_queue_refused": 503, "unknown_kind": 503,
-               "sandbox_unavailable": 409, "start_failed": 502, "broken": 409, "lsp_disabled": 409,
+               "sandbox_unavailable": 409, "no_sandboxed_installer": 409, "start_failed": 502, "broken": 409, "lsp_disabled": 409,
                "disabled": 409, "not_a_git_workspace": 409, "workspace_not_trusted": 409,
                "workspace_contains_private_dir": 409, "no_bundled_tsserver": 409, "not_found": 404,
-               "not_clearable": 409}
+               "not_clearable": 409, "no_server_for_file": 409, "no_such_place": 422, "not_a_file": 404,
+               "not_utf8": 422, "file_too_large": 422, "timeout": 504, "server_exited": 502, "server_error": 502,
+               "server_not_installed_by_nerva": 409, "node_missing": 409, "workspace_permission_refused": 409}
 
 
 def _lsp_refusal(code: str, detail: str = ""):
@@ -177,6 +180,38 @@ async def lsp_start(body: LspStartBody):
     except LspError as exc:
         return _lsp_refusal(exc.reason, exc.detail)
     return nocache_json({"ok": True, "running": row})
+
+
+class LspPlaceBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    path: StrictStr = Field(min_length=1, max_length=4096)
+    line: int = Field(ge=1, le=10_000_000)
+    column: int = Field(ge=1, le=10_000_000)
+
+
+@router.post("/api/codeintel/lsp/definition", dependencies=[Depends(admin_guard)])
+async def lsp_definition(body: LspPlaceBody):
+    """Ask the file's language server where the name at a line and column is defined. Starts
+    the server when it is not running, under the same conditions as an edit does."""
+    from agents.core.codeintel.lsp import enabled, get_manager
+    from agents.core.codeintel.lsp.client import LspError
+    from agents.core.file_tools import FileScope, FileScopeError
+
+    if not enabled():
+        return _lsp_refusal("lsp_disabled")
+    scope = FileScope.from_env()
+    try:
+        path = scope.resolve(body.path)
+    except FileScopeError as exc:
+        return _lsp_refusal(exc.reason)
+    root = scope.root_for(path)
+    if root is None:
+        return _lsp_refusal("outside_scope")
+    try:
+        found = await get_manager().definition(path, body.line, body.column, root)
+    except LspError as exc:
+        return _lsp_refusal(exc.reason, exc.detail)
+    return nocache_json({"ok": True, **found})
 
 
 @router.post("/api/codeintel/lsp/stop", dependencies=[Depends(admin_guard)])

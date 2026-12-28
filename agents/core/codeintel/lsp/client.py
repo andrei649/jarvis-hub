@@ -29,6 +29,8 @@ from urllib.request import url2pathname
 
 from agents.core.env_config import env_str
 
+from .confine import SANDBOXES
+
 logger = logging.getLogger("jarvis.codeintel.lsp")
 
 MAX_HEADER_BYTES = 8 * 1024
@@ -40,12 +42,14 @@ MAX_TRACKED_DOCS = 2000
 MAX_OPEN_DOCS = 20
 #: Files whose last reported diagnostics are remembered.
 MAX_TOLD = 200
+MAX_DEFINITIONS = 50
 #: Files changed behind the server's back that are named to it one by one.
 MAX_DISK_CHANGES = 500
 #: How long a push without a version must stay quiet before it counts as settled.
 SETTLE_SECONDS = 0.35
 #: The end-of-check mark (:meth:`LspClient._mark_end`): one unknown name, and no library to load.
 _END_TEXT = '/// <reference no-default-lib="true"/>\nexport {{}};\nnerva_end_of_check_{n};\n'
+_DRIVE = re.compile(r"/[A-Za-z]:/")
 _END_NAME = re.compile(r"\bnerva_end_of_check_(\d+)\b")
 
 
@@ -67,7 +71,10 @@ def uri_to_path(uri: object) -> Path | None:
     if parsed.scheme != "file":
         return None
     try:
-        raw = url2pathname(parsed.path) if os.name == "nt" else unquote(parsed.path)
+        raw = unquote(parsed.path)
+        if os.name == "nt":
+            # Servers built on VS Code's library write the drive as ``/c%3A/``.
+            raw = raw[1:] if _DRIVE.match(raw) else url2pathname(parsed.path)
         return Path(raw).resolve()
     except (OSError, ValueError, RuntimeError):
         return None
@@ -206,9 +213,9 @@ class LspClient:
             cmd_exe = str(Path(sysroot) / "System32" / "cmd.exe")
             spawn_argv = [cmd_exe, "/d", "/c", *spawn_argv]
         try:
-            # H645: bwrap gives the server no network at all; without it the server is held to
+            # H645: a sandbox gives the server no network at all; without one the server is held to
             # the owner's network lists like any other program.
-            spawn = asyncio.create_subprocess_exec if self.isolation == "bwrap" else _spawn_held
+            spawn = asyncio.create_subprocess_exec if self.isolation in SANDBOXES else _spawn_held
             self.proc = await spawn(  # nosec B603 — argv list, no shell
                 *spawn_argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE, cwd=str(self.cwd or self.root), env=self.env, limit=MAX_HEADER_BYTES,
@@ -224,9 +231,10 @@ class LspClient:
         try:
             result = await self.request("initialize", {
                 # A server that is given a process id exits once it cannot find that process
-                # (vscode-languageserver looks every 3 s). bwrap's own pid namespace does not
-                # hold the hub, so there the answer is null: --die-with-parent ends the server.
-                "processId": None if self.isolation == "bwrap" else os.getpid(),
+                # (vscode-languageserver looks every 3 s). In a sandbox it cannot see the hub, so
+                # there the answer is null: bwrap's --die-with-parent, the job on Windows or the end
+                # of its input (macOS) ends the server.
+                "processId": None if self.isolation in SANDBOXES else os.getpid(),
                 "clientInfo": {"name": "nerva"},
                 "rootUri": root_uri,
                 "rootPath": str(self.root),
@@ -415,15 +423,16 @@ class LspClient:
         if self.end_mark is not None and path == self.end_mark:
             await self._on_end_mark(diagnostics)
             return
-        if not self._inside_root(path):
+        if path is None or not self._inside_root(path):
             return   # path confinement: nothing outside the workspace is kept
+        uri = path_to_uri(path)              # one spelling: a server may escape other characters than we do
         if not isinstance(diagnostics, list):
             return
-        state = self._docs.get(uri)  # type: ignore[arg-type]
+        state = self._docs.get(uri)
         if state is None:
             if len(self._docs) >= MAX_TRACKED_DOCS:
                 return
-            state = self._docs[uri] = _DocState()  # type: ignore[index]
+            state = self._docs[uri] = _DocState()
         version = params.get("version")
         state.published_version = version if isinstance(version, int) and not isinstance(version, bool) else None
         state.diagnostics = [d for d in diagnostics[:MAX_DIAGNOSTICS_PER_DOC] if isinstance(d, dict)]
@@ -509,6 +518,23 @@ class LspClient:
         state.text = text
         state.end = await self._mark_end()
         return uri, state.version, seq
+
+    async def definition(self, path: Path, line: int, character: int) -> list[tuple[str, dict]]:
+        """``(uri, range)`` of where the name at a position of an open document is defined. *line* and
+        *character* count from 0, the latter in UTF-16 units."""
+        found = await self.request("textDocument/definition", {
+            "textDocument": {"uri": path_to_uri(path)}, "position": {"line": line, "character": character}})
+        self.last_used = time.time()
+        rows = found if isinstance(found, list) else [found]
+        places = []
+        for row in rows[:MAX_DEFINITIONS]:
+            if not isinstance(row, dict):
+                continue
+            uri = row.get("uri") or row.get("targetUri")              # a Location or a LocationLink
+            span = row.get("range") or row.get("targetSelectionRange") or row.get("targetRange")
+            if isinstance(uri, str) and isinstance(span, dict):
+                places.append((uri, span))
+        return places
 
     # ── the disk and the other open documents (H597) ──────────────────────────
 

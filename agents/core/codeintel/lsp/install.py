@@ -13,16 +13,17 @@ install is never a click away:
   (``irreversible.execute`` refuses machine deciders), only while the recipe still
   says what the card said, and only once per card.
 
-The install itself: a fixed argv (never a shell, never ``curl | sh``), one package
-registry named explicitly (``--registry`` / ``--index-url`` / ``GOPROXY``), npm with
-``--ignore-scripts`` (no install-time code), pip with ``--only-binary :all:`` (no
-source builds), Go with the checksum database on and ``GOTOOLCHAIN=local``. It writes
-into Nerva's own tools directory and nowhere else: under ``bwrap`` the rest of the
-filesystem is read-only and the owner's home and data root are hidden; the
-environment is scrubbed and ``HOME`` points into the tools directory. It is bounded
-in time (:data:`INSTALL_TIMEOUT_SECONDS`) and its output is kept as a short tail.
-What it cannot do is limit the network to the registry host alone — that needs an
-egress proxy this module does not run; the registry is pinned on the command line.
+The install itself. A server from npm is fetched by Nerva: every archive is pinned with
+its SHA-512, and no installer and no package script runs (:mod:`.npm_fetch`), so it works
+the same on Linux, macOS and Windows. For the others, a fixed argv (never a shell, never
+``curl | sh``), one package registry named explicitly (``--index-url`` / ``GOPROXY``), pip
+with ``--only-binary :all:`` (no source builds), Go with the checksum database on and
+``GOTOOLCHAIN=local``. That program runs in the platform's sandbox (:mod:`.confine`), where
+it writes into Nerva's own tools directory and nowhere else and the owner's home and data
+root are hidden; the environment is scrubbed and ``HOME`` points into the tools directory.
+Both are bounded in time (:data:`INSTALL_TIMEOUT_SECONDS`) and their output is kept as a
+short tail. What pip and go are not held to is the registry's host alone: that needs an
+egress proxy this module does not run.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ from typing import Any
 from agents.core.env_config import env_str
 from agents.core.host_programs import ProgramRefused, which
 
-from . import confine
+from . import confine, npm_fetch
 from .registry import REGISTRIES, ServerSpec, spec
 
 logger = logging.getLogger("jarvis.codeintel.lsp.install")
@@ -121,7 +122,7 @@ def _write_state(base: Path, rows: dict[str, dict]) -> None:
 
 def toolchain(kind: str) -> str | None:
     if kind == "npm":
-        return which("npm")
+        return which("node")          # what the server runs on; npm itself is not needed
     if kind == "go":
         return which("go")
     if kind == "pip":
@@ -132,12 +133,10 @@ def toolchain(kind: str) -> str | None:
 
 
 def plan(row: ServerSpec, base: Path) -> list[list[str]]:
-    """The exact argv list(s) an approved install runs for *row* (program first)."""
+    """The exact argv list(s) an approved install runs for *row* (program first); none for a
+    server from npm, whose archives Nerva fetches itself."""
     recipe = row.recipe
     program = toolchain(recipe.kind) or recipe.kind
-    if recipe.kind == "npm":
-        return [[program, "install", "--prefix", str(base / "npm"), "--ignore-scripts", "--no-audit",
-                 "--no-fund", "--save-exact", "--registry", REGISTRIES["npm"], *recipe.packages]]
     if recipe.kind == "pip":
         venv = base / "venv" / row.id
         venv_py = venv / ("Scripts" if os.name == "nt" else "bin") / ("python.exe" if os.name == "nt" else "python")
@@ -152,7 +151,8 @@ def plan(row: ServerSpec, base: Path) -> list[list[str]]:
 def _payload(row: ServerSpec, base: Path) -> dict:
     return {"operation": APPROVAL_KIND, "server": row.id, "kind": row.recipe.kind,
             "packages": list(row.recipe.packages), "registry": REGISTRIES.get(row.recipe.kind, ""),
-            "target": str(base), "commands": [" ".join(argv) for argv in plan(row, base)]}
+            "target": str(base), "commands": [" ".join(argv) for argv in plan(row, base)],
+            **({"downloads": npm_fetch.described(row)} if row.recipe.kind == "npm" else {})}
 
 
 def request_install(orch: Any, server_id: str, *, requested_by: str = "owner") -> dict:
@@ -165,7 +165,9 @@ def request_install(orch: Any, server_id: str, *, requested_by: str = "owner") -
     if not row.recipe.installable:
         raise InstallRefused("manual_only", row.recipe.hint)
     if toolchain(row.recipe.kind) is None:
-        raise InstallRefused("toolchain_missing", row.recipe.kind)
+        raise InstallRefused("toolchain_missing", "node" if row.recipe.kind == "npm" else row.recipe.kind)
+    if row.recipe.kind != "npm" and (refusal := confine.installer_refusal()) is not None:
+        raise InstallRefused(refusal, f"{row.recipe.kind} runs only in a sandbox, and none on this computer can hold it")
     base = _tools()
     with _LOCK:
         rows = install_state(base)
@@ -183,9 +185,12 @@ def request_install(orch: Any, server_id: str, *, requested_by: str = "owner") -
             "action": f"Install the {row.name} language server",
             "packages": ", ".join(row.recipe.packages), "registry": payload["registry"],
             "target": str(base), "commands": payload["commands"],
+            **({"downloads": payload["downloads"]} if "downloads" in payload else {}),
             "effect": ("downloads these exact versions from this registry into Nerva's tools "
-                       "directory; afterwards the server runs as third-party code, sandboxed, "
-                       "whenever the agent edits a matching file"),
+                       "directory" + (", and only archives with exactly these hashes; none of their "
+                                      "install scripts runs" if "downloads" in payload else "")
+                       + "; afterwards the server runs as third-party code, sandboxed, "
+                         "whenever the agent edits a matching file"),
         }
         queued = irreversible.enqueue(orch, APPROVAL_KIND,
                                       title=f"Install language server {row.id} ({row.recipe.version})",
@@ -202,9 +207,7 @@ def request_install(orch: Any, server_id: str, *, requested_by: str = "owner") -
 
 def _install_env(row: ServerSpec, base: Path) -> dict[str, str]:
     env = confine.child_env(base / "home-install", offline=False)
-    env.update({"npm_config_registry": REGISTRIES["npm"], "npm_config_ignore_scripts": "true",
-                "npm_config_cache": str(base / "cache" / "npm"),
-                "PIP_INDEX_URL": REGISTRIES["pip"], "PIP_NO_CACHE_DIR": "1",
+    env.update({"PIP_INDEX_URL": REGISTRIES["pip"], "PIP_NO_CACHE_DIR": "1",
                 "GOPROXY": REGISTRIES["go"], "GOSUMDB": "sum.golang.org", "GONOSUMDB": "", "GOFLAGS": "-mod=mod",
                 "GOBIN": str(base / "go" / "bin"), "GOPATH": str(base / "go" / "path"),
                 "GOMODCACHE": str(base / "go" / "mod"), "GOCACHE": str(base / "cache" / "go")})
@@ -287,17 +290,22 @@ async def apply_approved(task: Any, orch: Any) -> dict:
     binary: str | None = None
     ok = False
     try:
-        env = _install_env(row, base)
         code = 0
-        for argv in plan(row, base):
-            code, tail = await _run(argv, env, base)
-            if code != 0:
-                break
+        if row.recipe.kind == "npm":
+            tail = await asyncio.to_thread(npm_fetch.install, row, base, seconds=INSTALL_TIMEOUT_SECONDS)
+        else:
+            env = _install_env(row, base)
+            for argv in plan(row, base):
+                code, tail = await _run(argv, env, base)
+                if code != 0:
+                    break
         from .manager import get_manager
 
         binary, source = get_manager().locate(row)
         ok = code == 0 and source == "nerva"
         error = "" if ok else (f"exit {code}" if code else "binary_missing")
+    except npm_fetch.FetchFailed as exc:
+        error, tail = exc.reason, exc.detail[-OUTPUT_TAIL_CHARS:]
     except confine.ConfinementRefused as exc:
         error = exc.reason
     except OSError as exc:

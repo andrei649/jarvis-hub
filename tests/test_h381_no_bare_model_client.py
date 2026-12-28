@@ -301,6 +301,11 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "verify ownership and exit. Browser requests remain behind the pinned resolver and "
         "per-request URL and route guards; no model prompt is sent here",
         frozenset({"PlaywrightBrowserDriver._ensure_started"})),
+    "agents/core/codeintel/lsp/npm_fetch.py": (
+        "H055: the pinned archives of an approved language server, each a GET without a body through "
+        "outbound.download at a fixed path of the one npm registry (registry.REGISTRIES), refused where the "
+        "owner's network lists refuse that host; no prompt",
+        frozenset({"_download", "install"})),
     "agents/core/outbound.py": (
         "H281's download of one fixed https address for an installer: a GET without a body, recorded in the "
         "ledger under its label; no prompt",

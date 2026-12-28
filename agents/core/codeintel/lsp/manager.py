@@ -36,7 +36,7 @@ from agents.core.host_programs import which
 
 from . import confine
 from .client import LspClient, LspError, kill_group, path_to_uri, uri_to_path
-from .diff import MAX_REPORTED, clean, introduced, untold
+from .diff import MAX_REPORTED, clean, introduced, place, text_lines, untold, utf16_units
 from .profiles import END_MARKS, ProfileRefused, profile
 from .registry import SERVERS, ServerSpec, candidates_for, spec
 from .trust import TrustStore, git_root
@@ -84,7 +84,12 @@ def tools_dir() -> Path:
 
 def tool_bin_dirs(base: Path, server_id: str | None = None) -> tuple[Path, ...]:
     """Where an approved install leaves runnable servers (see :mod:`.install`)."""
-    dirs = [base / "npm" / "node_modules" / ".bin", base / "go" / "bin"]
+    from .npm_fetch import folder
+
+    # ``npm/`` is where npm itself put the servers installed before each had a folder of its own.
+    fetched = [row for row in SERVERS if row.recipe.kind == "npm" and server_id in (None, row.id)]
+    dirs = [*dict.fromkeys(folder(base, row) / "node_modules" / ".bin" for row in fetched),
+            base / "npm" / "node_modules" / ".bin", base / "go" / "bin"]
     venvs = base / "venv"
     venv_sub = ("Scripts", "bin") if os.name == "nt" else ("bin",)
     if server_id:
@@ -208,8 +213,11 @@ class LspManager:
             found = which(name, path=env.get("PATH", ""))
             if found:
                 runtimes += confine.runtime_dirs(found)
+        # What installs put there, not the tools directory whole: it also holds the state directories
+        # of the servers of other workspaces.
+        installed = tuple(folder for name in ("node", "npm", "venv", "go") if (folder := tools / name).is_dir())
         argv, isolation = confine.wrap([binary, *row.args], root=root, state_dir=state,
-                                       read_only=((tools,) if tools.is_dir() else ()) + tuple(runtimes))
+                                       read_only=installed + tuple(runtimes), tools=tools)
         return argv, env, isolation, state
 
     async def client(self, server_id: str, root: Path, *, explicit: bool = False) -> LspClient:
@@ -248,7 +256,7 @@ class LspManager:
                 await self._drop(self.clients.pop(oldest))
             try:
                 init_options, settings = profile(row.id, binary, root)
-                argv, env, isolation, state = self._argv(row, binary, root)
+                argv, env, isolation, state = await asyncio.to_thread(self._argv, row, binary, root)
             except (confine.ConfinementRefused, ProfileRefused) as exc:
                 raise LspError(exc.reason) from None
             new = LspClient(row.id, argv, root=root, env=env, isolation=isolation,
@@ -298,6 +306,10 @@ class LspManager:
         root = root.resolve()
         if not (root / ".git").exists():
             raise LspError("not_a_git_workspace")
+        try:
+            await asyncio.to_thread(confine.allow_workspace, root, self.tools)
+        except confine.ConfinementRefused as exc:
+            raise LspError(exc.reason) from None
         return self.trust.trust(root, by=by)
 
     async def revoke_workspace(self, root: Path) -> dict:
@@ -305,6 +317,7 @@ class LspManager:
         root = root.resolve()
         revoked = self.trust.revoke(root)
         stopped = await self.stop(None, root)
+        await asyncio.to_thread(confine.forget_workspace, root, self.tools)
         return {"root": str(root), "revoked": revoked, "stopped": stopped}
 
     async def reap_idle(self) -> int:
@@ -370,8 +383,9 @@ class LspManager:
         return {
             "enabled": enabled(), "isolation": confine.isolation(),
             "require_sandbox": confine.require_sandbox(), "tools_dir": str(self.tools),
-            # Without bwrap and with the sandbox required (the default), nothing starts.
-            "can_start": confine.isolation() == "bwrap" or not confine.require_sandbox(),
+            "sandboxed": confine.isolation() in confine.SANDBOXES,
+            # Without a sandbox and with one required (the default), nothing starts.
+            "can_start": confine.isolation() in confine.SANDBOXES or not confine.require_sandbox(),
             "trusted_workspaces": [{"root": root, **row} for root, row in sorted(self.trust.roots().items())],
             "idle_seconds": self.idle_seconds, "timeout_seconds": self.timeout,
             "memory_mb": confine.memory_mb(), "max_servers": self.max_servers,
@@ -469,6 +483,45 @@ class LspManager:
                 room -= len(rows[-1]["new"])
         return rows
 
+    async def definition(self, path: Path, line: int, column: int, scope_root: Path) -> dict:
+        """Where the name at *line* and *column* of *path* (both from 1) is defined. Raises LspError.
+
+        Only places in the workspace are named; how many lie elsewhere (a library, the language's own
+        stubs) is said as a number: the server's word is no reason to name a file outside."""
+        found = self.server_for(path)
+        if found is None:
+            raise LspError("no_server_for_file")
+        row, language, _ = found
+        root = workspace_root(path, scope_root)
+        if root is None:
+            raise LspError("not_a_git_workspace")
+        text = await asyncio.to_thread(_source, path)
+        lines = text_lines(text)
+        if not 1 <= line <= len(lines) or not 1 <= column <= len(lines[line - 1]) + 1:
+            raise LspError("no_such_place")
+        client = await self.client(row.id, root)
+        await client.refresh_from_disk()
+        uri = path_to_uri(path)
+        async with client.doc_lock(uri):
+            _, version, seq = await client.sync(path, text, language)
+            # The first answer about the file also says that the server has read the project.
+            await client.wait_diagnostics(uri, version, seq)
+            answers = await client.definition(path, line - 1, utf16_units(lines[line - 1], column - 1))
+        places, elsewhere = [], 0
+        for target, span in answers:
+            where = uri_to_path(target)
+            if where is None or root not in where.parents:
+                elsewhere += 1
+                continue
+            try:
+                there = lines if where == path else text_lines(await asyncio.to_thread(_source, where))
+            except LspError:
+                elsewhere += 1
+                continue
+            places.append(place({"range": span}, there, self._shown(client, target)))
+        return {"server": row.id, "root": str(root), "places": places, "elsewhere": elsewhere,
+                "isolation": client.isolation}
+
     def disk_changed(self, paths: Iterable[Path]) -> None:
         """Files changed otherwise than by an edit that is checked here: a rollback, a delete.
         From any thread, without waiting; each running server hears of it before the next check."""
@@ -476,6 +529,17 @@ class LspManager:
             for client in list(self.clients.values()):
                 if client.root in Path(path).parents:
                     client.disk_changes.append(Path(path))
+
+
+def _source(path: Path) -> str:
+    try:
+        if path.stat().st_size > MAX_EDIT_BYTES:
+            raise LspError("file_too_large")
+        return path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise LspError("not_utf8") from None
+    except OSError:
+        raise LspError("not_a_file") from None
 
 
 _MANAGER: LspManager | None = None

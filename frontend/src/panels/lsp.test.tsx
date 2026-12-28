@@ -8,7 +8,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { LspSection } from './lsp';
 
 const STATUS = {
-  enabled: true, isolation: 'bwrap', idle_seconds: 600, tools_dir: '/data/tools/lsp',
+  enabled: true, isolation: 'bwrap', sandboxed: true, idle_seconds: 600, tools_dir: '/data/tools/lsp',
   servers: [
     { id: 'pyright', name: 'Pyright', languages: ['python'], available: true, source: 'nerva',
       installable: true, recipe: { kind: 'npm', packages: ['pyright@1.1.389'], version: '1.1.389', hint: '' } },
@@ -91,7 +91,7 @@ describe('LspSection', () => {
 
   it('without a sandbox and with it required, the panel says nothing will start', async () => {
     mockRoutes((u) => (u.includes('/api/codeintel/lsp/status')
-      ? { status: 200, body: { ...STATUS, isolation: 'rlimits', can_start: false } } : null));
+      ? { status: 200, body: { ...STATUS, isolation: 'rlimits', sandboxed: false, can_start: false } } : null));
     render(<LspSection />);
     await waitFor(() => expect(screen.getByText(/no language server will start/)).toBeTruthy());
   });
@@ -109,5 +109,24 @@ describe('LspSection', () => {
     fireEvent.click(screen.getByText('clear'));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/install record for gopls cleared/));
     expect(fn.mock.calls.some((c) => String(c[0]).includes('/lsp/install/gopls') && c[1] && c[1].method === 'DELETE')).toBe(true);
+  });
+
+  it('a sandbox of any system counts as one, and a name is looked up where it is defined', async () => {
+    const fn = mockRoutes((u, m) => {
+      if (u.includes('/api/codeintel/lsp/status')) return { status: 200, body: { ...STATUS, isolation: 'seatbelt' } };
+      if (u.includes('/api/codeintel/lsp/definition') && m === 'POST') {
+        return { status: 200, body: { ok: true, root: '/w', places: [{ location: 'pkg/a.py:3:5-9' }], elsewhere: 2 } };
+      }
+      return null;
+    });
+    render(<LspSection />);
+    await waitFor(() => expect(screen.getByText('isolation seatbelt')).toBeTruthy());
+    expect(screen.queryByText(/no sandbox/)).toBeNull();
+    fireEvent.change(screen.getByLabelText('file to look in'), { target: { value: ' /w/pkg/b.py ' } });
+    fireEvent.change(screen.getByLabelText('line'), { target: { value: '7' } });
+    fireEvent.click(screen.getByText('definition'));
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('pkg/a.py:3:5-9 · 2 outside /w'));
+    const post = fn.mock.calls.find((c) => String(c[0]).includes('/lsp/definition'));
+    expect(JSON.parse(post[1].body)).toEqual({ path: '/w/pkg/b.py', line: 7, column: 1 });
   });
 });
