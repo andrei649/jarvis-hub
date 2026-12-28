@@ -26,7 +26,7 @@ queues an action prints no answer and exits 1, and the action waits for `nerva a
 `acp`, `approvals`, `auth`, `backup`, `browser`, `chat`, `checkpoints`, `completion`, `config`, `curator`, `desktop`,
 `doctor`, `hooks`, `import`, `insights`, `journey`, `kanban`, `learning`, `logs`, `lsp`, `mcp`, `memory`,
 `memory-graph`, `moa`, `model`, `monitoring`, `pairing`, `pets`, `portal`, `profile`, `project`, `prompt-size`, `secrets`,
-`security`, `send`, `sessions`, `skills`, `skin`, `status`, `sync`, `tools`, `uninstall`, `update`, `webhook`
+`security`, `send`, `sessions`, `setup`, `skills`, `skin`, `status`, `sync`, `tools`, `uninstall`, `update`, `webhook`
 
 A shared name does not promise every action below it. `nerva FAMILY --help` lists what is there, and the
 [capability list](HERMES_CAPABILITIES.md#area-cli) records what is still missing. Six of these names do
@@ -67,7 +67,6 @@ another job:
 | `proxy` | Nerva does not lend the owner's provider accounts to other programs. | Other programs can talk to Nerva: [OPENAI_COMPATIBLE_API.md](OPENAI_COMPATIBLE_API.md) |
 | `resume` | Another name. | `nerva estop resume` |
 | `serve` | The hub is started by its own script. | `python serve.py`, or `nerva profile start demo --port 8081` for a named profile |
-| `setup` | Installation is a script and the first steps are in the HUD. | `python scripts/bootstrap.py`, then the setup wizard in the HUD; single values with `nerva config set KEY VALUE` |
 | `slack` | Telegram is the only messaging platform. | Nothing. |
 | `verify` | It runs as part of a conversation about the project. | `/verify` in a chat |
 | `whatsapp` | Telegram is the only messaging platform. | Nothing. |
@@ -101,5 +100,6 @@ Hermes plugins can add families of their own (`hermes honcho`, `hermes meet`, `h
 | `service` | starts the hub with the computer |
 | `support` | writes a diagnostic report without secrets |
 | `todo` | shows the agent's current task list |
+| `traces` | lists what each kept turn did and cost, and writes the turns to an OpenTelemetry file |
 | `trial` | records a daily-use trial |
 | `usage` | shows what cloud models cost and sets the daily limit |

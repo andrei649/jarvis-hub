@@ -472,6 +472,8 @@ def test_refusal_vocabulary_is_per_kind_and_names_refusals_only():
         "approval_class_mismatch": {"tool.rpc", "roompeer.call"},
         "approval_tool_mismatch": {"tool.rpc", "roompeer.call"},
         "trusted_execution_required": {"tool.rpc", "roompeer.call"},
+        # A render the owner cancelled (H598), on the plugin's path or the tool server's.
+        "cancelled_by_owner": {"plugin.egress", "tool.rpc"},
         "membership_revoked": {"roompeer.confirm", "roompeer.call"},
         "room_gone": {"roompeer.confirm", "roompeer.call"},
         "approved_payload_changed": {"tool.rpc", "plugin.egress"},

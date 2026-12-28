@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import time
@@ -357,7 +358,10 @@ def test_a_check_in_the_background_is_recorded_when_it_ends(hub):
     assert hub.turn("Done.", "It fails.")["reply"] == "It fails."
 
 
-def test_a_check_that_could_not_start_is_recorded_and_is_neither_a_pass_nor_a_failure(hub):
+def test_a_check_that_could_not_start_is_recorded_and_is_neither_a_pass_nor_a_failure(hub, monkeypatch):
+    # A computer may have a yarn of its own (a CI runner does): the check's program must be nowhere.
+    monkeypatch.setenv("PATH", os.pathsep.join(d for d in os.environ["PATH"].split(os.pathsep)
+                                               if d and not shutil.which("yarn", path=d)))
     (hub.project / "package.json").write_text('{"scripts": {"test": "jest"}}', encoding="utf-8")
     (hub.project / "yarn.lock").write_text("", encoding="utf-8")
     (hub.home / "bin" / "yarn").unlink(missing_ok=True)

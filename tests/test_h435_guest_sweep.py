@@ -60,6 +60,7 @@ NOT_FILED = re.compile(r"/(admin|auth|security|ops|plugins|llm|models|sync|oauth
 #: in order. A page that is in neither list fails the sweep: give the owner a way to fill it in
 #: :func:`seed`, or say here why there is nothing of theirs to read.
 SILENT = {
+    "a UI plugin's own files, behind a one-time ticket that only the owner's open makes": "/ui-plugins/frame/{ticket}/{what:path}",
     "the app itself, its documents and files": """/ /admin /brain /dashboard /docs /docs/oauth2-redirect
         /favicon.ico /manifest.webmanifest /map /mission-control /openapi.json /os /os/{path:path} /redoc /sw.js
         /sw-v2.js /v1 /v2 /v2/{path:path} /v2/manifest.webmanifest /v2/sw-v2.js /api/help/docs

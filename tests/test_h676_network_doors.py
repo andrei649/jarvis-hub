@@ -667,6 +667,9 @@ def test_every_entry_point_that_marks_its_caller_as_outside_names_a_door():
         "action_origin.py", "tool_profiles.py", "orchestrator.py",   # the classification itself and the chat channels
         "session_mirror.py",           # copies a turn between the owner's own chats
         "inspector.py",                # a dry read of what a posture is offered
+        "capability_hub.py",           # the same dry read, in a task of its own that ends with it
+        "jobs_conversation.py",        # labels the line a job writes into the owner's own chat; no turn runs
+        "image_control.py",            # binds what the owner's session or the old image task already carries
         "memory_kg.py", "jobs_guard.py", "autonomy_coordinator.py", "hub_restart_apply.py", "recall_taint.py",
         # re-bind what the current turn or the approved task already carries
         "session_background.py",       # tells what another agent answered; asks for nothing (H246)
