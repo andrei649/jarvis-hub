@@ -56,6 +56,38 @@ The app itself still talks only to that local hub. To work on another Nerva hub,
 **Settings → Gateways** (H175): the local hub keeps its access key and passes the window's
 requests on. See [`docs/GATEWAYS.md`](../docs/GATEWAYS.md).
 
+## Start it from a terminal (H043)
+
+```sh
+nerva desktop            # python scripts/nerva.py desktop
+```
+
+starts the installed app and waits until it is up. It looks where the installers put it: `/usr/bin`,
+`/Applications` and `~/Applications`, `%LOCALAPPDATA%\Nerva` and Program Files, and for a
+`Nerva_*.AppImage` in `~/Applications` and `~/.local/bin`. `--app PATH` names one kept elsewhere, and
+`--source` starts the one built in this checkout. It never builds.
+
+The app is given `NERVA_DESKTOP_HUB_DIR`, the checkout the command belongs to, unless you set the
+variable or have a `hub-dir.txt`. With `nerva -p NAME desktop` its hub serves that profile.
+
+It reports success (exit status 0) only when the app still runs, says its hub is ready, `/readyz`
+answers and no window was refused; or when a copy was open already, which comes to the front.
+Otherwise it names what happened. `--json` gives that name as `result`:
+
+| `result` | What it means |
+|---|---|
+| `not_installed` | No app in the places above; they are listed. |
+| `no_screen` | This terminal belongs to no graphical session. |
+| `not_startable`, `app_ended` | The program could not be run, or ended before it was up. The last lines of its output are shown. |
+| `hub_not_started`, `hub_not_ready` | The app is open without a hub, with the app's own reason. |
+| `hub_on_another_port` | This installation's hub is not on port 8080, the only one the app uses. |
+| `window_not_opened` | The hub is ready and the window failed. |
+| `not_ready_in_time` | Still not up after `--timeout` seconds (150). The app goes on. |
+
+The app's own output is in `desktop-app.log`, beside `hub.log`. `--no-wait` starts it and checks
+nothing. `.github/workflows/desktop-native.yml` builds, installs and starts the package this way on
+Linux; its macOS and Windows jobs are started by hand and have not run yet.
+
 ## If the desktop cannot start
 
 The desktop opens a small local window while it checks the service. Choose
@@ -235,6 +267,7 @@ idle reaper) and a WebSocket handshake probe (H171); a persisted Quick Entry set
 the HUD instead of an environment variable (H179); notification click routes on macOS
 and Windows, per-kind toggles, a completion sound and a test button in a Notifications
 settings page (H181); a separate dev scheme (H183). `cargo test` and `cargo clippy`
-ran on Linux with the WebKitGTK development packages; the native windows, tray,
+ran on Linux with the WebKitGTK development packages. The `.deb` was installed and started on a
+virtual X11 screen on 2026-12-27: it started its hub and opened the main window. The tray,
 hotkey, notifications and scheme registration were not exercised on a desktop. H178 remains partial against the full
 Hermes overlay surface, and this feature is intentionally desktop-only.

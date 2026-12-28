@@ -34,6 +34,7 @@ from agents.core.owner_config import RESTART_SETTINGS as _RESTART_SETTINGS  # no
 from agents.core.owner_config import typed as _coerce
 
 from . import (
+    desktop_launch,
     owner_time,
     service_install,
     skill_documents,
@@ -1612,11 +1613,12 @@ def build_parser() -> argparse.ArgumentParser:
     send.add_argument("--json", action="store_true")
 
     desktop = verbs.add_parser(
-        "desktop", help="can this machine run the desktop operator, and what is missing (offline)")
-    desktop_verbs = desktop.add_subparsers(dest="sub", required=True)
+        "desktop", help="start the desktop app; with an action: may Nerva see and use this screen")
+    desktop_launch.register(desktop)
+    desktop_verbs = desktop.add_subparsers(dest="sub", metavar="action")
     desktop_status = desktop_verbs.add_parser(
         "status", help="the ordered setup path for this host, and the first thing to do")
-    desktop_status.add_argument("--json", action="store_true")
+    desktop_status.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     desktop_grant = desktop_verbs.add_parser(
         "grant", help="open the OS pane where you award a permission (owner; grants nothing itself)")
     desktop_grant.add_argument("step", help="the step key from `nerva desktop status`")
@@ -1725,7 +1727,10 @@ def _desktop_plan():
 
 
 def cmd_desktop(ns: argparse.Namespace, ctx: Context) -> int:
-    """Read-only by default; `grant` opens a settings pane and still grants nothing."""
+    """Without an action the desktop app is started (H043). `status` only looks; `grant` opens a
+    settings pane and still grants nothing."""
+    if ns.sub is None:
+        return desktop_launch.run(ns, ctx)
     from agents.core.desktop_setup import open_settings, render
 
     try:

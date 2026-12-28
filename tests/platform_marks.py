@@ -79,6 +79,12 @@ helper_program_posix = pytest.mark.skipif(
     reason="windows-lane helper-program-posix: the stand-in password manager is an executable script (POSIX only)",
 )
 
+#: H043 — the stand-in for the installed desktop app is a script with an interpreter line, too.
+desktop_app_posix = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane helper-program-posix: the stand-in desktop app is an executable script (POSIX only)",
+)
+
 #: ``agents/core/image_generation_runtime.py`` and ``activation_hints.py`` fsync parent
 #: directory descriptors only where ``DIR_FSYNC_SUPPORTED`` is True (POSIX).
 dir_fsync_posix = pytest.mark.skipif(

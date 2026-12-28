@@ -67,6 +67,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 from collections.abc import Callable, Mapping
@@ -114,11 +115,22 @@ def _kind(p: Path) -> str:
     return "dir" if p.is_dir() and not p.is_symlink() else ("file" if exists else "absent")
 
 
+# "nerva" is a word other programs may use too, so only the exact shapes count: the bundler's
+# ``Nerva_<version>_<arch>.AppImage`` and the launcher and icons an AppImage helper makes of it.
+_APPIMAGE = re.compile(r"nerva_\d[^/]*\.appimage")
+_APPIMAGE_LAUNCHER = re.compile(r"appimagekit_[0-9a-f]+[-_]nerva\.[a-z]+")
+
+
 def _ours(name: str) -> bool:
     """A launcher/icon file name that belongs to the desktop shell (AppImage integration
     names them ``appimagekit_<hash>-jarvis-hub.desktop`` / ``..._jarvis-hub.png``)."""
     n = name.lower().replace(" ", "-")
-    return DESKTOP_PACKAGE in n or DESKTOP_IDENTIFIER in n
+    return DESKTOP_PACKAGE in n or DESKTOP_IDENTIFIER in n or bool(_APPIMAGE_LAUNCHER.fullmatch(n))
+
+
+def _our_appimage(name: str) -> bool:
+    n = name.lower().replace(" ", "-")
+    return n.startswith(DESKTOP_PACKAGE) or bool(_APPIMAGE.fullmatch(n))
 
 
 def desktop_app_targets(*, platform: str | None = None, home: Path | None = None,
@@ -177,7 +189,8 @@ def desktop_app_targets(*, platform: str | None = None, home: Path | None = None
                   for name in DESKTOP_PRODUCT_NAMES]
     else:
         cands.append((sysroot / "usr" / "bin" / DESKTOP_BINARY, "manual",
-                      f"sudo apt remove {DESKTOP_PACKAGE}  (or: sudo dnf remove {DESKTOP_PACKAGE})", "app"))
+                      "sudo apt remove nerva  (or: sudo dnf remove nerva; a copy from before the rename: "
+                      f"sudo apt remove {DESKTOP_PACKAGE})", "app"))
         xdg_data = Path(env.get("XDG_DATA_HOME") or h / ".local" / "share")
         xdg_cache = Path(env.get("XDG_CACHE_HOME") or h / ".cache")
         xdg_config = Path(env.get("XDG_CONFIG_HOME") or h / ".config")
@@ -187,7 +200,7 @@ def desktop_app_targets(*, platform: str | None = None, home: Path | None = None
         for folder in (h / "Applications", h / ".local" / "bin"):
             if folder.is_dir():
                 cands += [(p, "remove", None, "app") for p in sorted(folder.glob("*.AppImage"))
-                          if p.name.lower().replace(" ", "-").startswith(DESKTOP_PACKAGE)]
+                          if _our_appimage(p.name)]
         # AppImage desktop integration (appimaged / AppImageLauncher) writes a per-user
         # launcher and icons; a package-managed copy's live under /usr/share and are its own.
         apps_dir = xdg_data / "applications"

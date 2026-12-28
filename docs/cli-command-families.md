@@ -35,7 +35,7 @@ another job:
 | Family | In Hermes | In Nerva | For the Hermes job |
 |---|---|---|---|
 | `browser` | closes the owner's own browser and copies its signed-in profile | lends approved plans a browser with a profile of its own, or one you started for that | nothing: Nerva never opens your own profile |
-| `desktop` | opens the desktop app | shows and grants the permissions for controlling this desktop | open the Command Center in a browser, or start the [desktop host](../desktop/README.md) |
+| `desktop` | builds and opens the desktop app | opens the installed desktop app; with an action behind it, goes through the permissions for controlling this desktop | build the app yourself: [desktop host](../desktop/README.md) |
 | `import` | restores a backup archive | brings skills, persona, memory and tokens from another agent | `nerva backup restore BACKUP` |
 | `monitoring` | shows an export of health data to a collector | shows whether the hub's own measurements are being kept, on this computer | nothing: Nerva exports none |
 | `portal` | signs in to the provider and sends tools through its hosted gateway | lets your account there answer chats, where you chose it and after you agreed | nothing: no tool goes through a hosted gateway |
@@ -47,7 +47,7 @@ another job:
 |---|---|---|
 | `bundles` | The commands sit under skills. | `nerva skills bundles list` |
 | `claw` | One command imports from every supported agent. | `nerva import plan --from openclaw`, then `nerva import apply --from openclaw` and `nerva import cleanup --from openclaw` |
-| `computer-use` | Nerva has its own desktop driver, so there is no foreign one to install. | `nerva desktop status` |
+| `computer-use` | Nerva has its own desktop driver, so there is no foreign one to install. | `nerva desktop status`, `nerva desktop setup` |
 | `console` | There is no second prompt with a shorter command list. | `nerva chat -i`, where the owner's slash commands work, and `nerva completion bash` for the shell |
 | `cron` | Another name. | `nerva jobs list` |
 | `dashboard` | The hub serves the web interface itself. | `nerva hub start`, `nerva hub status` and `nerva hub stop`; `python serve.py` keeps it in the terminal |
