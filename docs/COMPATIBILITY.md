@@ -114,7 +114,8 @@ request. GitHub's Windows machine is Windows Server, which shares its system wit
 **The Apple run** (`.github/workflows/macos-install-native.yml`, `tests/test_macos_install_native.py`) is on
 GitHub's Apple machine. `./install.sh --no-start` has to pass its own check, the installed copy has to name the
 graphics chip `apple` with a memory figure, and the hub it starts has to answer one chat message with
-`qwen2.5:0.5b` on Ollama. It runs when one of the files it uses changes, and on request; a skipped part fails it.
+`qwen2.5:0.5b` on Ollama. It runs when the installer, the start script, the chip probe or the
+model router changes, and on request, not for every change to Nerva; a skipped part fails it.
 That machine is a virtual one with 7 GB of memory, and when the model does not run on its graphics chip, the run
 uses the processor and says so. It shows that these three work, not how fast, and it does not replace a person's
 own Mac.

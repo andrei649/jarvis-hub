@@ -208,7 +208,8 @@ def test_the_job_starts_by_hand_and_for_the_files_it_runs(workflow, steps):
     watched = starts["pull_request"]["paths"]
     assert all((ROOT / path).is_file() for path in watched), "each watched path exists"
     assert {"install.sh", "start.sh", "scripts/bootstrap.py", "scripts/install_smoke.py", "agents/core/hardware.py",
-            "agents/core/llm/base.py", "tests/test_macos_install_native.py", WORKFLOW.relative_to(ROOT).as_posix()} <= set(watched)
+            "agents/core/llm/base.py", "tests/test_macos_install_native.py", "tests/fake_local_model.py",
+            WORKFLOW.relative_to(ROOT).as_posix()} <= set(watched)
     ran = steps["The installer's own check, the chip, and one answer"]
     assert ran["env"]["NERVA_MACOS_NATIVE"] == "1" and "tests/test_macos_install_native.py" in ran["run"]
     assert "continue-on-error" not in WORKFLOW.read_text(encoding="utf-8")

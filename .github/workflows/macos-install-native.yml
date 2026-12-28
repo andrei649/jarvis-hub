@@ -23,6 +23,7 @@ on:
       - "agents/core/llm/router.py"
       - "agents/core/llm/hybrid_router.py"
       - "tests/test_macos_install_native.py"
+      - "tests/fake_local_model.py"
       - ".github/workflows/macos-install-native.yml"
   workflow_dispatch:
 
