@@ -96,6 +96,19 @@ it('says which colours the hub refused and keeps the draft, also when another wi
   expect(state.theme).toEqual(HARBOUR);
 });
 
+it('does not say that a theme was not saved when only reading it back failed', async () => {
+  const state = hub();
+  render(<Page />);
+  await openEditor('Make a theme');
+  const answered = fetch;
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) =>
+    path === THEME && (init?.method ?? 'GET') === 'GET' ? new Response('{}', { status: 503 }) : answered(path, init)));
+  save();
+  await editor().findByText(/cannot be edited now/);
+  expect(state.theme).not.toBeNull();
+  expect(editor().queryByText(/Not saved/)).toBeNull();
+});
+
 it('opens a theme file, names what it leaves out, and refuses another file', async () => {
   const state = hub();
   render(<Page />);

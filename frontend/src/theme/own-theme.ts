@@ -56,7 +56,7 @@ export function showOwnTheme(own: OwnTheme | null): void {
   if (!style) {
     style = document.createElement('style');
     style.id = STYLE;
-    document.head.appendChild(style);
+    document.head.prepend(style);   // under the stylesheets, like the hub's: the owner's Typeface choice stays above it
   }
   style.textContent = own.css;
 }

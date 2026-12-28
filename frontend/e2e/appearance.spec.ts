@@ -147,7 +147,7 @@ for (const colorScheme of ['dark', 'light'] as const) {
 }
 
 test('an owner makes a theme on the page, is told what is hard to read, and sees it at once', async ({page, request}) => {
-  await request.put('/api/preferences/appearance', {data: {...defaults, look: 'ledger', scheme: 'dark', layout: 'standard'}});
+  await request.put('/api/preferences/appearance', {data: {...defaults, look: 'ledger', scheme: 'dark', layout: 'standard', font: 'system-mono'}});
   const kept = (await (await request.get(THEME)).json()).theme;
   if (kept) await request.delete(`${THEME}?id=${kept.id}`);
   await page.goto('/v2/console/appearance?demo=1');
@@ -159,16 +159,23 @@ test('an owner makes a theme on the page, is told what is hard to read, and sees
   await expect(form.getByRole('alert')).toContainText('Dark · Words on Page: contrast');
   await expect(page.locator('html')).not.toHaveAttribute('data-own-theme', /./);
   await form.getByLabel('Page', {exact: true}).fill('#101820');
+  await form.getByLabel('Controls and menus').selectOption('space-grotesk');
   await form.getByRole('button', {name: 'Save and use'}).click();
   await expect(form.getByText('Saved. Your theme is in use.')).toBeVisible();
   await expect(page.getByRole('button', {name: 'Harbour'})).toHaveAttribute('aria-pressed', 'true');
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor)).toBe('rgb(16, 24, 32)');
+  // the typeface chosen for every theme stays above this one's, now and in the next page
+  const face = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--n-font-ui'));
+  expect(await face()).toContain('ui-monospace');
+  await page.reload();
+  await expect(page.getByRole('button', {name: 'Harbour'})).toHaveAttribute('aria-pressed', 'true');
+  expect(await face()).toContain('ui-monospace');
   await page.getByRole('button', {name: 'Ledger', exact: true}).click();
   await expect(page.locator('html')).not.toHaveAttribute('data-own-theme', /./);
 });
 
 test('each layout draws the same page at its own width, Home with its day, conversation and docket', async ({browser, baseURL, request}) => {
-  await request.put('/api/preferences/appearance', {data: {...defaults, look: 'ledger', layout: 'standard'}});
+  await request.put('/api/preferences/appearance', {data: {...defaults, look: 'ledger', layout: 'standard', font: 'theme'}});
   const large = await browser.newContext({baseURL, extraHTTPHeaders: headers, viewport: {width: 1920, height: 1080}});
   try {
     const page = await large.newPage();

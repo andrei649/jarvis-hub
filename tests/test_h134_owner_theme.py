@@ -148,6 +148,11 @@ def test_an_ordinary_button_cannot_be_made_to_look_like_the_signature(client):
     seal = owner_theme.looks()['ledger']['dark']['accent']
     refused = save(client, {**PAPER, 'colours': {'dark': {'primary': seal, 'on-primary': '#0a0a0a'}}})
     assert {'kind': 'alike', 'scheme': 'dark', 'role': 'primary', 'on': 'accent'} in refused.json()['problems']
+    # nor through the words, whose colour Console's buttons take
+    seal = owner_theme.looks()['console']['dark']['accent']
+    refused = save(client, {'name': 'Mine', 'base': 'console', 'colours': {'dark': {'text': seal}}})
+    assert refused.status_code == 422
+    assert {'kind': 'alike', 'scheme': 'dark', 'role': 'primary', 'on': 'accent'} in refused.json()['problems']
 
 
 def test_every_offered_start_makes_a_theme_as_it_is(client):

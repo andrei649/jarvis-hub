@@ -252,7 +252,8 @@ function Editor({ api, lang, scheme: shown, preview, onClose }: {
   };
   const save = () => send(async () => {
     const onScreen = await api.saveTheme!(draft, answer.theme?.id ?? null);
-    const kept = await apiGet<Answer>('/api/preferences/appearance/theme');   // its new id, for the next save
+    // Its new id, for the next save. The theme is kept by now, so a failure here is not "Not saved".
+    const kept = await apiGet<Answer>('/api/preferences/appearance/theme').catch(() => 'failed' as const);
     if (live.current) setAnswer(kept);
     return { kind: onScreen ? 'saved' : 'savedHidden' };
   });

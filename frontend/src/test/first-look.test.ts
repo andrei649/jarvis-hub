@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { applyInitialAppearance } from '../theme/apply';
-import { paintOf, type OwnTheme } from '../theme/own-theme';
+import { paintOf, showOwnTheme, type OwnTheme } from '../theme/own-theme';
 import { THEMES } from '../theme/registry';
 
 const SCRIPT = /<script id="nerva-first-look">([\s\S]*?)<\/script>/.exec(readFileSync(join(process.cwd(), 'index.html'), 'utf8'))![1];
@@ -64,6 +64,14 @@ describe('the first frame is the last one', () => {
   it('shows the owner\'s theme in a browser that was never here', () => {
     sent({ own_theme: 'on', layout: 'centred' }, { theme: OWN });
     expect(firstFrame()).toMatchObject({ look: 'atlas', 'own-theme': OWN.id, layout: 'centred', ground: '#0a1018' });
+  });
+
+  it('lays a theme saved on this page under the stylesheets, where the next page has it', () => {
+    const sheet = document.head.appendChild(document.createElement('style'));
+    showOwnTheme(OWN);
+    const own = document.getElementById('nerva-own-theme')!;
+    expect(own.textContent).toBe(OWN.css);
+    expect(own.compareDocumentPosition(sheet) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('takes a theme changed on another device over this browser\'s older copy', () => {

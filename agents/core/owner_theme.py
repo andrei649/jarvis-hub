@@ -130,7 +130,7 @@ def _unreadable(base: str, scheme: str, own: Mapping[str, str]) -> list[dict]:
                              "ratio": math.floor(ratio * 100) / 100, "needs": needs})
     # A state must not read as plain text, nor an ordinary button as the signature or the stop.
     pairs = [(role, "text", 0.05) for role in _STATES] + [("emph-wash", on, 0.02) for on in ("bg", "bg-2", "sheet")]
-    pairs += [(role, on, 0.05) for role in ("primary", "emph") if role in own for on in ("accent", "stop")]
+    pairs += [(role, on, 0.05) for role in ("primary", "emph") if source(role) in own for on in ("accent", "stop")]
     problems += [{"kind": "alike", "scheme": scheme, "role": role, "on": on}
                  for role, on, least in pairs if touched(role, on) and _apart(value(role), value(on)) < least]
     return problems
