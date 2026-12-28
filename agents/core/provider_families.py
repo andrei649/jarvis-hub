@@ -62,7 +62,10 @@ def _memory(orch: Any, _engines: Mapping) -> dict:
             else one.why_not(False) or ""
         rows.append(_row(one.name, f"{one.place} at {providers.host_of(url)}" if url else one.place, why,
                          in_use=one.name == used))
-    return _family(used, rows, problem=str((asked() if callable(asked) else None) or ""),
+    problem, closed = str((asked() if callable(asked) else None) or ""), str(getattr(manager, "_unopened", "") or "")
+    if not used and closed:
+        problem = f"{closed!r} could not be opened when Nerva started, so nothing is stored or found."
+    return _family(used or closed, rows, problem=problem,
                    change="Remember, or: nerva memory move")
 
 
@@ -138,8 +141,7 @@ def _video(orch: Any, _engines: Mapping) -> dict:
 def _spoken(orch: Any, engines: Mapping) -> dict:
     from .routers.media_backends import _speech
     from .routers.voice import _speech_server
-    from .settings_db import get_value
-    from .voice import kokoro_local, local_providers, voice_capability
+    from .voice import kokoro_local, local_providers, voice_capability, voice_consent
 
     kokoro, server = kokoro_local.status(bool(engines.get("has_kokoro"))), _speech_server()
     command = local_providers.command_status("tts")
@@ -153,8 +155,8 @@ def _spoken(orch: Any, engines: Mapping) -> dict:
         "fish": "" if env_str("FISH_AUDIO_API_KEY") else _NO_KEY,
         "command": "" if command["ready"] else "No approved program can run now.",
     }
-    voice = str(get_value("voice", "tts_voice", "auto") or "auto")
-    used = voice_capability.backend_of(voice)
+    voice, found, answer = voice_consent.configured()
+    used = found.backend if answer.allowed else None          # another voice reads the reply then, or none
     only_here = local_providers.local_only()
     rows = []
     for name in voice_capability.BACKENDS:
@@ -170,8 +172,8 @@ def _spoken(orch: Any, engines: Mapping) -> dict:
     for one in _speech("tts"):
         rows.append(_row(one["name"], "a program of yours, which may send the text on",
                          one["reason"] or ("voice.local_only keeps the text on this computer." if only_here else ""),
-                         in_use=voice == f"provider:{one['name']}", yours=True))
-    return _family(voice, rows, change="Settings, Voice")
+                         in_use=answer.allowed and voice == f"provider:{one['name']}", yours=True))
+    return _family(voice, rows, problem=str(answer.message or ""), change="Settings, Voice")
 
 
 def _heard(orch: Any, engines: Mapping) -> dict:
@@ -181,15 +183,17 @@ def _heard(orch: Any, engines: Mapping) -> dict:
 
     mode, named, server = local_providers.stt_mode(), local_providers.selected_stt_provider(), _transcription_server()
     whisper = "" if engines.get("has_whisper") else "The package faster-whisper is not installed."
+    whisper = whisper or whisper_load_error() or ""
+    program = mode == "command" or (mode == "auto" and bool(whisper))          # "auto" asks one only without Whisper
     command = local_providers.command_status("stt")
     rows = [
-        _row("whisper", HERE, whisper or whisper_load_error() or "", in_use=mode in ("auto", "whisper")),
+        _row("whisper", HERE, whisper, in_use=mode == "whisper" or (mode == "auto" and not whisper)),
         _row("server", server or "your transcription server", "" if server else "voice.stt_server_url is not set, or cannot "
              "be used while everything has to stay on this computer.", in_use=mode == "server"),
         _row("command", "a program of yours", "" if command["ready"] else "No approved program can run now.",
-             in_use=mode in ("auto", "command") and named is None and bool(command["ready"])),
+             in_use=program and named is None and bool(command["ready"])),
         *(_row(one["name"], "a program of yours", one["reason"], yours=True,
-               in_use=mode in ("auto", "command") and one["name"] == named) for one in _speech("stt"))]
+               in_use=program and one["name"] == named) for one in _speech("stt"))]
     known = {row["name"] for row in rows if row["source"] == "yours"}
     lost = named is not None and named not in known and mode in ("auto", "command")
     return _family(mode, rows, change="Settings, Voice",

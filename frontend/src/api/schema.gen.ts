@@ -11675,6 +11675,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/backends": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Provider Families List
+         * @description H357 — for each kind of work (search memory, web search, pictures, videos, speech both ways, the
+         *     browser, long conversations): who does it now, who else could, and what keeps each from it. Read from
+         *     the registries the work itself goes through; no provider is asked anything.
+         */
+        get: operations["provider_families_list_api_admin_backends_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/media/backends/{kind}/{name}": {
         parameters: {
             query?: never;
@@ -52710,6 +52732,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    provider_families_list_api_admin_backends_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

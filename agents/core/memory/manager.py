@@ -175,7 +175,7 @@ class MemoryManager:
                     # Keep chat and Settings usable. Never acknowledge volatile writes instead.
                     logger.error("%s recall unavailable (%s). Check the profile and embedding configuration, "
                                  "then restart.", self.vector_backend, type(exc).__name__)
-                    self.vector_backend = None
+                    self._unopened, self.vector_backend = self.vector_backend, None
         else:
             self.vectors = InMemoryVectorStore(dimension=vector_size())
         self.agent_contexts: dict[str, dict] = {}
@@ -274,6 +274,8 @@ class MemoryManager:
     _size_problem: str | None = None
     #: The name in VECTOR_BACKEND that no store has, in the owner's words; None when there is no such name.
     _unknown_store: str | None = None
+    #: The store that was chosen and could not be opened at the start, while ``vector_backend`` is None.
+    _unopened: str = ""
     #: Whether a text may be waiting for its vector, and the task that is giving them theirs.
     _some_wait = True
     _refill: asyncio.Task | None = None

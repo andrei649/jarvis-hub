@@ -3,9 +3,11 @@
 More than one program or service can keep your search memory, search the web, make a picture, speak or browse
 for Nerva. Each of these kinds of work is a family. Its providers are listed in Nerva's own code, and the
 work goes to the one that you chose from that list. When the chosen name does not exist, or is not set up,
-Nerva says so and does not quietly take another. Two families have a stand-in. When a voice cannot speak, another
+Nerva says so and does not quietly take another. Three families have a stand-in. When a voice cannot speak, another
 engine may read the reply; only a program that you named yourself and that is gone is replaced by nobody. When a
-context engine does not exist or fails, `summary` does its work, and the reply says so.
+context engine does not exist or fails, `summary` does its work, and the reply says so. While a Qdrant service does
+not answer, or you have not agreed to its address, new texts of search memory wait in a file on this computer, and
+**Remember** says so.
 
 **Connect → Integrations → Who does what** and `nerva backends` show, for each family, who does it now, who
 else could, and what is missing. `nerva backends web` shows one family. Neither of them asks a provider

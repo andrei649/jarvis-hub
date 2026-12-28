@@ -126,6 +126,16 @@ def test_a_store_on_another_computer_is_not_ready_before_the_owner_agreed_to_its
     assert [name for name, one in row.items() if one["in_use"]] == ["sqlite"]
 
 
+def test_a_store_that_could_not_be_opened_is_named_with_what_is_missing(recall, monkeypatch):
+    monkeypatch.setenv("VECTOR_BACKEND", "sqlite")
+    monkeypatch.setenv("EMBED_BACKEND", "nonsense")
+    assert recall.start().vector_backend is None
+    row = provider_families._memory(recall.orch, {})
+    assert row["chosen"] == "sqlite" and in_use(row) == []
+    assert "'sqlite' could not be opened" in row["problem"] and "nothing is stored or found" in row["problem"]
+    assert "EMBED_BACKEND" in next(one for one in row["providers"] if one["name"] == "sqlite")["reason"]
+
+
 def test_every_list_of_stores_is_the_one_of_the_registry():
     names = [one.name for one in providers.PROVIDERS.list("memory")]
     setting = next(row for row in settings_db.DEFAULTS if (row["category"], row["key"]) == ("memory", "vector_backend"))
@@ -291,6 +301,36 @@ def test_speech_goes_to_the_registered_program_of_that_name_or_to_nobody(hub, mo
         assert "'nobody'" in row["problem"] and in_use(row) == [] and len(asked) == 2
     finally:
         hub.call("PUT", "/api/admin/settings/voice", {"values": {"stt_engine": "auto", "stt_command_provider": ""}})
+
+
+def test_a_chosen_voice_that_is_not_heard_is_named_with_the_reason(hub):  # noqa: F811
+    def spoken_with(voice):
+        hub.call("PUT", "/api/admin/settings/voice", {"values": {"tts_voice": voice}})
+        return families(hub)["tts"]
+
+    try:
+        for voice in ("provider:nobody", "a-voice-nobody-has", "elevenlabs"):       # gone, unknown, without a consent
+            row = spoken_with(voice)
+            assert row["chosen"] == voice and voice in row["problem"], row
+            assert in_use(row) == [], "another voice would read the reply, or none"
+        assert spoken_with("en-US-GuyNeural")["problem"] == ""
+    finally:
+        assert spoken_with("auto")["problem"] == ""
+
+
+@pytest.mark.parametrize(("mode", "whisper", "named", "does_it"), [
+    ("auto", True, "", ["whisper"]), ("auto", True, "parrot", ["whisper"]), ("whisper", True, "parrot", ["whisper"]),
+    ("auto", False, "", ["command"]), ("auto", False, "parrot", ["parrot"]), ("command", True, "parrot", ["parrot"])])
+def test_the_list_names_the_one_that_writes_speech_down(monkeypatch, mode, whisper, named, does_it):
+    from agents.core.routers import media_backends, voice
+    from agents.core.voice import local_providers
+
+    monkeypatch.setattr(local_providers, "stt_mode", lambda: mode)
+    monkeypatch.setattr(local_providers, "selected_stt_provider", lambda: named or None)
+    monkeypatch.setattr(local_providers, "command_status", lambda side: {"configured": True, "ready": True, "reason": ""})
+    monkeypatch.setattr(voice, "whisper_load_error", lambda: None)
+    monkeypatch.setattr(media_backends, "_speech", lambda side: [{"name": "parrot", "reason": ""}])
+    assert in_use(provider_families._heard(None, {"has_whisper": whisper})) == does_it
 
 
 # ── the browser ──────────────────────────────────────────────────────────────────
