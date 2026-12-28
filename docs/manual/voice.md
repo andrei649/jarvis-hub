@@ -22,7 +22,7 @@ The **Voice** button under a chat turns what you say into a message and reads th
   - **OFF**: nothing stops it but the **Voice** button.
 - **Wakes when it is called.** With **WAKE WORD** on, an open page starts to listen when you say "hey Nerva" or "hey Jarvis".
 - **Listens without a page**, if you allow it: the microphone of the computer that Nerva runs on, always waiting for its wake word.
-- **Asks back aloud** when you spoke to that microphone and an agent that may use tools (`llm.tool_loop_enabled`) needs to know more. Your next words are the answer, without a wake word: say the choice, its number, or something else. "Cancel" ends the question, and so do two silences or two minutes.
+- **Asks back aloud** when you spoke to that microphone and an agent that may use tools (`llm.tool_loop_enabled`) needs to know more. Your next words are the answer, without a wake word: say the choice, its number ("the second one" when the choices are numbers themselves), or something else. "Cancel" ends the question, unless it is one of the choices, and so do two silences or two minutes.
 - **Shows who has the microphone.** Only one page or program uses a microphone at a time. **Voice settings…** names it, with **pause** and **stop**.
 - **Shows that a microphone is open, also when you see no page of Nerva.** The computer that Nerva runs on has a small sign with a red dot in front of every window. In a browser the title of the tab begins with "● mic open". The setting `voice.mic_cue` turns the sign off.
 - **Answers voice notes** on [Telegram](telegram.md).

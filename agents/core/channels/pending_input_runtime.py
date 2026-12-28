@@ -92,6 +92,8 @@ _SPOKEN_NUMBERS = {word: str(number) for number, words in enumerate((
     "three third trei treia treilea",
     "four fourth patru patra patrulea",
 ), 1) for word in words.split()}
+_SPOKEN_PLACES = frozenset({"first", "second", "third", "fourth", "prima", "primul", "întâi", "intai", "treia", "treilea",
+                            "patra", "patrulea"})
 _SPOKEN_FILLER = frozenset({"the", "a", "al", "option", "number", "answer", "choice", "opțiunea", "optiunea", "varianta",
                             "numărul", "numarul"})
 _SPOKEN_CANCEL = frozenset({"cancel", "never mind", "nevermind", "anulează", "anuleaza", "renunță", "renunta"})
@@ -99,14 +101,25 @@ _SPOKEN_CANCEL = frozenset({"cancel", "never mind", "nevermind", "anulează", "a
 
 def _spoken_choice(part: str, choices) -> str | None:
     """The choice that *part* names by its label or its number, as people say one."""
-    chosen = parse_clarify(part, choices)
-    if chosen.status != "resolved":
-        words = [word for word in part.casefold().split() if word not in _SPOKEN_FILLER]
-        if len(words) == 2 and words[1] in {"one", "unu", "una"}:      # "the second one"
-            words.pop()
-        if len(words) != 1:
-            return None
-        chosen = parse_clarify(_SPOKEN_NUMBERS.get(words[0], words[0]), choices)
+    names, said = [_without_recommendation(choice) for choice in choices], part.casefold().split()
+    for name in names:
+        if name.casefold().split() == said:
+            return name
+    words = [word for word in said if word not in _SPOKEN_FILLER]
+    if len(words) == 2 and words[1] in {"one", "unu", "una"}:      # "the second one"
+        words.pop()
+    if len(words) != 1:
+        return None
+    number = _SPOKEN_NUMBERS.get(words[0], words[0])
+    if len(said) == 1 and number.isdecimal() and words[0] not in _SPOKEN_PLACES:
+        # "two", asked "2 people or 4 people?", is no place in the list: it is the choice that
+        # speaks of two, and where none or several do, the word itself.
+        numbers = [{_SPOKEN_NUMBERS.get(word, word) for word in re.findall(r"\w+", name.casefold())
+                    if word not in _SPOKEN_PLACES} for name in names]
+        if any(word.isdecimal() for name in numbers for word in name):
+            holding = [name for name, own in zip(names, numbers, strict=True) if number in own]
+            return holding[0] if len(holding) == 1 else None
+    chosen = parse_clarify(number, choices)
     return chosen.value if chosen.status == "resolved" else None
 
 
@@ -642,10 +655,11 @@ class ChannelPendingRuntime:
             if asking.done() and (asking.exception() is not None or asking.result() is None):
                 return {"ok": False, "reason": "prompt_delivery_failed"}
             answer = spoken_answer(asking.result() if asking.done() else "", prompt.choices, prompt.multi_select)
-            if not answer or waiter.done() or (isinstance(answer, str) and answer.casefold() in _SPOKEN_CANCEL):
+            offered = [_without_recommendation(choice) for choice in prompt.choices or ()]
+            if not answer or waiter.done() or (isinstance(answer, str) and answer not in offered
+                                               and answer.casefold() in _SPOKEN_CANCEL):
                 return {"ok": False, "reason": "clarify_cancelled_or_timed_out"}
-            return {"ok": True, "user_response": answer,
-                    "choices_offered": [_without_recommendation(choice) for choice in prompt.choices or ()],
+            return {"ok": True, "user_response": answer, "choices_offered": offered,
                     "multi_select": prompt.multi_select}
         finally:
             self.inputs.cancel_prompt(prompt.id, prompt.key)

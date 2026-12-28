@@ -354,6 +354,29 @@ def test_what_people_say_names_a_choice_or_stays_their_own_words(words, several,
     assert spoken_answer(words, ("Cluj (Recommended)", "Iasi"), several) == answer_
 
 
+@pytest.mark.parametrize("words, choices, several, answer_", [
+    ("Two.", ("2 people (Recommended)", "4 people"), False, "2 people"),
+    ("2", ("2 (Recommended)", "3", "4"), False, "2"), ("four", ("2 (Recommended)", "3", "4"), False, "4"),
+    ("două", ("Patru (Recommended)", "Două"), False, "Două"), ("two and three", ("2 (Recommended)", "3", "4"), True, ["2", "3"]),
+    ("one", ("2 people (Recommended)", "4 people"), False, "one"),                 # neither: the model reads the word
+    ("one", ("1 bag today (Recommended)", "1 bag tomorrow"), False, "one"),        # both
+    ("the second one", ("2 people (Recommended)", "4 people"), False, "4 people"),
+    ("second", ("2 people (Recommended)", "4 people"), False, "4 people"),
+    ("option two", ("2 people (Recommended)", "4 people"), False, "4 people")])
+def test_a_number_the_choices_speak_of_is_no_place_in_the_list(words, choices, several, answer_):
+    assert spoken_answer(words, choices, several) == answer_
+
+
+@pytest.mark.parametrize("choices, words, told", [
+    (["Cluj", "Iasi"], "Cancel.", '"reason": "clarify_cancelled_or_timed_out"'),
+    (["Keep the booking", "Cancel"], "Cancel.", '"user_response": "Cancel"'),
+    (["Keep the booking", "Cancel"], "the second one", '"user_response": "Cancel"')])
+def test_cancel_ends_the_question_unless_it_is_one_of_its_choices(hub, room, choices, words, told):
+    hub.asks({"question": "Which?", "choices": choices})
+    room.words.append(words)
+    assert told in room.talk() and len(room.questions()) == 1
+
+
 # ── a store from an earlier version ─────────────────────────────────────────────
 
 

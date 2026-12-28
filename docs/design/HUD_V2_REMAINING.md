@@ -1831,7 +1831,7 @@ clarification questions. The HUD offers choices, multiple selection, Other,
 free text and cancellation, using the guarded /chat/pending/{prompt_id}/answer
 route to resume the same model call. Only the original currently authorized
 credential/role can answer; disconnect, expiry or credential revocation retire
-the wait. Enable the existing Chat clarification preview and restart to use it.
+the wait. Questions are on as shipped for an agent that may use tools (H316).
 Question delivery is acknowledged by the SSE generator before human-wait credit.
 Rejected or failed answers remain visible for retry. Stop cancels the stream.
 This closes the streaming HUD producer slice only; nonstream HTTP, email, CLI

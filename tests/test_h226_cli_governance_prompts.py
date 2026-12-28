@@ -13,7 +13,7 @@ request_secret tools. Pinned from the owner's side:
   another credential's question, and cannot decide an approval;
 * approval cards the turn queued are decided through the admin decision route;
 * a script (piped stdin) or `--no-prompts` is never asked anything;
-* both tools register only while the clarify preview setting is on (H316), and neither
+* the model has both tools only while the owner's setting is on (H316), and neither
   can be reached by a delegated child or a job.
 """
 
