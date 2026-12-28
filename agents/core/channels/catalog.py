@@ -35,7 +35,7 @@ SHIPPED: dict[str, ChannelDescriptor] = {
     ),
     "web": ChannelDescriptor(send_kinds=(SEND_KIND, REPLY_KIND), target_keys=("client_id",),
                              inbound_rules=("schedule",)),
-    "voice": ChannelDescriptor(send_kinds=(SEND_KIND,), inbound_rules=("schedule",)),
+    "voice": ChannelDescriptor(speaks=True, send_kinds=(SEND_KIND,), inbound_rules=("schedule",)),
 }
 
 

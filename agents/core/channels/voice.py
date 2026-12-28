@@ -8,10 +8,14 @@ H100: the channel's health is its microphone's. ``healthy`` while it gives sound
 lost device waits for the next step of the reconnect ladder, and ``stopped`` with the reason when it is
 closed on purpose: the owner did not allow it (``not_consented``), another surface has it (``mic_busy``,
 ``mic_paused``) or a library is missing (``not_installed``). Speaking needs no microphone, so it is judged apart.
+
+H527: a reply is said while it is written (:mod:`..voice.early_speech`), and once: what the turn has
+already said through this channel is not handed back to the pipeline to be said again.
 """
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import logging
 from typing import Callable, Optional
@@ -20,12 +24,21 @@ from .base import ChannelAdapter
 from .catalog import SHIPPED
 from .send_result import SendResult
 from ..voice import mic
+from ..voice.early_speech import SpokenDraft
 from ..voice.pipeline import VoicePipeline
 
 logger = logging.getLogger("jarvis.channels.voice")
 
 #: How long a stop waits for the listener to let go of the device.
 LISTENER_STOP_S = 0.5
+#: Whether the turn of what was just heard has said its answer: ``{"said": bool}``.
+_TURN: contextvars.ContextVar[dict | None] = contextvars.ContextVar("nerva-spoken-turn", default=None)
+
+
+def _said() -> None:
+    turn = _TURN.get()
+    if turn is not None:
+        turn["said"] = True
 
 
 class VoiceChannel(ChannelAdapter):
@@ -146,6 +159,7 @@ class VoiceChannel(ChannelAdapter):
         if not self.pipeline or not self.pipeline.tts:
             logger.warning("TTS not available")
             return SendResult.refused("no_speech_output")
+        _said()
         try:
             audio_path = await self.pipeline.tts.speak(
                 message, lang=kwargs.get("lang", "ro")
@@ -156,12 +170,18 @@ class VoiceChannel(ChannelAdapter):
         if not audio_path:
             return SendResult.failed("unknown", "speech_failed")
         try:
-            await self.pipeline._play_audio(audio_path)
+            await self.pipeline.say(audio_path)
         except Exception as e:
             # A part of it may have been heard, so it is never spoken again by itself.
             logger.error(f"Voice send error: {e}")
             return SendResult.unconfirmed("playback_failed")
         return SendResult.sent()
+
+    def begin_stream(self, chat_id=None, **options):
+        """The reply said while it is written; None when this hub cannot speak."""
+        if not self.pipeline or not self.pipeline.tts:
+            return None
+        return SpokenDraft(self.pipeline, begun=_said)
 
     def session_key(self, options: dict):
         # One microphone, one conversation.
@@ -172,7 +192,13 @@ class VoiceChannel(ChannelAdapter):
         # the default level keeps it out of the default-INFO sink (stderr and the
         # opt-in rotating file log, H23.11) unless an operator explicitly enables DEBUG.
         logger.debug(f"Voice transcription: {text[:60]}")
-        return await self.receive(text)
+        turn = {"said": False}
+        token = _TURN.set(turn)
+        try:
+            answer = await self.receive(text)
+        finally:
+            _TURN.reset(token)
+        return None if turn["said"] else answer
 
     async def set_wake_words(self, words: list[str]):
         self.wake_words = words

@@ -217,6 +217,16 @@ jobs:
         env:
           E2E_PYTHON: python
 
+      # Talking with Nerva while the page's microphone hears its own loudspeaker (H527, H611): early speech,
+      # no interruption by its own voice, a person who interrupts it (playwright.voice.config.ts). The speech
+      # engines are stand-ins. Chromium only, once per run; about a minute.
+      - name: Talking over a spoken answer (real hub, slow loopback model)
+        if: ${{ !cancelled() && matrix.project == 'chromium' }}
+        run: npx playwright test -c playwright.voice.config.ts
+        working-directory: frontend
+        env:
+          E2E_PYTHON: python
+
       # One piece of work (SW-03): a chat with a file, a Workshop card, its exported file, a Stop with
       # messages waiting, a hub that is killed and started again, a model that is gone
       # (playwright.sw03.config.ts). Chromium only, once per run; about a minute and a half.

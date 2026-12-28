@@ -1,4 +1,5 @@
-"""One reply written in place, on every channel that can edit a message (H068).
+"""One reply written in place, on every channel that can edit a message (H068), or said while it is
+written on a channel that speaks (H527).
 
 A channel says so with ``ChannelDescriptor.supports_edit`` and supplies ``begin_stream``: a draft
 with ``push`` (the text so far), ``refresh`` (a status line under it, "" for none) and ``finish`` (the final
@@ -42,13 +43,20 @@ def can_edit(adapter: Any) -> bool:
             and callable(draft) and draft is not ChannelAdapter.begin_stream)
 
 
+def speaks(adapter: Any) -> bool:
+    """Whether *adapter* says a reply aloud and brings the draft that does it as it is written."""
+    draft = getattr(type(adapter), "begin_stream", None)
+    return (getattr(getattr(adapter, "descriptor", None), "speaks", False) is True
+            and callable(draft) and draft is not ChannelAdapter.begin_stream)
+
+
 def open_draft(channels: Mapping[str, Any], channel: str, options: dict) -> Any:
     """The draft of a turn's answer to *options*' chat, or None when it must be sent whole: the
-    channel cannot edit, or the contract every message of a turn passes refuses this one."""
+    channel can neither edit nor speak, or the contract every message of a turn passes refuses this one."""
     from .manager import CHANNEL_SEND_CONTRACT, CHANNEL_SEND_CONTRACT_KIND, ChannelManager
 
     adapter = channels.get(channel)
-    if not can_edit(adapter):
+    if not can_edit(adapter) and not speaks(adapter):
         return None
     judged = CHANNEL_SEND_CONTRACT.evaluate(
         ChannelManager._contract_payload_for(CHANNEL_SEND_CONTRACT_KIND, channel, "", options), now=time.time())

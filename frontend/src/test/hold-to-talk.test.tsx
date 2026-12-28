@@ -704,6 +704,7 @@ describe('talking over a hands-free reply', () => {
     level = SPEECH; await tick(600);
     level = 0; await tick(1500);
     expect(voice.status).toBe('speaking');
+    await tick(1000);      // this clip does not decode: the first second only teaches how loud the reply is here
     level = SPEECH; await tick(1000);
     expect(players[0].pause).toHaveBeenCalled();
     expect(recorders).toHaveLength(2);

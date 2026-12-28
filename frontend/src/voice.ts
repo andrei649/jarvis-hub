@@ -11,11 +11,11 @@ import { appUrl } from './base-path';
    HONESTY: it degrades loudly, never fakes. No mic permission, no local STT installed,
    or an unsupported browser → a clear status/error, not a pretend transcript.
 
-   Covered by jsdom state-machine tests with mocked browser audio APIs; live mic/audio
-   still needs a real browser + device. Auto barge-in (interrupt the spoken reply by
-   talking over it) is OPT-IN and default-off (EXPERIMENTAL): it relies on the mic's
-   echo cancellation, so it needs on-device tuning to avoid the assistant cutting
-   itself off. With it off, tap the mic to cut a reply short. */
+   You can talk over a spoken reply to interrupt it. Nerva's own voice in the microphone does not:
+   barge-detector.ts compares what the microphone hears with what plays (H527). The browser's own
+   voice cannot be measured, so there you have to speak up. With barge-in off, tap the mic to cut a
+   reply short. Covered by jsdom tests with mocked audio and, in a real browser whose microphone
+   hears its own playback, by e2e/voice-barge.spec.ts; your own room is yours to try. */
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { getToken } from './api/client';
 import { armMic, releaseMic, RENEW_MS } from './mic-lease';
@@ -24,6 +24,7 @@ import { speechText, SpeechStreamFilter } from './speech-text';
 import { streamTts } from './api/ttsStream';
 import { talkStrings } from './home/talk/strings';
 import { micNeedsHttps } from './mic-secure';
+import { BargeDetector, STEP_MS } from './barge-detector';
 
 const SILENCE_MS = 1100;     // trailing silence (after speech) that ends an utterance
 const SPEECH_RMS = 0.025;    // mic RMS treated as "speaking"
@@ -32,8 +33,8 @@ const WAIT_SPEECH_MS = 7000; // give up a turn if no speech after listening star
 const HOLD_MAX_MS = 60000;   // hard cap while a talk button is held: the hold, not a pause, ends it
 const HOLD_SILENT_RMS = 0.008; // a held recording that never got this loud holds no speech (quiet speech does)
 const RECORDER_STOP_MS = 3000; // how long a stopped recorder gets to deliver before we go on without its event
-const BARGE_RMS = 0.045;     // higher bar than SPEECH_RMS — only real speech, not TTS echo, triggers barge-in
-const BARGE_MS = 360;        // sustained over-talk before we cut the reply
+const LEVEL_MS = 20;         // how finely the loudness of a clip is known
+const EAR_TAIL_MS = 600;     // after a sound ends, how long talking still interrupts the reply
 
 /** Whether a transcript is an engine sentinel rather than speech: exactly `[silence]`, or
     `[STT error…]` / `[STT unavailable…]` (the hub's `local_providers.is_stt_sentinel`). Other
@@ -43,6 +44,22 @@ export function isSttSentinel(text: unknown): boolean {
   const t = text.trim();
   if (t === '[silence]') return true;
   return t.endsWith(']') && (t.startsWith('[STT error') || t.startsWith('[STT unavailable'));
+}
+
+type Playing = { clip: any; levels: number[] | null | undefined };
+
+/** How loud a decoded clip is, one level (root mean square of 40 ms) for every LEVEL_MS. */
+export function clipLevels(sound: { length: number; sampleRate: number; getChannelData(channel: number): Float32Array }): number[] {
+  const samples = sound.getChannelData(0);
+  const hop = Math.max(1, Math.round(sound.sampleRate * LEVEL_MS / 1000));
+  const levels: number[] = [];
+  for (let from = 0; from < samples.length; from += hop) {
+    let sum = 0;
+    const to = Math.min(samples.length, from + 2 * hop);
+    for (let i = from; i < to; i++) sum += samples[i] * samples[i];
+    levels.push(Math.sqrt(sum / (to - from)));
+  }
+  return levels;
 }
 
 /** Match an opt-in browser wake phrase ("hey jarvis", "jarvis", "hey nerva", "nerva")
@@ -114,6 +131,13 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   const levelIvRef = useRef(null);
   const cancelSpeakRef = useRef(null);
   const endSoundRef = useRef<null | (() => void)>(null);   // ends the wait for the sound that plays now
+  // What plays now, for the ear: its loudness over time, null when nobody can say (the browser's own
+  // voice, a clip that does not decode), undefined while that is being worked out.
+  const playsRef = useRef<null | Playing>(null);
+  const earRef = useRef(new BargeDetector());              // what it learned of this room stays from reply to reply
+  // The last reply's own figures, for the voice settings: null until there is one.
+  const [measured, setMeasured] = useState<null | { firstSoundMs: number | null; echo: number | null; delayMs: number | null }>(null);
+  const wordsAtRef = useRef(0);                            // when the first words of the reply arrived; 0 once it sounds
   const onTurnRef = useRef(onTurn);
   onTurnRef.current = onTurn;
   const langRef = useRef(lang);
@@ -121,7 +145,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   const modeRef = useRef(mode); modeRef.current = mode;             // 'hands-free' | 'ptt'
   const ttsRef = useRef(ttsSource); ttsRef.current = ttsSource;     // 'server' | 'browser' | 'off'
   const micMutedRef = useRef(micMuted); micMutedRef.current = micMuted;
-  const bargeRef = useRef(barge); bargeRef.current = barge;          // opt-in talk-over interrupt (experimental)
+  const bargeRef = useRef(barge); bargeRef.current = barge;          // talking over a reply interrupts it
   // Monotonic start generation. `getUserMedia()` can sit on a permission prompt for
   // seconds; a stop(), a lost permission or an unmount in that window must WIN. Every
   // start takes a generation, and anything that cancels bumps it — so a late-resolving
@@ -163,7 +187,8 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       const ac = new AC();
       try { ac.resume && ac.resume(); } catch { /* ignore */ }
       const src = ac.createMediaStreamSource(stream);
-      const an = ac.createAnalyser(); an.fftSize = 1024;
+      // about 40 ms of sound, so the ear misses nothing between two looks
+      const an = ac.createAnalyser(); an.fftSize = 2 ** Math.ceil(Math.log2((ac.sampleRate || 48000) * STEP_MS / 1000));
       src.connect(an);
       acRef.current = ac; anRef.current = an;
     } catch { /* analyser optional — VAD just won't fire, manual stop still works */ }
@@ -194,11 +219,17 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     return '';
   }
 
-  function soundStarts() { setSounding(true); setReading(true); }
+  function soundStarts() {
+    setSounding(true); setReading(true);
+    if (!wordsAtRef.current) return;
+    const firstSoundMs = Date.now() - wordsAtRef.current;
+    wordsAtRef.current = 0;
+    setMeasured((m) => ({ echo: m?.echo ?? null, delayMs: m?.delayMs ?? null, firstSoundMs }));
+  }
   // Only the sound that plays now may end it: a cut clip can report its end while the next one plays.
   function soundEnds(done) {
     if (endSoundRef.current !== done) return;
-    endSoundRef.current = null; setSounding(false);
+    endSoundRef.current = null; playsRef.current = null; setSounding(false);
   }
 
   // Play one audio buffer to completion (or until cancelled). Sets audioRef so the
@@ -213,6 +244,11 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       const done = () => { try { URL.revokeObjectURL(url); } catch { /* */ } soundEnds(done); resolve(null); };
       a.onended = done; a.onerror = done;
       endSoundRef.current = done;
+      const plays: Playing = playsRef.current = { clip: a, levels: undefined };
+      if (bargeRef.current && acRef.current) {
+        Promise.resolve().then(() => blob.arrayBuffer()).then((bytes) => acRef.current.decodeAudioData(bytes))
+          .then((sound) => { plays.levels = clipLevels(sound); }).catch(() => { plays.levels = null; });
+      }
       a.play().then(() => { if (endSoundRef.current === done) soundStarts(); }, done);
     });
   }
@@ -222,6 +258,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     return new Promise((resolve) => {
       const done = () => { soundEnds(done); resolve(null); };
       endSoundRef.current = done;
+      playsRef.current = { clip: null, levels: null };
       if (!isCancelled() && typeof window !== 'undefined' && 'speechSynthesis' in window) soundStarts();
       browserSpeak(text, langRef.current, isCancelled).then(done);
     });
@@ -234,6 +271,39 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch { /* */ }
     if (endSoundRef.current) endSoundRef.current();
     setReading(false);
+  }
+
+  /** How loud Nerva is now: 0 for silence, null when nobody can say, undefined when not known yet. */
+  function ownLevel(): number | null | undefined {
+    const plays = playsRef.current;
+    if (!plays) return 0;
+    if (plays.levels === undefined) return undefined;
+    if (plays.levels === null) return null;
+    return plays.levels[Math.floor(plays.clip.currentTime * 1000 / LEVEL_MS)] ?? 0;
+  }
+
+  /** Listen for somebody who talks over the reply, from now until the returned function is called.
+      Only while it sounds: talk in the room while Nerva works, or looks something up between two
+      sentences, stops nothing. */
+  function openEar(): () => void {
+    if (!bargeRef.current || !anRef.current) return () => {};
+    const ear = earRef.current;
+    ear.rest();
+    let soundedAt = 0;
+    const iv = setInterval(() => {
+      const now = Date.now();
+      if (playsRef.current) soundedAt = now;
+      if (now - soundedAt > EAR_TAIL_MS) { ear.rest(); return; }
+      const own = ownLevel();
+      if (own === undefined || ear.hear(now, rms(), own) !== 'barge') return;
+      setBargeInterrupted(true);
+      setStat('interrupted');
+      if (cancelSpeakRef.current) cancelSpeakRef.current();
+    }, STEP_MS);
+    return () => {
+      clearInterval(iv);
+      if (ear.echo !== null) setMeasured((m) => ({ firstSoundMs: m?.firstSoundMs ?? null, echo: ear.echo, delayMs: ear.delayMs }));
+    };
   }
 
   // record ONE utterance → Blob | null. Its end is a pause (VAD), or finish() for a held button;
@@ -319,30 +389,12 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     if (cancelSpeakRef.current) cancelSpeakRef.current();
     setBargeInterrupted(false);
     let cancelled = false;
-    let bargeIv = null;
+    const closeEar = openEar();
     cancelSpeakRef.current = () => {
       cancelled = true;
+      closeEar();
       cutSound();
-      if (bargeIv) { clearInterval(bargeIv); bargeIv = null; }
     };
-    // Opt-in barge-in: while the reply plays, watch the mic — sustained over-talk cancels
-    // playback so the loop captures the user. EXPERIMENTAL (echo-cancellation dependent).
-    if (bargeRef.current && anRef.current) {
-      let voiceMs = 0;
-      bargeIv = setInterval(() => {
-        if (cancelled) return;
-        const lv = rms();
-        if (lv >= BARGE_RMS) {
-          voiceMs += 130;
-          if (voiceMs >= BARGE_MS && cancelSpeakRef.current) {
-            setBargeInterrupted(true);
-            setStat('interrupted');
-            cancelSpeakRef.current();
-          }
-        }
-        else voiceMs = Math.max(0, voiceMs - 130);
-      }, 130);
-    }
     try {
       // 'browser' → fully-local speechSynthesis; 'server' → cloned voice via /tts, fall back to local
       if (ttsRef.current === 'browser') {
@@ -374,7 +426,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       }
     } catch { if (!cancelled) await playBrowserVoice(text, () => cancelled); }
     finally {
-      if (bargeIv) clearInterval(bargeIv);
+      closeEar();
       if (!cancelled) { audioRef.current = null; setReading(false); }   // once cut, what plays now is another reply's
     }
   }, []);
@@ -401,41 +453,25 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     if (ttsRef.current === 'off') { speakStreamRef.current = null; return; }
     if (cancelSpeakRef.current) cancelSpeakRef.current();
     setBargeInterrupted(false);
-    let bargeIv: any = null;
+    wordsAtRef.current = 0;
     const session = {
       filter: new SpeechStreamFilter(),   // H526: code/reasoning split across deltas never spoken
       agg: new SentenceAggregator(),
       chain: Promise.resolve(),
       spoke: false,
       failed: false,
+      words: false,
       cancelled: false,
       spokenSentences: [],   // sentences that PLAYED, so a fallback can skip them
       cut: null,
-      stopBarge: () => { if (bargeIv) { clearInterval(bargeIv); bargeIv = null; } },
+      closeEar: openEar(),
     };
     speakStreamRef.current = session;
     cancelSpeakRef.current = session.cut = () => {
       session.cancelled = true;
-      session.stopBarge();
+      session.closeEar();
       cutSound();
     };
-    if (bargeRef.current && anRef.current) {
-      let voiceMs = 0;
-      bargeIv = setInterval(() => {
-        if (session.cancelled) return;
-        const lv = rms();
-        if (lv >= BARGE_RMS) {
-          voiceMs += 130;
-          if (voiceMs >= BARGE_MS && cancelSpeakRef.current) {
-            setBargeInterrupted(true);
-            setStat('interrupted');
-            cancelSpeakRef.current();
-          }
-        } else {
-          voiceMs = Math.max(0, voiceMs - 130);
-        }
-      }, 130);
-    }
   }, []);
 
   const enqueueSentence = (session, sentence) => {
@@ -473,6 +509,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   const pushSpeakDelta = useCallback((delta) => {
     const session = speakStreamRef.current;
     if (!session || session.cancelled || session.failed) return;
+    if (!session.words && delta) { session.words = true; wordsAtRef.current = Date.now(); }
     for (const sentence of session.agg.push(session.filter.push(String(delta || '')))) {
       enqueueSentence(session, sentence);
     }
@@ -488,7 +525,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       for (const sentence of tail) enqueueSentence(session, sentence);
     }
     await session.chain;
-    session.stopBarge();
+    session.closeEar();
     if (cancelSpeakRef.current === session.cut) cancelSpeakRef.current = null;   // nothing left to cut
     return {
       complete: session.spoke && !session.failed && !session.cancelled,
@@ -765,5 +802,5 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
 
   useEffect(() => () => { startGenRef.current++; activeRef.current = false; if (cancelSpeakRef.current) cancelSpeakRef.current(); releaseStream(); }, []);
 
-  return { supported, wakeSupported, caps, status, error, transcript, level, active, micLive, standby, busy, sounding, reading, bargeInterrupted, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak, pushSpeakDelta, micHolder, takeOver };
+  return { supported, wakeSupported, caps, status, error, transcript, level, active, micLive, standby, busy, sounding, reading, bargeInterrupted, measured, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak, pushSpeakDelta, micHolder, takeOver };
 }

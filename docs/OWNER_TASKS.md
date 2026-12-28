@@ -1492,9 +1492,16 @@ Unblocks: FB1, and the macOS part of packets P4 and P7.
   before Hermes is pulled or installed. **That review ended in HOLD on 2026-12-03, so this cannot
   start.** The choice between retiring it and keeping it is in [the decision table](#step-decisions).
   Feeds S1/S2; publish the table **including the losses**.
-- [ ] **Live-mic validation** — HUD voice loop + barge-in tuning need a real microphone
-  (PR #162/#164 caveat), incl. Wyoming satellite if you set one up. Install the speech engines first:
-  [Optional engines](#step-speech).
+- [ ] **Live-mic validation** — the voice loop and interrupting it are tested with synthetic voices in a browser that
+  hears itself, not in your room. Install the speech engines first: [Optional engines](#step-speech). Then, in a chat:
+  1. Open **Options**, **Voice settings…**: MODE **HANDS-FREE**, SPEAK **SERVER**, BARGE-IN **ON**. Press **Voice** and ask
+     for something long, such as "Tell me about the history of the lighthouse".
+  2. Say nothing. The answer must be read to its end; if it stops by itself, that is the fault to report.
+  3. Ask again and talk over the answer in your normal voice. The reading must stop within about a second.
+  4. Do 2 and 3 again on the TV or the soundbar.
+  5. After each answer open **Voice settings…** and write down the two lines under BARGE-IN (how soon it was heard; how loud
+     and how late its own voice came back), with the device and whether 2 and 3 held. Include a Wyoming satellite if you
+     set one up.
 - [ ] **Wall-screen room validation (briefing wall)** — the `brain` cinema stage was built from
   reference video and verified only in a headless browser. On the real wall screen, check:
   (a) legibility of the hairline chrome and region chips at your actual viewing distance;

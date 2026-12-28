@@ -2,7 +2,7 @@
 
 > How voice works end-to-end, what is real vs. scaffolded, and how to extend it.
 > Module index: [ARCHITECTURE.md](ARCHITECTURE.md) §3
-> Delivered: PR #162 (browser loop + settings), PR #164 (opt-in barge-in).
+> Delivered: PR #162 (browser loop + settings), PR #164 (barge-in), H527 (its own voice does not interrupt it).
 
 ---
 
@@ -88,7 +88,7 @@ What a press does during a reply:
 ### Frontend hook (`frontend/src/voice.ts`)
 
 `useVoice({ lang, mode, ttsSource, micMuted, barge, wakeWord, onTurn })` →
-`{ supported, wakeSupported, caps, status, error, transcript, level, active, micLive, busy, sounding, reading, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak }`.
+`{ supported, wakeSupported, caps, status, error, transcript, level, active, micLive, busy, sounding, reading, measured, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak }`.
 
 - **Capture + VAD:** `getUserMedia({audio:{echoCancellation,noiseSuppression,autoGainControl}})`,
   an `AnalyserNode` computes mic RMS. `recordUtterance()` stops on trailing silence
@@ -105,9 +105,17 @@ What a press does during a reply:
   `'browser'` (fully-local `speechSynthesis`), `'off'` (silent). `cancelSpeak()` cuts it at once,
   also while the answer is still streaming. `sounding` is true only while a clip or the browser voice
   plays; `reading` lasts from the first sound of a reply to its end or cut, silences included.
-- **Barge-in (opt-in, experimental):** when `barge` is on, a mic monitor runs during playback;
-  sustained over-talk above `BARGE_RMS` for `BARGE_MS` cancels the reply so the loop captures the
-  user. Default **off** — it depends on the mic's echo cancellation and needs on-device tuning.
+- **Early speech:** each sentence of a spoken turn is synthesised as soon as the model has closed it
+  (`pushSpeakDelta`), so the first is heard while the rest is still being written. `measured.firstSoundMs`
+  is the time from the first words of the last reply to its first sound.
+- **Barge-in:** talking over the reply stops it. While something sounds, and for 0.6 s after it, every 40 ms
+  `BargeDetector` (`barge-detector.ts`) gets the loudness in the microphone and the loudness of the clip at that
+  moment (the clip is decoded once more for this). From the two it learns how much later and how loud Nerva's own
+  voice comes back, and only what stays well above that for 360 ms counts as a person. It does not rely on the
+  browser's echo canceller. A clip that cannot be decoded and the browser's own voice have no known loudness:
+  there the bar is higher and the first second only teaches. Talk while Nerva works in silence stops nothing.
+  The switch `talkOver` is on by default. Settings saved before December 2026 hold `barge: "off"`, which every page
+  wrote without being asked; it is not read any more.
 
 ### Settings (persisted in `localStorage['hud.voice']`)
 
@@ -118,7 +126,7 @@ Edited via the ⚙ popover next to the mic (`cockpit.tsx: InputBar`):
 | `mode` | `hands-free` \| `ptt` | `hands-free` | Continuous loop vs. push-to-talk. |
 | `tts` | `server` \| `browser` \| `off` | `server` | `server` = the `/tts` chain (your **cloned** voice *only if XTTS is configured*, else edge); `browser` = local `speechSynthesis`. |
 | `lang` | `auto` \| `ro` \| `en` | `auto` | `auto` follows the HUD language. |
-| `barge` | `off` \| `on` | `off` | Experimental talk-over interrupt. |
+| `talkOver` | `stop` \| `off` | `stop` | What talking over a reply does (**BARGE-IN**). |
 | `wake` | `off` \| `on` | `off` | Opt-in browser `SpeechRecognition` standby for `"hey jarvis"` / `"hey nerva"`. |
 
 The mic respects `JARVIS_MIC_MUTED` (surfaced via `/api/trust/status` → `trust.mic`): when the
@@ -152,9 +160,16 @@ For a mic attached to the **server** (e.g. a computer only for Nerva). Scaffolde
 an optional dependency and real hardware, and **fails silently (logs a warning) when absent** —
 so a headless deploy is unaffected.
 
+A reply is said while the model writes it (`agents/core/voice/early_speech.py`): each closed sentence becomes a clip
+while the one before it plays, and what was said is not said again. `channels.streaming_replies` off, or
+`streaming: false` for `voice` in `llm.channel_overrides`, makes it wait for the whole reply. The hub's microphone has one
+listener at a time (`pipeline.py`): the recorder while somebody speaks, `echo_guard.py` while Nerva does, the wake word
+otherwise. `echo_guard.py` is the twin of `barge-detector.ts` and both are held to `frontend/src/test/barge-cases.json`.
+
 | File | Purpose | Optional dep |
 |------|---------|--------------|
 | `agents/core/voice/pipeline.py` (`VoicePipeline`) | wake → record → STT → orchestrator → TTS → play (`pygame`) | `pyaudio`, `pygame` |
+| `agents/core/voice/early_speech.py` (`SpokenDraft`), `echo_guard.py` (`EchoGuard`) | says a reply while it is written; tells a person from Nerva's own voice | `numpy` |
 | `agents/core/voice/wake_word.py` (`WakeWordDetector`) | always-on "jarvis"/"hub" detection | `openwakeword`, `pyaudio` |
 | `agents/core/voice/cue.py`, `cue_window.py` | the small sign in front of every window while a microphone is open (`voice.mic_cue`) | `tkinter`; on Linux the X library is enough |
 | `agents/core/voice/stt.py` (`STTEngine`) | faster-whisper (CUDA/CPU), RO default | `faster-whisper` (`torch` only to use an NVIDIA card) |
@@ -271,12 +286,13 @@ the fully-local `speechSynthesis` fallback — same honest degradation as the vo
 | `/api/voice/capabilities`, `/tts` (edge-tts) | ✅ | HTTP-only; edge-tts mocked in tests. |
 | `/api/voice/stt` logic | ✅ | `tests/test_voice_stt.py` mocks `HAS_WHISPER` + `_stt_engine` (no model load). |
 | Whisper transcription (real) | ❌ | Needs `faster-whisper` + model download + CPU/GPU. |
-| Browser mic / playback / VAD / barge-in | ❌ | Needs a real browser + audio device. **Verify on your workstation.** |
-| Server-side wake-word + mic capture + `pygame` playback | ❌ | Needs hardware. |
+| Browser playback, recorder, early speech, barge-in over its own echo | ✅ | `npx playwright test -c playwright.voice.config.ts` in `frontend/`: a real Chromium whose microphone hears what the page plays, delayed and without an echo canceller, and the real hub with a slow model. The speech engines are stand-ins and the voices are synthetic. With `NERVA_VOICE_ROOM=pulse` on Linux the sound goes out through a PulseAudio playback device and comes back through a recording device. |
+| Your microphone, loudspeaker and room | ❌ | **Verify on your workstation** (`OWNER_TASKS.md`, Live-mic validation). |
+| Server-side pipeline: early speech, echo, barge-in | ✅ | `tests/test_h527_host_voice.py`: the real hub with stand-ins for the sound libraries, in one simulated room. |
+| Server-side wake-word model + real sound card | ❌ | Needs hardware. |
 | Wyoming protocol framing | ✅ | `tests/test_h12_4_wyoming.py` (offline). |
 
-**The browser loop is verified by `tsc`/`vite build` + the mocked STT test only.** Live audio
-behavior must be confirmed on a real device.
+Speech recognition and how a real room sounds must be confirmed on a real device.
 
 ---
 
@@ -350,8 +366,8 @@ never touched.
 
 ## 6. Known gaps / future work
 
-- **Barge-in tuning** — `BARGE_RMS` / `BARGE_MS` in `voice.ts` need on-device calibration vs. your
-  room + speakers so the assistant doesn't interrupt itself. Currently opt-in/default-off.
+- **A loud loudspeaker beside the microphone.** The detector compares loudness; it does not subtract Nerva's
+  voice from the recording. Somebody who is quieter at the microphone than the loudspeaker is not heard over it.
 - **Browser wake-word** ("hey jarvis" / "hey nerva" with no click) — **opt-in browser standby landed**
   (H5.16): `voice.ts` runs standard `SpeechRecognition` / `webkitSpeechRecognition` standby ONLY when
   `hud.voice.wake === 'on'` (default `'off'`), while the loop is idle and unmuted, with zero third-party
@@ -362,9 +378,8 @@ never touched.
   `core/voice/sentence_stream.py` split a reply into sentences and synthesize/emit each as it's
   ready (opt-in via `voice.sentence_streaming`, default off). **Browser wiring landed too**:
   `voice.ts:speak()` tries `streamTts()` first and falls back cleanly to the whole-reply `/tts`
-  path when the setting is off (409). **Remaining:** a fully token-streamed path (synthesize
-  while the chat is still generating) — the building block for that (`SentenceAggregator`)
-  exists and is tested, but the chat→TTS pipe still resolves the full reply first.
+  path when the setting is off (409). A spoken turn does not need it: its sentences are synthesised
+  one by one while the chat is still being written (early speech, section 2).
 - **No live `voice_state`** — `/status` reports a static `"idle"`; the HUD owns loop state client-side.
 
 ---

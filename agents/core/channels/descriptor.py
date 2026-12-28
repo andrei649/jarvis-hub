@@ -43,6 +43,9 @@ class ChannelDescriptor:
     max_message_length: int | None = None
     #: Can a sent message be edited in place (streaming replies need it)?
     supports_edit: bool = False
+    #: Is a reply heard instead of read? Then it is said sentence by sentence as it is written
+    #: (``begin_stream`` supplies what says it), and nothing said is ever changed.
+    speaks: bool = False
     #: Can the channel carry images / files *outbound*?
     supports_media: bool = False
     #: Kinds of inbound non-text item the adapter recognises — enough to answer

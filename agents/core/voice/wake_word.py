@@ -49,6 +49,9 @@ class WakeWordDetector:
         self.callback = callback
         #: ``(kind, seconds until the next try or None)``, on the event loop.
         self.on_state: Callable[[str, float | None], None] | None = None
+        #: Asked about every frame first. True: somebody else listens now (a recording, or the ear beside
+        #: Nerva's own voice), and no wake word is looked for in it.
+        self.taken: Callable[[bytes], bool] | None = None
         self._backoff = Backoff()
         self._halted = False
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -146,8 +149,18 @@ class WakeWordDetector:
     async def _listen_loop(self):
         """Until the detector stops. Raises when the microphone or the model fails."""
         loop = asyncio.get_running_loop()
+        away = False
         while self._running:
             pcm = await self._read()
+            if self.taken is not None and self.taken(pcm):
+                away = True
+                self._backoff.success()
+                self._report("listening")
+                continue
+            if away:                             # the model remembers seconds of sound; these are from before
+                away = False
+                if callable(reset := getattr(self._owl, "reset", None)):
+                    reset()
             # Model.predict takes 16-bit samples, not the raw byte buffer pyaudio returns.
             frame = np.frombuffer(pcm, dtype=np.int16)
             prediction = await loop.run_in_executor(None, self._owl.predict, frame)
