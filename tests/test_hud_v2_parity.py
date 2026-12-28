@@ -625,6 +625,9 @@ MACHINE_FACING: dict[str, str] = {
         "H354: the owner CLI runs one skill's reality-harness case now (`nerva skills verify`, "
         "agents/cli/nerva.py); the HUD reads the verdict off the capability record "
         "(detail.evidence via /api/capabilities) and does not trigger runs",
+    "/sessions/worktree":
+        "H474: `nerva chat -w NAME` (agents/cli/nerva.py) starts or goes on in a conversation in a git "
+        "worktree; a chat in the app uses /worktree, which does the same for itself",
     "/sessions/continue":
         "explicit owner CLI creation via `nerva sessions continue`; the returned child is "
         "addressed by `nerva chat --session` without changing the HUD default session",

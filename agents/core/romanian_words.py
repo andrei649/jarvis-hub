@@ -149,8 +149,8 @@ COMMANDS: dict[str, str] = {
         "rezumă mesajele vechi și le păstrează pe ultimele; conversația întreagă rămâne salvată",
     "detect, save and run a project's test/build recipe; its evidence":
         "găsește, salvează și rulează testele și construirea unui proiect, cu dovezile lor",
-    "work in a git worktree of your own; list or reclaim the project's trees":
-        "lucrează într-o copie git proprie; arată sau recuperează copiile proiectului",
+    "work in a git worktree of your own, go on in one, list or reclaim them":
+        "lucrează într-o copie git proprie, continuă în una, le arată sau le recuperează",
     "a read-only reviewer sub-agent reviews this conversation's work and diff":
         "un sub-agent care doar citește revizuiește lucrul și diferențele din conversația aceasta",
     "sub-agents that ran, and their results (each delivered once)":

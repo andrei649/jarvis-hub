@@ -1460,6 +1460,41 @@ class ContinueSessionRequest(BaseModel):
         return value
 
 
+class WorktreeSessionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+    session_id: str | None = Field(default=None, pattern=_SESSION_ID)
+    base: str | None = Field(default=None, min_length=1, max_length=240)
+    fetch: StrictBool = False
+
+
+@router.post("/sessions/worktree", dependencies=[Depends(owner_web_principal)])
+async def worktree_session(body: WorktreeSessionRequest):
+    """H474: ``nerva chat -w NAME``. The conversation that works in this git worktree of the project; both are
+    made when they are not there. The hub's current conversation stays where it is."""
+    from agents.core.session_continuation import ContinuationRefused, prepare_session
+    from agents.core.worktree_commands import REFUSED, enter, refused_text
+
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    wanted = {"base": body.base, "ask_remote": body.fetch}
+    try:
+        if body.session_id is None:
+            made = await enter(orch, None, body.name, **wanted)
+        else:
+            await prepare_session(orch, body.session_id)
+            async with orch.turn_lease(body.session_id) as acquired:      # not under a turn that is running
+                if not acquired:
+                    return JSONResponse({"error": "session_busy"}, status_code=409, headers=_NO_STORE)
+                made = await enter(orch, body.session_id, body.name, **wanted)
+    except ContinuationRefused as exc:
+        return JSONResponse({"error": exc.reason}, status_code=exc.status, headers=_NO_STORE)
+    except REFUSED as exc:
+        return JSONResponse({"error": "worktree_refused", "detail": refused_text(exc)[:600]}, status_code=409, headers=_NO_STORE)
+    return JSONResponse(made, headers=_NO_STORE)
+
+
 @router.post("/sessions/continue", dependencies=[Depends(admin_guard)])
 async def continue_session(body: ContinueSessionRequest):
     from agents.core.session_continuation import ContinuationRefused, create_continuation

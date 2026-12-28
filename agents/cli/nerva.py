@@ -1508,6 +1508,7 @@ def build_parser() -> argparse.ArgumentParser:
                "  nerva chat -i            (the interactive chat on this terminal; /keys inside)\n"
                "  nerva chat -i \"look at this\" --image shot.png   (start it with a first message)\n"
                "  nerva chat -i -r latest  (resume; a clean exit prints the id to resume)\n"
+               "  nerva chat -w login --fetch \"fix the login test\"   (in a git worktree of its own)\n"
                "\n"
                "This verb never auto-approves. If the turn queues an action for approval it\n"
                "stays queued: stdout is empty, the exit code is 1, and stderr names what to\n"
@@ -1545,6 +1546,15 @@ def build_parser() -> argparse.ArgumentParser:
     selection.add_argument("-r", "--resume", metavar="SELECTOR", help="exact ID, unique prefix, title, latest, or @claude/@codex")
     selection.add_argument("-c", "--continue", dest="continue_latest", action="store_true",
                            help="use the latest unarchived conversation and print a free recap")
+    chat.add_argument("-w", "--worktree", metavar="NAME",
+                      help="work in the git worktree NAME of the project (llm.project_dir), made when it is not there. "
+                           "Without --session, -r or -c: in the conversation that has that tree, else in a new one")
+    chat.add_argument("--from", dest="worktree_from", metavar="BASE",
+                      help="with -w, for a new tree: the branch, tag or commit it begins at, as in origin/main "
+                           "(the project's current one)")
+    chat.add_argument("--fetch", dest="worktree_fetch", action="store_true",
+                      help="with -w, for a new tree: ask the remote for that branch first (without --from its default "
+                           "branch). This connects to the address of the remote")
     chat.add_argument("--json", action="store_true")
     chat.add_argument("-i", "--interactive", action="store_true",
                       help="an interactive chat on this terminal (H224): Enter sends, Alt+Enter is a "
@@ -10137,6 +10147,36 @@ def _no_message_model(exc: HubError, body: Mapping[str, Any]) -> str:
     return ""
 
 
+def _worktree_misuse(ns: argparse.Namespace) -> str:
+    """H474: why the flags of ``-w`` do not go together, or ""."""
+    if getattr(ns, "worktree", None) is None:
+        given = [flag for flag, name in (("--from", "worktree_from"), ("--fetch", "worktree_fetch")) if getattr(ns, name, None)]
+        return f"{given[0]} belongs to -w NAME" if given else ""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", ns.worktree):
+        return ("-w takes the name of a worktree: letters, digits, dots, dashes and underscores, at most 64. "
+                "The message comes after it")
+    if getattr(ns, "image", None) or getattr(ns, "clipboard_image", False):
+        return "-w cannot go with an image: that turn works on no files"
+    return ""
+
+
+def _enter_worktree(ns: argparse.Namespace, ctx: Context, session: str | None) -> str:
+    """The conversation that works in the tree of ``-w`` (H474), before anything is sent to it.
+    A refusal raises :class:`HubError`: the message then goes nowhere."""
+    body = {"name": ns.worktree, "fetch": bool(getattr(ns, "worktree_fetch", False))}
+    if getattr(ns, "worktree_from", None):
+        body["base"] = ns.worktree_from
+    if session:
+        body["session_id"] = session
+    # A fetch may take the hub two minutes.
+    made = ctx.client().post("/sessions/worktree", body, timeout=180.0)
+    sid = made.get("session_id") if isinstance(made, dict) else None
+    if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", sid):
+        raise HubError(502, "the hub did not say which conversation works in the worktree")
+    ctx.err.write(f"{_plain(made.get('said'), 1200)}\n")
+    return sid
+
+
 def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
     """H224 — `nerva chat -i`: the interactive terminal chat (agents/cli/repl.py)."""
     # H223: MESSAGE, --image and --clipboard-image are the chat's first message.
@@ -10155,6 +10195,9 @@ def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
         ("--save-files", getattr(ns, "save_files", None))) if given]
     if conflicts:
         ctx.err.write(f"-i is the interactive chat; {', '.join(conflicts)} belong to a scripted turn\n")
+        return EXIT_USAGE
+    if why := _worktree_misuse(ns):
+        ctx.err.write(f"{why}\n")
         return EXIT_USAGE
     if not (_is_tty(ctx.inp) and _is_tty(ctx.out)):
         ctx.err.write("-i needs a terminal on stdin and stdout; a script uses `nerva chat MESSAGE`\n")
@@ -10177,6 +10220,12 @@ def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.err.write(f"{_plain(exc, 300)}\n")
             return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
         session = resolved.get("session_id") if isinstance(resolved, dict) else None
+    if ns.worktree is not None:
+        try:
+            session = _enter_worktree(ns, ctx, session)
+        except HubError as exc:
+            ctx.err.write(f"no chat was started: {_plain(exc, 700)}\n")
+            return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
     from .repl import Repl, load_readline
 
     repl = Repl(ctx, session_id=session if isinstance(session, str) and session else None,
@@ -10252,6 +10301,9 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
         if oneshot and ns.json:
             ctx.err.write("-z and --json both own stdout; pick one\n")
             return finish(EXIT_USAGE, status="usage", reason="-z and --json are mutually exclusive")
+        if why := _worktree_misuse(ns):
+            ctx.err.write(f"{why}\n")
+            return finish(EXIT_USAGE, status="usage", reason=why)
         folder = getattr(ns, "save_files", None)
         if folder is not None and not Path(folder).expanduser().is_dir():     # before the message is sent
             why = f"--save-files: {_plain(folder, 300)} is not a folder"
@@ -10314,6 +10366,16 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 return finish(EXIT_FAILED, status="failed", reason=str(exc))
             except HubError as exc:
                 ctx.err.write(f"{exc}\n")
+                return finish(EXIT_AUTH if exc.status in {401, 403} else EXIT_FAILED,
+                              status="unauthorised" if exc.status in {401, 403} else "failed", reason=str(exc))
+        if getattr(ns, "worktree", None) is not None:
+            try:
+                selected_session = _enter_worktree(ns, ctx, selected_session)
+            except HubUnavailable:
+                finish(EXIT_NO_HUB, status="no_hub", reason="no hub is reachable")
+                raise
+            except HubError as exc:
+                ctx.err.write(f"the message was not sent: {_plain(exc, 700)}\n")
                 return finish(EXIT_AUTH if exc.status in {401, 403} else EXIT_FAILED,
                               status="unauthorised" if exc.status in {401, 403} else "failed", reason=str(exc))
         if selected_session:

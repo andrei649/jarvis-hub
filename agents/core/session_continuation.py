@@ -854,6 +854,9 @@ async def create_continuation(orch, source, request, *, child_id=None):
         from .session_runtime import carry_choices
 
         carry_choices(source, created["session_id"], keep=True, once=False)   # H076
+        from .worktrees import move_session_tree
+
+        await asyncio.to_thread(move_session_tree, source, created["session_id"])   # H474: the work goes on there
     return created
 
 

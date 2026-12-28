@@ -1,4 +1,4 @@
-# Session commands: /new, /undo, /retry, /branch, /open, /save, /plan, /loop, /btw, /context, /compress, /sethome, /channels, /verbose, /verify, /model, /reasoning, /personality
+# Session commands: /new, /undo, /retry, /branch, /open, /save, /plan, /loop, /btw, /context, /compress, /sethome, /channels, /verbose, /verify, /worktree, /model, /reasoning, /personality
 
 These commands work in any chat that reaches Nerva: the HUD, `nerva chat`, Telegram and the
 other channels. `/plan`, `/loop`, `/proactive`, `/context`, `/compress`, `/sethome`,
@@ -757,6 +757,49 @@ make git run a program. Commit messages and recipe names that look like instruct
 withheld. The project's AGENTS.md and similar files are presented to the model as untrusted
 notes, never as rules. `/verify coding off` turns it off. The two `/verify` switches are your
 configuration: in managed mode they cannot be changed here.
+
+## /worktree — a copy of the project for this conversation (H474)
+
+```
+/worktree new login                              a tree of its own, from the project's current branch
+/worktree new login --from origin/main           from a branch, tag or commit you name
+/worktree new login --fetch                      ask the remote for its main branch first
+/worktree use login                              go on in a tree that is there
+/worktree off                                    back to the project folder; the tree stays
+/worktree status                                 where this chat works, and what is not committed there
+/worktree list                                   every tree: who works in it, where it began, why it stays
+/worktree prune [--apply]                        remove what is clean and pushed or merged (first a preview)
+/worktree remove login [--archive-ignored]       remove this one, or hear why not
+```
+
+Two chats that change the same files get in each other's way. A git worktree is a second folder of the same
+repository, on a branch of its own: `/worktree new login` makes `.worktrees/login` on the branch `nerva/login` in the
+project (`llm.project_dir`). From the next message this chat reads the project there and its file tools stay inside it.
+A command that it asks for still names its own folder on the card.
+
+- **Where it begins.** The answer names the commit. For a branch of a remote it also says when this computer last heard
+  of it. `--fetch` asks the remote first: this connects to the address in the project's git settings, over `https` to
+  a host on the internet, or to a folder inside your file roots. Nerva gives git no sign-in and follows no redirect,
+  so for a private repository, `ssh` or a host at home run `git fetch` yourself and leave `--fetch` out. When the
+  fetch fails no tree is made. A branch `nerva/login` that is there already is used as it is, and the answer says so.
+- **One chat at a time.** `/worktree use login` is refused while another conversation, a sub-agent or an editor works in
+  the tree, and names the conversation: `/worktree off` there lets it go. An archived chat still holds its tree, a deleted one does
+  not. With several profiles of Nerva on one project, a profile does not know what another one holds. Trees of
+  cards on the board belong to the board.
+- **It keeps what is not committed.** `use` goes on with changed and new files as they are, and counts them for you. A restart of
+  the hub changes nothing. `/new`, `/undo`, `/retry` and `/compress` take the tree along to the new conversation;
+  `/branch` leaves it with the original.
+- **When the folder is gone,** the chat says so and changes no file until `/worktree off`. It does not go on in the
+  project folder by itself.
+- **Removing.** Changes that are not committed, and commits that are neither pushed nor merged, are never removed.
+  Files that git does not know go into an archive first. `prune` keeps a tree with files that git ignores.
+  `/worktree remove login --archive-ignored` lists them and gives you a line with a code. That line archives exactly the
+  files you were shown and removes the tree; when one changed since, it does nothing. Of `node_modules`,
+  `__pycache__` and the caches of pytest, ruff and mypy no copy is made. [More on what keeps a tree](FLAGS.md).
+
+From a terminal, `nerva chat -w login "fix the login test"` does this in one step: it makes the tree and a conversation
+for it, or goes on with the conversation that works there. `--from` and `--fetch` go with a new tree. When it cannot
+have the tree, the message is not sent and the exit code is 1.
 
 ## /processes — programs that run in the background (H302)
 

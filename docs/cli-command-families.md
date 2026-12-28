@@ -72,7 +72,7 @@ another job:
 | `verify` | It runs as part of a conversation about the project. | `/verify` in a chat |
 | `whatsapp` | Telegram is the only messaging platform. | Nothing. |
 | `whatsapp-cloud` | Telegram is the only messaging platform. | Nothing. |
-| `worktree` | It runs as part of a conversation about the project. | `/worktree` in a chat |
+| `worktree` | It runs as part of a conversation about the project. | `nerva chat -w NAME` starts one in a tree; `/worktree` in a chat |
 
 Hermes plugins can add families of their own (`hermes honcho`, `hermes meet`, `hermes photon`,
 `hermes teams-pipeline`). Nerva has none of these. An extension can add a chat command, never a `nerva` command.

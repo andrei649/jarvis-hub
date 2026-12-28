@@ -684,6 +684,24 @@ def _commit_bundle_load() -> None:
         logger.warning("skill bundle loads not recorded in the ledger", exc_info=True)
 
 
+def _tree_of_this_turn(orch, session: str, record: dict) -> None:
+    """H474 — what a conversation in a worktree is told when the folder is gone, and the note that
+    this conversation is saved, for one that took its tree before it was. Blocking."""
+    from . import worktrees
+
+    if not Path(record.get("path") or "").is_dir():
+        from .turn_notices import record_turn_notice
+
+        record_turn_notice("worktree_gone", f"The worktree of this conversation, {record.get('path')}, is gone, so it reads "
+                           "and changes no file. /worktree off moves it back to the project folder.")
+    if record.get("saved") is False:
+        try:
+            if orch.checkpoints.session_row(session) is not None:
+                worktrees.mark_saved(session)
+        except Exception:  # noqa: BLE001 — not known: the tree stays held
+            logger.debug("whether a worktree's conversation is saved could not be read", exc_info=True)
+
+
 async def _begin_project_context(orch) -> None:
     """H594 — read the project's convention files for this turn (the file root's git root
     down to it, and every directory the tools touched this session), off the event loop.
@@ -720,6 +738,8 @@ async def _begin_project_context(orch) -> None:
         from .file_tools import FileScope
 
         record = await asyncio.to_thread(worktrees.session_tree_or_none, session)
+        if record is not None:
+            await asyncio.to_thread(_tree_of_this_turn, orch, session, record)
         if record is None:
             # G11 (H542): an editor conversation (``nerva acp``) works in the editor's
             # folder — bound like a session tree, and like one only inside the file roots.
@@ -736,6 +756,8 @@ async def _begin_project_context(orch) -> None:
                 worktrees.apply_session_tree(None)
                 raise ContinuationRefused(EDITOR_SESSION_CLOSED, 410)
         tree = worktrees.apply_session_tree(record)
+        if tree is None and record is not None and record.get("branch"):
+            workdir = ""                        # its worktree is gone: nothing of the project either
         if tree is not None and FileScope.from_env().root_for(tree) is None:
             tree = worktrees.apply_session_tree(None)    # a tree outside the file roots binds nothing
         if tree is not None and on:

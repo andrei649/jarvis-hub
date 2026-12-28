@@ -2174,6 +2174,11 @@ tree, with the reason on its line, when an untracked file changes after it was a
 the tree, the earlier copy stays in the archive), or when the tree gained an edit, a commit,
 or a new untracked or git-ignored file after it was checked (`changed_since_classified`).
 
+**`/worktree remove NAME`** (H474) does this for one tree and says in words why it is kept. `prune` keeps a
+tree with git-ignored files (`ignored_files`). With `--archive-ignored` the owner is shown them, and the
+line with `--confirm CODE` archives exactly those, within the same limits, and removes the tree. Folders
+that a program fills again (the list below) go without a copy. A file that changed since the list was shown keeps the tree.
+
 The board's own cleanup of a finished Kanban card's tree archives nothing, so a changed,
 untracked, git-ignored or unmentioned file keeps the tree. Ignored caches that a program makes
 again (`__pycache__`, `node_modules`, `.pytest_cache`, `.ruff_cache`, `.mypy_cache`) do not.

@@ -2,16 +2,25 @@
 
 ``/worktree`` (Hermes ``hermes -w`` and ``/worktree``, ``hermes_cli/worktree_ops.py``):
 
-* ``/worktree new [name] [--from <branch>]`` moves this conversation into a git worktree
-  of its own: ``<project>/.worktrees/<name>`` on ``nerva/<name>``, branched from the
-  project's HEAD (or the named local branch). From the next turn the session reads the
-  project from there and its file tools resolve inside it; nothing else moves.
+* ``/worktree new [name] [--from <base>] [--fetch]`` moves this conversation into a git
+  worktree of its own: ``<project>/.worktrees/<name>`` on ``nerva/<name>``, begun at the
+  project's HEAD or at *base*: a branch here, a branch of a remote (``origin/main``), a tag or
+  a commit. ``--fetch`` asks the remote for that branch first (:mod:`.worktree_base`; the
+  remote's default branch when no base is named). The answer names the commit. From the next
+  turn the session reads the project from there and its file tools resolve inside it.
+* ``/worktree use <name>`` goes on in a tree that is there, with whatever is not committed in
+  it. One conversation at a time holds a tree (:func:`worktrees.claim_session_tree`).
 * ``/worktree off`` moves the conversation back; the tree is kept.
+* ``/worktree status`` says where the conversation works, where that tree began and what is not
+  committed there. A conversation whose tree is gone is told so and changes no file until ``off``.
 * ``/worktree list`` classifies every tree of the project: age, size, verdict and why, and
   names the conversation that holds it, or held it and no longer exists (``abandoned``).
 * ``/worktree prune [--apply] [--max-age <hours>]`` shows what a reclaim would remove
   (default) or removes it: only trees that are clean and pushed, never a protected branch,
   a locked tree or one in use; untracked scratch is archived first, never deleted.
+* ``/worktree remove <name> [--archive-ignored [--confirm <code>]]`` does that for one tree and
+  says why not. ``prune`` keeps a tree with git-ignored files. Here the owner is shown them, and
+  with the code of exactly that list they go into the archive and the tree goes.
 
 The project is ``llm.project_dir``. Every git command runs through the shared hardened
 helper (``agents.core.worktrees``): a repository whose config could make git run a program
@@ -38,18 +47,21 @@ import asyncio
 import json
 import logging
 import shlex
+import subprocess  # nosec B404 - its exceptions only
 import time
 from pathlib import Path
 from typing import Any
 
-from . import worktrees
+from . import worktree_base, worktrees
 from .commands import note_outside_words
 from .subagent_delivery import KEPT_OUT
 
 logger = logging.getLogger("jarvis.worktree_commands")
 
-WORKTREE_USAGE = ("Usage: /worktree new [name] [--from <branch>] · /worktree off · /worktree status · "
-                  "/worktree list · /worktree prune [--apply] [--max-age <hours>] [--branches]")
+WORKTREE_USAGE = ("Usage: /worktree new [name] [--from <branch, tag or commit>] [--fetch] · /worktree use <name> · "
+                  "/worktree off · /worktree status · /worktree list · "
+                  "/worktree prune [--apply] [--max-age <hours>] [--branches] · "
+                  "/worktree remove <name> [--archive-ignored]")
 DELEGATIONS_USAGE = "Usage: /delegations [list] · /delegations collect · /delegations resume <id>"
 RECLAIM_INTERVAL_SECONDS = 3600.0
 DEFAULT_RECLAIM_MAX_AGE_HOURS = 72
@@ -145,10 +157,26 @@ class HubOwners(worktrees.Owners):
             session = parents[session]
         return session or None
 
-    def held(self, path: Path) -> str | None:
+    def _users(self, path: Path) -> set[str]:
         if self._failed:
             raise RuntimeError("the approval queue could not be read")
-        users = {row["status"] for row in self._children if Path(row["path"]).resolve() == path}
+        return {row["status"] for row in self._children if Path(row["path"]).resolve() == path}
+
+    def taken(self, path: Path) -> str | None:
+        """An edit that waits for the owner's answer is no holder here: it names its file and
+        changes nothing before that, and the conversation that asked may be the one coming back."""
+        try:
+            if self._users(path) & {"running", "waiting"}:
+                return "a sub-agent works in it. /delegations shows it"
+            reason = self.held(path)
+        except Exception:  # noqa: BLE001 - who works there is not known
+            logger.warning("who works in a worktree could not be read", exc_info=True)
+            return "who works in it could not be read"
+        return {"in_use": "an editor has it open", "project_folder": "it is the project folder itself",
+                "hub_checkout": "the hub itself runs from it"}.get(reason or "")
+
+    def held(self, path: Path) -> str | None:
+        users = self._users(path)
         if "running" in users:
             return "in_use"
         # H491: a sub-agent that waits for the owner goes on in this same tree.
@@ -178,13 +206,7 @@ def _who(row: dict) -> str:
 
 
 def _age(seconds: Any) -> str:
-    if not isinstance(seconds, (int, float)):
-        return "?"
-    if seconds < 3600:
-        return f"{int(seconds // 60)}m"
-    if seconds < 86400:
-        return f"{seconds / 3600:.1f}h"
-    return f"{seconds / 86400:.1f}d"
+    return worktree_base.age(seconds) if isinstance(seconds, (int, float)) else "?"
 
 
 def _size(value: Any) -> str:
@@ -226,8 +248,10 @@ def _row(row: dict, repo: Path) -> str:
     if row.get("verdict") == "removable" and row.get("reason") == "scratch_only" and not row.get("removed"):
         # H053: the preview says what --apply would keep: these files go to an archive first.
         planned = f" — {row.get('untracked')} untracked file(s) would be archived first"
+    began = worktree_base.said(None if row.get("primary") or row.get("removed") else worktrees.tree_record(row["path"]))
     return (f"- {shown} [{row.get('branch') or 'detached'}] age {_age(row.get('age_seconds'))}, "
             f"{_size(row.get('size_bytes'))}: {row.get('verdict')} ({row.get('reason')}){_who(row)}{_landed(row)}"
+            f"{f' — begun at {began}' if began else ''}"
             f"{removed}{archive}"
             f"{planned}")
 
@@ -244,7 +268,7 @@ async def worktree_command(ctx: Any) -> str:
         record = await asyncio.to_thread(worktrees.session_tree_or_none, session)
         if not record:
             return "This conversation works in the project folder itself. /worktree new moves it into its own tree."
-        return f"This conversation works in {record['path']} on {record.get('branch')}. /worktree off moves it back."
+        return await asyncio.to_thread(_status, record)
     repo, why = await asyncio.to_thread(_project, orch)
     if repo is None:
         return f"No worktree: {why}."
@@ -260,13 +284,25 @@ async def worktree_command(ctx: Any) -> str:
             return "This conversation is not in a worktree."
         await asyncio.to_thread(worktrees.set_session_tree, session, None)
         logger.info("session %s left worktree %s", session[:80], record.get("path"))
-        return (f"This conversation is back in the project folder. The tree {record['path']} is kept; "
-                "/worktree prune reclaims it once it is clean and pushed.")
+        if not Path(record["path"]).is_dir():
+            return f"This conversation is back in the project folder. Its tree {record['path']} was gone already."
+        name = Path(record["path"]).name
+        return (f"This conversation is back in the project folder. The tree {record['path']} is kept with everything "
+                f"in it; /worktree use {name} goes on in it, and /worktree prune reclaims it once it is clean and pushed.")
     refusal = worktrees.write_refusal(session_id=session)
     if refusal is not None:
         return f"Nothing changed: {refusal}."
     if action == "new":
         return await _new(orch, session, repo, argv)
+    if action == "use":
+        if len(argv) != 1:
+            return WORKTREE_USAGE
+        try:
+            return _said(await _use(orch, session, repo, argv[0]))
+        except REFUSED as exc:
+            return f"This conversation stays where it is: {refused_text(exc)}"
+    if action == "remove":
+        return await asyncio.to_thread(_remove, orch, session, repo, argv)
     if action == "prune":
         apply, max_age, branches = False, 0.0, False
         while argv:
@@ -308,34 +344,282 @@ def _is_saved(orch: Any, session: str) -> bool:
         return False
 
 
+#: What a git that refuses, fails or takes too long raises here, with the refusals (an ``OSError``).
+REFUSED = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
+
+
+class _MadeOnly(RuntimeError):
+    """The tree was made and the conversation is not in it. The text says so itself."""
+
+
+def refused_text(exc: Exception) -> str:
+    text = "git took too long there" if isinstance(exc, subprocess.TimeoutExpired) else str(exc) or type(exc).__name__
+    return text if text.endswith((".", "`")) else f"{text}."
+
+
+def _name(name: str) -> str:
+    if not worktrees.valid_name(name):
+        raise ValueError("A worktree name is letters, digits, dots, dashes and underscores (at most 64).")
+    return name
+
+
+def _of_the_board(branch: str | None) -> bool:
+    return (branch or "").startswith(worktrees.KANBAN_PREFIX)
+
+
+def _there(repo: Path, name: str) -> worktrees.Tree:
+    """The tree *name* of the project, with its folder, or why there is none to work in."""
+    path = (repo / worktrees.TREES_DIR / _name(name)).resolve()
+    tree = next((t for t in worktrees.list_trees(repo) if Path(t.path) == path and not t.primary), None)
+    if tree is None:
+        raise worktrees.WorktreeRefused(f"there is no tree {name}. /worktree list shows them, /worktree new {name} makes it")
+    if not path.is_dir():
+        raise worktrees.WorktreeRefused(f"the folder of {name} is gone. /worktree prune --apply lets git forget it, and the "
+                                        "commits stay on its branch")
+    if _of_the_board(tree.branch):
+        raise worktrees.WorktreeRefused(f"{name} belongs to a card of the board, which hands it out and cleans it up")
+    return tree
+
+
+def _facts(tree: worktrees.Tree) -> dict:
+    """What there is to say about a tree: where it began and what is in it that no commit holds."""
+    record = worktrees.tree_record(tree.path) or worktree_base.left_trunk(tree.path)
+    state = worktrees.tree_state(tree.path, base=(record or {}).get("base") or None)
+    return {"path": tree.path, "branch": tree.branch or "", "made": False, "begun_at": worktree_base.said(record),
+            "base": (record or {}).get("base") or "", "changed": len(state["tracked_changes"]),
+            "new_files": len(state["untracked"]), "commits": state["unpushed"] if record else -1}
+
+
+def _count(number: int, one: str) -> str:
+    return f"{number} {one}{'' if number == 1 else 's'}"
+
+
+def _in_it(facts: dict) -> str:
+    """The two sentences of :func:`_facts`."""
+    begun = f" It began at {facts['begun_at']}." if facts["begun_at"] else " Where it began is not known."
+    if facts["made"]:
+        return begun
+    open_ = [_count(facts[key], what) for key, what in (("changed", "changed file"), ("new_files", "new file")) if facts[key]]
+    since = f"{_count(facts['commits'], 'commit')} since then" if facts["commits"] > 0 else ""
+    there = f"{' and '.join(open_)} not committed" if open_ else "nothing that is not committed"
+    return f"{begun} In it: {there}{f', {since}' if since else ''}."
+
+
+def _status(record: dict) -> str:
+    path = Path(record["path"])
+    if not path.is_dir():
+        return (f"The tree of this conversation, {path}, is gone. It reads and changes no file until /worktree off moves "
+                "it back to the project folder.")
+    try:
+        said = _in_it(_facts(worktrees.Tree(path=str(path), branch=record.get("branch"))))
+    except REFUSED:       # git cannot say now; where it works is known
+        said = ""
+    return f"This conversation works in {path} on {record.get('branch') or 'no branch'}.{said} /worktree off moves it back."
+
+
+def _said(facts: dict) -> str:
+    left = f" The tree it was in, {facts['left']}, is kept." if facts.get("left") else ""
+    return (f"This conversation now works in its own tree: {facts['path']} on {facts['branch'] or 'no branch'}.{_in_it(facts)}{facts.get('note', '')}{left} "
+            "From the next message its file tools and project context are there. /worktree off moves it back.")
+
+
+def _binding(orch: Any, session: str, repo: Path, tree: worktrees.Tree, base: str) -> dict:
+    return {"path": tree.path, "repo": str(repo), "branch": tree.branch, "base": base or tree.head,
+            "created_at": time.time(), "saved": _is_saved(orch, session)}
+
+
+async def _use(orch: Any, session: str, repo: Path, name: str) -> dict:
+    def work() -> dict:
+        tree = _there(repo, name)
+        before = worktrees.session_tree(session)
+        facts = _facts(tree)
+        worktrees.claim_session_tree(session, _binding(orch, session, repo, tree, facts["base"]), HubOwners(orch))
+        if before and Path(before["path"]).is_dir() and Path(before["path"]).resolve() != Path(tree.path):
+            facts["left"] = before["path"]
+        logger.info("session %s goes on in worktree %s", session[:80], tree.path)
+        return facts
+
+    return await asyncio.to_thread(work)
+
+
+async def _make(orch: Any, session: str, repo: Path, name: str, spec: str | None, ask_remote: bool) -> dict:
+    """A new tree *name* for *session*, from *spec*; raises with the reason, and has then made none."""
+    def work() -> dict:
+        existing = worktrees.session_tree(session)
+        if existing:
+            raise worktrees.WorktreeRefused(f"This conversation already works in {existing['path']}. /worktree off first")
+        path, branch = repo / worktrees.TREES_DIR / _name(name), f"nerva/{name}"
+        if any(Path(t.path) == path.resolve() for t in worktrees.list_trees(repo)):
+            _there(repo, name)                       # its folder is gone, or it is a card's: that is the reason
+            raise worktrees.WorktreeRefused(f"{name} exists already. /worktree use {name} goes on in it")
+        note = ""
+        if worktrees.git_out(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"):
+            if spec or ask_remote:
+                raise worktrees.WorktreeRefused(f"the branch {branch} exists already and stays where it is. Choose another "
+                                                "name, or leave --from and --fetch out to go on with that branch")
+            facts, commit = worktree_base.left_trunk(repo, f"refs/heads/{branch}") or {}, "HEAD"
+            note = f" The branch {branch} was there already: the tree goes on with its commits."
+        else:
+            base = worktree_base.resolve_base(repo, spec, ask_remote=ask_remote)
+            facts, commit = base.record(), base.sha
+            if base.behind:
+                note = (f" {base.upstream} is {_count(base.behind, 'commit')} ahead of it, as this computer last heard; "
+                        f"--from {base.upstream} --fetch begins at the newest.")
+        worktrees.acquire(path)                      # nobody else takes it between these steps
+        try:
+            tree = worktrees.create(repo, path, branch, base=commit)
+            try:
+                worktrees.remember_tree(tree.path, facts)
+                worktrees.claim_session_tree(session, _binding(orch, session, repo, tree, facts.get("base") or ""),
+                                             HubOwners(orch), leased=1)
+            except REFUSED as exc:
+                raise _MadeOnly(f"The tree {name} was made, but this conversation is not in it: {refused_text(exc)} "
+                                f"/worktree use {name} tries again.") from exc
+        finally:
+            worktrees.release(path)
+        logger.info("session %s moved into worktree %s", session[:80], tree.path)
+        return {"path": tree.path, "branch": tree.branch, "made": True, "begun_at": worktree_base.said(facts),
+                "base": facts.get("base") or "", "changed": 0, "new_files": 0, "commits": 0, "note": note}
+
+    return await asyncio.to_thread(work)
+
+
 async def _new(orch: Any, session: str, repo: Path, argv: list[str]) -> str:
-    name, base = None, "HEAD"
+    name, base, ask_remote = None, None, False
     while argv:
         word = argv.pop(0)
         if word == "--from" and argv:
             base = argv.pop(0)
-        elif name is None:
+        elif word == "--fetch":
+            ask_remote = True
+        elif name is None and not word.startswith("-"):
             name = word
         else:
             return WORKTREE_USAGE
-    name = name or time.strftime("s-%Y%m%d-%H%M%S")
-    if not worktrees.valid_name(name):
-        return "A worktree name is letters, digits, dots, dashes and underscores (at most 64)."
-    existing = await asyncio.to_thread(worktrees.session_tree_or_none, session)
-    if existing:
-        return f"This conversation already works in {existing['path']}. /worktree off first."
-    path, branch = repo / worktrees.TREES_DIR / name, f"nerva/{name}"
     try:
-        tree = await asyncio.to_thread(worktrees.create, repo, path, branch, base=base)
-    except (worktrees.WorktreeRefused, ValueError, RuntimeError) as exc:
-        return f"No worktree was made: {exc}"
-    await asyncio.to_thread(worktrees.set_session_tree, session, {
-        "path": tree.path, "repo": str(repo), "branch": branch, "base": tree.head,
-        "created_at": time.time(), "saved": await asyncio.to_thread(_is_saved, orch, session)})
-    logger.info("session %s moved into worktree %s", session[:80], tree.path)
-    return (f"This conversation now works in its own tree: {tree.path} on {branch} "
-            f"(from {base}). From the next message its file tools and project context are there. "
-            "/worktree off moves it back.")
+        return _said(await _make(orch, session, repo, name or time.strftime("s-%Y%m%d-%H%M%S"), base, ask_remote))
+    except _MadeOnly as exc:
+        return str(exc)
+    except REFUSED as exc:
+        return f"No worktree was made: {refused_text(exc)}"
+
+
+async def enter(orch: Any, session: str | None, name: str, *, base: str | None = None, ask_remote: bool = False) -> dict:
+    """``nerva chat -w NAME`` (H474): the tree *name*, made when it is not there, and the conversation
+    that works in it. Without *session* that is the one that holds the tree already, else a new
+    one; the hub's current conversation stays where it is. Raises with the reason."""
+    from uuid import uuid4
+
+    from .session_commands import discard
+
+    refusal = worktrees.write_refusal(session_id=session)
+    if refusal is not None:
+        raise worktrees.WorktreeRefused(refusal)
+    repo, why = await asyncio.to_thread(_project, orch)
+    if repo is None:
+        raise worktrees.WorktreeRefused(why)
+    path = (repo / worktrees.TREES_DIR / _name(name)).resolve()
+    there = await asyncio.to_thread(lambda: any(Path(t.path) == path for t in worktrees.list_trees(repo)))
+    if there and (base or ask_remote):
+        raise worktrees.WorktreeRefused(f"the tree {name} exists already and keeps the commit it began at. Leave out where it "
+                                        "should begin to go on in it, or choose another name")
+    if session is None and there:
+        session = await asyncio.to_thread(worktrees.open_holder, path, HubOwners(orch))
+    fresh = session is None
+    if session is None:
+        session = f"session_{uuid4().hex}"
+        await orch.memory.new_session(session, startup_placeholder=True, select=False)
+        await asyncio.to_thread(orch.memory.conversation._save_snapshot, session)
+    try:
+        facts = await (_use(orch, session, repo, name) if there else _make(orch, session, repo, name, base, ask_remote))
+    except BaseException:
+        if fresh:
+            await asyncio.shield(discard(orch, session))
+        raise
+    return {**facts, "session_id": session, "said": _said(facts)}
+
+
+# ── /worktree remove: one tree, with the owner looking ───────────────────────
+
+#: Why a tree stays, in words and with what to do about it, by the reason of its row.
+_KEPT = {
+    "in_use": "a conversation, a sub-agent or an editor works in it. /worktree list names it",
+    "waiting_for_approval": "an edit or a command in it waits for your answer",
+    "uncommitted_changes": "it has changes that are not committed. Commit them there, or undo them, first",
+    "unpushed_commits": "it has commits that are neither pushed nor merged. Push or merge its branch first",
+    "push_state_unknown": "whether its commits are kept elsewhere is not known",
+    "locked": "it is locked. `git worktree unlock` opens it",
+    "protected_branch": "its branch is a protected one",
+    "detached_head": "it is on no branch, so its commits could be lost",
+    "files_hidden_from_git": "it holds files that git status does not mention (assume-unchanged, skip-worktree, a submodule)",
+    "ignored_files": "it holds files that git ignores. /worktree remove {name} --archive-ignored shows them",
+    "changed_since_shown": "what is in it changed since you were shown the list. Ask again without --confirm",
+    "changed_since_classified": "something in it changed just now",
+    "project_folder": "it is the project folder",
+    "hub_checkout": "the hub itself runs from it",
+}
+_SHOWN = 20
+
+
+def _remove(orch: Any, session: str, repo: Path, argv: list[str]) -> str:
+    name, ignored_too, code = None, False, None
+    while argv:
+        word = argv.pop(0)
+        if word == "--archive-ignored":
+            ignored_too = True
+        elif word == "--confirm" and argv:
+            code = argv.pop(0)
+        elif name is None and not word.startswith("-"):
+            name = word
+        else:
+            return WORKTREE_USAGE
+    if name is None or (code is not None and not ignored_too):
+        return WORKTREE_USAGE
+    try:
+        tree, owners = _there(repo, name), HubOwners(orch)
+        if Path((worktrees.session_tree(session) or {}).get("path") or "/").resolve() == Path(tree.path):
+            return f"The tree {name} is kept: this conversation works in it. /worktree off first."
+        if ignored_too and code is None:
+            owners.refresh()
+            row = worktrees.classify(repo, tree, owners=owners, ignored_too=True)
+            return _plan_said(name, worktrees.removal_plan(tree.path)) if row["verdict"] == "removable" else _kept(name, row)
+        row = worktrees.reclaim(repo, tree.path, owners=owners, confirm=code)
+    except REFUSED as exc:
+        return f"Nothing was removed: {refused_text(exc)}"
+    if not row["removed"]:
+        return _kept(name, row)
+    archive = f" The files that were not in git are in {row['archive']}." if row.get("archive") else ""
+    branch = (f" Its branch {row['branch']} was merged and is gone too." if row.get("branch_deleted")
+              else f" Its branch {row['branch']} stays.")
+    return f"The tree {name} is removed.{archive}{branch}"
+
+
+def _kept(name: str, row: dict) -> str:
+    reason = str(row.get("reason"))
+    why = _KEPT.get(reason) or worktrees.SCRATCH_KEPT.get(reason) or reason.replace("_", " ")
+    archive = f" A copy of its files is in {row['archive']}." if row.get("archive") else ""
+    return f"The tree {name} is kept: {refused_text(ValueError(why.format(name=name)))}{archive}"
+
+
+def _plan_said(name: str, plan: dict) -> str:
+    note_outside_words()               # H443: the names of files, which a program may have chosen
+    if plan["refused"]:
+        return (f"The tree {name} is kept: {worktrees.SCRATCH_KEPT[plan['refused']]}. The archive takes "
+                f"{worktrees.ARCHIVE_MAX_FILES:,} files and {_size(worktrees.ARCHIVE_MAX_BYTES)}; delete there yourself what "
+                "you do not need, then ask again.")
+    lines = [f"What removing the tree {name} would do (nothing was removed):"]
+    if plan["files"]:
+        lines.append(f"- {_count(len(plan['files']), 'file')} that git does not hold ({_size(plan['bytes'])}) would go into an "
+                     "archive in Nerva's data folder; keys in them stay readable there:")
+        lines += [f"  - {json.dumps(file, ensure_ascii=True)}" for file in plan["files"][:_SHOWN]]
+        if len(plan["files"]) > _SHOWN:
+            lines.append(f"  - and {len(plan['files']) - _SHOWN} more")
+    if plan["caches"]:
+        shown = ", ".join(json.dumps(folder, ensure_ascii=True) for folder in plan["caches"][:_SHOWN])
+        more = f" and {len(plan['caches']) - _SHOWN} more" if len(plan["caches"]) > _SHOWN else ""
+        lines.append(f"- deleted without a copy, because a program makes them again: {shown}{more}")
+    lines.append(f"To do exactly this: /worktree remove {name} --archive-ignored --confirm {plan['code']}")
+    return "\n".join(lines)
 
 
 async def opportunistic_reclaim(orch: Any, *, authorizer: Any = None, now: float | None = None,
@@ -489,5 +773,5 @@ async def delegations_command(ctx: Any) -> str:
     return DELEGATIONS_USAGE
 
 
-__all__ = ["DELEGATIONS_USAGE", "WORKTREE_USAGE", "delegations_command", "opportunistic_reclaim",
+__all__ = ["DELEGATIONS_USAGE", "REFUSED", "WORKTREE_USAGE", "delegations_command", "enter", "opportunistic_reclaim", "refused_text",
            "worktree_command"]

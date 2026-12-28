@@ -1,10 +1,10 @@
 ---
 summary: Let Nerva read and change files in the folders you name, run commands and scripts, and give work to a coding agent of your choice.
 pages: /v2/console/processes, /v2/console/files, /v2/console/outside-agents, /v2/console/sandbox, /v2/console/code-intel, /v2/console/decision-inbox
-commands: nerva processes list, nerva processes show, nerva processes stop, nerva processes restart, nerva outside add, nerva outside login, nerva outside run, nerva outside show, nerva lsp list, nerva lsp install, nerva lsp trust, nerva kernel explain
+commands: nerva chat, nerva processes list, nerva processes show, nerva processes stop, nerva processes restart, nerva outside add, nerva outside login, nerva outside run, nerva outside show, nerva lsp list, nerva lsp install, nerva lsp trust, nerva kernel explain
 settings: llm.tool_loop_enabled, llm.project_dir, llm.execute_code, llm.execute_code_image, security.sandbox_timeout, security.sandbox_memory
 variables: NERVA_FILE_TOOLS, NERVA_FILE_ROOTS, NERVA_FILE_WRITE_ROOTS, NERVA_TERMINAL_TARGETS, NERVA_TERMINAL_LOCAL_HOST, NERVA_TERMINAL_LOCAL_ROOTS
-tests: tests/test_file_tools.py, tests/test_h505_file_tool_confinement.py, tests/test_local_transport.py, tests/test_h302_background_processes.py, tests/test_code_tools.py, tests/test_h421_outside_agents.py, tests/test_lsp_rows.py, tests/test_h405_verification_gate.py, frontend/src/panels/files.test.tsx, tests/test_h216_file_preview.py
+tests: tests/test_file_tools.py, tests/test_h505_file_tool_confinement.py, tests/test_local_transport.py, tests/test_h302_background_processes.py, tests/test_code_tools.py, tests/test_h421_outside_agents.py, tests/test_lsp_rows.py, tests/test_h405_verification_gate.py, frontend/src/panels/files.test.tsx, tests/test_h216_file_preview.py, tests/test_h474_worktree_lifecycle.py
 ---
 # Files, terminal and code
 
@@ -19,6 +19,7 @@ Nerva can work in folders of yours: look for something, change a file, run the t
 - **Goes on when a test fails.** When a check of the project fails after a change, the model gets the turn back and repairs it, or says what still fails. The line under the answer says when changed code was not checked. `/verify on-stop off` in a chat stops the first, and `/verify ledger` lists the checks that ran.
 - **Runs a script it wrote** in a container, without your files and without the internet, to count or compare a lot of data. This needs no yes from you.
 - **Checks code after a change** with a language server, and tells the model which new mistakes the change brought in.
+- **Gives a chat its own copy of a git project.** After `/worktree new login`, this chat changes files in a second folder on a branch of its own, so two chats do not get in each other's way. `/worktree use login` goes on there later, with whatever is not committed.
 - **Gives a task to a coding agent of another maker**, which works on its own copy of your project. You get its changes as a branch of git and merge them if you like them.
 - **Shows files in the app.** Under **Settings → Files** you look into folders that you list in `NERVA_FILE_BROWSER_DIRS`: read a text, see a picture, play a sound or a video, download and upload. **show beside the conversation** keeps a file in view while you chat. Renaming and deleting there make a request. This page does not work on Windows.
 
@@ -62,9 +63,19 @@ nerva lsp trust /home/me/project
 
 After a change with a mistyped name, the model then reads `"itens" is not defined`, with the line.
 
+To start a chat in its own copy of the project, begun at the newest main branch, and to go on in it later:
+
+```bash
+nerva chat -w login --fetch "Fix the login test."
+nerva chat -w login "Now add one for a wrong password."
+```
+
+The first line says where the copy is and at which commit it began.
+
 ## Limits
 
 - As shipped there are no file tools and no terminal: you switch them on as above. `NERVA_FILE_WRITE_ROOTS` keeps changes to fewer folders than reading. `NERVA_ACTION_KERNEL` also lets steps that can be undone run without a request.
+- One chat at a time works in a copy of a project. `--fetch` connects to the address of the project's remote; Nerva gives it no sign-in, so for a private repository run `git fetch` yourself and leave `--fetch` out. Work that is not committed, pushed or merged is never removed with a copy.
 - A command starts in the folder you named, but it runs with your rights and can reach the rest of the computer. Read it before you say yes. Commands run only while the [approval mode](tasks-and-approvals.md) is **Auto**.
 - A command is one program with its arguments. For `&&` or a pipe, Nerva has to write a script first. A command that does not run in the background is ended after a minute, or after up to ten when the request says so.
 - At most eight programs run in the background, each for a day at most. They end with Nerva, and with `/pause` in a chat. **Stop all agents** in the app does not end them.
@@ -75,6 +86,7 @@ After a change with a mistyped name, the model then reads `"itens" is not define
 ## More
 
 - [Coding agents of other makers](../OUTSIDE_AGENTS.md)
+- [A copy of the project for one chat](../SESSION_COMMANDS.md#worktree--a-copy-of-the-project-for-this-conversation-h474)
 - [Programs in the background](../SESSION_COMMANDS.md#processes--programs-that-run-in-the-background-h302)
 - [Every switch for files, terminal and code](../FLAGS.md)
 - [Tasks and approvals](tasks-and-approvals.md)

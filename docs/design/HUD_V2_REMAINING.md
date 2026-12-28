@@ -2027,3 +2027,6 @@ owner's. The panel that issues capability tokens is now named Capability tokens.
 December 24 (H421). Console → Build → Outside Agents (`/v2/console/outside-agents`, `frontend/src/panels/outside-agents.tsx`) lists the
 owner's outside agents and their runs, adds and removes one, starts one with a task and stops it: the five owner's routes under
 `/api/outside-agents`, and `POST /api/subagents/{spawn_id}/stop`. Native mobile has none of them.
+
+December 28 (H474). `POST /sessions/worktree` starts a conversation in a git worktree of the project, or goes on in the one
+that is there, for `nerva chat -w NAME`. The desktop has no form for it: `/worktree` in its chat does the same. Native mobile has neither.

@@ -2500,9 +2500,10 @@ def build_default_registry() -> CommandRegistry:
                                    verify_command, tier=ADMIN,
                                    usage="[status|detect|save|run [phases]|start|stop|ledger] [path] | on-stop failed|on|off | coding auto|on|off"))
     # G18 — worktrees (H474), the read-only reviewer (H404), durable delegation results (H401).
-    registry.register(SlashCommand("worktree", "work in a git worktree of your own; list or reclaim the project's trees",
+    registry.register(SlashCommand("worktree", "work in a git worktree of your own, go on in one, list or reclaim them",
                                    worktree_command, tier=ADMIN,
-                                   usage="new [name] [--from <branch>] | off | status | list | prune [--apply] [--max-age <h>]"))
+                                   usage="new [name] [--from <base>] [--fetch] | use <name> | off | status | list | "
+                                         "prune [--apply] [--max-age <h>] | remove <name> [--archive-ignored]"))
     registry.register(SlashCommand("review", "a read-only reviewer sub-agent reviews this conversation's work and diff",
                                    review_command, tier=ADMIN, usage="[--branch <name>] [--wait] [focus]"))
     registry.register(SlashCommand("delegations", "sub-agents that ran, and their results (each delivered once)",

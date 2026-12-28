@@ -11,7 +11,8 @@ Three callers make and reclaim git worktrees, and they all go through here:
   (:mod:`agents.core.child_terminal`).
 * **Owner sessions** (H474, ``/worktree new``): a conversation is moved into its own
   tree on ``nerva/<name>``; its turns read the project from there and its file tools
-  resolve inside it until ``/worktree off``.
+  resolve inside it until ``/worktree off``. Another conversation, or the same one later,
+  goes on in it with ``/worktree use`` (:func:`claim_session_tree`: one holder at a time).
 
 Adapted from Hermes ``hermes_cli/worktree_ops.py`` (MIT): the ``.worktrees`` layout, the
 classification of every tree by age, size, verdict and reason, protected branches, and
@@ -24,8 +25,8 @@ asks :func:`agents.core.verify.workspace.config_refusal` — the G5 allowlist of
 — and refuses a repository whose config holds anything else. The commands then run with
 G5's command-line overrides (hooks to ``/dev/null``, no fsmonitor, no external diff, no
 signatures, no ssh command, every transport refused, no credential helper), no system or
-global config, no terminal prompt, a deadline and a bounded output. There is no fetch:
-a tree branches from the local HEAD (or a branch the owner names).
+global config, no terminal prompt, a deadline and a bounded output. Only an owner's
+``--fetch`` opens one transport again, for one ``git fetch`` (:mod:`agents.core.worktree_base`).
 
 **Nothing is removed unless it is clean and pushed.** A tree with a staged or modified
 tracked file, a commit that no remote-tracking ref (or, with no remote, the trunk) holds,
@@ -60,6 +61,7 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import hashlib
 import json
 import logging
 import os
@@ -81,11 +83,16 @@ from agents.core.security.store_seal import open_text, seal_text
 logger = logging.getLogger("jarvis.worktrees")
 
 GIT_TIMEOUT = 15.0
+#: Writing or deleting every file of a tree; a git that is stopped halfway leaves half a tree.
+GIT_TREE_TIMEOUT = 180.0
 GIT_OUTPUT = 256_000
 #: The same for the list of every tracked file, which is long in a large project.
 GIT_INDEX_OUTPUT = 64_000_000
 #: Where a repository's managed trees live (Hermes's layout).
 TREES_DIR = ".worktrees"
+#: Folders a program fills again by itself. When git ignores them they are not kept: not by the
+#: board for a finished card's tree, and not when the owner removes a tree with its ignored files.
+CACHES = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules"})
 #: Branches that are never removed, whatever their state (fnmatch patterns).
 PROTECTED_BRANCHES = ("main", "master", "trunk", "develop", "dev", "release/*", "production", "prod")
 #: Branch prefixes Nerva generates; only these are deleted after a tree is removed.
@@ -191,14 +198,17 @@ def _collect(proc: subprocess.Popen, deadline: float, limit: int) -> tuple[bytes
 
 
 def run_git(cwd: Path | str, *args: str, mutate: bool = False, timeout: float = GIT_TIMEOUT,
-            limit: int = GIT_OUTPUT) -> subprocess.CompletedProcess:
+            limit: int = GIT_OUTPUT, network: str = "") -> subprocess.CompletedProcess:
     """Run one fixed git command in *cwd* with the G5 overrides and a clean environment.
-    Output (stdout and stderr merged) is bounded; an overflow is exit code 1."""
+    Output (stdout and stderr merged) is bounded; an overflow is exit code 1. *network* is the
+    host it may connect to (:mod:`.worktree_base`): it then takes the declared way out, and where
+    the owner restricts and it cannot be held to that, it does not start (``OSError``)."""
     from agents.core.security import child_network
 
     argv = _argv(*args)
-    with child_network.popen_own("git", argv, cwd=str(cwd), env=_env(mutate), stdin=subprocess.DEVNULL,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+    start = (lambda *a, **kw: child_network.popen(*a, **kw)[0]) if network else child_network.popen_own
+    with start("git", argv, cwd=str(cwd), env=_env(mutate), stdin=subprocess.DEVNULL,
+               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
         deadline = time.monotonic() + timeout
         output, complete = _collect(proc, deadline, limit)
         if not complete:
@@ -343,7 +353,7 @@ def create(repo: Path | str, path: Path | str, branch: str, *, base: str = "HEAD
     _require_inside(repo, path)                  # again, now that the parent exists
     if path.parent == repo / TREES_DIR:
         _exclude_trees_dir(repo)
-    result = run_git(repo, *args, mutate=True)
+    result = run_git(repo, *args, mutate=True, timeout=GIT_TREE_TIMEOUT)
     if result.returncode:
         raise RuntimeError(f"git worktree add failed: {result.stdout.strip()[:300]}")
     head = git_out(path, "rev-parse", "HEAD")
@@ -444,7 +454,7 @@ def hidden_files(path: Path | str) -> list[str]:
     return found
 
 
-def _trunks(path: Path | str) -> list[str]:
+def trunks(path: Path | str) -> list[str]:
     """The branches work is merged into: main, master or trunk here, and the remote's default one."""
     here = next((ref for ref in ("refs/heads/main", "refs/heads/master", "refs/heads/trunk")
                  if git_out(path, "rev-parse", "--verify", "--quiet", ref)), None)
@@ -471,21 +481,21 @@ def merge_state(path: Path | str, ref: str = "HEAD") -> tuple[str, str]:
     """``(state, trunk)`` (H053): whether the work on *ref* is in the branch it would be merged into.
     ``merged``: the trunk holds its commits. ``squash_merged``: the trunk holds what they changed,
     as one commit. Otherwise ``not_merged``, or ``unknown`` when git could not tell. Reads only."""
-    trunks = _trunks(path)
+    found = trunks(path)
     try:
-        for trunk in trunks:
+        for trunk in found:
             code = run_git(path, "merge-base", "--is-ancestor", ref, trunk).returncode
             if code == 0:
                 return MERGED, _short(trunk)
             if code != 1:
                 return UNKNOWN, _short(trunk)
         if ref == "HEAD":
-            for trunk in trunks:
+            for trunk in found:
                 if _squashed(path, trunk):
                     return SQUASH_MERGED, _short(trunk)
     except (OSError, subprocess.SubprocessError):
         return UNKNOWN, ""
-    return (NOT_MERGED, _short(trunks[0])) if trunks else (UNKNOWN, "")
+    return (NOT_MERGED, _short(found[0])) if found else (UNKNOWN, "")
 
 
 def _short(ref: str) -> str:
@@ -525,6 +535,10 @@ class Owners:
         """Why something else holds the tree (a row's reason), or None."""
         return None
 
+    def taken(self, path: Path) -> str | None:
+        """Why no conversation may work in the tree now (a sentence), other conversations apart, or None."""
+        return None
+
 
 def _hold(path: Path, owners: Owners, row: dict[str, Any]) -> str | None:
     """Why *path* is held now, or None. Fills the row's ``sessions`` and ``abandoned``."""
@@ -554,9 +568,11 @@ def _made_here(repo: Path | str, tree: Tree) -> bool:
 
 
 def classify(repo: Path | str, tree: Tree, *, now: float | None = None, min_age_seconds: float = 0.0,
-             base: str | None = None, owners: Owners | None = None, automatic: bool = False) -> dict[str, Any]:
+             base: str | None = None, owners: Owners | None = None, automatic: bool = False,
+             ignored_too: bool = False) -> dict[str, Any]:
     """One tree's row: age, size, verdict (``removable`` or ``keep``) and the reason.
-    *automatic*: nobody is there to look at the row, so whatever needs an owner is kept."""
+    *automatic*: nobody is there to look at the row, so whatever needs an owner is kept.
+    *ignored_too*: the owner asks for this one tree with its git-ignored files (H474)."""
     now = time.time() if now is None else now
     path = Path(tree.path)
     row: dict[str, Any] = {"path": tree.path, "branch": tree.branch, "head": (tree.head or "")[:12],
@@ -606,7 +622,7 @@ def classify(repo: Path | str, tree: Tree, *, now: float | None = None, min_age_
     row["ignored"] = len(state["ignored"])
     if state["tracked_changes"]:
         return verdict("keep", "uncommitted_changes")
-    if state["ignored"]:
+    if state["ignored"] and not ignored_too:
         # git's own removal deletes ignored files; scratch is never deleted, so keep it.
         return verdict("keep", "ignored_files")
     if hidden:
@@ -657,7 +673,7 @@ def _identity(info: os.stat_result) -> tuple[int, ...]:
 
 #: H053 — why a tree's untracked scratch cannot be archived, by the reason the tree's row
 #: names (it is then kept, in the preview and by ``--apply`` alike), and the archive's words.
-_SCRATCH_KEPT = {
+SCRATCH_KEPT = {
     "scratch_too_many_files": "too much untracked scratch to archive; the tree is kept",
     "scratch_outside_tree": "an untracked path points outside the tree; the tree is kept",
     "nested_repository": ("an untracked folder holds its own repository (or an entry is not a file); "
@@ -669,7 +685,7 @@ _SCRATCH_KEPT = {
 def _scratch_check(tree_path: Path,
                    files: list[str]) -> tuple[str | None, list[Path], dict[str, tuple[int, ...]]]:
     """Whether the untracked *files* of *tree_path* (resolved; the names as git lists them)
-    can be archived: ``(None, members, identities)``, or the :data:`_SCRATCH_KEPT` reason
+    can be archived: ``(None, members, identities)``, or the :data:`SCRATCH_KEPT` reason
     the archive refuses them for. One rule for :func:`classify` and the archive, so the
     preview says what ``--apply`` does: more than :data:`ARCHIVE_MAX_FILES` entries or
     :data:`ARCHIVE_MAX_BYTES`, a path outside the tree, or an entry that is neither a file
@@ -714,7 +730,7 @@ def _archive_scratch(tree_path: Path | str, files: list[str],
     tree_path = Path(tree_path).resolve()
     refused, members, identities = _scratch_check(tree_path, files)
     if refused is not None:
-        raise WorktreeRefused(_SCRATCH_KEPT[refused])
+        raise WorktreeRefused(SCRATCH_KEPT[refused])
     root = Path(root) if root is not None else archive_root()
     root.mkdir(parents=True, exist_ok=True)
     stem = f"{tree_path.name}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
@@ -778,25 +794,48 @@ def _drop_archived(tree_path: Path, identities: dict[str, tuple[int, ...]]) -> b
     return True
 
 
-def _still_clean(path: Path, *, base: str | None = None) -> bool:
+def ignored_files(path: Path | str) -> tuple[list[str], list[str]]:
+    """``(files, caches)`` of what git ignores in the tree: every file by its name, and the
+    folders of :data:`CACHES`, which a program fills again, by theirs. Raises when git cannot say."""
+    listed = run_git(path, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", limit=GIT_INDEX_OUTPUT)
+    if listed.returncode:
+        raise RuntimeError("git ls-files failed")
+    files: list[str] = []
+    caches: set[str] = set()
+    for name in filter(None, listed.stdout.split("\0")):
+        parts = name.split("/")
+        at = next((i for i, part in enumerate(parts[:-1]) if part in CACHES), None)
+        if at is None:
+            files.append(name)
+        else:
+            caches.add("/".join(parts[:at + 1]))
+    return files, sorted(caches)
+
+
+def _still_clean(path: Path, *, base: str | None = None, caches_go: bool = False) -> bool:
     """Read the tree once more right before git removes it. git's own removal deletes
     git-ignored files and does not look at commits, so anything that appeared after the tree
-    was classified (an edit, an untracked or ignored file, a commit) keeps it."""
+    was classified (an edit, an untracked or ignored file, a commit) keeps it. With *caches_go*
+    what a program fills again does not."""
     try:
         state = tree_state(path, base=base)
         if hidden_files(path):
             return False
+        ignored = ignored_files(path)[0] if caches_go and state["ignored"] else state["ignored"]
     except (OSError, RuntimeError, subprocess.SubprocessError):
         return False
-    return (not state["tracked_changes"] and not state["untracked"] and not state["ignored"]
+    return (not state["tracked_changes"] and not state["untracked"] and not ignored
             and (state["unpushed"] == 0 or (base is None and merge_state(path)[0] in LANDED)))
 
 
 def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float = 0.0,
             base: str | None = None, archive_to: Path | None = None, owners: Owners | None = None,
-            automatic: bool = False) -> dict[str, Any]:
+            automatic: bool = False, confirm: str | None = None) -> dict[str, Any]:
     """Remove one tree when it classifies ``removable``: scratch archived first, the
-    non-force ``git worktree remove``, then a generated branch's safe delete."""
+    non-force ``git worktree remove``, then a generated branch's safe delete.
+
+    *confirm* is the owner's answer to :func:`removal_plan`: the git-ignored files it listed go
+    into the archive too. When the tree no longer holds exactly those, it is kept."""
     repo, tree_path = Path(repo), Path(tree_path).resolve()
     trees = {Path(t.path): t for t in list_trees(repo)}
     tree = trees.get(tree_path)
@@ -804,18 +843,27 @@ def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float =
         return {"path": str(tree_path), "removed": False, "reason": "not_a_worktree"}
     owners = owners or Owners()
     owners.refresh()
-    row = classify(repo, tree, min_age_seconds=min_age_seconds, base=base, owners=owners, automatic=automatic)
+    row = classify(repo, tree, min_age_seconds=min_age_seconds, base=base, owners=owners, automatic=automatic,
+                   ignored_too=confirm is not None)
     out = {**row, "removed": False}
     if row["verdict"] == "stale":
         result = run_git(repo, "worktree", "prune", mutate=True)
         out.update(removed=result.returncode == 0, reason="stale_metadata_pruned")
+        if out["removed"]:
+            _forget_tree(tree_path)
         return out
     if row["verdict"] != "removable":
         return out
     archived = None
-    if row["reason"] == "scratch_only":
+    if row["reason"] == "scratch_only" or confirm is not None:
         try:
             untracked = tree_state(tree_path, base=base)["untracked"]
+            if confirm is not None:
+                plan = removal_plan(tree_path)
+                if plan["code"] != confirm:
+                    out["reason"] = "changed_since_shown"
+                    return out
+                untracked = plan["files"]
             archived, identities = _archive_scratch(tree_path, untracked, archive_to)
         except (WorktreeRefused, OSError, RuntimeError, subprocess.SubprocessError) as exc:
             out["reason"] = f"scratch_kept: {exc}"[:200]
@@ -824,20 +872,21 @@ def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float =
         if not _drop_archived(tree_path, identities):
             out["reason"] = "scratch_kept: an untracked file changed after it was archived"
             return out
-    if not _still_clean(tree_path, base=base):
+    if not _still_clean(tree_path, base=base, caches_go=confirm is not None):
         out["reason"] = "changed_since_classified"
         return out
     owners.refresh()
-    held = _hold(tree_path, owners, dict(row))      # a chat restored, or a child started, meanwhile
-    if held is not None:
-        out["reason"] = held
-        return out
-    removed = run_git(repo, "worktree", "remove", str(tree_path), mutate=True)
-    if removed.returncode:
-        out["reason"] = "git_remove_refused"
-        return out
-    out.update(removed=True, reason="removed")
-    _drop_bindings(tree_path)
+    with _being_removed(tree_path):                     # nobody claims it from here on
+        held = _hold(tree_path, owners, dict(row))      # a chat restored, or a child started, meanwhile
+        if held is not None:
+            out["reason"] = held
+            return out
+        removed = run_git(repo, "worktree", "remove", str(tree_path), mutate=True, timeout=GIT_TREE_TIMEOUT)
+        if removed.returncode:
+            out["reason"] = "git_remove_refused"
+            return out
+        out.update(removed=True, reason="removed")
+        _drop_bindings(tree_path)
     branch = tree.branch
     if branch and branch.startswith(GENERATED_PREFIXES):
         # git's safe delete also takes a branch that only its remote copy holds, by what was last
@@ -846,6 +895,19 @@ def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float =
         out["branch_deleted"] = (not kept and
                                  run_git(repo, "branch", "-d", branch, mutate=True).returncode == 0)
     return out
+
+
+def removal_plan(tree_path: Path | str) -> dict[str, Any]:
+    """What removing a tree with its git-ignored files does (H474): ``files`` that go into the
+    archive first, ``caches`` that are deleted with it, the reason it is ``refused`` for, or None, and the
+    ``code`` that stands for exactly this (each file as it is on disk now, and the commit)."""
+    tree_path = Path(tree_path).resolve()
+    ignored, caches = ignored_files(tree_path)
+    files = sorted({*tree_state(tree_path)["untracked"], *ignored})
+    refused, _members, identities = _scratch_check(tree_path, files)
+    seen = json.dumps([git_out(tree_path, "rev-parse", "HEAD"), caches, sorted(identities.items())])
+    return {"files": files, "caches": caches, "refused": refused, "bytes": sum(i[3] for i in identities.values()),
+            "code": hashlib.sha256(seen.encode("utf-8", "surrogateescape")).hexdigest()[:12]}
 
 
 def prune(repo: Path | str, *, min_age_seconds: float, apply: bool = False,
@@ -1045,7 +1107,10 @@ def sessions_path() -> Path:
 def _read_sessions(*, strict: bool = False) -> dict[str, dict]:
     """The bindings by session. *strict* raises when the file is there and cannot be read:
     a removal must not take that for "no conversation holds a tree"."""
-    path = sessions_path()
+    return _read_records(sessions_path(), strict=strict)
+
+
+def _read_records(path: Path, *, strict: bool = False) -> dict[str, dict]:
     try:
         data = json.loads(open_text(path.read_text(encoding="utf-8")))
         if strict and not isinstance(data, dict):
@@ -1055,13 +1120,16 @@ def _read_sessions(*, strict: bool = False) -> dict[str, dict]:
     except (OSError, ValueError):
         if strict:
             raise
-        logger.warning("worktree session bindings unreadable; none applied")
+        logger.warning("worktree records unreadable (%s); none applied", path.name)
         return {}
     return {str(k): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
 
 
 def _write_sessions(data: dict[str, dict]) -> None:
-    path = sessions_path()
+    _write_records(sessions_path(), data)
+
+
+def _write_records(path: Path, data: dict[str, dict]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     tmp.write_text(seal_text(json.dumps(data, sort_keys=True, indent=1)), encoding="utf-8")      # H495
@@ -1084,9 +1152,131 @@ def set_session_tree(session_id: str, record: dict | None) -> None:
         _write_sessions(data)
 
 
+#: The trees a reclaim is taking away right now; read and written under ``_SESSIONS_LOCK``.
+_REMOVING: set[str] = set()
+
+
+@contextlib.contextmanager
+def _being_removed(path: Path) -> Iterator[None]:
+    """While a tree is taken away nobody can claim it. A claim is one step under the same lock:
+    it either was there before the reclaim looks for holders, or it sees this and is refused."""
+    key = str(path)
+    with _SESSIONS_LOCK:
+        _REMOVING.add(key)
+    try:
+        yield
+    finally:
+        with _SESSIONS_LOCK:
+            _REMOVING.discard(key)
+
+
+def claim_session_tree(session_id: str, record: dict, owners: Owners | None = None, *, leased: int = 0) -> None:
+    """Bind *session_id* to the tree of *record*, or raise :class:`WorktreeRefused` with who has it.
+
+    One holder at a time: another conversation that still exists, a sub-agent, an editor and a
+    reclaim in progress each keep the claim out. What a deleted conversation left is taken over.
+    The check and the write are one step. A tree that this conversation held before is let go.
+    *leased* is how many leases on the tree are the caller's own."""
+    owners, key = owners or Owners(), str(session_id or "default")
+    path = Path(record["path"]).resolve()
+    owners.refresh()
+    with _SESSIONS_LOCK:
+        try:
+            data = _read_sessions(strict=True)
+        except (OSError, ValueError) as exc:
+            raise WorktreeRefused("which conversation holds which tree could not be read") from exc
+        if str(path) in _REMOVING or not path.is_dir():
+            raise WorktreeRefused("the tree is gone, or it is being removed right now")
+        bound = {sid: rec for sid, rec in data.items() if rec.get("path") and Path(rec["path"]).resolve() == path}
+        for sid, rec in bound.items():
+            if sid == key:
+                continue
+            state = owners.state(sid, rec)
+            if state != "deleted":
+                archived = ", which is archived: take it out of the archive first" if state == "archived" else ""
+                raise WorktreeRefused(f"conversation {sid} works in it{archived}. /worktree off there lets it go")
+        why = owners.taken(path)
+        if why is not None:
+            raise WorktreeRefused(why)
+        with _LEASE_LOCK:
+            busy = _LEASES.get(str(path), 0) > leased
+        if busy:
+            raise WorktreeRefused("something is being written in it right now; try again in a moment")
+        _write_sessions({**{sid: rec for sid, rec in data.items() if sid == key or sid not in bound}, key: dict(record)})
+
+
+def open_holder(path: Path | str, owners: Owners) -> str | None:
+    """The conversation that works in the tree at *path* and can be gone on with, or None."""
+    path = Path(path).resolve()
+    with _SESSIONS_LOCK:
+        bound = [(sid, rec) for sid, rec in _read_sessions(strict=True).items()
+                 if rec.get("path") and Path(rec["path"]).resolve() == path]
+    return next((sid for sid, rec in bound if owners.state(sid, rec) == "open"), None)
+
+
+def move_session_tree(source: str, target: str) -> bool:
+    """A conversation goes on under another id: its tree goes with it. Never raises."""
+    try:
+        with _SESSIONS_LOCK:
+            data = _read_sessions(strict=True)
+            if source == target or source not in data or target in data:
+                return False
+            # Its new id may not be saved yet, so its absence proves nothing (D23).
+            data[target] = {**data.pop(source), "saved": False}
+            _write_sessions(data)
+        return True
+    except (OSError, ValueError):
+        logger.warning("the worktree of a conversation could not follow it to its new id", exc_info=True)
+        return False
+
+
+# ── what is known of a tree itself, whoever works in it ──────────────────────
+
+def trees_path() -> Path:
+    return sessions_path().with_name("trees.json")
+
+
+def _tree_mark(path: Path) -> str | None:
+    """What a folder made again under the same name does not have. Without the number of the
+    disk, which another start of the computer can change."""
+    try:
+        pointer = os.lstat(path / ".git")
+        return f"{os.lstat(path).st_ino}-{pointer.st_ino}-{pointer.st_mtime_ns}" if stat.S_ISREG(pointer.st_mode) else None
+    except OSError:
+        return None
+
+
+def remember_tree(path: Path | str, facts: dict[str, Any]) -> None:
+    """Keep where a tree began (:meth:`.worktree_base.Base.record`), for as long as it exists."""
+    path = Path(path).resolve()
+    with _SESSIONS_LOCK:
+        data = _read_records(trees_path())
+        data[str(path)] = {**facts, "created_at": time.time(), "mark": _tree_mark(path)}
+        _write_records(trees_path(), data)
+
+
+def tree_record(path: Path | str) -> dict | None:
+    """What :func:`remember_tree` kept, when it is about this very tree."""
+    path = Path(path).resolve()
+    with _SESSIONS_LOCK:
+        found = _read_records(trees_path()).get(str(path))
+    return found if found and found.get("mark") and found["mark"] == _tree_mark(path) else None
+
+
+def _forget_tree(path: Path) -> None:
+    try:
+        with _SESSIONS_LOCK:
+            data = _read_records(trees_path(), strict=True)
+            if data.pop(str(path), None) is not None:
+                _write_records(trees_path(), data)
+    except (OSError, ValueError):
+        logger.warning("the record of the removed worktree %s could not be dropped", path, exc_info=True)
+
+
 def _drop_bindings(path: Path) -> None:
     """Forget the bindings to a tree that was just removed, so a deleted chat that is
     restored later is never put into a new tree made under the same name."""
+    _forget_tree(path)
     try:
         with _SESSIONS_LOCK:
             data = _read_sessions(strict=True)
@@ -1106,6 +1296,16 @@ def _session_tree_paths() -> set[str]:
         return set()
 
 
+def mark_saved(session_id: str) -> None:
+    """The conversation of a binding made before it was saved is saved now: from here on its
+    absence means that it was deleted (D23)."""
+    with contextlib.suppress(OSError, ValueError), _SESSIONS_LOCK:
+        data = _read_sessions(strict=True)
+        if data.get(session_id, {}).get("saved") is False:
+            data[session_id]["saved"] = True
+            _write_sessions(data)
+
+
 def session_tree_or_none(session_id: str) -> dict | None:
     """The session's tree record (blocking read), or None — never raises."""
     try:
@@ -1116,9 +1316,15 @@ def session_tree_or_none(session_id: str) -> dict | None:
 
 def apply_session_tree(record: dict | None) -> Path | None:
     """At the start of a turn, in the turn's own context: confine it to the session's
-    tree when *record* names one that exists, else clear any binding. Returns the tree."""
+    tree when *record* names one that exists, else clear any binding. Returns the tree.
+
+    A conversation whose own worktree is gone (*record* has a ``branch``) stays bound to the
+    place where it was: its file tools find nothing there, and do not change the project."""
     path = Path(record["path"]) if isinstance(record, dict) and record.get("path") else None
     if path is not None and not path.is_dir():
+        if record.get("branch"):
+            _BOUND.set(Path(os.path.abspath(path)))
+            return None
         path = None
     resolved = path.resolve() if path is not None else None
     _BOUND.set(resolved)
@@ -1311,9 +1517,10 @@ def waits_for(tree: Path, waiting: set[Path]) -> bool:
 __all__ = [
     "ARCHIVE_MAX_BYTES", "ChildTree", "GENERATED_PREFIXES", "Owners", "PROTECTED_BRANCHES", "TREES_DIR", "Tree",
     "WorktreeRefused", "apply_session_tree", "archive_scratch", "bind_session_tree", "bound_child_tree", "bound_tree",
-    "check_branch", "child_tree_facts", "child_tree_scope", "classify", "classify_all", "commit_all", "config_refusal",
-    "create", "create_child_tree", "finish_child_tree", "git_out",
-    "in_use_paths", "is_protected", "lease", "list_trees", "main_repo", "prune", "reclaim", "repo_root",
-    "require_plain", "run_git", "session_tree", "set_session_tree", "tree_branch", "tree_scope", "tree_state",
+    "check_branch", "child_tree_facts", "child_tree_scope", "claim_session_tree", "classify", "classify_all",
+    "commit_all", "config_refusal", "create", "create_child_tree", "finish_child_tree", "git_out", "ignored_files",
+    "in_use_paths", "is_protected", "lease", "list_trees", "main_repo", "move_session_tree", "open_holder", "prune", "reclaim",
+    "remember_tree", "removal_plan", "repo_root", "require_plain", "run_git", "session_tree", "set_session_tree",
+    "tree_branch", "tree_record", "tree_scope", "tree_state",
     "valid_name", "waiting_paths", "waits_for", "write_refusal",
 ]

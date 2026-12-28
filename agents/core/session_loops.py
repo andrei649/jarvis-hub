@@ -656,6 +656,9 @@ def migrate_session(old_session: str, new_session: str, *, channel: str | None =
         chats.follow(str(old_session), str(new_session), channel=channel)
     except Exception:  # noqa: BLE001
         logger.warning("board subscriptions could not follow %s -> %s", old_session, new_session, exc_info=True)
+    from .worktrees import move_session_tree
+
+    move_session_tree(str(old_session), str(new_session))   # H474: it goes on working in its tree
     try:
         from .kernel import plan_mode
 
