@@ -1098,6 +1098,56 @@ def patch_new_text(args: Mapping[str, Any]) -> str:
     return "\n".join(str(hunk["new_text"]) for hunk in hunks)
 
 
+class PatchRefused(ValueError):
+    """A patch text that asks for something this editor does not do (H406): the code, and a
+    sentence the model can act on."""
+
+    def __init__(self, reason: str, detail: str):
+        super().__init__(reason)
+        self.detail = detail
+
+
+#: Parts of the V4A form that change more than the one file of the call. They were dropped in
+#: silence once, so the rest of such a patch ran and looked complete.
+_V4A_REFUSED = {
+    "*** Add File:": ("patch_adds_file", "file_patch changes a file that exists. Write a new file with file_write."),
+    "*** Delete File:": ("patch_deletes_file", "file_patch does not delete. Send the edits alone, and file_delete for that file."),
+    "*** Move to:": ("patch_moves_file", "file_patch does not rename. Send the edits alone; write the new file with file_write "
+                                         "and delete the old one with file_delete."),
+}
+
+
+def _patch_files(patch_text: str) -> list[str]:
+    """The files a patch text names: V4A ``*** Update File:`` lines, or the ``+++`` line above
+    the first hunk of a unified diff."""
+    named: list[str] = []
+    in_hunk = False
+    for raw in patch_text.splitlines():
+        in_hunk = in_hunk or raw.startswith(("@@", "*** Begin Patch"))
+        if raw.startswith("*** Update File:"):
+            named.append(raw.removeprefix("*** Update File:").strip())
+        elif not in_hunk and raw.startswith("+++ "):
+            named.append(re.sub(r"^b/", "", raw[4:].split("\t", 1)[0].strip()))
+    return named
+
+
+def _check_patch_files(patch_text: str, path: str, *, resolved: bool) -> None:
+    """Refuse a patch that names another file than *path*. A name may be shorter than the path
+    (it is written from the project's folder). *path* may be the shorter one only before it is
+    *resolved*: which file it is, is known when the patch runs."""
+    def parts(name: str) -> list[str]:
+        return [p for p in os.path.normcase(os.path.normpath(name)).replace("\\", "/").split("/") if p not in ("", ".")]
+
+    mine = parts(path)
+    for name in _patch_files(patch_text):
+        its = parts(name)
+        short = its if resolved else min(its, mine, key=len)
+        if not its or mine[-len(short):] != short or its[-len(short):] != short:
+            shown = "".join(c for c in name if c.isprintable())[:120]
+            raise PatchRefused("patch_names_other_file", f"The patch names {shown!r}, which is not the file in path. "
+                                                         "file_patch changes one file: send one call for each file.")
+
+
 def _parse_v4a_hunks(patch_text: str) -> list[dict[str, Any]]:
     """H304: parse V4A ``*** Begin Patch`` / ``@@`` hunks into ``{old_text, new_text}`` pairs."""
     lines = patch_text.splitlines()
@@ -1113,7 +1163,10 @@ def _parse_v4a_hunks(patch_text: str) -> list[dict[str, Any]]:
             cur_new.clear()
 
     for raw in lines:
-        if raw.startswith(("*** Begin Patch", "*** End Patch", "*** Update File:", "*** Add File:")):
+        refused = next((said for mark, said in _V4A_REFUSED.items() if raw.startswith(mark)), None)
+        if refused is not None:
+            raise PatchRefused(*refused)
+        if raw.startswith(("*** Begin Patch", "*** End Patch", "*** Update File:")):
             _flush()
             in_hunk = True
             continue
@@ -1133,6 +1186,9 @@ def _parse_v4a_hunks(patch_text: str) -> list[dict[str, Any]]:
         elif raw == "":
             cur_old.append("")
             cur_new.append("")
+        elif not raw.startswith(("*** End of File", "\\ No newline")):
+            raise PatchRefused("invalid_v4a_patch", "Each line of a hunk must begin with a space (unchanged), '-' (removed) or "
+                                                    "'+' (new).")
     _flush()
     if not hunks:
         raise ValueError("invalid_v4a_patch")
@@ -1923,9 +1979,12 @@ class FileTools:
         except UnicodeDecodeError:
             return {"ok": False, "reason": "not_utf8"}
         try:
+            if isinstance(args.get("patch"), str):
+                _check_patch_files(args["patch"], str(target), resolved=True)
             updated, replacements, used_fuzzy = _apply_patch_args(original, args)
         except ValueError as exc:
-            return {"ok": False, "reason": str(exc) or "bad_patch"}
+            detail = getattr(exc, "detail", "")
+            return {"ok": False, "reason": str(exc) or "bad_patch", **({"detail": detail} if detail else {})}
         result = await self.write_file({"path": str(target), "content": updated}, approved=approved)
         if result.get("ok") is True:
             result["op"] = "patch"
@@ -3555,8 +3614,9 @@ def _preflight_patch(args: dict) -> Mapping:
     if isinstance(v4a, str) and v4a.strip():
         try:
             _parse_v4a_hunks(v4a)
+            _check_patch_files(v4a, path, resolved=False)
         except ValueError as exc:
-            raise ToolRPCValidationError(str(exc) or "bad_patch") from None
+            raise ToolRPCValidationError(str(exc) or "bad_patch", detail=getattr(exc, "detail", "")) from None
         clean["patch"] = v4a
         return clean
     if isinstance(patches, list) and patches:
@@ -3741,7 +3801,8 @@ FILE_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "old_text": {"type": "string", "minLength": 1},
                 "new_text": {"type": "string"},
                 "replace_all": {"type": "boolean"},
-                "patch": {"type": "string", "minLength": 1},
+                "patch": {"type": "string", "minLength": 1,
+                          "description": "V4A text for the file in path alone: another file, an added, deleted or moved one is refused."},
                 "patches": {
                     "type": "array",
                     "minItems": 1,
@@ -3796,7 +3857,7 @@ def file_tools_enabled() -> bool:
 _V4A_MODEL = re.compile(r"(?:^|[/:_-])(?:chatgpt|gpt|codex|o[1-9])(?=[-_.:\d]|$)", re.IGNORECASE)
 
 
-def _speaks_v4a(model: str | None) -> bool:
+def speaks_v4a(model: str | None) -> bool:
     return not model or _V4A_MODEL.search(model) is not None
 
 
@@ -3822,7 +3883,7 @@ def _live_schema(name: str, tools: Callable[[], FileTools]) -> Callable[[], dict
     def patch() -> dict | None:
         from .tool_rpc import offered_model
 
-        if _speaks_v4a(offered_model()):
+        if speaks_v4a(offered_model()):
             return None
         told = declared.replace("(old_text/new_text, a patches list of hunks, or V4A '*** Begin Patch' text)",
                                 "(old_text/new_text, or a patches list of hunks)")

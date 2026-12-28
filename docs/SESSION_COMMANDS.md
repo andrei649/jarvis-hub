@@ -744,7 +744,10 @@ is not checked, and names the check that fails. A program of yours can hold the 
 **Coding posture.** When the model can edit or run code and the conversation's folder is a
 project, its instructions carry a short coding brief and a snapshot taken once per conversation:
 branch and upstream (ahead/behind), changed and untracked counts, the uncommitted diff size,
-the last three commits and the project's commands. Git is run only for a repository whose own
+the last three commits and the project's commands. When `file_patch` is offered it also says how this model
+is to write an edit: the V4A patch text for the GPT and Codex families, old and new text for every other
+model. Both change one file per call; a patch that names another file, or adds, deletes or renames one, is
+refused with the reason. Git is run only for a repository whose own
 config holds nothing but plain keys (remotes, branches, user name, line endings): a filter, an
 include, a `config.worktree`, a partial clone, a signature program, `core.sshCommand` or any
 other key means the snapshot says "Git: not read" and names the key, because such a config can

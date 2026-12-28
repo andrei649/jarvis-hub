@@ -10,16 +10,18 @@ workspace snapshot to the system prompt. Nerva's version:
   H594/H218, or the bound kanban workspace). It grants nothing: it only chooses text.
 * **When.** ``off``: never. ``auto`` (default): the working folder is a project (a git
   root or a manifest folder inside the file roots) and the turn can edit or run code
-  (``file_write``, ``terminal_run`` or ``execute_code`` offered) or holds the H389 coding
+  (``file_write``, ``file_patch``, ``terminal_run`` or ``execute_code`` offered) or holds the H389 coding
   offer. ``on``: whenever the working folder is a project, whatever the offer. A guest's
   turn has no project context, so never a guest.
 * **Brief.** Hermes's coding brief, re-worded for Nerva's tools (``file_read``,
   ``file_search``, ``file_write``, ``terminal_run``, ``todo``) and its approval model.
 * **Edit format.** Hermes steers each model family toward the patch mode it was trained on
-  (V4A patches for GPT/Codex, unique-snippet replace for the others). Nerva offers one
-  editor, ``file_write``, which replaces the whole file, so there is nothing to steer
-  between: the line says how to use that editor. The family table is kept and used only
-  if a patch-style editor is offered (an owner's MCP server may offer one).
+  (V4A patches for GPT/Codex, unique-snippet replace for the others). With ``file_patch``
+  offered the line names its arguments in the form of the model asking, by the same rule as
+  the tool's own description (``file_tools.speaks_v4a``), so the two never disagree; a model
+  of no known family is told the replace form, which asks for no special training. Without
+  it the line says how to use ``file_write``, which replaces the whole file. The family
+  table serves a patch editor of somebody else (an owner's MCP server may offer one).
 * **Snapshot.** :func:`.workspace.session_block`, fenced as data, pinned for the session.
 
 The block goes into the stable system tier (operating guidance), so it stays cached.
@@ -37,9 +39,10 @@ logger = logging.getLogger("jarvis.verify.coding")
 #: The whole coding block's bound (operating guidance refuses more than this).
 MAX_BLOCK_CHARS = 8_000
 #: Tools whose presence means the turn can change or run code.
-CODE_TOOLS = frozenset({"file_write", "terminal_run", "execute_code"})
-#: Patch-style editor names (none is a Nerva tool today; an MCP server may offer one).
-PATCH_TOOLS = ("apply_patch", "patch", "file_patch", "edit_file", "str_replace_editor")
+CODE_TOOLS = frozenset({"file_write", "file_patch", "terminal_run", "execute_code"})
+#: Nerva's own patch editor, then the names of such editors elsewhere (an MCP server may offer one).
+OWN_PATCH_TOOL = "file_patch"
+PATCH_TOOLS = (OWN_PATCH_TOOL, "apply_patch", "patch", "edit_file", "str_replace_editor")
 
 #: Hermes ``_EDIT_FORMAT_GUIDANCE`` families (substring of the model id).
 EDIT_FAMILIES: dict[str, tuple[str, ...]] = {
@@ -53,6 +56,19 @@ EDIT_FAMILY_LINES = {
     "replace": "- Edit format: author new files with `file_write`; for edits to existing code prefer `{tool}` "
                "with a unique-snippet replace, and a multi-file patch only when one edit truly spans files.",
 }
+#: What ``file_patch`` takes, in the words of each form. Every sentence is a rule its preflight
+#: or its matcher holds the call to.
+_OWN_FORMS = {
+    "patch": ("for edits to existing code use `file_patch` with `path` and `patch`, a V4A text for that one file: "
+              "`*** Begin Patch`, then for each place a line `@@` and the lines there (a space before an unchanged "
+              "line, `-` before a removed one, `+` before a new one), then `*** End Patch`. Give each place enough "
+              "unchanged lines to be found once."),
+    "replace": ("for edits to existing code use `file_patch` with `path`, `old_text` (copied exactly from the file, "
+                "with enough lines to be found once) and `new_text`; for several places in that file send `patches`, "
+                "a list of such pairs."),
+}
+_OWN_RULES = (" One call changes one file. Read the current text with `file_read` first. An edit waits for the owner's "
+              "approval; do not repeat it while it waits.")
 SINGLE_EDITOR_LINE = (
     "- Edit format: `file_write` replaces the whole file. Read the current file with `file_read` first, "
     "send the complete new content, and change only what the task needs. A write waits for the owner's "
@@ -137,6 +153,14 @@ def edit_format_line(model: str, offered: frozenset[str]) -> str:
     patch_tool = next((name for name in PATCH_TOOLS if name in offered), None)
     if patch_tool is None:
         return SINGLE_EDITOR_LINE
+    if patch_tool == OWN_PATCH_TOOL:
+        from agents.core.file_tools import speaks_v4a
+        from agents.core.tool_rpc import offered_model
+
+        # A turn that moved to another model keeps the tool list of its first one, which may leave `patch` out.
+        v4a = bool(model) and speaks_v4a(model) and speaks_v4a(offered_model())
+        new = "author new files with `file_write`; " if "file_write" in offered else ""
+        return "- Edit format: " + new + _OWN_FORMS["patch" if v4a else "replace"] + _OWN_RULES
     lowered = (model or "").lower()
     family = next((f for f, needles in EDIT_FAMILIES.items() if any(n in lowered for n in needles)), None)
     if family is None:
