@@ -23,6 +23,8 @@ PREFIX = "conversation:"
 #: The surfaces whose chats are saved conversations of the owner on this hub.
 SURFACES = frozenset({"web", "cli"})
 FROM_OUTSIDE = "text that came from outside is not put into a chat in Nerva"
+#: The two ends of a conversation: a result for it goes home instead.
+DELETED, ARCHIVED = "that chat was deleted", "that chat was archived"
 LOCAL_AGENT = "the answer of an agent that stays on this computer is not put into a chat in Nerva"
 
 
@@ -55,10 +57,10 @@ def problem(orch: Any, session: str) -> str:
     row = getattr(getattr(orch, "checkpoints", None), "session_row", None)
     found = row(session) if callable(row) else None
     if found is None:
-        return "that chat was deleted"
+        return DELETED
     from ..session_background_store import _archived
 
-    return "that chat was archived" if _archived(found.get("metadata")) else ""
+    return ARCHIVED if _archived(found.get("metadata")) else ""
 
 
 class Conversation:
@@ -99,4 +101,4 @@ class Conversation:
         await session_loops._tell_windows(self._orch, session, "reply")
 
 
-__all__ = ["Conversation", "FROM_OUTSIDE", "LOCAL_AGENT", "NotStored", "PREFIX", "is_conversation", "problem", "record_of"]
+__all__ = ["ARCHIVED", "Conversation", "DELETED", "FROM_OUTSIDE", "LOCAL_AGENT", "NotStored", "PREFIX", "is_conversation", "problem", "record_of"]

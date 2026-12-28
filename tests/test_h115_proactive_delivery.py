@@ -186,7 +186,7 @@ async def test_a_message_can_name_the_job_and_run_that_sent_it_and_does_not_as_s
     assert telegram.sent[-1][0] == "stand-up"
     orch._runtime_settings["jobs.name_in_messages"] = True
     run = await jobs.fire(job.id)
-    # Nothing in the name can become a link or change how the line looks.
+    # Nothing in the name can hide an address behind other words or change how the line looks.
     assert telegram.sent[-1][0] == f"stand-up\n\nScheduled: Team x http://example.com daily, run {run.id}"
 
 
@@ -241,6 +241,35 @@ async def test_a_conversation_that_is_gone_sends_the_result_home_once_and_says_w
     assert row["resolved_from"] == "origin_fallback_home" and f"was {gone}" in row["route"]
     if gone == "deleted":
         assert orch.checkpoints.session_row(DESK) is None
+
+
+async def test_a_message_held_overnight_goes_home_when_its_conversation_is_gone_by_the_morning(rig, tmp_path):
+    night = [True]
+    orch, telegram, jobs = rig(quiet=lambda: night[0])
+    await at_the_desk(orch, "/remind every day at 9 | stand-up")
+    deliver_to(jobs, "origin")
+    await jobs.fire(armed(jobs).id)
+    assert receipts(jobs)[0]["status"] == "held"
+    await deleted(orch, tmp_path)
+    night[0] = False
+    assert await jobs.flush_held() == 1 and telegram.sent == [("stand-up", AT_HOME)]
+    [row] = receipts(jobs)
+    assert (row["resolved_from"], row["status"]) == ("origin_fallback_home", "sent") and "was deleted" in row["route"]
+
+
+async def test_a_retry_goes_home_when_the_conversation_was_archived_after_the_first_try(rig):
+    orch, telegram, jobs = rig()
+    await at_the_desk(orch, "/remind every day at 9 | stand-up")
+    deliver_to(jobs, "origin")
+    orch._turn_lease_max_wait = 0.05
+    firing = asyncio.create_task(jobs.fire(armed(jobs).id))      # outside the turn that is speaking
+    async with orch.turn_lease(DESK):
+        await firing
+    assert orch.checkpoints.set_archived(DESK, True)
+    [row] = receipts(jobs)
+    assert row["status"] == "unsent" and row["can_retry"] is True
+    done = await jobs.text_delivery.review(row["id"], row["revision"], "retry")
+    assert done["status"] == "sent" and "was archived" in done["route"] and telegram.sent == [("stand-up", AT_HOME)]
 
 
 async def test_a_conversation_deleted_while_the_message_waited_for_it_sends_it_home(rig, tmp_path):
@@ -421,6 +450,16 @@ async def test_a_brief_that_one_place_refuses_reaches_the_others_and_is_reported
     refused, sent = on_record(orch)
     assert (refused["requested"], refused["delivered"]) == ("#gone", False) and "#family" in refused["reason"]
     assert (sent["requested"], sent["delivered"]) == ("#family", True)
+
+
+async def test_a_brief_that_the_send_rate_held_back_is_on_record(rig, monkeypatch):
+    from agents.core.channels import send_rate_limit
+
+    orch, telegram, _jobs = rig()
+    monkeypatch.setattr(send_rate_limit, "allow_send", lambda _channel: False)
+    assert await digest(orch, monkeypatch) == {"_scheduler_status": "failed"} and telegram.sent == []
+    [row] = on_record(orch)
+    assert (row["source"], row["delivered"]) == ("brief:evening", False) and "send rate" in row["reason"]
 
 
 async def test_a_long_brief_is_sent_whole(rig, monkeypatch):

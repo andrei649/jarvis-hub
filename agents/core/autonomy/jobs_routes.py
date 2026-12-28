@@ -166,7 +166,12 @@ def place(delivery: Any, job: Any, target: str, resolved_from: str | None) -> tu
     adapter, home = delivery.destination("telegram")
     if resolved_from == ORIGIN_FALLBACK:
         return adapter, home
-    return _origin_place(delivery, job, adapter)[0]
+    found, why = _origin_place(delivery, job, adapter)
+    if why in (jobs_conversation.DELETED, jobs_conversation.ARCHIVED):
+        # A held or unsent message still has this address: the attempt finds the chat gone and moves
+        # it home, with the reason, as it does for a chat that Telegram refuses.
+        return found[0], f"{jobs_conversation.PREFIX}{job.origin['session']}"
+    return found
 
 
 def _origin_place(delivery: Any, job: Any, adapter: Any) -> tuple[tuple, str]:

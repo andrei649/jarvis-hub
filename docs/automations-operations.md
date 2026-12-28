@@ -464,7 +464,8 @@ or `/suggestions` keeps the usual owner channel, like the same job made in the a
 of these you can tick **Chat that asked**, or run `nerva jobs edit JOB_ID --deliver origin`.
 
 In a chat in Nerva the result is added as a message of that conversation, which is marked unread. It waits until an
-answer being written there is finished. Two things are never put there: text from outside (the output of a script, a
+answer being written there is finished. After `/new`, `/undo` or `/compress` it still goes to the conversation the job
+was set in, which stays in your list. Two things are never put there: text from outside (the output of a script, a
 watched page, the brief), which goes to the home channel, and the answer of an agent that stays on this computer,
 which is not sent to the home channel either: such a job pauses and says why.
 

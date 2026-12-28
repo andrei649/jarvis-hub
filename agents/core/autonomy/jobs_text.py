@@ -238,7 +238,7 @@ class ScheduledText:
                     raise ValueError("Only confirmed non-delivery can be retried")
                 destination = self._live(row, recovery=True)
                 try:
-                    await self._attempt(row, destination)
+                    await self._attempt_or_home(row, destination, recovery=True)
                 except Exception:
                     # Report the durable outcome even if transport raised after dispatch.
                     logger.warning("Scheduled text retry did not confirm delivery")

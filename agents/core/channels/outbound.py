@@ -192,7 +192,8 @@ def resolve_destination(orch: Any, channel: str) -> tuple[dict[str, Any] | None,
 async def send_to_places(orch: Any, places: Sequence[str], text: str, *, source: str) -> list[str]:
     """Send *text*, which the hub composed on a schedule, to each of *places* (channel ids and
     ``#names``) and return why each one that did not get it did not. Every try is on record, also
-    one for a name that does not resolve; two that mean the same chat get one message."""
+    one for a name that does not resolve or a channel over its send rate; safe mode tries none.
+    Two that mean the same chat get one message."""
     reached, problems = set(), []
     for place in places:
         target, reason = resolve_target(orch, place)
@@ -389,7 +390,10 @@ async def send_to_target(orch: Any, channel: str, text: str, *, subject: str = "
             return _files_refused(orch, record, reason)
         files = found
     if not allow_send(name):
-        return {"ok": False, "reason": f"{name} is over its configured send rate"}
+        reason = f"{name} is over its configured send rate"
+        if provenance:      # the hub's own message: nobody is there to read this answer
+            _audit(orch, {**record, "delivered": False, "reason": reason})
+        return {"ok": False, "reason": reason}
     if files.asks and (reason := outbound_files.ask(adapter, files, kwargs)):
         return _files_refused(orch, {**record, "waiting": files.waiting}, reason)
     if files.waiting:
