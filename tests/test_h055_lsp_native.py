@@ -91,7 +91,7 @@ def home(monkeypatch):
 
 def _listen(monkeypatch) -> collections.deque:
     """The last things the server said, with the second each came in: what a wait in vain is to be read against."""
-    heard: collections.deque = collections.deque(maxlen=40)
+    heard: collections.deque = collections.deque(maxlen=200)
     begun, dispatch = time.monotonic(), LspClient._dispatch
 
     async def noted(client, message):
@@ -102,6 +102,14 @@ def _listen(monkeypatch) -> collections.deque:
         await dispatch(client, message)
 
     monkeypatch.setattr(LspClient, "_dispatch", noted)
+    section = LspClient._section
+
+    def told_at_length(client, name):
+        # pyright says each step it takes, so that a wait in vain shows the step it stopped at.
+        found = section(client, name)
+        return {**(found or {}), "logLevel": "Trace"} if name in ("python.analysis", "pyright") else found
+
+    monkeypatch.setattr(LspClient, "_section", told_at_length)
     return heard
 
 
