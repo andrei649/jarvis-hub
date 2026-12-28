@@ -63,8 +63,8 @@ def initialize_cards(conn: sqlite3.Connection) -> None:
             f"AND (OLD.status IN {_WAITING} OR NEW.status IN {_WAITING})",
             "NEW.id, OLD.status, NEW.status, NEW.human_decision IS NOT NULL"),
     })
-    # When a task was made, for the reader below.
-    conn.execute(f"CREATE INDEX IF NOT EXISTS idx_owner_card_events_made ON {CARDS}(task_id) WHERE was IS NULL")
+    # When a task was made and what became of it, for the reader below.
+    conn.execute(f"CREATE INDEX IF NOT EXISTS idx_owner_card_events_task ON {CARDS}(task_id)")
 
 
 def initialize_conversations(conn: sqlite3.Connection) -> None:
@@ -123,11 +123,14 @@ def card_rows(conn: sqlite3.Connection, after: Place, limit: int) -> list[Row]:
     found = conn.execute(f"""SELECT e.seq, e.mark, e.at, e.task_id, e.was, e.became, e.by_person,
             t.status, (julianday('now') - julianday(e.at)) * 86400.0,
             (julianday(e.at) - (SELECT julianday(b.at) FROM owner_card_events AS b
-                                WHERE b.task_id = e.task_id AND b.was IS NULL)) * 86400.0
+                                WHERE b.task_id = e.task_id AND b.was IS NULL)) * 86400.0,
+            n.became, n.by_person, (julianday(n.at) - julianday(e.at)) * 86400.0
         FROM {CARDS} AS e LEFT JOIN tasks AS t ON t.id = e.task_id
+        LEFT JOIN {CARDS} AS n ON e.was IS NULL AND n.seq = (
+            SELECT MIN(f.seq) FROM owner_card_events AS f WHERE f.task_id = e.task_id AND f.seq > e.seq)
         WHERE e.seq > ? ORDER BY e.seq LIMIT ?""", (after[0], limit)).fetchall()  # nosec B608
     rows = []
-    for seq, mark, at, task_id, was, became, by_person, now, age, lived in found:
+    for seq, mark, at, task_id, was, became, by_person, now, age, lived, then, then_by_person, waited in found:
         kind = None
         if was is None:
             if became != "proposed":
@@ -136,6 +139,8 @@ def card_rows(conn: sqlite3.Connection, after: Place, limit: int) -> list[Row]:
                 if 0 <= (age or 0) < SETTLE_S:
                     break                                   # the policy may be deciding on it now
                 kind = QUEUED
+            elif then not in (None, "blocked") and (then_by_person or waited >= SETTLE_S):
+                kind = QUEUED                               # it waited, and is answered by now
         elif became in ("blocked", "proposed"):
             kind = QUEUED
         elif was == "proposed" and not by_person and lived is not None and lived < SETTLE_S:

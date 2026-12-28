@@ -466,7 +466,8 @@ class InboxTools:
         arguments = arguments if isinstance(arguments, dict) else {}
         if not owner:
             self._refused(caller, name, "refused-identity")
-            raise InboxRefusal(f"{name} requires the owner's MCP credential")
+            raise InboxRefusal(f"{name} requires the owner's MCP credential"
+                               + (" or a token for events (mcp:events)" if name in EVENT_TOOL_NAMES else ""))
         allowed = set(_DESCRIPTORS[name]["inputSchema"].get("properties", {}))
         unknown = sorted(k for k in arguments if k not in allowed)
         if unknown:

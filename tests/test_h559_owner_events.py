@@ -130,7 +130,8 @@ def test_events_tell_of_nobody_elses_conversation_and_of_no_task_that_never_wait
     page = call(client, "events_poll", {"cursor": cursor})
     assert page["events"] == [] and page["more"] is False
     for name in ("events_poll", "events_wait"):
-        assert "owner" in call(client, name, {"cursor": cursor}, USER_H, refused=True)
+        said = call(client, name, {"cursor": cursor}, USER_H, refused=True)
+        assert "owner" in said and "mcp:events" in said      # both ways in are named
 
 
 @pytest.mark.parametrize("cursor", ["", "x", 7, "1.1.zz.0.-", "1.1.-.0.-' OR 1=1", "2.0.-.0.-", "9" * 5000])
@@ -232,6 +233,26 @@ def test_a_proposal_that_nobody_decides_on_is_announced_once_it_really_waits(que
     time.sleep(0.35)
     assert short(_page(queue, cursor).events) == [("approval.queued", proposal, "proposed"),
                                                   ("approval.queued", other, "blocked")]
+
+
+def test_a_proposal_that_waited_and_was_answered_while_the_client_was_away_is_still_announced(queue, monkeypatch):
+    from agents.core import owner_events
+
+    monkeypatch.setattr(owner_events, "SETTLE_S", 0.5)
+    cursor = _page(queue, None).cursor
+    waited = queue.enqueue("jarvis", "delete_file", "t")
+    time.sleep(0.55)
+    seen = _page(queue, cursor).events
+    queue.transition(waited, TaskStatus.REJECTED, decided_by="policy", decision="lapsed")
+    quick = queue.enqueue("jarvis", "delete_file", "t")
+    queue.transition(quick, TaskStatus.REJECTED, decided_by="admin", decision="reject", human_reason=None)
+    let_through = queue.enqueue("jarvis", "summarize", "t")
+    queue.transition(let_through, TaskStatus.APPROVED, decided_by="policy", decision="auto-act")
+    # One that stayed and one that comes back now read the same events, by the same ids.
+    again = _page(queue, cursor).events
+    assert again[:1] == seen
+    assert short(again) == [("approval.queued", waited, "proposed"), ("approval.resolved", waited, "rejected"),
+                            ("approval.queued", quick, "proposed"), ("approval.resolved", quick, "rejected")]
 
 
 def test_a_deleted_conversation_leaves_no_name_in_the_log(tmp_path):
