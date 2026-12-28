@@ -663,7 +663,8 @@ page reads its running answer again) or `pairing` (a messenger's pairing code or
 gives no address, so the client is `unknown`). The doors of tier `service` have one each:
 `webhook`, `a2a`, `room_peer`, `widget`, `oauth` (the return of a provider's sign-in, with a state
 this hub did not give out), `browser_broker`, `capability`, `satellite`, `runtime` (the loopback
-bridge of the Hermes worker), `editor` (the token that binds an editor to its session) and `backup`
+bridge of the Hermes worker), `key_exchange` (the loopback address where a local MCP server trades its token
+for a bound key), `editor` (the token that binds an editor to its session) and `backup`
 (the one-use ticket with which a browser saves a backup). `capability` is a capability token that this hub did not mint or that
 has expired: at the open check, and in the `x-capability-token` header when the Action Kernel is on
 (when it is off nothing compares that header). Each records its refusals; only `webhook`, `a2a`, `widget`,

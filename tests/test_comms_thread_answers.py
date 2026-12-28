@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -90,7 +91,7 @@ def rig(tmp_path, monkeypatch):
                           pending_handler=orch.channel_pending_handler)
         gateway.set_rate_limit(1000)
         adapter.handler = gateway.route
-        return SimpleNamespace(orch=orch, api=api, gateway=gateway, inbox=orch.channel_inbox)
+        return SimpleNamespace(orch=orch, api=api, gateway=gateway, inbox=orch.channel_inbox, adapter=adapter)
 
     return build
 
@@ -192,6 +193,69 @@ async def test_an_answer_is_kept_as_it_was_sent_without_secrets_or_file_paths(ri
     assert answer.endswith("[file to attach: report.pdf]")
     stored = (tmp_path / "inbox.json").read_text(encoding="utf-8")
     assert key not in stored and "private/report.pdf" not in stored
+
+
+REFUSED = "Attachment 1 was not sent: it is not in a folder Nerva may send from."
+OWNER_ONLY = "Files are sent only to the owner, in a private chat; none were attached."
+WORDS = "Here is the report you asked for."
+
+
+async def _reply_with_files(rig, monkeypatch, reply, *, stream=False, sender=OWNER_USER):
+    """(the hub, the thread's answers) of one message that arrived over Telegram itself."""
+    hub_ = rig(reply, stream=stream)
+    await hub_.adapter._handle_update({"update_id": 1, "message": {
+        "message_id": 9, "date": time.time(), "text": "send me the report",
+        "chat": {"id": sender, "type": "private"}, "from": {"id": sender}}})
+    await hub_.adapter._flush_all_turns()
+    _row, messages = await read(hub_, monkeypatch)
+    return hub_, [text for direction, text in turns(messages) if direction == "out"]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "written in place"])
+async def test_a_refused_file_stands_in_the_thread_as_the_chat_was_told(rig, monkeypatch, tmp_path, stream):
+    reply = f"{WORDS}\nMEDIA: {tmp_path}/report.pdf"
+    hub_, answers = await _reply_with_files(rig, monkeypatch, reply, stream=stream)
+    assert hub_.api.texts(OWNER_USER)[-1] == REFUSED
+    assert answers == [f"{WORDS}\n{REFUSED}"]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "written in place"])
+async def test_a_file_a_guest_does_not_get_is_not_named_in_their_thread(rig, monkeypatch, tmp_path, stream):
+    hub_, answers = await _reply_with_files(rig, monkeypatch, f"{WORDS}\nMEDIA: {tmp_path}/report.pdf",
+                                            stream=stream, sender=77)
+    assert hub_.api.texts(77)[-1] == OWNER_ONLY and answers == [f"{WORDS}\n{OWNER_ONLY}"]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "written in place"])
+async def test_a_reply_that_is_only_a_refused_file_is_in_the_thread_too(rig, monkeypatch, tmp_path, stream):
+    hub_, answers = await _reply_with_files(rig, monkeypatch, f"MEDIA: {tmp_path}/report.pdf", stream=stream)
+    assert hub_.api.texts(OWNER_USER)[-1] == REFUSED and answers == [REFUSED]
+
+
+@pytest.mark.parametrize("stream", [False, True], ids=["whole", "written in place"])
+async def test_of_several_files_the_thread_says_which_arrived_and_why_another_did_not(rig, monkeypatch, tmp_path, stream):
+    sent = tmp_path / "out"
+    sent.mkdir()
+    (sent / "plan.txt").write_text("the plan", encoding="utf-8")
+    monkeypatch.setenv("JARVIS_MEDIA_DELIVERY_DIRS", str(sent))
+    reply = f"{WORDS}\nMEDIA: {sent}/plan.txt\nMEDIA: {tmp_path}/report.pdf"
+    _hub, answers = await _reply_with_files(rig, monkeypatch, reply, stream=stream)
+    assert answers == [f"{WORDS}\n[file: plan.txt]\n{REFUSED.replace('1', '2')}"]
+
+
+async def test_a_refusal_the_chat_never_got_is_not_in_the_thread(rig, monkeypatch, tmp_path):
+    from agents.core.channels.telegram import TelegramChannel as Channel
+
+    post = Channel._post
+
+    async def no_service_line(self, url, **kwargs):
+        if "was not sent" in str(kwargs.get("json", {}).get("text", "")):
+            return httpx.Response(400, request=httpx.Request("POST", url), json={"ok": False, "description": "no"})
+        return await post(self, url, **kwargs)
+
+    monkeypatch.setattr(Channel, "_post", no_service_line)
+    hub_, answers = await _reply_with_files(rig, monkeypatch, f"{WORDS}\nMEDIA: {tmp_path}/report.pdf")
+    assert hub_.api.texts(OWNER_USER) == [WORDS] and answers == [WORDS]
 
 
 async def test_an_answer_goes_only_into_the_thread_of_the_chat_it_was_sent_to(rig, monkeypatch):

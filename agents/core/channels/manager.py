@@ -1039,7 +1039,7 @@ class ChannelManager:
                     # An exception inside the adapter may follow a completed POST.
                     # Keep the conservative state until the adapter returns.
                     card_attempt.disposition = "unknown"
-                with turn_answers.claimed():
+                with turn_answers.claimed() as files:
                     result = result_of(await send(), outcome)
                 ok = bool(result)
                 if (require_ack and not ok and outcome.kind is None and not outcome.partial
@@ -1055,7 +1055,7 @@ class ChannelManager:
                 if delivery is not None:
                     delivery.raised(exc)
                 if answer and isinstance(exc, asyncio.CancelledError):
-                    turn_answers.note(channel, target, response, confirmed=False)
+                    turn_answers.note(channel, target, response, confirmed=False, files=files)
                 raise
         finally:
             delivery_ledger.end_outcome(token)
@@ -1067,8 +1067,8 @@ class ChannelManager:
             card_attempt.result = result
         if delivery is not None:
             delivery.finished(ok, outcome, card=card)
-        if answer and (ok or outcome.partial or outcome.ambiguous):
-            turn_answers.note(channel, target, response, confirmed=ok)
+        if answer and (ok or outcome.partial or outcome.ambiguous or files):
+            turn_answers.note(channel, target, response, confirmed=bool(ok or files), files=files)
         delivery_ledger.note_target(store, channel, target, ok, outcome)
         health = getattr(adapter, "health", None)
         if (outcome.fatal and health is not None and hasattr(health, "failed_fatally")

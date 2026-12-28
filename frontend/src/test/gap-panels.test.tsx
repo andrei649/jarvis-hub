@@ -249,6 +249,43 @@ describe('RoomsPanel (H245) — which hub holds the room', () => {
   });
 });
 
+describe('RoomsPanel — deleting a room', () => {
+  it('says whether the room or a copy of it goes, and deletes it after DELETE is typed', async () => {
+    let rooms = [{ id: 'r1', name: 'Trip', agents: [], authority_role: 'owner', approval_mode: 'auto' }, { id: 'r2', name: 'Garage', agents: [], authority_role: 'replica', approval_mode: 'auto' }];
+    const deleted: string[] = [];
+    global.fetch = vi.fn(async (url: any, init: any = {}) => {
+      const path = String(url).replace(/^.*\/api/, '/api');
+      const answer = (status: number, json: any) => ({ ok: status < 400, status, json: async () => json, text: async () => JSON.stringify(json) });
+      if (init.method === 'DELETE') {
+        if (path.endsWith('/r2')) return answer(404, { error: 'not found' });
+        deleted.push(path); rooms = rooms.filter((room) => !path.endsWith(room.id));
+        return answer(200, { ok: true });
+      }
+      if (path.endsWith('/history')) return answer(200, { history: [] });
+      if (path.endsWith('/replica-state')) return answer(200, {});
+      return answer(200, { rooms });
+    }) as any;
+    render(<RoomsPanel />);
+    fireEvent.click(await screen.findByText('Garage'));
+    fireEvent.click(await screen.findByText('delete the copy…'));
+    fireEvent.change(screen.getByPlaceholderText('DELETE'), { target: { value: 'DELETE' } });
+    fireEvent.click(screen.getByText('Trip'));                             // another room: nothing is typed for it
+    fireEvent.click(await screen.findByText('delete the room…'));
+    expect(screen.getByText(/deleted for good/)).toBeTruthy();
+    expect((screen.getByPlaceholderText('DELETE') as HTMLInputElement).value).toBe('');
+    fireEvent.change(screen.getByPlaceholderText('DELETE'), { target: { value: 'DELETE' } });
+    fireEvent.click(screen.getByText('delete'));
+    await waitFor(() => expect(screen.queryByText('Trip')).toBeNull());
+    expect(deleted).toEqual(['/api/rooms/r1']);
+
+    fireEvent.click(screen.getByText('Garage'));
+    fireEvent.click(await screen.findByText('delete the copy…'));
+    fireEvent.change(screen.getByPlaceholderText('DELETE'), { target: { value: 'DELETE' } });
+    fireEvent.click(screen.getByText('delete'));
+    expect(await screen.findByText(/not deleted · /)).toBeTruthy();
+  });
+});
+
 describe('RoomsPanel (D18) — the tool calls a turn completed', () => {
   it('names the agent, its child, the tool and the outcome, and keeps the question in sight', async () => {
     const call = (over: any) => ({ role: 'tool', agent: 'friday', child: '', tool: 'booking_lookup', outcome: 'ok', text: '{"seats": 14}', ...over });

@@ -1056,6 +1056,7 @@ class MCPServer:
                 self.last_error = stop
                 return False
             if require_wanted and not self.wanted:
+                self.last_error = "closed_by_owner"
                 return False
             epoch = self._epoch
             # A dormant server keeps offering its tools while it starts, and a second call
@@ -1065,6 +1066,14 @@ class MCPServer:
                 ok = await self._connect_guarded()
             finally:
                 self._waking = False
+            if self._epoch != epoch or (ok and require_wanted and not self.wanted):
+                # The owner disconnected or removed the server while it was connecting. A list
+                # that was on its way then is not kept.
+                self._forget_catalog()
+                await self._teardown()
+                self.health.stopped()
+                self.last_error = "closed_by_owner"
+                return False
             stop = self._halted()
             if stop and (ok or self.is_connected()):
                 # A stop engaged during the handshake must not leave a new transport
@@ -1072,12 +1081,6 @@ class MCPServer:
                 await self._teardown()
                 self.health.failed(stop)
                 self.last_error = stop
-                return False
-            if self._epoch != epoch or (ok and require_wanted and not self.wanted):
-                # The owner disconnected or removed the server while it was connecting.
-                await self._teardown()
-                self.health.stopped()
-                self.last_error = "closed_by_owner"
                 return False
             return ok
 
@@ -2766,6 +2769,10 @@ class MCPServer:
             await asyncio.wait({self._dropping}, timeout=self.close_grace)
             self._dropping.cancel()             # still stopping: its processes are killed now
             await asyncio.wait({self._dropping}, timeout=self.close_grace)
+        self._forget_catalog()
+
+    def _forget_catalog(self) -> None:
+        """Offer nothing of what this server listed: the owner does not want it up."""
         self._replace_tools([])
         self.utility_tools = []
         self.listing = None
@@ -3006,7 +3013,8 @@ class MCPManager:
                         or srv.name in self._saved_closing or (supervised and not srv.wanted)):
                     return False
             try:
-                ok = await srv.connect(require_wanted=supervised)
+                # Whoever asked marked it wanted; the owner may have disconnected it while it waited here.
+                ok = await srv.connect(require_wanted=True)
             except Exception as e:                       # connect() records; this is a last net
                 logger.warning(f"MCP connect failed ({srv.name}): {type(e).__name__}")
                 return False

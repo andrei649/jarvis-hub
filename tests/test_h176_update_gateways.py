@@ -281,6 +281,50 @@ def test_the_action_kernel_decides_about_the_machine_that_would_change(hub, far,
     assert far.applied() == 0
 
 
+def test_update_all_asks_the_action_kernel_about_each_machine(hub, far, monkeypatch):  # noqa: F811
+    from agents.core.routers import security
+
+    with UpdatableHub().serve() as other:
+        refused, allowed = passing(hub, url=far.url), passing(hub, url=other.url, label="other")
+        asked = []
+
+        def decide(orch, action, scope, payload, token):
+            asked.append((action, payload["action"], payload["target"], token))
+            return "not that machine" if payload["target"] == refused["address"] else None
+
+        monkeypatch.setattr(security, "_admin_kernel_denial", decide)
+        rows = hub.post(f"{GW}/updates", headers={"x-capability-token": "mine"}).json()["results"]
+        found = {row["gateway"]: (row["state"], row["code"]) for row in rows}
+        assert found[refused["id"]] == ("refused", "kernel_denied") and found[allowed["id"]] == ("asked", "")
+        assert (far.applied(), other.applied()) == (0, 1)
+        assert far.paths() == [], "a machine that was refused is not even asked for its plan"
+        for row in (refused, allowed):
+            assert ("host.control", "update", row["address"], "mine") in asked
+
+
+@ssh_forward_posix
+@pytest.mark.enable_socket
+def test_a_profile_beside_the_updated_hub_is_restarted_only_when_the_kernel_allows_it(hub, far, ssh, monkeypatch):  # noqa: F811
+    from agents.core.routers import security
+
+    with UpdatableHub().serve() as second:
+        first, beside = over_ssh(hub, far, "Main"), over_ssh(hub, second, "Work", profile="work")
+        asked = []
+
+        def decide(orch, action, scope, payload, token):
+            asked.append((payload["action"], payload["target"]))
+            return "not that one" if payload["action"] == "restart" else None
+
+        monkeypatch.setattr(security, "_admin_kernel_denial", decide)
+        assert ask(hub, first).status_code == 202
+        far.finish()
+        done = ended(hub, first)
+        assert (done["result"], done["code"]) == ("partial", "not_restored")
+        (line,) = [line for line in done["restored"] if line["label"] == "Work"]
+        assert line["state"] == "failed" and "safety controls" in line["message"]
+        assert ("restart", beside["address"]) in asked and "/api/admin/ops/restart" not in second.paths()
+
+
 def test_with_the_action_kernel_on_the_owner_can_still_update(hub, far, controls, monkeypatch):  # noqa: F811
     from agents.core.autonomy.policy import AutonomyPolicy
     from agents.core.security.capability import CapabilityBroker

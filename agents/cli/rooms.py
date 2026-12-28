@@ -98,6 +98,9 @@ def register_parser(verbs):
     rename.add_argument("room_id")
     rename.add_argument("name")
     rename.add_argument("--description", default=None)
+    delete = ops.add_parser("delete", help="delete a room from this hub: its own, or the copy it keeps")
+    delete.add_argument("room_id")
+    delete.add_argument("--confirm", action="store_true", help="delete it; without this only what would go is said")
     for verb, text in (("retry", "let an agent answer the last message once more"), ("stop", "end the answers being written now")):
         ops.add_parser(verb, help=text).add_argument("room_id")
     promote = ops.add_parser("promote", help="promote this replica to authority at epoch+1")
@@ -111,6 +114,16 @@ def register_parser(verbs):
     demote.add_argument("room_id")
     demote.add_argument("--json", dest="proof_json", default="", help="fencing proof JSON (or pass via stdin)")
     return rooms
+
+
+def _say_what_goes(state: dict) -> str:
+    """What deleting this hub's room or copy takes away, from its replica state."""
+    if state.get("authority_role") == "owner":
+        goes = "this hub holds this room: its messages are deleted for good"
+    else:
+        goes = (f"this deletes the copy this hub keeps of a room that {state.get('authority_host') or 'another hub'} holds, "
+                "with anything only this hub has of it. A link that follows the room copies it again")
+    return f"nothing was deleted: {goes}. Add --confirm to delete it"
 
 
 def run(ns: argparse.Namespace, ctx) -> int:
@@ -192,6 +205,12 @@ def run(ns: argparse.Namespace, ctx) -> int:
     elif op == "rename":
         method, path = "PATCH", f"{ROOMS_BASE}/{quote(ns.room_id, safe='')}"
         body = {"name": ns.name, **({"description": ns.description} if ns.description is not None else {})}
+    elif op == "delete":
+        path = f"{ROOMS_BASE}/{quote(ns.room_id, safe='')}"
+        if not ns.confirm:
+            print(_say_what_goes(ctx.client().request("GET", f"{path}/replica-state", None)), file=ctx.err)
+            return 2
+        method = "DELETE"
     elif op in ("retry", "stop"):
         method, path, body = "POST", f"{ROOMS_BASE}/{quote(ns.room_id, safe='')}/{op}", {}
     elif op == "demote":

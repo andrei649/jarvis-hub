@@ -18,7 +18,7 @@ class _Unclaimable:
     def attempting_checked(self):
         return False
 
-    def finished(self, *_args):
+    def finished(self, *_args, **_kwargs):
         pass
 
 

@@ -185,7 +185,7 @@ def test_the_command_tree_is_discoverable_and_complete():
     # H409: `outbound` is the other direction, with verbs of its own.
     assert tree["webhook"] == ["list", "outbound", "remove", "subscribe", "test"]
     # H658 + H657: remote room members + surviving-host room failover & fencing.
-    assert tree["rooms"] == ["bundle", "call", "chats", "conversations", "demote", "follow", "hand-over", "invite", "join",
+    assert tree["rooms"] == ["bundle", "call", "chats", "conversations", "delete", "demote", "follow", "hand-over", "invite", "join",
                              "leave", "log-page", "policy", "promote", "rename", "renew", "replica-state", "replicate", "retry",
                              "revoke", "status", "stop", "sync", "take-back", "task"]
     # The owner-managed compatible endpoint is one explicit local CLI family.

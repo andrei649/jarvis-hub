@@ -56,6 +56,10 @@ apart as above.
 | `epoch_regression`, `room_is_owner` | the page you pasted has an older number than this hub knows, or this hub holds the room and the number is no newer. It changes nothing |
 | `both_hold_it` | the page names another holder with the same number. Promote the room once more on the hub that should go on |
 | the other hub took this membership back | invite it again |
+| the two logs have nothing in common any more | the copy here is no copy of that room. **delete the copy…** beside the line takes it away, with anything only this hub has of the room, and copies the room again when it is followed |
+
+**Rooms → delete the room…** or **delete the copy…** (`nerva rooms delete <room id> --confirm`) deletes a room from this hub.
+Where this hub holds the room, its messages are gone for good. Without `--confirm` the command says what would go.
 
 ## A chat that the other hub answers
 

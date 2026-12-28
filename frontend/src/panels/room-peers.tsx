@@ -14,12 +14,14 @@
    - Join with a bundle, call a tool through the link (the target's own approvals decide),
      renew the grant, or leave. Grants and keys are never shown.
    - Keep a copy of the room here, when the invitation allows it. The room itself is on the
-     Rooms panel, where the copy can be promoted.
+     Rooms panel, where the copy can be promoted. A copy that is no copy of that room any more
+     can be deleted here, and is then made anew.
    - Let the other hub answer a chat of this hub's bot, or go on with a conversation (H085,
      agents/core/room_relay.py and session_moves.py), each when the invitation allows it. */
 import React, { useState } from 'react';
 import { apiDelete, apiPost, apiPut } from '../api/client';
 import { showDateTime } from '../clock';
+import { DeleteRoom } from './room-delete';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { Card, Tag, inpS, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
 
@@ -48,9 +50,12 @@ const PROBLEMS: Record<string, string> = {
   conversation_too_large: 'it is too long to be handed over', source_busy: 'it is being answered now; try again in a moment',
   session_not_found: 'there is no such conversation', not_away: 'it is not at another hub',
 };
+/** The same finding on the hub that holds the room: what is to go is not here. */
+const NOT_A_COPY = 'what the other hub has is no copy of this room any more; this hub goes on holding the room';
 function CopyState({ copy }: { copy: Copy }) {
   const when = copy.at ? showDateTime(copy.at * 1000) : '';
-  if (copy.problem) return <span role="status" style={{ ...noteS, color: 'var(--amber)' }}>{PROBLEMS[copy.problem] || copy.problem}{when && ` · last in step ${when}`}</span>;
+  const words = copy.problem === 'log_divergence' && copy.role === 'owner' ? NOT_A_COPY : PROBLEMS[copy.problem || ''];
+  if (copy.problem) return <span role="status" style={{ ...noteS, color: 'var(--amber)' }}>{words || copy.problem}{when && ` · last in step ${when}`}</span>;
   return <span style={{ ...noteS, color: 'var(--ink-2)' }}>{copy.role === 'owner' ? 'this hub holds the room' : `copy up to message ${copy.last_seq ?? 0}`}{when && ` · in step ${when}`}</span>;
 }
 
@@ -140,6 +145,10 @@ export function RoomPeersPanel() {
     apiPost(`/api/room-peers/links/${encodeURIComponent(lk.id)}/sync`, {}, { admin: true })
       .then(() => { setNote(null); st.reload(); })
       .catch((x: any) => setNote(`not copied · ${why(x)}`));
+  };
+  const copyAnew = (lk: Link) => {
+    if (lk.follow) { sync(lk); return; }
+    setNote('the copy is deleted'); st.reload();
   };
   // The chats of this hub's bot that the other hub answers, written as channel:chat.
   const giveChats = (lk: Link) => {
@@ -234,6 +243,9 @@ export function RoomPeersPanel() {
             {lk.status === 'active' && (lk.permissions || []).includes('follow') && (
               <button className="tool-btn" onClick={() => follow(lk, !lk.follow)}>{lk.follow ? 'stop copying' : 'keep a copy here'}</button>)}
             {lk.status === 'active' && lk.follow && <button className="tool-btn" onClick={() => sync(lk)}>copy now</button>}
+            {lk.copy?.problem === 'log_divergence' && lk.copy.role !== 'owner' && (
+              <DeleteRoom room={lk.room_id} role={lk.copy.role || 'replica'} onDeleted={() => copyAnew(lk)}
+                onRefused={(reason) => setNote(`not deleted · ${reason}`)} />)}
             {(lk.chats || []).length > 0 && <span style={{ ...noteS, color: 'var(--ink-2)' }}>answers {lk.chats!.map((c) => `${c.channel}:${c.chat}`).join(', ')}</span>}
             {(lk.permissions || []).includes('message') && <button className="tool-btn" onClick={() => giveChats(lk)}>chats…</button>}
             {lk.status === 'active' && (lk.permissions || []).includes('sessions') && <>

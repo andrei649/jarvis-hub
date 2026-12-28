@@ -466,6 +466,34 @@ def _bridge(rig):
     return send
 
 
+def _boundary(rig):
+    """The loopback address where a local MCP server trades its token for the key it stands for."""
+    import asyncio
+    import threading
+    import urllib.error
+    import urllib.request
+
+    from agents.core.security.boundary_gateway import BoundaryGateway
+    from tests._credential_boundary_kit import NAME, boundary
+
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    rig.request.addfinalizer(lambda: loop.call_soon_threadsafe(loop.stop))
+    gateway = BoundaryGateway()
+    lease = boundary([f"{NAME} http://127.0.0.1:9 header=X-API-Key"]).lease(agent="mcp", names=[NAME])
+    url = asyncio.run_coroutine_threadsafe(gateway.attach(lease), loop).result(5)
+    rig.request.addfinalizer(lambda: asyncio.run_coroutine_threadsafe(gateway.detach(lease), loop).result(5))
+
+    def send(headers=None):
+        ask = urllib.request.Request(url + "/", headers=headers or {"X-API-Key": "nvsbx_" + "a" * 32})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            opener.open(ask, timeout=5)
+        return refused.value.code
+    send.lease = lease
+    return send
+
+
 _CHAT = {"model": "nerva", "messages": [{"role": "user", "content": "x"}]}
 
 #: Door -> (how a wrong secret reaches it, the row's tier, reason and surface). A key that names
@@ -547,10 +575,11 @@ DOORS = {
     "editor session": (_editor, "service", "invalid", "editor"),
     "running chat answer": (_running_answer, "user", "invalid", "chat"),
     "runtime bridge": (_bridge, "service", "invalid", "runtime"),
+    "local MCP server's key exchange": (_boundary, "service", "invalid", "key_exchange"),
 }
 #: Callers without a network address, or on this machine.
 ELSEWHERE = {"GET /api/oauth/chatgpt/callback": "127.0.0.1", "runtime bridge": "127.0.0.1",
-             "pairing link": "unknown"}
+             "local MCP server's key exchange": "127.0.0.1", "pairing link": "unknown"}
 
 
 @pytest.mark.parametrize("door", DOORS)
@@ -570,6 +599,18 @@ def test_a_wrong_secret_ends_in_a_row_or_in_its_count(trail, door, request, monk
     assert {row["tier"] for _kind, row in rows} == {tier}
     assert {row["reason"] for _kind, row in rows} <= {reason, "throttled"}
     assert CANARY.encode() not in _bytes(trail.path)
+
+
+def test_the_key_exchange_tells_a_wrong_secret_from_none_and_from_a_live_servers_mistake(trail, request):  # noqa: F811
+    send = _boundary(SimpleNamespace(request=request))
+    (token,) = send.lease.tokens()
+    wrong = [{"Authorization": f"Bearer {CANARY}"}, {"X-API-Key": "nvsbx_" + "b" * 32, "X-Other": "nvsbx_" + "c" * 32}]
+    assert [send(headers) for headers in (*wrong, {"X-Nothing": "1"}, {"X-Wrong-Header": token})] == [403] * 4
+    rows = _settled(trail, "127.0.0.1")
+    failures = [row for kind, row in rows if kind == "auth_failure"]
+    assert {(row["reason"], row["surface"]) for row in failures} == {("invalid", "key_exchange"), ("missing", "key_exchange")}
+    assert _total([row for row in rows if row[1].get("reason") == "invalid"]) == 2
+    assert CANARY.encode() not in _bytes(trail.path) and token.encode() not in _bytes(trail.path)
 
 
 def test_no_door_of_the_route_matrix_is_missing():

@@ -27,6 +27,7 @@ import { AppearancePanel } from './panels/appearance';
 import { AuthProfilesPanel } from './panels/auth-profiles';
 import { AccountConnect, signInWord } from './panels/account-connect';
 import { ProcessesPanel } from './panels/processes';
+import { DeleteRoom } from './panels/room-delete';
 import { WebhooksPanel } from './panels/webhooks';
 import { McpPanel } from './panels/mcp';
 import { SavedFacts } from './panels/saved-facts';
@@ -4232,6 +4233,7 @@ export function RoomsPanel() {
   const roomStep = (step: Promise<unknown>, done: (r: any) => string) => { step
     .then((r: any) => { setFailoverNote(done(r)); hist.reload(); })
     .catch((err: any) => setFailoverNote(whyNot(err, 'refused'))); };
+  const selRoom = rooms.find((r) => r.id && r.id === sel);
   const renameRoom = () => {
     const was = rooms.find((r) => r.id === sel)?.name || '';
     const next = window.prompt('name of this room', was);
@@ -4277,6 +4279,8 @@ export function RoomsPanel() {
       <button className="tool-btn" onClick={() => roomStep(apiPost(`/api/rooms/${encodeURIComponent(sel)}/retry`, {}), () => '')} title="let an agent answer the last message once more">retry</button>
       <button className="tool-btn" onClick={() => roomStep(apiPost(`/api/rooms/${encodeURIComponent(sel)}/stop`, {}), (r) => (r?.stopped ? 'stopped' : 'nothing is being answered here'))} title="end the answer that is being written">stop</button>
       <button className="tool-btn" onClick={renameRoom}>rename…</button>
+      {selRoom && <DeleteRoom room={selRoom.id} role={selRoom.authority_role} onRefused={(reason) => setFailoverNote(`not deleted · ${reason}`)}
+        onDeleted={() => { setSel(''); setFailoverNote(''); reload(); }} />}
       <button className="tool-btn" onClick={() => setShowFailover((v) => !v)} title="which hub holds this room, and taking it over">{showFailover ? 'hide failover' : 'failover'}</button>
     </div>}
     {sel && selMode && <div style={{ display: 'flex', gap: 6, marginTop: 6, alignItems: 'center', flexWrap: 'wrap' }}>

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- A command written under a photo, a video or a voice note on Telegram, such as `/status`, runs at once. Before, the file was downloaded and described first, and the description went into the command.
+- When a file named in a reply is not sent on Telegram, the thread on the Comms page says why, as the chat does. Before, it named every file as one to attach, sent or not.
+- You can delete a room, or the copy this hub keeps of another hub's room, on the Rooms page and with `nerva rooms delete`. A copy that no longer matches its room has the button beside it.
+- **Update all** on the Gateways page asks the Action Kernel about each machine. One that it refuses is not contacted, and the others are asked.
+- An MCP server that you disconnect while it is starting, or while it waits for its turn to start, stays disconnected and offers no tools.
+- The audit log shows when a program on this computer tries a wrong token at the address where local MCP servers use their keys.
+
 - A ZIP with a folder around the skill installs and loads. Before, it was placed where Nerva never read it, and the next try said that another skill was in the way. Installing the ZIP again repairs such a copy.
 - A skill that you signed and then edited is listed under Pending Skills with the reason, as an approved one is. Before, the agents were no longer offered one without code, and nothing said so.
 - A skill source whose card you declined or let expire can be added again at once. It no longer stands on the list as waiting.

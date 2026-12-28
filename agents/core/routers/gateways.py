@@ -198,9 +198,14 @@ async def gateways_updates():
 
 @router.post("/api/gateways/updates")
 async def gateways_update_all(request: Request):
-    """Ask every saved hub, and this one, to update. Each queues its own approval card."""
+    """Ask every saved hub, and this one, to update. Each queues its own approval card. The
+    kernel decides about each machine too, so one it refuses is not asked and the others are."""
     await _may_control(request, "update", "every saved gateway")
-    return nocache_json({"results": await updates.start_all()}, status_code=202)
+
+    async def allowed(entry: dict) -> None:
+        await _may_control(request, "update", address(entry))
+
+    return nocache_json({"results": await updates.start_all(allowed)}, status_code=202)
 
 
 @router.put("/api/gateways/launch")

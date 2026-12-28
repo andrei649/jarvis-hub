@@ -141,11 +141,41 @@ describe('Remote Members panel', () => {
     fireEvent.click(await screen.findByText('stop copying'));
     await waitFor(() => expect(calls.filter((c) => c.method === 'PUT').map((c) => c.body)).toEqual([{ on: true }, { on: false }]));
     view.unmount();
+    expect(calls.some((c) => c.url.includes('/api/rooms/'))).toBe(false);
     for (const [problem, words] of [['transport_failed', /the other hub does not answer/], ['both_hold_it', /promote it once more/], ['something_new', /something_new/]]) {
       now = { ...link, follow: true, copy: { role: 'owner', problem, at: null } };
       const next = render(<RoomPeersPanel />);
       expect(await screen.findByText(words)).toBeTruthy();
       next.unmount();
     }
+  });
+
+  it('deletes a copy that parted from its room and copies the room again', async () => {
+    let now = { ...STATUS.links[0], permissions: ['follow'], follow: true, copy: { role: 'fenced', last_seq: 3, problem: 'log_divergence', at: null } };
+    const calls = hub((url, method) => {
+      if (url.endsWith('/api/rooms/room9') && method === 'DELETE') return { status: 200, body: { ok: true, deleted: 'room9' } };
+      if (url.endsWith('/links/l1/sync')) { now = { ...now, copy: { role: 'replica', last_seq: 7, problem: '', at: 1800000000 } }; return { status: 200, body: { ok: true, link: now } }; }
+      if (url.endsWith('/api/room-peers') && method === 'GET') return { status: 200, body: { ...STATUS, links: [now] } };
+      return { status: 404, body: {} };
+    });
+    const view = render(<RoomPeersPanel />);
+    await screen.findByText(/delete the copy and follow the room again/);
+    fireEvent.click(screen.getByText('delete the copy…'));
+    expect(screen.getByText(/with anything only this hub has of the room/)).toBeTruthy();
+    fireEvent.click(screen.getByText('delete'));
+    expect(calls.some((c) => c.method === 'DELETE')).toBe(false);                              // DELETE is not typed yet
+    fireEvent.change(screen.getByPlaceholderText('DELETE'), { target: { value: 'DELETE' } });
+    fireEvent.click(screen.getByText('delete'));
+    await screen.findByText(/copy up to message 7/);
+    expect(calls.filter((c) => c.method !== 'GET').map((c) => [c.method, c.url.replace(/^.*\/api/, '/api')])).toEqual([
+      ['DELETE', '/api/rooms/room9'], ['POST', '/api/room-peers/links/l1/sync']]);
+    expect(screen.queryByText('delete the copy…')).toBeNull();
+    view.unmount();
+
+    // On the hub that holds the room, the room is not what has to go.
+    now = { ...now, copy: { role: 'owner', last_seq: 7, problem: 'log_divergence', at: null } };
+    render(<RoomPeersPanel />);
+    expect(await screen.findByText(/this hub goes on holding the room/)).toBeTruthy();
+    expect(screen.queryByText(/delete the/)).toBeNull();
   });
 });

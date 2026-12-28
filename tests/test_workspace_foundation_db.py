@@ -139,6 +139,44 @@ def test_newer_database_is_left_alone_with_a_warning(ws, caplog):
     conn.close()
 
 
+def test_the_word_index_matches_its_rows_after_a_write_that_failed_and_a_vacuum(ws):
+    """It is written by triggers in the transaction of the rows, so nothing can leave it behind."""
+    conn = db()
+    seed_org(conn)
+
+    def matches():
+        try:
+            conn.execute("INSERT INTO chunks_fts(chunks_fts, rank) VALUES ('integrity-check', 1)")
+        except sqlite3.DatabaseError:
+            return False
+        return True
+
+    def add(*texts):
+        doc = conn.execute(
+            "INSERT INTO documents (visibility, title, filename, mime, size_bytes, sha256, status, created_at, updated_at) "
+            "VALUES ('company', 't', 'f.txt', 'text/plain', 1, 'x', 'ready', 0, 0)").lastrowid
+        for ord_, text in enumerate(texts):
+            conn.execute("INSERT INTO chunks (document_id, ord, text) VALUES (?, ?, ?)", (doc, ord_, text))
+        return doc
+
+    with workspace_db.tx(conn):
+        first = add("primul text", "al doilea text")
+        add("ramane aici")
+    with pytest.raises(RuntimeError), workspace_db.tx(conn):
+        add("nu se pastreaza")
+        conn.execute("UPDATE chunks SET text = 'schimbat' WHERE document_id = ?", (first,))
+        raise RuntimeError("the write failed half way")
+    assert matches()
+    with workspace_db.tx(conn):
+        conn.execute("DELETE FROM documents WHERE id = ?", (first,))
+    conn.execute("VACUUM")
+    assert matches()
+    # What the check is worth: rows changed behind the triggers' back are noticed.
+    conn.execute("DROP TRIGGER chunks_au")
+    conn.execute("UPDATE chunks SET text = 'altceva'")
+    assert not matches()
+
+
 def test_fts_index_follows_chunks_including_cascade_and_diacritics(ws):
     conn = db()
     seed_org(conn)

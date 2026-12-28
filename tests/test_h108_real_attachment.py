@@ -392,7 +392,7 @@ def test_a_long_audio_file_is_refused_before_it_is_fetched_and_a_long_transcript
     assert "answering its beginning" in words(calls)
 
 
-@pytest.mark.parametrize("kind", ["audio", "animation", "document"])
+@pytest.mark.parametrize("kind", ["photo", "video", "voice", "audio", "animation", "document"])
 def test_a_command_written_under_a_file_is_the_command_alone(hub, able, kind):
     hub.files["big"] = b"words"
     calls = hub.send({**KINDS[kind](KIB), "caption": "/status"}, lambda c: "e-stop" in words(c))

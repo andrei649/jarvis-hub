@@ -21,6 +21,7 @@ import json
 import logging
 from contextlib import suppress
 
+from .auth_audit import submit_auth_event
 from .credential_boundary import (
     _TOKEN,
     MAX_REQUEST_BYTES,
@@ -118,19 +119,23 @@ class BoundaryGateway:
             return
         body = await asyncio.wait_for(reader.readexactly(length), _READ_TIMEOUT) if length else b""
         if not self._leases:
+            _audit_refusal("token_not_live", writer)
             await _reply(writer, 403, {"error": "token_not_live"})
             return
-        lease, origin = self._addressed(headers)
+        lease, origin, held = self._addressed(headers)
         answer = await lease.request({"method": method, "url": origin + target, "headers": headers,
                                       "body_b64": base64.b64encode(body).decode("ascii")})
         if not answer.get("ok"):
+            if not held or answer.get("reason") == "token_not_live":
+                _audit_refusal(answer.get("reason"), writer)
             await _reply(writer, 403, {"error": answer.get("reason", "refused")})
             return
         await _write(writer, answer["status"], answer["headers"],
                      base64.b64decode(answer["body_b64"]), head_only=method == "HEAD")
 
-    def _addressed(self, headers: dict[str, str]) -> tuple[CredentialLease, str]:
-        """Whose request this is, and the first address its token is bound to."""
+    def _addressed(self, headers: dict[str, str]) -> tuple[CredentialLease, str, bool]:
+        """Whose request this is, the first address its token is bound to, and whether it
+        carries such a token at all."""
         for value in headers.values():
             found = []
             with suppress(BoundaryRefused):         # malformed Basic text holds no token
@@ -139,11 +144,26 @@ class BoundaryGateway:
                 for lease in self._leases:
                     grant = lease.grant(token)
                     if grant is not None:
-                        return lease, grant.binding.origins[0]
+                        return lease, grant.binding.origins[0], True
         # No live token in it: no lease can answer, and the first one's refusal says why
         # (a real key, or nothing at all) and leaves the attempt in the ledger.
         lease = self._leases[0]
-        return lease, lease.bindings()[0].origins[0]
+        return lease, lease.bindings()[0].origins[0], False
+
+
+#: Refusals of a request without a live token that say nothing about the secret it brought.
+_NOT_A_SECRET = frozenset({"invalid_url", "cleartext_refused", "header_refused", "invalid_request",
+                           "request_too_large", "token_misplaced", "boundary_failed"})
+
+
+def _audit_refusal(reason: object, writer: asyncio.StreamWriter) -> None:
+    """H512: any program on this machine may try the address, so a request that brings a wrong
+    secret, or none, has its row beside the refused sign-ins. The ledger has the address."""
+    if reason in _NOT_A_SECRET:
+        return
+    peer = writer.get_extra_info("peername") or ("",)
+    submit_auth_event("auth_failure", tier="service", surface="key_exchange", merge=True,
+                      reason="missing" if reason == "token_required" else "invalid", client=peer[0])
 
 
 async def _write(writer: asyncio.StreamWriter, status: int, headers: list, body: bytes, *,

@@ -462,12 +462,25 @@ async def _restore(record: dict, entry: dict) -> dict:
     return _done(record, "updated")
 
 
+def _restart_denied(row: dict) -> bool:
+    """The Action Kernel's decision about the machine whose hub would be restarted. It is asked
+    now, not when the update was: an update can take hours to be approved there."""
+    from agents.core.routers.security import _admin_kernel_denial
+
+    return _admin_kernel_denial(
+        get_orch(), "host.control", "host:control",
+        {"provider": "gateway", "action": "restart", "target": address(row)}, "") is not None
+
+
 async def _ask_restart(record: dict, row: dict, lines: dict[str, dict]) -> dict:
     line = {"gateway": row["id"], "label": row["label"], "state": "restarting", "message": "",
             "asked_at": time.time()}
     try:
         if not passed(row):
             raise GatewayError("test_required", "Test this gateway, then restart its hub.")
+        if await asyncio.to_thread(_restart_denied, row):
+            raise GatewayError("kernel_denied", "This hub's safety controls refuse that restart now. "
+                                                "Restart it there.", 403)
         await _ask(row["id"], "GET", "/healthz")
     except GatewayError as exc:
         if exc.code in links.CUT_SHORT:
@@ -615,11 +628,15 @@ def _row(gid: str, label: str, state: str, code: str = "", message: str = "", **
     return {"gateway": gid, "label": label, "state": state, "code": code, "message": message, **more}
 
 
-async def _one(entry: dict) -> dict:
+async def _one(entry: dict, allowed: Callable[[dict], Awaitable[None]]) -> dict:
     gid, label = entry["id"], entry["label"]
     try:
         if not passed(entry):
             raise GatewayError("test_required", "Test this gateway first.")
+        try:
+            await allowed(entry)
+        except GatewayError as exc:
+            return _row(gid, label, "refused", exc.code, exc.message)
         plan = await check(gid)
         if "up_to_date" in plan["refused"]:
             return _row(gid, label, "up_to_date")
@@ -655,15 +672,16 @@ async def _this_hub() -> dict:
     return _row(LOCAL_ID, LOCAL_LABEL, "asked", task_id=queued["pending"])
 
 
-async def start_all() -> list[dict]:
+async def start_all(allowed: Callable[[dict], Awaitable[None]]) -> list[dict]:
     """Ask every saved hub, and this one, to update to its own trusted target. One that cannot
-    be reached holds up nobody. Hubs of one installation are asked once, through the first."""
+    be reached holds up nobody. Hubs of one installation are asked once, through the first.
+    *allowed* raises for a machine this hub's own controls refuse; it is not contacted."""
     entries = await asyncio.to_thread(registry().all)
     first: dict[Any, dict] = {}
     # The default profile updates an installation when it is saved and usable.
     for entry in sorted(entries, key=lambda e: (not passed(e), bool((e.get("ssh") or {}).get("profile")))):
         first.setdefault(checkout(entry) or entry["id"], entry)
-    asked = await asyncio.gather(*(_one(entry) for entry in first.values()))
+    asked = await asyncio.gather(*(_one(entry, allowed) for entry in first.values()))
     rows = {row["gateway"]: row for row in asked}
     for entry in entries:
         if entry["id"] not in rows:

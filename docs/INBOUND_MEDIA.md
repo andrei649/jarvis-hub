@@ -24,6 +24,9 @@ force. Email attachment extraction applies the same per-file limit; oversized
 attachments retain descriptive metadata but supply no bytes to the reader. The
 independent limit on downloading an entire email still applies.
 
+A command written under a photo, a video, a voice note or any other file, such as `/status`, runs as it is:
+the file is not fetched and nothing it says is added to the command.
+
 Static Telegram WebP stickers use the same local vision policy as photos, with
 a sticker-specific prompt and untrusted-text fence. The adapter checks the
 actual WebP format, one frame, and decoded dimensions before inference.
@@ -163,7 +166,7 @@ voice note and the rest as documents. A file Telegram refuses in one form is sen
 - A guest, a group and a turn the hub started by itself (`/bg`, `/loop`) get no files. A scheduled
   question does: see below.
 - When a file is not sent, the chat gets the reason: it does not exist, it is too large, its folder
-  is not allowed, or Telegram asked to wait. Nerva waits once per file, for up to 10 seconds; a longer wait
+  is not allowed, or Telegram asked to wait. The thread on the Comms page shows the same. Nerva waits once per file, for up to 10 seconds; a longer wait
   is reported.
 - With the Action Kernel on, a file the kernel does not grant waits as a request in the approvals.
   The request states the folder, type, size and digest. After you approve it, the file is sent only

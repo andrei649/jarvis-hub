@@ -525,7 +525,7 @@ class TelegramDraft:
         outcome, watch = delivery_ledger.begin_outcome() if receipt is not None else (None, None)
         try:
             async with self._frame:                 # a frame still under way lands first
-                with turn_answers.claimed(), self._place():
+                with turn_answers.claimed() as files, self._place():
                     if not self._uncertain:
                         sent = await self._finish_delivery(final_text)
             if receipt is not None:
@@ -547,9 +547,10 @@ class TelegramDraft:
             if watch is not None:
                 delivery_ledger.end_outcome(watch)
             # A draft bypasses the manager; once started, a part of it is in the chat either way.
-            if (sent or self.started) and not self._receipted:
+            if (sent or self.started or files) and not self._receipted:
                 turn_answers.note(self._channel.channel_id, self._chat_id,
-                                  self._text if final_text is None else final_text, confirmed=bool(sent))
+                                  self._text if final_text is None else final_text,
+                                  confirmed=bool(sent or files), files=files)
 
     async def _finish_delivery(self, final_text: Optional[str]) -> SendResult:
         """The final delivery; the wrapper owns cancellation fencing."""
@@ -649,11 +650,6 @@ class TelegramHostRefused(RuntimeError):
 _TOO_LARGE = frozenset({REASON_TOO_LARGE, VIDEO_REASON_TOO_LARGE, DOCUMENT_REASON_TOO_LARGE, VOICE_REASON_TOO_LARGE})
 
 
-#: A command written under one of these runs as it is: the file is not fetched, and what it
-#: says does not become the command's arguments.
-_COMMAND_ALONE = frozenset({KIND_DOCUMENT, KIND_STICKER, KIND_AUDIO, KIND_ANIMATION})
-
-
 def _unread(result, note: Callable) -> str:
     """The clause that says why one attachment was not read."""
     return too_large_note() if result.reason in _TOO_LARGE else note(result)
@@ -668,7 +664,7 @@ async def _bot_api_only(request: httpx.Request) -> None:
     # H254: a token its external source has ended is stopped here, whoever still holds it.
     from agents.core.security.secret_sources.leases import refuse_withdrawn
 
-    refuse_withdrawn(request.url)
+    refuse_withdrawn(request.url, request.headers.items())
 
 
 #: H100 — pause after an error while handling a page (not a transport failure).
@@ -1742,12 +1738,14 @@ class TelegramChannel(ChannelAdapter):
 
     async def _deliver_media(self, cid, paths: list) -> bool:
         """Attach each allowed file after the words. Refusals are told as one line, never
-        with the path. True when every named file was delivered."""
+        with the path. True when every named file was delivered. The thread of the chat gets
+        the same (:class:`turn_answers.Files`)."""
         lines: list[str] = []
         delivered_all = True
+        thread = turn_answers.files_of(len(paths))
         if not self._media_recipient_allowed(cid):
-            await self.send("Files are sent only to the owner, in a private chat; none were attached.",
-                            chat_id=cid, voice=False, plain=True)
+            refused = "Files are sent only to the owner, in a private chat; none were attached."
+            thread.refused(refused, await self.send(refused, chat_id=cid, voice=False, plain=True))
             return False
         scope = _RUNNING_TURN.get()
         keyed = turn_key.of_chat(self.channel_id, cid)
@@ -1789,6 +1787,8 @@ class TelegramChannel(ChannelAdapter):
                     lines.append(f"Attachment {index} was not sent again: an earlier try may "
                                  "still arrive.")
                     delivered_all = False
+                else:
+                    thread.arrived(index, item.name)
                 continue   # this turn already delivered it
             try:
                 claimed = delivery.attempting_checked() is True
@@ -1809,11 +1809,14 @@ class TelegramChannel(ChannelAdapter):
                 delivery_ledger.end_outcome(token)
             if delivery is not None:
                 delivery.finished(ok, outcome)
-            if not ok:
+            if ok:
+                thread.arrived(index, item.name)
+            else:
                 lines.append(self.undelivered(f"Attachment {index}", outcome))
                 delivered_all = False
         if lines:
-            await self.send("\n".join(lines), chat_id=cid, voice=False, plain=True)
+            told = "\n".join(lines)
+            thread.refused(told, await self.send(told, chat_id=cid, voice=False, plain=True))
         return delivered_all
 
     async def send_file(self, cid, item: "media_delivery.DeliverableFile", *,
@@ -3317,8 +3320,9 @@ class TelegramChannel(ChannelAdapter):
             # H059: the same ladder as text. The kind stands in for a missing caption, so the
             # gateway has a message to hold.
             turn = turn or f"[{attachment.kind}]"
-        elif attachment is not None and not (attachment.kind in _COMMAND_ALONE
-                                             and is_command(decision.text)):
+        elif attachment is not None and not is_command(decision.text):
+            # A command written under a file runs as it is: the file is not fetched, and what
+            # it says does not become the command's arguments.
             logger.info("Telegram inbound media: %s", attachment.to_dict())
             with inbound_policy.written(written_at):
                 shown = self.typing_target({**session_meta, "chat_id": chat_id, "sender": uid})

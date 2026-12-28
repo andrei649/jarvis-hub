@@ -87,7 +87,8 @@ same as any update there: a git installation and a trusted signing key or commit
   hub. One that does not answer holds up nobody.
 - This hub's log records which machine was asked, by address, with both commits and the outcome.
   With the Action Kernel on, starting and updating also need its `host.control` decision about
-  that machine.
+  that machine, under **Update all** too: one it refuses is not contacted, and the others are asked. So does
+  the restart of another profile's hub after an update, at the moment it is due.
 
 ## How it works, and what stays where
 
