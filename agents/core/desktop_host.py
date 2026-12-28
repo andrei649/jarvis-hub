@@ -22,13 +22,15 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from agents.core.desktop_drivers import windows_input
+from agents.core.desktop_drivers import windows_input, windows_system
 from agents.core.desktop_drivers.actions import (
     DesktopActions,
     InputState,
     OpenWindow,
     first_of,
     number_for,
+    on_or_off,
+    whole_level,
 )
 from agents.core.desktop_drivers.contract import (
     DISCOVERY_ACTIONS,
@@ -38,16 +40,20 @@ from agents.core.desktop_drivers.contract import (
     MUTATE_ACTIONS,
     OBSERVE_ACTIONS,
     SCROLL_DIRECTIONS,
+    SYSTEM_ACTIONS,
     DriverError,
 )
 from agents.core.env_config import env_flag
 
 _APP_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 # The vocabulary is the one every driver shares, so a plan that works on macOS does not
-# silently do nothing on Windows. ``launch`` is the deliberate exception: the
-# allowlisted-app launcher is Windows-only and has no cross-platform twin yet.
+# silently do nothing on Windows. ``launch`` and the system actions (sound, brightness,
+# media keys, lock, display) are the deliberate exceptions: only this driver has them.
 _OBSERVE_ACTIONS = OBSERVE_ACTIONS
-_MUTATE_ACTIONS = MUTATE_ACTIONS | {"launch"}
+_MUTATE_ACTIONS = MUTATE_ACTIONS | SYSTEM_ACTIONS | {"launch"}
+#: What a system action is given, as (its name in the step, the check). The others take nothing.
+_SYSTEM_ARGUMENT = {"volume_set": ("level", whole_level), "brightness_set": ("level", whole_level),
+                    "volume_mute": ("on", on_or_off)}
 _MAX_SCROLL_NOTCHES = MAX_SCROLL_NOTCHES
 _SCROLL_DIRECTIONS = SCROLL_DIRECTIONS
 #: Show the window of a started program without making it the active one.
@@ -251,6 +257,16 @@ class _PywinautoBackend:
                     keyboard.send_keys(_PYWINAUTO_WIN_UP, pause=0.0)
             raise
 
+    # ── the computer itself ─────────────────────────────────────────────
+    volume_set = staticmethod(windows_system.volume_set)
+    volume_mute = staticmethod(windows_system.volume_mute)
+    brightness_set = staticmethod(windows_system.brightness_set)
+    media_playpause = staticmethod(windows_system.media_playpause)
+    media_next = staticmethod(windows_system.media_next)
+    media_prev = staticmethod(windows_system.media_prev)
+    lock_screen = staticmethod(windows_system.lock_screen)
+    sleep_display = staticmethod(windows_system.sleep_display)
+
     def close(self) -> None:
         self._desktop = None
 
@@ -398,6 +414,8 @@ class WindowsDesktopDriver(DesktopActions):
                 return await self._observe(action, dict(args))
             if action == "launch":
                 return await self._launch(dict(args))
+            if action in SYSTEM_ACTIONS:
+                return await self._system(action, args)
             if action in _MUTATE_ACTIONS:
                 return await self._act(action, dict(args))
             return {"ok": False, "reason": "unsupported_action"}
@@ -514,6 +532,15 @@ class WindowsDesktopDriver(DesktopActions):
         except OSError:
             return {"ok": False, "reason": "app_launch_failed", "detail": not_started_detail(key)}
         return {"ok": True, "action": "launch", "app": key}
+
+    async def _system(self, action: str, args: Mapping[str, Any]) -> dict:
+        """One change of the computer itself, with what the system says it is now."""
+        given: dict[str, Any] = {}
+        if action in _SYSTEM_ARGUMENT:
+            name, checked = _SYSTEM_ARGUMENT[action]
+            given[name] = checked(args.get(name))
+        now = await self._call(action, *given.values())
+        return self._did(action, **{**given, **(now if isinstance(now, Mapping) else {})})
 
     def launch_refusal(self, app: str) -> dict | None:
         """``{"reason", ...}`` when this driver has no program for *app*, else None."""

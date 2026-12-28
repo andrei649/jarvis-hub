@@ -1180,3 +1180,4 @@ tokens each offered tool's definition costs, and the whole offer.
 
 **2026-12-28 (H212):** colour themes made for VS Code, installed, used and removed on the desktop's **Personalisation** (`/api/preferences/appearance/themes`). mobile: frozen, 2026-11-25.
 **2026-12-28 (H656):** the agents of a room discuss a topic among themselves, led by the hub, with a limit and a stop (`POST /api/rooms/{room_id}/discussions`, `nerva rooms discuss`, the Rooms page). mobile: frozen, 2026-11-25.
+**2026-12-28:** on Windows the desktop **Operator** page also plans the volume, sound off and on, the brightness, the media keys, the lock and the display, and **Desktop Allowlist** says which of them only Windows has (`GET /api/desktop/allowlist`). mobile: frozen, 2026-11-25.

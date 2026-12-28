@@ -1809,21 +1809,22 @@ class AutonomyCoordinator:
                 args.get("kind"),
                 app=args.get("app"),
                 action=args.get("action"),
-                op=args.get("op"),
                 value=args.get("value"),
             )
 
         server.register_tool(
             "desktop_plan",
             _rpc_desktop_plan,
-            description="Plan an allowlisted app launch or screenshot as a step for desktop_run; never executes it.",
+            description="Plan an allowlisted app launch (kind launch, app) or system action (kind os_action, "
+                        "action, value) as a step for desktop_run; never executes it. Actions: volume_set and "
+                        "brightness_set (value 0-100), volume_mute (value true or false), media_playpause, "
+                        "media_next, media_prev, lock_screen, sleep_display, screenshot.",
             input_schema={
                 "type": "object",
                 "properties": {
                     "kind": {"type": "string", "maxLength": 16},
                     "app": {"type": "string", "maxLength": 64},
                     "action": {"type": "string", "maxLength": 32},
-                    "op": {"type": "string", "maxLength": 16},
                     "value": {},
                 },
                 "required": ["kind"],

@@ -415,12 +415,28 @@ with `shell=False`. Every step names a control or a window and never a place on 
 before considering an explicitly injected, provenance-marked **local** VLM locator. There is
 no cloud VLM client in the driver.
 
-`POST /api/desktop/plan` and the `desktop_plan` tool turn a request into one step. A `launch` or
-`screenshot` step can be sent to `/api/desktop/run` or `desktop_run` exactly as it was returned. A
-launch always waits for your approval. A screenshot runs at once from the route and waits for
-approval from the tool, which puts every call on a card. Volume, brightness, media keys, screen lock, display sleep and
-screen recording are answered with `no desktop driver performs ... yet`. An approved launch opens the
-program set for its key on Windows; on macOS and Linux it is refused with `unsupported_action` before a card is raised.
+`POST /api/desktop/plan` and the `desktop_plan` tool turn a request into one step: `{"kind": "launch", "app": "editor"}`
+or `{"kind": "os_action", "action": "volume_set", "value": 30}`. The step can be sent to `/api/desktop/run` or
+`desktop_run` exactly as it was returned. One that changes something always waits for your approval. A screenshot runs at
+once from the route and waits for approval from the tool, which puts every call on a card. Nerva does not record the screen.
+
+### Sound, brightness, media keys, the lock and the display
+
+These steps change the computer itself. They name no window and do not take the front of the screen.
+
+| Action | Arguments | What it does on Windows |
+|---|---|---|
+| `volume_set` | `level`, a whole number from 0 to 100 | Sets the volume of the output that plays media. The result says the level Windows reports after it, and whether the sound is off; setting a level does not switch it on. |
+| `volume_mute` | `on`: `true` or `false` | Switches the sound off or on. |
+| `brightness_set` | `level`, 0 to 100 | Sets a built-in screen. A screen on a cable is refused with `brightness_unsupported`. |
+| `media_playpause`, `media_next`, `media_prev` | none | Presses the media key. Windows does not say whether a player took it. |
+| `lock_screen` | none | Locks the computer. Steps after it can fail, so plan it last. |
+| `sleep_display` | none | Switches the display off until the mouse or a key is used. Some laptops go to sleep with it, and Nerva with them. |
+
+`{"level": 101}` and `{"level": "30"}` are refused before a card. A computer without speakers answers `no_sound_output`.
+Launches and all of these exist only on Windows; on macOS and Linux they are refused with `unsupported_action` before a
+card is raised, and the model is not offered them. A launch opens the program set for its key. The calls are tested against
+a pretend Windows; on a real one, `scripts/desktop_acceptance.py` tries the volume and puts it back.
 
 Accessibility output, typed text, local grounding output, and screenshot bytes are capped.
 Screenshots are byte-checked before base64 encoding. Optional imports and backend startup are
@@ -445,6 +461,7 @@ A step is `{"action": ..., "args": {...}}`. `name` is the exact name of one cont
 | `double_click`, `right_click`, `middle_click` | `name` | yes |
 | `drag` | `name`, `to`: two controls of the same window | yes |
 | `launch` | `app` | the program decides; Windows is asked not to |
+| `volume_set`, `lock_screen` and the others [above](#sound-brightness-media-keys-the-lock-and-the-display) | see there | no |
 
 **One window.** Every step with a `name`, a `query` or a `chord` takes an optional `window`: the title, or the
 whole `window` text that `list_windows` gives (`Note [#1a2b]`) when two windows have the same title. The control
@@ -471,7 +488,7 @@ system does with a key; with the Windows key, for example, `cmd+d` hides all win
 | Read, click, type, set a value, scroll, focus a control | yes | yes | yes | with a portal of version 2 or libei |
 | Key, drag, other clicks, bring a window forward | yes | yes | yes | not offered |
 | `focus_kept`, `pointer_kept` | yes | yes | yes | `null`: the system does not say |
-| Opens programs | yes | no | no | no |
+| Opens programs; sound, brightness, media keys, lock, display | yes | no | no | no |
 | Tried on a real screen | not yet | not yet | yes, virtual | not yet |
 
 Nerva brings no program of another maker for this. The drivers are its own code over the accessibility interface

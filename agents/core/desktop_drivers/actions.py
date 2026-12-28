@@ -409,6 +409,21 @@ def whole_notches(raw: Any) -> int:
     return raw
 
 
+def whole_level(raw: Any) -> int:
+    """A volume or brightness in percent. Refused rather than clamped, as with notches."""
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise DriverError("level_invalid")
+    if not 0 <= raw <= 100:
+        raise DriverError("level_out_of_range")
+    return raw
+
+
+def on_or_off(raw: Any) -> bool:
+    if not isinstance(raw, bool):
+        raise DriverError("on_or_off_required")
+    return raw
+
+
 def number_for(value: str, low: float, high: float) -> float:
     """The number a slider or counter is set to, only when it takes that number."""
     try:
@@ -437,6 +452,8 @@ __all__ = [
     "OpenWindow",
     "first_of",
     "number_for",
+    "on_or_off",
     "shown_title",
+    "whole_level",
     "whole_notches",
 ]

@@ -249,10 +249,11 @@ def desktop_launch_refusal(steps) -> dict | None:
     on Windows no program is set for the app), or None. The approved run asks again, with
     the setting as it is then.
     """
+    from agents.core.desktop_drivers.contract import SYSTEM_ACTIONS
     from agents.core.desktop_drivers.linux import X11_ONLY
 
     apps = [step["args"]["app"] for step in steps if step["action"] == "launch"]
-    differ = [step["action"] for step in steps if step["action"] in X11_ONLY | {"launch"}]
+    differ = [step["action"] for step in steps if step["action"] in X11_ONLY | SYSTEM_ACTIONS | {"launch"}]
     if not differ or not desktop_host_enabled():
         return None
     driver = driver_for_host().driver
@@ -380,7 +381,6 @@ class DesktopPlanBody(BaseModel):
     kind: str = Field(..., max_length=16)
     app: str = Field("", max_length=64)
     action: str = Field("", max_length=32)
-    op: str = Field("", max_length=16)
     value: SkipValidation[object] = None
 
 
@@ -405,14 +405,14 @@ async def desktop_plan(body: DesktopPlanBody):
     comes back `{"ok": false, "reason": ...}` with 200: a refusal is a real
     answer from this surface, not a transport error.
 
-    A returned step can be sent to `/api/desktop/run` unchanged, where a launch
-    waits for approval. An allowlisted action that no desktop driver performs yet
-    is refused with that reason.
+    A returned step can be sent to `/api/desktop/run` unchanged, where every step
+    that changes something waits for approval, and one that this computer's system
+    does not have is refused before a card.
     """
     from agents.core.desktop_control import plan
 
     return nocache_json(
-        plan(body.kind, app=body.app, action=body.action, op=body.op, value=body.value)
+        plan(body.kind, app=body.app, action=body.action, value=body.value)
     )
 
 

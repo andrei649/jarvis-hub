@@ -4,7 +4,7 @@ pages: /v2/console/operator, /v2/console/host-readiness, /v2/console/desktop-all
 commands: nerva desktop, nerva desktop status, nerva desktop setup, nerva desktop verify, nerva desktop grant, nerva approvals list, nerva approvals accept
 settings: desktop.app_launchers, llm.tool_loop_enabled
 variables: NERVA_DESKTOP_HOST, NERVA_DESKTOP_ISOLATED, NERVA_UNIFIED_ACTION_API, NERVA_ACTION_KERNEL
-tests: tests/test_desktop_operator_h15_3.py, tests/test_h28_desktop_routes.py, tests/test_h28_desktop_host.py, tests/test_desktop_setup.py, tests/test_h044_desktop_grant_verification.py, tests/test_desktop_driver_factory.py, tests/test_desktop_control.py, tests/test_h287_desktop_caller_identity.py, tests/test_h307_desktop_driver_actions.py, tests/test_h539_desktop_background_input.py, tests/test_h612_desktop_interruption.py
+tests: tests/test_desktop_operator_h15_3.py, tests/test_h28_desktop_routes.py, tests/test_h28_desktop_host.py, tests/test_desktop_setup.py, tests/test_h044_desktop_grant_verification.py, tests/test_desktop_driver_factory.py, tests/test_desktop_control.py, tests/test_desktop_windows_system.py, tests/test_h287_desktop_caller_identity.py, tests/test_h307_desktop_driver_actions.py, tests/test_h539_desktop_background_input.py, tests/test_h612_desktop_interruption.py
 ---
 # Programs on your computer
 
@@ -18,6 +18,7 @@ When a program has no other way in, Nerva can use its window as you do: read wha
 - **Leaves the front of the screen to you.** A click, a text, a value and scrolling work in a window behind yours, so you can go on typing. If the program it works in comes to the front by itself all the same, the plan stops and says so. A key, a shortcut, a drag, the other mouse clicks and bringing a window forward do need the front or the mouse. Such a step says so on the card, or it is refused.
 - **Asks first.** You see the list of steps and accept it as a whole. If the plan changes after that, it does not run. Only a plan that you send from the app yourself, and that does nothing but read, runs at once.
 - **Opens a program on Windows**, out of a list that you fill in. The model can say "editor", but no path and no command.
+- **Sets the computer itself, on Windows**: the volume, sound off and on, the brightness of a built-in screen, the keys for play, next and previous, the lock and the display. Each waits for your yes like any other step.
 - **Looks before it starts.** When the text on the screen reads like an order to an AI, no step runs.
 - **Gives the desktop back to you.** **Take control of the desktop**, under **Build → Operator**, ends the step that is going on: a drag goes back to where it began and lets go. Nothing after it is done, and no new plan starts until you press **Hand the desktop back**, also after a restart. A stopped plan is not resumed. **Stop all agents**, at the top of every page, refuses each step that has not begun; a drag that has begun is finished.
 - **Says what is missing** on this computer, in order, with the first thing to do, and tries at the end whether it works.
@@ -67,10 +68,11 @@ Then, under **Build → Operator**, choose **launch** as **Desktop action**, wri
 - A program that gives its buttons no names cannot be used. With more than 200 buttons, fields and texts in sight, as on many web pages, name the window; in one window Nerva reads up to 1,000.
 - The usual shortcuts that close, hide or switch programs, such as `alt+f4`, are refused. Nerva does not know what every other shortcut does, so read it on the card.
 - With Wayland there is no key, drag, other mouse click or bringing forward, and Nerva cannot tell whether a program took the front. X11, Windows and a Mac have them all.
-- Only Windows opens programs, and only under nine names: `browser`, `calendar`, `editor`, `files`, `mail`, `music`, `notes`, `settings` and `terminal`. Volume, brightness and the screen lock are listed, but nothing carries them out.
+- Only Windows opens programs, and only under nine names: `browser`, `calendar`, `editor`, `files`, `mail`, `music`, `notes`, `settings` and `terminal`. The volume, the brightness, the media keys, the lock and the display are for Windows only too. A screen on a cable keeps its own brightness.
+- Nerva takes single pictures of the screen, and does not record it.
 - When one step fails, the ones after it are not tried, and the result names each of them.
 - What was done stays done: there is no undo.
-- All steps except **launch** were tried on Linux with X11, on a virtual screen. Windows, a Mac and Wayland were tried with stand-ins only. `python scripts/desktop_acceptance.py --grant` tries it on your own computer in two windows that it opens for that and closes again.
+- All steps except **launch** and the ones that set the computer itself were tried on Linux with X11, on a virtual screen. Windows, a Mac and Wayland were tried with stand-ins only. `python scripts/desktop_acceptance.py --grant` tries it on your own computer in two windows that it opens for that and closes again.
 
 ## The desktop app
 

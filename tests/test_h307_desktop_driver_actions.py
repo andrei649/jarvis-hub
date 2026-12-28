@@ -13,6 +13,7 @@ import pytest
 from agents.core import desktop_host, desktop_session
 from agents.core.autonomy.queue import TaskStatus
 from agents.core.desktop_drivers import SUPPORTED_ACTIONS, DriverChoice, DriverError, macos
+from agents.core.desktop_drivers.contract import SYSTEM_ACTIONS
 from agents.core.desktop_drivers.linux import X11_ONLY, LinuxDesktopDriver
 from agents.core.desktop_host import WindowsDesktopDriver
 from agents.core.desktop_operator import _DESKTOP_ARG_RULES
@@ -76,7 +77,9 @@ async def test_every_driver_action_is_reachable_through_the_approved_desktop_run
         ("right_click", {"name": "Save", **in_note, **FRONT}), ("middle_click", {"name": "Save", **in_note, **FRONT}),
         ("drag", {"name": "Card", "to": "Tray", **in_note, **FRONT}), ("launch", {"app": "notes"}),
     ]
-    assert {action for action, _ in steps} == set(_DESKTOP_ARG_RULES) == set(WindowsDesktopDriver.supported_actions)
+    # The system actions work on no window: tests/test_desktop_control.py sends each of them.
+    assert set(_DESKTOP_ARG_RULES) == set(WindowsDesktopDriver.supported_actions)
+    assert {action for action, _ in steps} == set(_DESKTOP_ARG_RULES) - SYSTEM_ACTIONS
     monkeypatch.setattr(desktop_host, "_default_screenshotter", lambda: b"png")
     decided = []
     from agents.core.desktop_operator import DesktopActionExecutor

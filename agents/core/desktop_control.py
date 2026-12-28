@@ -4,7 +4,7 @@
 read-only inline, mutating held for approval, hostile-UI injection aborts. What it does not
 answer is *what may be launched or controlled at all*. This pack is that missing front door:
 a strict, pure **allowlist** that turns a high-level request ("open the browser", "mute",
-"start recording") into a governed desktop **step** — and refuses anything not explicitly on
+"lock the screen") into a governed desktop **step** — and refuses anything not explicitly on
 the list, honestly, with a reason.
 
 Security-critical design:
@@ -15,17 +15,17 @@ Security-critical design:
   arbitrary-execution vector — a caller-supplied path or ``rm -rf`` simply isn't an allowlist
   key and is refused. As defense-in-depth the key is also rejected if it carries a path
   separator or shell metacharacter.
-* **Validated OS actions.** Volume/brightness take a clamped 0–100 level; unknown actions or
+* **Validated OS actions.** Volume/brightness take a level from 0 to 100; unknown actions or
   out-of-range values are refused, not coerced into something surprising.
-* **Recording is consent-flagged.** Screen recording captures everything visible, so it is
-  always mutating + approval-gated and carries an explicit privacy note; it is never started
-  implicitly.
+* **No screen recording.** It captures everything visible, and nothing here does it, so it is not
+  on the list. One picture of the screen is the ``screenshot`` action.
 * **Plans, never actions.** Every entry point returns a plan (or a refusal). Execution goes
   through `desktop_run` or an injected `GovernedDesktop` (approval + injection guard); the pack
   itself performs no desktop I/O. Pure, deterministic, offline-testable.
 * **No plan that cannot run.** A step is returned only when `desktop_run` has a rule for its
-  action, in exactly the shape that rule accepts. An allowlisted action without a rule
-  (volume, brightness, media, lock, sleep, recording) is refused: no driver performs it yet.
+  action, in exactly the shape that rule accepts. An allowlisted action without a rule is
+  refused, and ``tests/test_desktop_control.py`` holds every entry to a driver that performs it.
+  The ones of ``SYSTEM_ACTIONS`` only Windows has; elsewhere `desktop_run` refuses them before a card.
 """
 
 from __future__ import annotations
@@ -35,6 +35,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from agents.core.desktop_drivers.actions import whole_level
+from agents.core.desktop_drivers.contract import SYSTEM_ACTIONS, DriverError
 from agents.core.desktop_operator import _DESKTOP_ARG_RULES, GovernedDesktop
 from agents.core.kernel import Action, Decision, Verdict, kernel_enabled
 from agents.core.kernel.metrics import KERNEL_METRICS
@@ -54,7 +56,7 @@ APPS: dict[str, dict] = {
 }
 
 # OS control actions. `arg` names the single validated parameter (None = no parameter);
-# `level` params clamp to 0–100. `screenshot` is the only read-only one (runs inline).
+# `level` params go from 0 to 100. `screenshot` is the only read-only one (runs inline).
 _PCT = "pct"
 OS_ACTIONS: dict[str, dict] = {
     "volume_set":     {"arg": "level", "validate": _PCT, "mutating": True},
@@ -68,8 +70,6 @@ OS_ACTIONS: dict[str, dict] = {
     "screenshot":     {"arg": None, "validate": None, "mutating": False},
 }
 
-RECORDING_OPS: tuple[str, ...] = ("start", "stop")
-
 _APP_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")   # keys only — no paths, no shell
 
 
@@ -77,11 +77,11 @@ def _refuse(reason: str) -> dict:
     return {"ok": False, "reason": reason}
 
 
-def _no_driver(action: str, name: str) -> dict | None:
+def _no_driver(action: str) -> dict | None:
     """The refusal for an allowlisted action that desktop_run cannot take, else None."""
     if action in _DESKTOP_ARG_RULES:
         return None
-    return _refuse(f"no desktop driver performs {name} yet")
+    return _refuse(f"no desktop driver performs {action} yet")
 
 
 def _step(action: str, args: dict, *, mutating: bool, label: str, **extra) -> dict:
@@ -106,12 +106,11 @@ def _validate_arg(spec: dict, value) -> tuple[bool, object]:
         return True, None
     if kind == _PCT:
         try:
-            n = int(value)
-        except (TypeError, ValueError):
+            # A model may write the number as "40" or 40.0. True is no volume of 1, and 40.5 is not 40.
+            whole = isinstance(value, str) or (isinstance(value, float) and value.is_integer())
+            return True, whole_level(int(value) if whole else value)
+        except (DriverError, ValueError):
             return False, None
-        if not 0 <= n <= 100:
-            return False, None
-        return True, n
     if kind == "bool":
         if not isinstance(value, bool):
             return False, None
@@ -126,7 +125,7 @@ def plan_os_action(action: str, value=None) -> dict:
     if spec is None:
         return _refuse(f"os action not on allowlist: {key}")
     # Before the value: "invalid value" would send the caller back with a better one.
-    unperformed = _no_driver(key, key)
+    unperformed = _no_driver(key)
     if unperformed is not None:
         return unperformed
     args: dict = {}
@@ -138,35 +137,18 @@ def plan_os_action(action: str, value=None) -> dict:
     return _step(key, args, mutating=spec["mutating"], label=key.replace("_", " "))
 
 
-def plan_recording(op: str) -> dict:
-    """Plan a screen-recording start/stop — always consent-flagged + approval-gated."""
-    key = str(op or "").strip().lower()
-    if key not in RECORDING_OPS:
-        return _refuse(f"unknown recording op: {op!r} (expected start/stop)")
-    unperformed = _no_driver("record", "screen recording")
-    if unperformed is not None:
-        return unperformed
-    return _step("record", {"op": key}, mutating=True,
-                 label=f"{key.capitalize()} screen recording",
-                 privacy="screen recording captures everything visible — held for explicit "
-                         "approval, never started automatically")
-
-
 def allowlist() -> dict:
     """The full inspectable surface — what this pack will and won't plan.
 
-    ``no_driver`` names the entries of ``os_actions`` and ``recording`` that are refused
-    because no desktop driver performs them yet.
+    ``windows_only`` names the entries that only the Windows driver performs, and ``no_driver``
+    the ones that are refused because no driver does.
     """
-    waiting = [a for a in OS_ACTIONS if a not in _DESKTOP_ARG_RULES]
-    if "record" not in _DESKTOP_ARG_RULES:
-        waiting += RECORDING_OPS
     return {
         "apps": sorted(APPS),
         "os_actions": sorted(OS_ACTIONS),
         "read_only": sorted(a for a, s in OS_ACTIONS.items() if not s["mutating"]),
-        "recording": list(RECORDING_OPS),
-        "no_driver": sorted(waiting),
+        "windows_only": sorted(a for a in OS_ACTIONS if a in SYSTEM_ACTIONS),
+        "no_driver": sorted(a for a in OS_ACTIONS if a not in _DESKTOP_ARG_RULES),
     }
 
 
@@ -178,16 +160,14 @@ def plan(kind: str, **kwargs) -> dict:
 
     A returned step can be sent to ``desktop_run`` (the tool or
     ``/api/desktop/run``) unchanged, or run in process by ``DesktopControl.run``.
-    Either way a launch waits for approval.
+    Either way a step that changes something waits for approval.
     """
     key = str(kind or "").strip().lower()
     if key == "launch":
         return plan_launch(kwargs.get("app"))
     if key == "os_action":
         return plan_os_action(kwargs.get("action"), kwargs.get("value"))
-    if key == "recording":
-        return plan_recording(kwargs.get("op"))
-    return _refuse(f"unknown plan kind: {key!r} (expected launch/os_action/recording)")
+    return _refuse(f"unknown plan kind: {key!r} (expected launch/os_action)")
 
 
 def _emit_audit_event(audit: Any, event: str, payload: dict[str, Any], *, actor: str = "jarvis") -> None:

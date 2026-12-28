@@ -18,12 +18,11 @@
       <State/> and nothing more — it never prints "user token required" as if it had been
       received. Everything below is gated on `d`, so a refused read can never paint an
       empty allowlist.
-   3. Nothing here is runnable from this Console: no launch button, no mute button, no
-      record button. Inspectable, not actuable. A planned `launch` or `screenshot` step is
-      accepted by POST /api/desktop/run as it was returned (a launch waits for approval);
-      every other OS action and both recording ops are refused at planning time because no
-      desktop driver performs them yet. The payload's own `no_driver` list names those
-      entries, and tests/test_desktop_control.py holds that list to what the drivers perform.
+   3. Nothing here is runnable from this panel: no launch button, no mute button.
+      Inspectable, not actuable. A planned step is accepted by POST /api/desktop/run as it
+      was returned, and waits there for approval when it changes something. The payload's
+      `windows_only` list names what only the Windows driver performs, and `no_driver` what
+      no driver does (nothing, today); tests/test_desktop_control.py holds both to the drivers.
 
    Also deliberate: the two desktop/operator PLAN routes are not wired here. Their paths are
    spelled out only on their entries in tests/test_hud_v2_parity.py, never in this file: the
@@ -59,6 +58,8 @@ const NoDriver = () => (
   <span style={{ marginLeft: 'auto' }}><Tag c="var(--ink-2)">refused · no driver performs it yet</Tag></span>
 );
 
+const WindowsOnly = () => <Tag c="var(--ink-2)">Windows only</Tag>;
+
 export function DesktopAllowlistPanel() {
   const { d, e, loading, reload } = useApi(ALLOWLIST_PATH);   // user tier (user_guard)
 
@@ -68,9 +69,9 @@ export function DesktopAllowlistPanel() {
   const apps = arr(d, 'apps');
   const osActions = arr(d, 'os_actions');
   const readOnly = arr(d, 'read_only');
-  const recording = arr(d, 'recording');
+  const windowsOnly = arr(d, 'windows_only');
   const noDriver = arr(d, 'no_driver');
-  const total = apps.length + osActions.length + recording.length;
+  const total = apps.length + osActions.length;
 
   /* The read-only/mutating split is the BACKEND's own rule, not a client guess:
      allowlist() builds `read_only` as the non-mutating subset of OS_ACTIONS, and
@@ -86,7 +87,7 @@ export function DesktopAllowlistPanel() {
     <Card
       title="DESKTOP ALLOWLIST"
       live={asLive(d)}
-      sub={d ? `${apps.length} apps · ${osActions.length} OS actions · ${recording.length} recording ops` : null}
+      sub={d ? `${apps.length} apps · ${osActions.length} OS actions` : null}
       onReload={reload}
     >
       <State e={e} loading={loading} n={d ? total : 0} />
@@ -109,6 +110,7 @@ export function DesktopAllowlistPanel() {
                 {isUnperformed(a) && <NoDriver />}
                 {has('read_only') && !isUnperformed(a) && (
                   <span style={{ marginLeft: 'auto' }}>
+                    {windowsOnly.indexOf(a) !== -1 && <><WindowsOnly />{' '}</>}
                     {isReadOnly(a)
                       ? <Tag c="var(--green)">read-only</Tag>
                       : <Tag c="var(--amber)">mutating · requires approval</Tag>}
@@ -125,26 +127,18 @@ export function DesktopAllowlistPanel() {
             </Row>
           ))}
 
-          <Head k="recording" note="screen-recording ops this pack knows." />
-          {has('recording')
-            ? recording.map((r, i) => (
-              <Row key={r || i}><span style={{ ...mono, color: 'var(--accent-light)' }}>{r}</span>{isUnperformed(r) && <NoDriver />}</Row>
-            ))
-            : <Missing k="recording" />}
-
           <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 8, lineHeight: 1.5 }}>
             User-tier read (user_guard). Constant vocabulary — no orchestrator, no desktop I/O — so this
             route has no 503 and no {'{ok:false}'} path; a blank panel above means the read itself was
             refused, not an empty allowlist.
             <br />
-            This is the vocabulary the pack plans from. Today the consumer is the agent’s <span style={mono}>desktop_plan</span> ToolRPC
-            tool, not this Console — nothing here launches, mutes or records anything.
+            This is the vocabulary the pack plans from, for the agent’s <span style={mono}>desktop_plan</span> tool. Nothing
+            on this panel launches or mutes anything.
             <br />
-            A planned launch or screenshot can be sent to /api/desktop/run as it is; a launch waits there for
-            your approval. An entry tagged “no driver performs it yet” is refused with that reason instead of planned.
+            A planned step can be sent to /api/desktop/run as it is; one that changes something waits there for
+            your approval. What is tagged “Windows only” is refused on another system before you are asked.
             <br />
-            The Operator panel’s desktop preview/run uses a different vocabulary
-            (observe/read/locate/click/type/launch/screenshot); only launch and screenshot share a name.
+            To do one of these yourself, choose it as the desktop action on the Operator page.
           </div>
         </>
       )}

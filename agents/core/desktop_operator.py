@@ -25,7 +25,7 @@ from typing import Any
 
 from .automation_contracts import ContractTemplate, predicate
 from .capability_actions import CapabilityActionAPI, PerformContext, PerformResult
-from .desktop_drivers.actions import shown_title, whole_notches
+from .desktop_drivers.actions import on_or_off, shown_title, whole_level, whole_notches
 from .desktop_drivers.contract import (
     BACKGROUND_ACTIONS,
     DETAILS,
@@ -70,7 +70,17 @@ _DESKTOP_ARG_RULES = {
     "focus_app": ("window",),
     "key": ("chord",),
     "launch": ("app",),
+    "volume_set": ("level",),
+    "volume_mute": ("on",),
+    "brightness_set": ("level",),
+    "media_playpause": (),
+    "media_next": (),
+    "media_prev": (),
+    "lock_screen": (),
+    "sleep_display": (),
 }
+#: The arguments that are no text, each with the check that every driver uses too.
+_CHECKED_VALUES = {"notches": whole_notches, "level": whole_level, "on": on_or_off}
 _WINDOWED = (OBSERVE_ACTIONS - DISCOVERY_ACTIONS - {"screenshot"}) | BACKGROUND_ACTIONS | FOREGROUND_ACTIONS
 #: What it may be given beside that.
 _DESKTOP_OPTIONAL_ARGS = {
@@ -83,7 +93,8 @@ _DESKTOP_OPTIONAL_ARGS = {
 DESKTOP_ARGS_HELP = (
     "click {name}, type {name, text}, set_value {name, value}, scroll {name, direction, notches 1-20}, "
     "focus {name}, double_click/right_click/middle_click {name}, drag {name, to}, key {chord}, "
-    "focus_app {window}, launch {app}, read/locate {query}. name is the exact name of a control. "
+    "focus_app {window}, launch {app}, read/locate {query}, volume_set/brightness_set {level: 0-100}, "
+    "volume_mute {on: true or false}; the other actions take nothing. name is the exact name of a control. "
     "Add window (a title or the window text from list_windows) to act in one window only. "
     "key, focus, focus_app, drag and the other clicks take the front of the screen or the pointer: "
     "they need foreground: true. click, type, set_value and scroll leave both alone."
@@ -148,9 +159,9 @@ def proposal_refusal(exc: DesktopProposalError) -> dict[str, Any]:
 
 def _checked_arg(key: str, value: Any) -> Any:
     """One argument as it is approved and as it is carried out, or a refusal before any card."""
-    if key == "notches":
+    if key in _CHECKED_VALUES:
         try:
-            return whole_notches(value)
+            return _CHECKED_VALUES[key](value)
         except DriverError as exc:
             raise DesktopProposalError(exc.reason) from None
     if key == "foreground":

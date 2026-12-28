@@ -1845,9 +1845,8 @@ Unblocks: the public half of H575 and H653.
          .\.venv\Scripts\python.exe -m pip install pywinauto Pillow
          .\.venv\Scripts\python.exe scripts\nerva.py desktop status
          ```
-      2. Use a separate or disposable Windows desktop with nothing open except two PowerShell windows and
-         the Calculator in Standard mode. A click that names no window is refused with `element_list_truncated`
-         when more than 200 controls are on the screen, and an open browser usually has more.
+      2. Use a separate or disposable Windows desktop with two PowerShell windows and the Calculator in Standard
+         mode. Other windows may stay open: the steps below name the Calculator, and only that window is searched.
       3. In the first window:
          ```powershell
          $env:NERVA_NO_BROWSER = "1"
@@ -1857,19 +1856,21 @@ Unblocks: the public half of H575 and H653.
          $env:JARVIS_UNIFIED_ACTION_API = "1"
          .\START.bat
          ```
-      4. In the second window, find the key 5 of the Calculator:
+      4. In the second window, find the Calculator and its key 5:
          ```powershell
          function Send-DesktopStep($step) {
            Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8080/api/desktop/run -ContentType "application/json" -Body ('{"steps":[' + $step + ']}') | ConvertTo-Json -Depth 6
          }
-         Send-DesktopStep '{"action":"read","args":{"query":"num5Button"}}'
+         Send-DesktopStep '{"action":"list_windows","args":{}}'
+         Send-DesktopStep '{"action":"read","args":{"query":"num5Button","window":"Calculator"}}'
          ```
-         The answer shows its name in your Windows language, for example `Five`. Use that name in step 5.
-      5. Send `Send-DesktopStep '{"action":"click","args":{"name":"Five"}}'`. The answer must be
+         The first answer shows the title of the Calculator in your Windows language, for example `Calculator`, and the
+         second the name of the key, for example `Five`. Use your title and your name in what follows.
+      5. Send `Send-DesktopStep '{"action":"click","args":{"name":"Five","window":"Calculator"}}'`. The answer must be
          `approval_required` with a `task_id`, and the Calculator must not change. Then run
          `.\.venv\Scripts\python.exe scripts\nerva.py approvals accept <task_id>`. Within about a minute the
          Calculator shows 5.
-      6. `Send-DesktopStep '{"action":"read","args":{"query":"CalculatorResults"}}'` must end in 5.
+      6. `Send-DesktopStep '{"action":"read","args":{"query":"CalculatorResults","window":"Calculator"}}'` must end in 5.
       7. Repeat step 5 with `reject` in place of `accept`. The Calculator must not change.
       8. Name a program that a launch may open, then ask for it:
          ```powershell
@@ -1879,7 +1880,21 @@ Unblocks: the public half of H575 and H653.
          The first line must answer `updated` 1. If the hub asks for a key there, add
          `-Headers @{"X-Admin-Token" = "<your admin key>"}`. Accept the launch as in step 5. Notepad must open then, and not
          before.
-      9. Optional: film one approved browser run on a test page of the repository. It needs Google Chrome, and the second
+      9. Set the computer itself. Send each of these and accept its card as in step 5, the last one when nothing else is
+         left to do in this session:
+         ```powershell
+         Send-DesktopStep '{"action":"volume_set","args":{"level":30}}'
+         Send-DesktopStep '{"action":"volume_mute","args":{"on":true}}'
+         Send-DesktopStep '{"action":"volume_mute","args":{"on":false}}'
+         Send-DesktopStep '{"action":"brightness_set","args":{"level":50}}'
+         Send-DesktopStep '{"action":"media_playpause","args":{}}'
+         Send-DesktopStep '{"action":"sleep_display","args":{}}'
+         Send-DesktopStep '{"action":"lock_screen","args":{}}'
+         ```
+         The volume of Windows must show 30, the sound go off and on, a player that is open start or stop, the display go
+         dark until you move the mouse, and the lock screen appear. On a screen with a cable the brightness step ends with
+         `brightness_unsupported`; on a laptop it must change.
+      10. Optional: film one approved browser run on a test page of the repository. It needs Google Chrome, and the second
          line downloads a small helper program of Playwright:
          ```powershell
          .\.venv\Scripts\python.exe -m pip install -r requirements-browser.txt
@@ -1890,7 +1905,7 @@ Unblocks: the public half of H575 and H653.
 
       *To undo:* send the first line of step 8 again with the body `'{"values":{"app_launchers":{}}}'`, then close the first
       window. While the kernel switch is on, allowed actions such as Telegram replies are sent without waiting for you.
-      *Record:* date, revision, Windows version, and yes or no for steps 5, 7, 8 and 9.
+      *Record:* date, revision, Windows version, and yes or no for steps 5, 7, 8, 9 and 10.
 
       **Part 2: the keyboard, the mouse and the takeover, on each OS you have.** About 5 minutes. The hermetic
       suite settles what may be pressed; what it cannot settle is whether it *arrives*: the keycode tables, the
@@ -1902,8 +1917,8 @@ Unblocks: the public half of H575 and H653.
          python scripts/desktop_acceptance.py --grant --receipt desktop-receipt.json
          ```
          (on Windows `.\.venv\Scripts\python.exe scripts\desktop_acceptance.py --grant --receipt desktop-receipt.json`).
-         Two small windows open and close. Every line must begin with `ok`, and the last one must be
-         `Everything held.`
+         Two small windows open and close, and on Windows the volume changes for a moment. Every line must begin
+         with `ok`, and the last one must be `Everything held.`
       3. Type a letter in any window. It must come out lower case and alone: a stuck modifier is the failure
          that outlives the step and corrupts what you type next.
       4. Once more by hand, to see what no script can: open a text editor, start the hub with the switches of

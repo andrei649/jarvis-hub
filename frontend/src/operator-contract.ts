@@ -3,6 +3,7 @@ export type DesktopOutcomeContext = 'preview' | 'run';
 export const DESKTOP_ACTIONS = [
   'read', 'locate', 'list_windows', 'list_apps', 'click', 'type', 'set_value', 'scroll', 'focus', 'focus_app', 'key',
   'double_click', 'right_click', 'middle_click', 'drag', 'launch',
+  'volume_set', 'volume_mute', 'brightness_set', 'media_playpause', 'media_next', 'media_prev', 'lock_screen', 'sleep_display',
 ] as const;
 export type CanonicalDesktopAction = typeof DESKTOP_ACTIONS[number];
 
@@ -13,6 +14,9 @@ export const DESKTOP_FOREGROUND_ACTIONS: ReadonlySet<string> = new Set(
 /** These can be held to one window. */
 export const DESKTOP_WINDOW_ACTIONS: ReadonlySet<string> = new Set(['read', 'locate', 'click', 'type', 'set_value', 'scroll',
   'focus', 'key', 'drag', 'double_click', 'right_click', 'middle_click']);
+/** These change the computer itself: no window, no control, and they do not take the front. Only on Windows. */
+export const DESKTOP_SYSTEM_ACTIONS: ReadonlySet<string> = new Set(['volume_set', 'volume_mute', 'brightness_set',
+  'media_playpause', 'media_next', 'media_prev', 'lock_screen', 'sleep_display']);
 export const DESKTOP_DIRECTIONS = ['down', 'up', 'left', 'right'] as const;
 
 /** The arguments of each action in the order the hub keeps them (agents/core/desktop_operator.py). */
@@ -20,11 +24,13 @@ const REQUIRED: Record<CanonicalDesktopAction, readonly string[]> = {
   read: ['query'], locate: ['query'], list_windows: [], list_apps: [], click: ['name'], type: ['name', 'text'],
   set_value: ['name', 'value'], scroll: ['name', 'direction'], focus: ['name'], focus_app: ['window'], key: ['chord'],
   double_click: ['name'], right_click: ['name'], middle_click: ['name'], drag: ['name', 'to'], launch: ['app'],
+  volume_set: ['level'], volume_mute: ['on'], brightness_set: ['level'], media_playpause: [], media_next: [], media_prev: [],
+  lock_screen: [], sleep_display: [],
 };
 
 export interface CanonicalDesktopStep {
   action: CanonicalDesktopAction;
-  args: Record<string, string | number | true>;
+  args: Record<string, string | number | boolean>;
 }
 
 export interface SafeDesktopElement {
@@ -131,7 +137,7 @@ function canonicalizeStep(value: unknown): CanonicalDesktopStep {
   const optional = [
     ...(known === 'scroll' ? ['notches'] : []),
     ...(DESKTOP_WINDOW_ACTIONS.has(known) ? ['window'] : []),
-    ...(DESKTOP_READ_ACTIONS.has(known) || known === 'launch' ? [] : ['foreground']),
+    ...(DESKTOP_READ_ACTIONS.has(known) || DESKTOP_SYSTEM_ACTIONS.has(known) || known === 'launch' ? [] : ['foreground']),
   ];
   const keys = Object.keys(given);
   if (required.some((key) => !keys.includes(key)) || keys.some((key) => !required.includes(key) && !optional.includes(key))) {
@@ -145,13 +151,21 @@ function canonicalizeStep(value: unknown): CanonicalDesktopStep {
   return { action: known, args };
 }
 
-function canonicalArgument(key: string, value: unknown): string | number | true {
+function canonicalArgument(key: string, value: unknown): string | number | boolean {
   if (key === 'foreground') {
     if (value !== true) throw new Error('invalid_foreground');
     return true;
   }
   if (key === 'notches') {
     if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > 20) throw new Error('invalid_notches');
+    return value;
+  }
+  if (key === 'level') {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 100) throw new Error('invalid_level');
+    return value;
+  }
+  if (key === 'on') {
+    if (typeof value !== 'boolean') throw new Error('invalid_on');
     return value;
   }
   if (key === 'text' || key === 'value') {

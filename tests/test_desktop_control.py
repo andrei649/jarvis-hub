@@ -2,7 +2,8 @@
 
 Strict allowlist in front of the H15.3 governed desktop: a request becomes a governed step
 only if it's explicitly permitted; a path/shell string, unknown app, unknown OS action, or
-out-of-range value is refused with a reason. Recording is consent-flagged. Plans, not actions.
+out-of-range value is refused with a reason. Plans, not actions. On a pretend Windows host each
+planned action waits on its card and then reaches the driver as it was approved.
 """
 import sys
 from pathlib import Path
@@ -19,7 +20,6 @@ from core.desktop_control import (  # noqa: E402
     plan,
     plan_launch,
     plan_os_action,
-    plan_recording,
 )
 from core.desktop_operator import GovernedDesktop, NullDesktopDriver  # noqa: E402
 
@@ -49,26 +49,17 @@ def test_launch_is_case_insensitive_on_the_key():
 
 
 # ── OS-action allowlist + validation ──────────────────────────────
-@pytest.fixture
-def performed(monkeypatch):
-    """As if a driver performed these actions and desktop_run had a rule for each."""
-    def declare(**rules):
-        for action, args in rules.items():
-            monkeypatch.setitem(desktop_operator._DESKTOP_ARG_RULES, action, args)
-    return declare
+def test_os_action_validates_percentage_range():
+    for value, level in ((40, 40), ("40", 40), (40.0, 40), (0, 0), (100, 100)):
+        assert plan_os_action("volume_set", value)["step"] == {"action": "volume_set", "args": {"level": level}}
+    for value in (500, 101, -1, "loud", None, True, 40.5, float("nan"), float("inf"), "40.5", [40]):
+        for action in ("volume_set", "brightness_set"):
+            assert plan_os_action(action, value)["ok"] is False, value
 
 
-def test_os_action_validates_percentage_range(performed):
-    performed(volume_set=("level",))
-    ok = plan_os_action("volume_set", 40)
-    assert ok["ok"] is True and ok["step"]["args"]["level"] == 40
-    assert plan_os_action("volume_set", 500)["ok"] is False     # out of range
-    assert plan_os_action("volume_set", "loud")["ok"] is False  # not a number
-
-
-def test_os_action_mute_wants_a_bool(performed):
-    performed(volume_mute=("on",))
-    assert plan_os_action("volume_mute", True)["ok"] is True
+def test_os_action_mute_wants_a_bool():
+    assert plan_os_action("volume_mute", True)["step"]["args"] == {"on": True}
+    assert plan_os_action("volume_mute", False)["step"]["args"] == {"on": False}
     assert plan_os_action("volume_mute", 1)["ok"] is False       # 1 is not a bool
 
 
@@ -85,48 +76,49 @@ def test_no_arg_action_ignores_value():
     assert plan_os_action("screenshot", 5)["step"] == {"action": "screenshot", "args": {}}
 
 
-NOT_PERFORMED = ("brightness_set", "lock_screen", "media_next", "media_playpause", "media_prev",
-                 "sleep_display", "volume_mute", "volume_set")
+#: Each system action with a value it takes, and the step it becomes.
+SYSTEM = {
+    "volume_set": (30, {"level": 30}), "volume_mute": (True, {"on": True}), "brightness_set": (55, {"level": 55}),
+    "media_playpause": (None, {}), "media_next": (None, {}), "media_prev": (None, {}),
+    "lock_screen": (None, {}), "sleep_display": (None, {}),
+}
 
 
-@pytest.mark.parametrize("value", [None, 40, True, 900])
-@pytest.mark.parametrize("action", NOT_PERFORMED)
-def test_an_os_action_no_driver_performs_is_refused_with_that_reason(action, value):
-    """Whatever the value: "invalid value" would send the caller back with a better one."""
-    assert plan_os_action(action, value) == {
-        "ok": False, "reason": f"no desktop driver performs {action} yet"}
-
-
-def test_what_is_planned_and_what_is_refused_match_what_the_drivers_perform():
-    """The planner reads desktop_run's rules; this holds them to the drivers themselves."""
+def test_every_action_the_allowlist_names_has_a_driver_that_performs_it():
+    """The planner reads desktop_run's rules; this holds both to the drivers, and those to a seam."""
     from agents.core.desktop_drivers import SUPPORTED_ACTIONS
-    from agents.core.desktop_host import WindowsDesktopDriver
+    from agents.core.desktop_drivers.contract import SYSTEM_ACTIONS
+    from agents.core.desktop_host import WindowsDesktopDriver, _PywinautoBackend
 
-    drivers = WindowsDesktopDriver.supported_actions | SUPPORTED_ACTIONS
-    assert drivers.isdisjoint({*NOT_PERFORMED, "record"})
-    planned = {a for a in allowlist()["os_actions"] if plan_os_action(a)["ok"]}
-    assert planned == {"screenshot"} and {"screenshot", "launch"} <= drivers
+    named = allowlist()["os_actions"]
+    assert set(named) == {*SYSTEM, "screenshot"} and allowlist()["no_driver"] == []
+    assert {*named, "launch"} <= WindowsDesktopDriver.supported_actions
+    assert set(SYSTEM) == SYSTEM_ACTIONS and SYSTEM_ACTIONS.isdisjoint(SUPPORTED_ACTIONS)
+    assert all(callable(getattr(_PywinautoBackend, action)) for action in SYSTEM)
+    for action, (value, args) in SYSTEM.items():
+        planned = plan_os_action(action, value)
+        assert planned["step"] == {"action": action, "args": args}
+        assert planned["mutating"] is planned["requires_approval"] is True
 
 
-# ── recording is consent-flagged ──────────────────────────────────
-@pytest.mark.parametrize("op", ["start", "stop"])
-def test_recording_is_refused_because_no_driver_performs_it(op):
-    assert plan_recording(op) == {
-        "ok": False, "reason": "no desktop driver performs screen recording yet"}
+def test_an_action_that_loses_its_driver_is_refused_whatever_its_value(monkeypatch):
+    """"invalid value" would send the caller back with a better one."""
+    monkeypatch.delitem(desktop_operator._DESKTOP_ARG_RULES, "volume_set")
+    for value in (None, 40, 900):
+        assert plan_os_action("volume_set", value) == {
+            "ok": False, "reason": "no desktop driver performs volume_set yet"}
+    assert allowlist()["no_driver"] == ["volume_set"]
 
 
-def test_recording_is_mutating_and_carries_privacy_note(performed):
-    performed(record=("op",))
-    p = plan_recording("start")
-    assert p["ok"] is True and p["mutating"] is True and "recording" in p["privacy"].lower()
-    assert plan_recording("delete")["ok"] is False
+def test_screen_recording_is_not_on_the_list():
+    assert "recording" not in allowlist()
+    assert plan("recording", op="start")["reason"].startswith("unknown plan kind: 'recording'")
 
 
 def test_allowlist_surface_is_inspectable():
     a = allowlist()
     assert "browser" in a["apps"] and "volume_set" in a["os_actions"]
-    assert a["read_only"] == ["screenshot"] and a["recording"] == ["start", "stop"]
-    assert a["no_driver"] == sorted([*NOT_PERFORMED, "start", "stop"])
+    assert a["read_only"] == ["screenshot"] and a["windows_only"] == sorted(SYSTEM)
 
 
 # ── composition with the governed executor ────────────────────────
@@ -168,8 +160,8 @@ async def test_run_aborts_on_injected_screen(monkeypatch):
 # ── DRA-43: the vocabulary must be reachable ───────────────────────────────────
 #
 # The pack shipped complete and pure, but `DesktopControl`, `plan_launch`,
-# `plan_os_action`, `plan_recording` and `allowlist` had zero production
-# importers, so T-0.25's OS-action and recording vocabulary could not be reached
+# `plan_os_action` and `allowlist` had zero production
+# importers, so T-0.25's OS-action vocabulary could not be reached
 # from any client or agent. These pin the two surfaces the T-0.25 row itself
 # names as remaining: a user-facing control surface, and ToolRPC registration.
 
@@ -188,7 +180,6 @@ def test_allowlist_route_exposes_the_whole_inspectable_surface():
     assert "browser" in body["apps"]
     assert "volume_set" in body["os_actions"]
     assert body["read_only"] == ["screenshot"]
-    assert body["recording"] == ["start", "stop"]
 
 
 def test_plan_route_returns_a_governed_launch_step():
@@ -208,9 +199,8 @@ def test_plan_route_refuses_off_allowlist_requests_with_200_and_a_reason():
         ({"kind": "launch", "app": "/usr/bin/rm"}, "not an app key"),
         ({"kind": "launch", "app": "doom"}, "app not on allowlist"),
         ({"kind": "os_action", "action": "format_disk"}, "os action not on allowlist"),
-        ({"kind": "os_action", "action": "volume_set", "value": 40}, "no desktop driver performs volume_set yet"),
-        ({"kind": "recording", "op": "start"}, "no desktop driver performs screen recording yet"),
-        ({"kind": "recording", "op": "pause"}, "unknown recording op"),
+        ({"kind": "os_action", "action": "volume_set", "value": 140}, "invalid value for volume_set"),
+        ({"kind": "recording", "op": "start"}, "unknown plan kind"),
         ({"kind": "teleport"}, "unknown plan kind"),
     ]
     for payload, expected in cases:
@@ -219,15 +209,6 @@ def test_plan_route_refuses_off_allowlist_requests_with_200_and_a_reason():
         body = response.json()
         assert body["ok"] is False, payload
         assert expected in body["reason"], (payload, body["reason"])
-
-
-def test_plan_route_keeps_recording_consent_flagged(performed):
-    performed(record=("op",))
-    body = _client().post("/api/desktop/plan", json={"kind": "recording", "op": "start"}).json()
-
-    assert body["ok"] is True
-    assert body["requires_approval"] is True
-    assert "screen recording captures everything visible" in body["privacy"]
 
 
 def test_the_documented_in_process_composition_still_works():
@@ -349,6 +330,121 @@ async def test_a_planned_screenshot_sent_to_the_route_unchanged_runs_without_a_c
     assert [row["status"] for row in answer["ran"]] == ["ran"]
     assert hub.driver.calls == [("observe", {}), ("screenshot", {})]
     assert hub.queue.list() == []
+
+
+@pytest.fixture
+def windows(hub, monkeypatch):
+    """The same hub on a pretend Windows host: its own driver, over a desktop that writes down what is done."""
+    from agents.core.desktop_drivers import DriverChoice
+    from agents.core.desktop_host import WindowsDesktopDriver
+    from agents.core.routers import multimodal
+    from tests.support.pretend_desktop import PretendDesktop
+
+    desktop = PretendDesktop()
+    desktop.window("a", "Note", "Save")
+    monkeypatch.setattr(multimodal, "driver_for_host", lambda *a, **k: DriverChoice(
+        True, "windows", driver=WindowsDesktopDriver(host_enabled=True, isolated=True, backend_factory=lambda: desktop)))
+    hub.desktop = desktop
+    return hub
+
+
+@pytest.mark.parametrize("surface", ["http", "tool"])
+async def test_a_planned_volume_of_30_waits_on_one_card_and_is_then_set_to_exactly_30(windows, surface):
+    ask = {"kind": "os_action", "action": "volume_set", "value": 30}
+    if surface == "http":
+        planned = await _http("/api/desktop/plan", ask)
+        answer = await _http("/api/desktop/run", {"steps": [planned["step"]]})
+    else:
+        planned = (await _tool(windows, "desktop_plan", ask))["result"]
+        answer = await _tool(windows, "desktop_run", {"steps": [planned["step"]]})
+    assert answer["reason"] == "approval_required", answer
+    [card] = windows.queue.list(status="blocked")
+    assert card.id == answer["task_id"]
+    assert card.payload["args"] == {"steps": [{"action": "volume_set", "args": {"level": 30}}]}
+    await windows.worker.tick()
+    assert windows.desktop.log == [] and windows.desktop.sound["level"] == 70
+
+    await windows.worker.apply_decision(answer["task_id"], "accept", decided_by="owner")
+    await windows.worker.tick()
+    await windows.worker.tick()
+    assert windows.desktop.log == [("volume_set", 30)]
+    [row] = windows.queue.get(answer["task_id"]).result["result"]["ran"]
+    assert (row["status"], row["result"]) == (
+        "ran", {"ok": True, "action": "volume_set", "level": 30, "muted": False})
+
+
+async def test_every_planned_system_action_reaches_the_driver_once_after_its_card(windows):
+    steps = [plan_os_action(action, value)["step"] for action, (value, _args) in SYSTEM.items()]
+    answer = await _http("/api/desktop/run", {"steps": steps})
+    assert answer["reason"] == "approval_required" and windows.desktop.log == []
+    await windows.worker.apply_decision(answer["task_id"], "accept", decided_by="owner")
+    await windows.worker.tick()
+    assert windows.queue.get(answer["task_id"]).result["result"]["ok"] is True
+    assert windows.desktop.log == [(action, *args.values()) for action, (_value, args) in SYSTEM.items()]
+
+
+async def test_a_rejected_volume_changes_nothing(windows):
+    answer = await _http("/api/desktop/run", {"steps": [plan_os_action("volume_set", 30)["step"]]})
+    await windows.worker.apply_decision(answer["task_id"], "reject", decided_by="owner")
+    await windows.worker.tick()
+    assert windows.desktop.log == []
+
+
+@pytest.mark.parametrize("action, args, reason", [
+    ("volume_set", {"level": 101}, "level_out_of_range"), ("volume_set", {"level": -1}, "level_out_of_range"),
+    ("volume_set", {"level": "30"}, "level_invalid"), ("volume_set", {"level": True}, "level_invalid"),
+    ("brightness_set", {"level": 30.5}, "level_invalid"), ("volume_mute", {"on": 1}, "on_or_off_required"),
+    ("volume_mute", {}, "missing_argument"), ("lock_screen", {"window": "Note"}, "unexpected_action_args"),
+    ("media_next", {"foreground": True}, "unexpected_action_args"), ("record", {"op": "start"}, "unsupported_action"),
+])
+async def test_a_system_step_that_cannot_be_carried_out_is_refused_before_a_card(windows, action, args, reason):
+    step = {"steps": [{"action": action, "args": args}]}
+    for answer in (await _http("/api/desktop/run", step), await _tool(windows, "desktop_run", step)):
+        assert (answer["ok"], answer["reason"]) == (False, reason)
+    assert windows.queue.list() == [] and windows.desktop.log == []
+
+
+async def test_the_driver_checks_the_level_again_whoever_reaches_it(windows):
+    from agents.core.routers import multimodal
+
+    driver = multimodal.driver_for_host().driver
+    for args, reason in (({"level": 101}, "level_out_of_range"), ({}, "level_invalid"), ({"level": True}, "level_invalid")):
+        assert await driver.perform("volume_set", args) == {"ok": False, "reason": reason}
+    assert await driver.perform("volume_mute", {"on": "no"}) == {"ok": False, "reason": "on_or_off_required"}
+    assert windows.desktop.log == []
+
+
+async def test_a_computer_without_a_speaker_says_so_and_the_plan_stops(windows):
+    from agents.core.desktop_drivers import DriverError
+
+    def nothing(_level):
+        raise DriverError("no_sound_output")
+
+    windows.desktop.volume_set = nothing
+    answer = await _http("/api/desktop/run", {"steps": [
+        plan_os_action("volume_set", 30)["step"], plan_os_action("lock_screen")["step"]]})
+    await windows.worker.apply_decision(answer["task_id"], "accept", decided_by="owner")
+    await windows.worker.tick()
+    ran = windows.queue.get(answer["task_id"]).result["result"]["ran"]
+    assert [(row["status"], row["reason"]) for row in ran] == [
+        ("failed", "no_sound_output"), ("not_run", "earlier_step_did_not_succeed")]
+    assert "speaker" in ran[0]["detail"] and windows.desktop.log == []
+
+
+@pytest.mark.parametrize("system", ["linux-x11", "macos"])
+async def test_where_no_driver_has_the_action_it_is_refused_before_a_card_and_not_offered(hub, monkeypatch, system):
+    from agents.core.desktop_drivers import DriverChoice
+    from agents.core.desktop_drivers.linux import LinuxDesktopDriver
+    from agents.core.desktop_drivers.macos import MacDesktopDriver
+    from agents.core.routers import multimodal
+
+    driver = MacDesktopDriver() if system == "macos" else LinuxDesktopDriver(platform=system)
+    monkeypatch.setattr(multimodal, "driver_for_host", lambda *a, **k: DriverChoice(True, system, driver=driver))
+    answer = await _http("/api/desktop/run", {"steps": [plan_os_action("volume_set", 30)["step"]]})
+    assert (answer["ok"], answer["reason"]) == (False, "unsupported_action") and "volume_set" in answer["detail"]
+    assert hub.queue.list() == []
+    offered = autonomy_coordinator._desktop_run_overrides()["properties"]["steps"]["items"]["properties"]["action"]["enum"]
+    assert "click" in offered and not set(SYSTEM) & set(offered)
 
 
 def test_desktop_plan_tool_is_registered_on_the_real_toolrpc_surface():

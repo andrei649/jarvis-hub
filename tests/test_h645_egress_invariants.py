@@ -28,7 +28,7 @@ NOT_HELD = {
         codeintel/lsp/confine_macos.py codeintel/lsp/confine_windows.py detached_kernel.py session_kernels.py
         webhook_transform.py""",
     "a fixed question to this machine, or a worker of the hub's own code": """
-        code_context.py environment_probe.py file_tools.py hardware.py host_probe.py
+        code_context.py desktop_drivers/windows_system.py environment_probe.py file_tools.py hardware.py host_probe.py
         kanban/upstream/kanban_db_dispatch.py kanban/upstream/sqlite_runtime.py macos_tcc_anchor.py
         mcp/process_guard.py observability/local_live_reality.py power.py profile_bundle_import.py service_status.py
         skills/package_scan.py voice/cue.py web_benchmark.py workspace/extract.py

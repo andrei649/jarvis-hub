@@ -37,6 +37,7 @@ from agents.core.autonomy_coordinator import (  # noqa: E402
     _desktop_run_overrides,
 )
 from agents.core.desktop_drivers import AccessibilityDriver, DriverChoice  # noqa: E402
+from agents.core.desktop_drivers.contract import SYSTEM_ACTIONS  # noqa: E402
 from agents.core.desktop_host import WindowsDesktopDriver  # noqa: E402
 from agents.core.desktop_operator import _DESKTOP_ARG_RULES  # noqa: E402
 from agents.core.environments.targets import (  # noqa: E402
@@ -503,12 +504,12 @@ def test_desktop_run_on_a_host_with_no_driver_says_why(desktop_host):
 
 
 def test_desktop_run_advertises_what_a_cross_platform_driver_performs(desktop_host):
-    """``launch`` is Windows-only: a macOS or Linux driver answers unsupported_action."""
+    """``launch`` and the system actions are Windows-only: a macOS or Linux driver answers unsupported_action."""
     desktop_host(DriverChoice(True, "linux-x11", driver=AccessibilityDriver()))
     before = json.dumps(_DESKTOP_RUN_SCHEMA, sort_keys=True)
     action = _desktop_run_overrides()["properties"]["steps"]["items"]["properties"]["action"]
     assert action == {"type": "string", "maxLength": 64,
-                      "enum": sorted(set(_DESKTOP_ARG_RULES) - {"launch"})}
+                      "enum": sorted(set(_DESKTOP_ARG_RULES) - SYSTEM_ACTIONS - {"launch"})}
     assert json.dumps(_DESKTOP_RUN_SCHEMA, sort_keys=True) == before
     description, schema = advertised_schema("desktop_run", "d", _DESKTOP_RUN_SCHEMA, _desktop_run_overrides)
     assert schema["properties"]["steps"]["items"]["properties"]["action"]["enum"] == action["enum"]

@@ -13,7 +13,9 @@ is refused before it reaches the driver, and nothing of what else is open is wri
 It checks: finding the windows; a click, a text, a value and scrolling while another
 window stays in front; the refusal of a step without its grant; focus and a key; the other clicks; a drag;
 the owner taking over in the middle of a drag; the refusal until the desktop is handed back;
-a new plan after that; and a window that is closed.
+a new plan after that; and a window that is closed. On Windows also the volume, which goes to
+another level for a moment and back. It does not press a media key, lock the screen, switch the
+display off or change the brightness.
 
 The exit code is 0 when everything held, 1 when something did not, 2 when it could not start.
 """
@@ -84,6 +86,7 @@ class Trial:
         mark = secrets.token_hex(3)
         self.one, self.two = (TestWindow(f"Nerva test {mark} {name}", folder) for name in ("one", "two"))
         self.rows: list[dict] = []
+        self.note = ""
 
     def _decide(self, action, capability=None):
         """The kernel's own decision. What it would put on a card, ``--grant`` has granted."""
@@ -99,7 +102,7 @@ class Trial:
         from agents.core.routers.multimodal import execute_desktop_steps
 
         for action, args in steps:
-            if action != "list_windows" and args.get("window") not in (self.one.title, self.two.title):
+            if action not in ("list_windows", "volume_set", "volume_mute") and args.get("window") not in (self.one.title, self.two.title):
                 raise ValueError(f"{action} names no window of this trial")
 
         async def granted(_action, _args) -> bool:
@@ -110,14 +113,16 @@ class Trial:
             approver=granted, authorizer=self._decide)
 
     async def check(self, name: str, holds) -> None:
-        started = time.monotonic()
+        started, self.note = time.monotonic(), ""
         try:
             problem = await holds()
         except Exception as exc:                                   # the next check can still say something
             problem = f"{type(exc).__name__}: {exc}"
         self.rows.append({"check": name, "holds": not problem, "seconds": round(time.monotonic() - started, 1),
+                          **({"note": self.note} if self.note else {}),
                           **({"problem": str(problem)[:600]} if problem else {})})
-        print(f"  {'ok  ' if not problem else 'FAIL'}  {name}{f': {problem}' if problem else ''}", flush=True)
+        said = problem or self.note
+        print(f"  {'ok  ' if not problem else 'FAIL'}  {name}{f': {said}' if said else ''}", flush=True)
 
     # ── the checks: each answers "" or what was wrong ────────────────────
 
@@ -227,6 +232,27 @@ class Trial:
             return json.dumps(answer)
         return "the other window was touched" if self.two.events(since) else ""
 
+    async def sets_the_volume_and_puts_it_back(self) -> str:
+        from agents.core.desktop_drivers import DriverError, windows_system
+
+        try:
+            before = await asyncio.to_thread(windows_system.sound_now)
+        except DriverError as exc:
+            self.note = "this computer has no sound output, so only the refusal was tried"
+            answer = await self.plan(("volume_set", {"level": 30}))
+            return "" if answer["ran"][-1].get("reason") == exc.reason else json.dumps(answer)
+        level = 30 if before["level"] != 30 else 40
+        try:
+            answer = await self.plan(("volume_set", {"level": level}), ("volume_mute", {"on": before["muted"]}))
+            now = await asyncio.to_thread(windows_system.sound_now)
+        finally:
+            back = await self.plan(("volume_set", {"level": before["level"]}))
+        if not answer["ok"] or not back["ok"]:
+            return json.dumps([answer, back])
+        if now != {"level": level, "muted": before["muted"]}:
+            return f"asked for {level}, and the computer says {now}"
+        return "" if await asyncio.to_thread(windows_system.sound_now) == before else "the volume did not go back"
+
     async def run(self) -> None:
         for window in (self.one, self.two):
             if await window.saw(within=APPEARS_WITHIN, event="ready") is None:
@@ -235,7 +261,8 @@ class Trial:
         for check in (self.finds_the_windows, self.works_in_the_background, self.refuses_without_the_grant,
                       self.focuses_and_presses_a_key, self.clicks_with_the_pointer, self.drags,
                       self.stops_when_the_owner_takes_over, self.works_again_after_the_handback,
-                      self.leaves_other_windows_alone_when_one_is_closed):
+                      self.leaves_other_windows_alone_when_one_is_closed,
+                      *([self.sets_the_volume_and_puts_it_back] if os.name == "nt" else [])):
             await self.check(check.__name__.replace("_", " "), check)
 
     def close(self) -> None:

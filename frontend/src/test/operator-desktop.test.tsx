@@ -65,6 +65,40 @@ describe('a step on the Operator page', () => {
     expect(post).toHaveBeenLastCalledWith('/api/desktop/run', { steps });
   });
 
+  it('submits a volume, the sound and the lock with nothing beside what they need', async () => {
+    render(<OperatorPanel />);
+    choose('Desktop action', 'volume_set');
+    expect(screen.queryByLabelText('Desktop element name')).toBeNull();
+    expect(screen.queryByLabelText('Only in window')).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: /front of the screen/ })).toBeNull();
+    expect(screen.getByText(/Only Windows has it/)).toBeTruthy();
+    choose('Level in percent', '');
+    add();
+    expect(screen.getByRole('alert').textContent).toMatch(/outside the governed action contract/);
+    choose('Level in percent', '30');
+    add();
+    choose('Desktop action', 'volume_mute');
+    choose('Sound', 'on');
+    add();
+    choose('Desktop action', 'lock_screen');
+    add();
+    const plan = within(screen.getByLabelText('desktop plan')).getAllByRole('listitem').map((one) => one.textContent);
+    expect(plan[0]).toContain('volume_set · 30%');
+    expect(plan[1]).toContain('volume_mute · sound on');
+    expect(plan[2]).toContain('lock_screen');
+
+    const steps = [
+      { action: 'volume_set', args: { level: 30 } }, { action: 'volume_mute', args: { on: false } }, { action: 'lock_screen', args: {} },
+    ];
+    post.mockResolvedValueOnce({ steps: steps.map(({ action }) => ({ action, mutating: true, requires_approval: true, would_run: false })) });
+    post.mockResolvedValueOnce({ ok: false, reason: 'approval_required', task_id: 7 });
+    fireEvent.click(screen.getByRole('button', { name: 'preview desktop plan' }));
+    await waitFor(() => expect(screen.getByText('Preview only · nothing executed')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'submit governed plan' }));
+    await waitFor(() => expect(screen.getByText(/Queued · task 7/)).toBeTruthy());
+    expect(post).toHaveBeenLastCalledWith('/api/desktop/run', { steps });
+  });
+
   it('lists what is open without asking for a name', () => {
     render(<OperatorPanel />);
     choose('Desktop action', 'list_windows');

@@ -765,3 +765,64 @@ async def test_an_entry_written_around_the_check_is_left_out_and_the_good_one_wo
         {"tool": "desktop_run", "args": {"steps": [{"action": "launch", "args": {"app": "browser"}}]}},
         actor="friday")
     assert answer["reason"] == "approval_required"
+
+
+# ── keys, scrolling and the focus ─────────────────────────────────────────────
+
+FRONT = {"foreground": True}
+
+
+@pytest.fixture
+def note_open(windows_hub, monkeypatch):
+    """That hub with one note open, in place of the empty desktop."""
+    from agents.core import desktop_host
+    from tests.support.pretend_desktop import PretendDesktop
+
+    desktop = PretendDesktop()
+    desktop.window("a", "Note", "Text", "List")
+    monkeypatch.setattr(WindowsDesktopDriver, "focus_settle", 0.0)
+    monkeypatch.setattr(desktop_host, "_PywinautoBackend", lambda: desktop)
+    windows_hub.desktop = desktop
+    return windows_hub
+
+
+async def test_an_approved_focus_key_and_scroll_step_reach_the_driver_once_as_the_card_names_them(note_open, monkeypatch):
+    hub = note_open
+    decided = []
+    perform = desktop_operator.DesktopActionExecutor.perform
+
+    async def asked(self, step, context=None):
+        outcome = await perform(self, step, context)
+        decided.append((step["action"], outcome.status))
+        return outcome
+
+    monkeypatch.setattr(desktop_operator.DesktopActionExecutor, "perform", asked)
+    answer = (await _call("POST", "/api/desktop/run", {"steps": [
+        {"action": "focus", "args": {"name": "Text", **FRONT}},
+        {"action": "key", "args": {"chord": "Control+S", **FRONT}},
+        {"action": "scroll", "args": {"name": "List", "direction": "Down", "notches": 5}}]})).json()
+    assert answer["reason"] == "approval_required", answer
+    [card] = hub.queue.list()
+    assert card.id == answer["task_id"] and card.payload["args"]["steps"] == [
+        {"action": "focus", "args": {"name": "Text", **FRONT}},
+        {"action": "key", "args": {"chord": "ctrl+s", **FRONT}},
+        {"action": "scroll", "args": {"name": "List", "direction": "down", "notches": 5}}]
+    await hub.worker.tick()
+    assert hub.desktop.log == [] and decided == []
+
+    await hub.worker.apply_decision(answer["task_id"], "accept", decided_by="owner")
+    await hub.worker.tick()
+    await hub.worker.tick()
+    assert hub.desktop.log == [("focus", "Text"), ("key", "ctrl+s"), ("scroll", "List", "down", 5)]
+    assert decided == [(action, "completed") for action in ("observe", "focus", "key", "scroll")]
+
+
+@pytest.mark.parametrize("action, args, reason", [
+    ("key", {"chord": "cmd+q", **FRONT}, "chord_refused_by_policy"),
+    ("key", {"chord": "alt+f4", **FRONT}, "chord_refused_by_policy"),
+    ("scroll", {"name": "List", "direction": "down", "notches": 500}, "scroll_notches_out_of_range"),
+])
+async def test_a_refused_chord_and_500_notches_leave_no_card(note_open, action, args, reason):
+    answer = (await _call("POST", "/api/desktop/run", {"steps": [{"action": action, "args": args}]})).json()
+    assert (answer["ok"], answer["reason"]) == (False, reason)
+    assert note_open.queue.list() == [] and note_open.desktop.log == []

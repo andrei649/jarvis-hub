@@ -10,7 +10,8 @@ computer notices:
   pointer. A step that does one says so (``"foreground": true``), and the approval
   card shows it. Without that word it is refused.
 
-``launch`` is neither: a program that is started decides itself where it appears.
+``launch`` is neither: a program that is started decides itself where it appears. Nor is a
+**system** action: it changes the computer itself, so it names no window and no control.
 """
 
 from __future__ import annotations
@@ -34,6 +35,9 @@ BACKGROUND_ACTIONS = frozenset({"click", "type", "set_value", "scroll"})
 FOREGROUND_ACTIONS = frozenset({"key", "focus", "focus_app", "drag", *POINTER_CLICKS})
 MUTATE_ACTIONS = BACKGROUND_ACTIONS | FOREGROUND_ACTIONS
 SUPPORTED_ACTIONS = OBSERVE_ACTIONS | MUTATE_ACTIONS
+#: Sound, brightness, media keys, the lock and the display. Only the Windows driver has them.
+SYSTEM_ACTIONS = frozenset({"volume_set", "volume_mute", "brightness_set", "media_playpause", "media_next",
+                            "media_prev", "lock_screen", "sleep_display"})
 
 # Actions that act on the frontmost window rather than on a named element.
 UNTARGETED_ACTIONS = frozenset({"key"})
@@ -74,6 +78,15 @@ DETAILS = {
     "value_not_settable": "This control has no value that can be set.",
     "value_not_a_number": "This control takes a number.",
     "value_out_of_range": "The number is outside what this control takes.",
+    "level_invalid": "A level is a whole number from 0 to 100.",
+    "level_out_of_range": "A level is a whole number from 0 to 100.",
+    "on_or_off_required": "Say true to switch the sound off and false to switch it on.",
+    "no_sound_output": "Windows names no speaker or headphones to play on.",
+    "sound_not_changed": "Windows took the request, but the sound is not what was asked for.",
+    "brightness_unsupported": "Windows can set the brightness of a built-in screen only, and it found none that takes it. "
+                              "Use the buttons of the screen.",
+    "lock_refused": "Windows did not lock the screen.",
+    "display_sleep_refused": "Windows did not take the request to switch the display off.",
     "focus_stolen": "The step was carried out, but its program came to the front of the screen by itself. The plan "
                     "stopped there. If that is all right, plan the rest with \"foreground\": true on the step.",
     "foreground_grant_required": "This action takes the front of the screen or the pointer. Add \"foreground\": true to "

@@ -6440,7 +6440,6 @@
 "screen capture": "captura ecranului",
 "SCREEN REFLEX": "REFLEX PE ECRAN",
 "Screen Reflex": "Reflex pe ecran",
-"screen-recording ops this pack knows.": "operațiile de înregistrare a ecranului pe care le știe pachetul.",
 "screenshot image file": "fișierul cu captura de ecran",
 "screenshot.png": "screenshot.png",
 "scrie {0} ca să confirmi": "scrie {0} ca să confirmi",
@@ -8111,7 +8110,7 @@
 "USER · PRESENT": "UTILIZATOR · PREZINTĂ",
 "user-tier POSTs (act) · /api/coach/card, /api/coach/answer, /api/coach/session, /api/coach/review, /api/coach/curriculum · the pack is offline, deterministic and stateless — no GET, no server-side deck, nothing persisted; there is no enable/disable route for it. Refusals are shown with the backend's own status and body text; a line starting “not sent” is this panel's own local guard, not something the server said.": "scrieri la nivel de utilizator (act) · /api/coach/card, /api/coach/answer, /api/coach/session, /api/coach/review, /api/coach/curriculum · pachetul lucrează local, determinist și fără stare — nicio citire, niciun set pe server, nimic păstrat; nu există o adresă pentru pornire/oprire. Refuzurile apar cu starea și textul date de hub; un rând care începe cu „nu s-a trimis” este verificarea locală a panoului, nu ceva spus de server.",
 "user-tier POSTs (act) · /api/creative/plan, /api/creative/export-packs · nothing is published here. A render that the hub refuses, for example without ffmpeg or for a cut no person approved, is shown above in the hub's own words.": "scrieri la nivel de utilizator (act) · /api/creative/plan, /api/creative/export-packs · nimic nu se publică de aici. O randare refuzată de hub, de exemplu fără ffmpeg sau pentru un montaj neaprobat de o persoană, apare mai sus cu cuvintele hub-ului.",
-"User-tier read (user_guard). Constant vocabulary — no orchestrator, no desktop I/O — so this route has no 503 and no {0} path; a blank panel above means the read itself was refused, not an empty allowlist.{1}This is the vocabulary the pack plans from. Today the consumer is the agent’s {2} ToolRPC tool, not this Console — nothing here launches, mutes or records anything.{3}A planned launch or screenshot can be sent to /api/desktop/run as it is; a launch waits there for your approval. An entry tagged “no driver performs it yet” is refused with that reason instead of planned.{4}The Operator panel’s desktop preview/run uses a different vocabulary (observe/read/locate/click/type/launch/screenshot); only launch and screenshot share a name.": "Citire la nivel de utilizator (user_guard). Vocabular constant — fără coordonator, fără desktop — deci adresa nu are 503 și nici calea {0}; un panou gol înseamnă că citirea a fost refuzată, nu o listă goală.{1}Acesta este vocabularul din care planifică pachetul. Azi îl folosește unealta ToolRPC {2} a agentului, nu această consolă — nimic de aici nu pornește, nu oprește sunetul și nu înregistrează.{3}O pornire sau o captură planificată poate fi trimisă la /api/desktop/run așa cum este; o pornire așteaptă acolo aprobarea ta. O intrare marcată „niciun driver nu face asta încă” este refuzată cu acel motiv.{4}Previzualizarea și rularea pe desktop din panoul Operator folosesc alt vocabular (observe/read/locate/click/type/launch/screenshot); doar launch și screenshot au același nume.",
+"User-tier read (user_guard). Constant vocabulary — no orchestrator, no desktop I/O — so this route has no 503 and no {0} path; a blank panel above means the read itself was refused, not an empty allowlist.{1}This is the vocabulary the pack plans from, for the agent’s {2} tool. Nothing on this panel launches or mutes anything.{3}A planned step can be sent to /api/desktop/run as it is; one that changes something waits there for your approval. What is tagged “Windows only” is refused on another system before you are asked.{4}To do one of these yourself, choose it as the desktop action on the Operator page.": "Citire la nivel de utilizator (user_guard). Vocabular constant — fără coordonator, fără desktop — deci adresa nu are 503 și nici calea {0}; un panou gol înseamnă că citirea a fost refuzată, nu o listă goală.{1}Acesta este vocabularul din care planifică pachetul, pentru unealta {2} a agentului. Nimic din acest panou nu pornește programe și nu oprește sunetul.{3}Un pas planificat poate fi trimis la /api/desktop/run așa cum este; unul care schimbă ceva așteaptă acolo aprobarea ta. Ce este marcat „doar pe Windows” este refuzat pe alt sistem înainte să fii întrebat.{4}Ca să faci tu una dintre acestea, alege-o ca acțiune pe desktop în pagina Operator.",
 "user-tier read · GET {0} · availability cross-checked against GET": "citire la nivel de utilizator · GET {0} · disponibilitatea verificată cu GET",
 "user-tier read — GET {0} is Depends(user_guard) (WFL-132: the previews are personal content), so no admin token is attached.": "citire la nivel de utilizator — GET {0} este Depends(user_guard) (WFL-132: previzualizările sunt conținut personal), deci nu se atașează un jeton de administrator.",
 "user-tier reads and writes · GET {0}{1} · the run and vote controls drive POST {2} and POST {3}, which the legacy /tools HUD already calls (agents/web/static/tools.js:102,106); they exist here because no route lists match ids, so a run is the only place one can come from.": "citiri și scrieri la nivel de utilizator · GET {0}{1} · comenzile de rulare și vot folosesc POST {2} și POST {3}, pe care pagina veche /tools le cheamă deja (agents/web/static/tools.js:102,106); sunt aici fiindcă nicio adresă nu listează id-urile meciurilor, deci un id poate veni doar dintr-o rulare.",
@@ -8518,7 +8517,7 @@
 "{0} already exists.": "{0} există deja.",
 "{0} already said that. Nothing was changed.": "{0} spunea deja asta. Nu s-a schimbat nimic.",
 "{0} and {1} staged for review.": "{0} și {1} pregătite pentru revizuire.",
-"{0} apps · {1} OS actions · {2} recording ops": "{0} aplicații · {1} acțiuni de sistem · {2} operații de înregistrare",
+"{0} apps · {1} OS actions": "{0} aplicații · {1} acțiuni de sistem",
 "{0} around the kernel": "{0} pe lângă nucleu",
 "{0} artifact{1:|s}": "{0} {1:artefact|artefacte}",
 "{0} asks by itself": "{0} întreabă singur",
@@ -9480,5 +9479,11 @@
   "to the right": "la dreapta",
   "The program came to the front of the screen.": "Programul a trecut în fața ecranului.",
   "This action takes the front of the screen or the pointer. Tick the box that allows it": "Acțiunea aceasta trece în fața ecranului sau ia mausul. Bifează căsuța care îi permite",
-  "press a key": "apasă o tastă"
+  "press a key": "apasă o tastă",
+  "Windows only": "doar pe Windows",
+  "Level in percent": "Nivelul în procente",
+  "Sound": "Sunet",
+  "sound off": "sunet oprit",
+  "sound on": "sunet pornit",
+  "This changes the computer itself. Only Windows has it; on another system the plan is refused.": "Schimbă calculatorul însuși. Doar Windows are acțiunea; pe alt sistem planul este refuzat."
 }

@@ -1940,7 +1940,10 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             "name": "desktop_plan",
             "gated": False,
             "description": (
-                "Plan an allowlisted app launch or screenshot as a step for desktop_run; never executes it."
+                "Plan an allowlisted app launch (kind launch, app) or system action (kind os_action, "
+                "action, value) as a step for desktop_run; never executes it. Actions: volume_set and "
+                "brightness_set (value 0-100), volume_mute (value true or false), media_playpause, "
+                "media_next, media_prev, lock_screen, sleep_display, screenshot."
             ),
             "input_schema": {
                 "type": "object",
@@ -1948,7 +1951,6 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
                     "kind": {"type": "string", "maxLength": 16},
                     "app": {"type": "string", "maxLength": 64},
                     "action": {"type": "string", "maxLength": 32},
-                    "op": {"type": "string", "maxLength": 16},
                     "value": {},
                 },
                 "required": ["kind"],

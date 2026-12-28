@@ -17,6 +17,7 @@ class PretendDesktop:
         self.held: list[str] = []
         self.on_top: str | None = None          # a window that lies over every other
         self.refuses_front = False
+        self.sound = {"level": 70, "muted": False}
         self.after = {}                          # what a program does when an action reaches it
 
     def window(self, key, title, *names, app="Editor", owner=None, **more) -> dict:
@@ -107,6 +108,35 @@ class PretendDesktop:
     def release(self, button, count):
         self._did("release", button, count, self.at)
         self.held.remove(button)
+
+    # ── the computer itself ──────────────────────────────────────────────
+    def volume_set(self, level):
+        self._did("volume_set", level)
+        self.sound["level"] = level
+        return dict(self.sound)
+
+    def volume_mute(self, on):
+        self._did("volume_mute", on)
+        self.sound["muted"] = on
+        return dict(self.sound)
+
+    def brightness_set(self, level):
+        self._did("brightness_set", level)
+
+    def media_playpause(self):
+        self._did("media_playpause")
+
+    def media_next(self):
+        self._did("media_next")
+
+    def media_prev(self):
+        self._did("media_prev")
+
+    def lock_screen(self):
+        self._did("lock_screen")
+
+    def sleep_display(self):
+        self._did("sleep_display")
 
     def close(self):
         pass

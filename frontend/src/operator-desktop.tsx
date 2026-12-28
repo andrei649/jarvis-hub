@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPost } from './api/client';
 import {
-  DESKTOP_DIRECTIONS, DESKTOP_FOREGROUND_ACTIONS, DESKTOP_READ_ACTIONS, DESKTOP_WINDOW_ACTIONS,
+  DESKTOP_DIRECTIONS, DESKTOP_FOREGROUND_ACTIONS, DESKTOP_READ_ACTIONS, DESKTOP_SYSTEM_ACTIONS, DESKTOP_WINDOW_ACTIONS,
   type CanonicalDesktopAction, type CanonicalDesktopStep,
 } from './operator-contract';
 import { note } from './panel-kit';
@@ -17,16 +17,19 @@ export interface DesktopDraft {
   second: string;
   direction: string;
   notches: string;
+  /** A volume or a brightness, in percent. */
+  level: string;
+  muted: boolean;
   foreground: boolean;
 }
 
 export const EMPTY_DESKTOP_DRAFT: DesktopDraft = {
-  window: '', second: '', direction: 'down', notches: '3', foreground: false,
+  window: '', second: '', direction: 'down', notches: '3', level: '50', muted: true, foreground: false,
 };
 
 /** The name of an action's first field, or '' when it has none. */
 export function desktopPrimaryLabel(action: CanonicalDesktopAction): string {
-  if (action === 'list_apps' || action === 'list_windows') return '';
+  if (action === 'list_apps' || action === 'list_windows' || DESKTOP_SYSTEM_ACTIONS.has(action)) return '';
   if (action === 'read' || action === 'locate') return 'Desktop query';
   if (action === 'launch') return 'Desktop app id';
   if (action === 'key') return 'Desktop keys';
@@ -34,11 +37,19 @@ export function desktopPrimaryLabel(action: CanonicalDesktopAction): string {
   return 'Desktop element name';
 }
 
+const takesLevel = (action: string) => action === 'volume_set' || action === 'brightness_set';
+
 /** The step the fields describe, still to be checked by `canonicalizeDesktopSteps`. */
 export function draftedDesktopStep(
   action: CanonicalDesktopAction, primary: string, text: string, draft: DesktopDraft,
 ): { action: string; args: Record<string, unknown> } {
   const args: Record<string, unknown> = {};
+  if (DESKTOP_SYSTEM_ACTIONS.has(action)) {
+    if (action === 'volume_mute') args.on = draft.muted;
+    // An empty field is no number: Number('') would be a level of 0.
+    else if (takesLevel(action)) args.level = draft.level.trim() ? Number(draft.level) : NaN;
+    return { action, args };
+  }
   if (action === 'read' || action === 'locate') args.query = primary;
   else if (action === 'launch') args.app = primary;
   else if (action === 'key') args.chord = primary;
@@ -61,6 +72,8 @@ export function describeDesktopStep(step: CanonicalDesktopStep): string {
   const { args } = step;
   const what = args.query ?? args.app ?? args.chord ?? args.name ?? (step.action === 'focus_app' ? args.window : undefined);
   const line = [step.action, what];
+  if (takesLevel(step.action)) line.push(`${args.level}%`);
+  if (step.action === 'volume_mute') line.push(args.on ? say('sound off') : say('sound on'));
   if (step.action === 'drag') line.push(`→ ${args.to}`);
   if (step.action === 'set_value') line.push(`= ${args.value}`);
   if (step.action === 'scroll') line.push(`${say(WAYS[String(args.direction)])} ${args.notches}`);
@@ -83,7 +96,7 @@ export function DesktopStepFields({ action, draft, disabled, inputStyle, onChang
 }) {
   const set = (part: Partial<DesktopDraft>) => onChange({ ...draft, ...part });
   const secondLabel = action === 'drag' ? 'Desktop drop target' : action === 'set_value' ? 'Desktop value' : '';
-  const changes = !DESKTOP_READ_ACTIONS.has(action) && action !== 'launch';
+  const changes = !DESKTOP_READ_ACTIONS.has(action) && !DESKTOP_SYSTEM_ACTIONS.has(action) && action !== 'launch';
   return (
     <>
       {secondLabel && (
@@ -92,6 +105,28 @@ export function DesktopStepFields({ action, draft, disabled, inputStyle, onChang
           <input id="operator-desktop-second" value={draft.second} disabled={disabled} maxLength={512}
             onChange={(event) => set({ second: event.target.value })} style={inputStyle} />
         </>
+      )}
+      {takesLevel(action) && (
+        <>
+          <label style={SMALL} htmlFor="operator-desktop-level">Level in percent</label>
+          <input id="operator-desktop-level" type="number" min={0} max={100} step={1} value={draft.level} disabled={disabled}
+            onChange={(event) => set({ level: event.target.value })} style={inputStyle} />
+        </>
+      )}
+      {action === 'volume_mute' && (
+        <>
+          <label style={SMALL} htmlFor="operator-desktop-sound">Sound</label>
+          <select id="operator-desktop-sound" value={draft.muted ? 'off' : 'on'} disabled={disabled}
+            onChange={(event) => set({ muted: event.target.value === 'off' })} style={inputStyle}>
+            <option value="off">{say('sound off')}</option>
+            <option value="on">{say('sound on')}</option>
+          </select>
+        </>
+      )}
+      {DESKTOP_SYSTEM_ACTIONS.has(action) && (
+        <div style={{ ...note, gridColumn: '1 / -1', color: 'var(--ink-2)' }}>
+          This changes the computer itself. Only Windows has it; on another system the plan is refused.
+        </div>
       )}
       {action === 'scroll' && (
         <>

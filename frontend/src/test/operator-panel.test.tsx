@@ -663,7 +663,8 @@ describe('OperatorPanel governed desktop', () => {
     render(<OperatorPanel />);
     const options = within(screen.getByLabelText('Desktop action')).getAllByRole('option');
     expect(options.map((option) => option.textContent)).toEqual(['read', 'locate', 'list_windows', 'list_apps', 'click', 'type',
-      'set_value', 'scroll', 'focus', 'focus_app', 'press a key', 'double_click', 'right_click', 'middle_click', 'drag', 'launch']);
+      'set_value', 'scroll', 'focus', 'focus_app', 'press a key', 'double_click', 'right_click', 'middle_click', 'drag', 'launch',
+      'volume_set', 'volume_mute', 'brightness_set', 'media_playpause', 'media_next', 'media_prev', 'lock_screen', 'sleep_display']);
     addDesktopStep('type', 'Password', 'desktop-secret');
     expect(screen.getByText('14 characters')).toBeTruthy();
     expect(document.body.textContent).not.toContain('desktop-secret');
