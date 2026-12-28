@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import signal
 import socket
 import sys
 import threading
@@ -41,6 +42,8 @@ from .client import HubClient, HubError, HubUnavailable, hub_open
 
 #: The longest a turn may run with nothing on its stream (the hub's clarify window).
 STREAM_TIMEOUT_SECONDS = 75 * 60.0
+#: How long a cancel waits for the hub to hear that the turn is over.
+STOP_TURN_SECONDS = 3.0
 
 
 class HubBackend:
@@ -236,8 +239,6 @@ class HubBackend:
                 done, _ = await asyncio.wait({getter, waiter}, return_when=asyncio.FIRST_COMPLETED)
                 if getter not in done:
                     getter.cancel()
-                    stopping.set()
-                    _hang_up(holder.get("response"))
                     return None
                 kind, data = getter.result()
                 if kind == "refused":
@@ -250,6 +251,12 @@ class HubBackend:
                 await on_event(data)
         finally:
             waiter.cancel()
+            if worker.is_alive():
+                # Cancelled, or the editor is gone. The hub keeps a turn whose connection merely
+                # drops (H177), so this waits until the reader has told it to stop.
+                stopping.set()
+                _hang_up(holder.get("response"))
+                await asyncio.to_thread(worker.join, STOP_TURN_SECONDS)
 
 
 def _hang_up(response: Any) -> None:
@@ -274,11 +281,28 @@ class _StdoutWriter:
         return None
 
 
-async def _stdin_reader(stream) -> asyncio.StreamReader:
-    """stdin fed into a StreamReader from a thread (works on every platform)."""
+async def _stdin_reader(stream, *, signals: bool = False) -> asyncio.StreamReader:
+    """stdin fed into a StreamReader from a thread (works on every platform). With *signals*,
+    being told to end is the end of stdin."""
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=MAX_MESSAGE_BYTES + 1)
+    ended = threading.Event()
     fd = stream.fileno()
+
+    def feed(chunk: bytes) -> None:
+        if not ended.is_set():
+            reader.feed_data(chunk)
+
+    def end() -> None:
+        if not ended.is_set():
+            ended.set()
+            reader.feed_eof()
+
+    def told_to_stop(number: int) -> None:
+        # An editor ends its agent with a signal (Neovim, Emacs), not by closing the pipe. What
+        # it left open is rejected and let go first; the same signal once more ends at once.
+        loop.remove_signal_handler(number)
+        end()
 
     def pump():
         try:
@@ -286,11 +310,18 @@ async def _stdin_reader(stream) -> asyncio.StreamReader:
                 chunk = os.read(fd, 65536)
                 if not chunk:
                     break
-                loop.call_soon_threadsafe(reader.feed_data, chunk)
-        except OSError:
+                loop.call_soon_threadsafe(feed, chunk)
+        except (OSError, RuntimeError):          # the pipe is gone, or a signal ended the loop first
             pass
         finally:
-            loop.call_soon_threadsafe(reader.feed_eof)
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(end)
+
+    for name in ("SIGTERM", "SIGHUP") if signals else ():
+        with contextlib.suppress(AttributeError, NotImplementedError, RuntimeError, ValueError):   # not on Windows
+            number = getattr(signal, name)
+            if signal.getsignal(number) is not signal.SIG_IGN:        # an editor started under nohup
+                loop.add_signal_handler(number, told_to_stop, number)
 
     threading.Thread(target=pump, name="nerva-acp-stdin", daemon=True).start()
     return reader
@@ -298,7 +329,7 @@ async def _stdin_reader(stream) -> asyncio.StreamReader:
 
 async def serve_stdio(client: HubClient, *, permission_timeout: float, version: str = "") -> None:
     server = AcpServer(HubBackend(client), version=version, permission_timeout=permission_timeout)
-    reader = await _stdin_reader(sys.stdin.buffer)
+    reader = await _stdin_reader(sys.stdin.buffer, signals=True)
     await server.serve(reader, _StdoutWriter(sys.stdout.buffer))
 
 

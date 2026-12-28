@@ -58,6 +58,7 @@ class Model:
     def __init__(self):
         self.script: list = []
         self.asked: list[str] = []
+        self.offered: list[set[str]] = []          # the tools of each of those requests
         self.go, self.held = threading.Event(), threading.Event()
         outer = self
 
@@ -85,6 +86,7 @@ class Model:
                 step = outer.script.pop(0) if turn and outer.script else ["done"]
                 if turn:
                     outer.asked.append(json.dumps(body.get("messages", []), ensure_ascii=False))
+                    outer.offered.append({row["function"]["name"] for row in body.get("tools") or []})
                 call = step if isinstance(step, dict) else None
                 finish, usage = "tool_calls" if call else "stop", {"prompt_tokens": 3, "completion_tokens": 2}
                 if not body.get("stream"):
@@ -121,6 +123,7 @@ class Model:
     def play(self, *steps):
         self.script[:] = steps
         self.asked.clear()
+        self.offered.clear()
         self.go.clear()
         self.held.clear()
 

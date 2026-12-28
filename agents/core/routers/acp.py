@@ -61,6 +61,8 @@ _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}\Z")
 #: How long the route waits for a session server's first connect before answering; a
 #: slower one keeps connecting and its tools join the offer at a later turn.
 CONNECT_WAIT_SECONDS = 15.0
+#: A conversation's file larger than this holds messages.
+EMPTY_SNAPSHOT_BYTES = 4096
 
 
 _ANY_SESSION = r"^[A-Za-z0-9_-]{1,128}$"
@@ -252,10 +254,22 @@ def _never_used(orch, session_id: str) -> bool:
             if conn.execute("SELECT 1 FROM session_continuations WHERE session_id=?",
                             (session_id,)).fetchone() is not None:
                 return False
-    if not (persistence.memory_dir() / f"{session_id}.json").exists():
+    try:
+        if (persistence.memory_dir() / f"{session_id}.json").stat().st_size > EMPTY_SNAPSHOT_BYTES:
+            return False                # not worth reading whole for a list of conversations
+    except FileNotFoundError:
         return True
     snapshot = persistence.load_memory_snapshot(session_id)
     return snapshot.get("turns") == [] and snapshot.get("rewound") is not True
+
+
+def _unwritten(orch, session_id: str) -> bool:
+    """Nobody wrote in this conversation yet. One that cannot be read counts as written in."""
+    try:
+        return not orch.memory.conversation.sessions.get(session_id) and _never_used(orch, session_id)
+    except Exception:
+        logger.debug("whether an editor conversation is empty could not be read", exc_info=True)
+        return False
 
 
 async def _fork(orch, source: str, folder: Path):
@@ -305,7 +319,18 @@ async def acp_list_sessions(cwd: str | None = None, cursor: str | None = None):
         if not cursor.isdigit() or len(cursor) > 6:
             return JSONResponse({"error": "invalid_cursor"}, status_code=400)
         offset = int(cursor)
-    rows, following = await asyncio.to_thread(acp_sessions.listing, folder, offset=offset)
+    orch = get_orch()
+    checkpoints = getattr(orch, "checkpoints", None)
+
+    def page():
+        found, rest = acp_sessions.listing(folder, offset=offset)
+        named = getattr(checkpoints, "session_title", None)
+        # The name is the one the HUD shows; an empty conversation is one nobody wrote in yet
+        # (an editor opens one for every chat), and `nerva acp` leaves it out of the editor's list.
+        return [{**row, "title": named(row["session_id"])["title"] if callable(named) else "",
+                 "empty": _unwritten(orch, row["session_id"])} for row in found], rest
+
+    rows, following = await asyncio.to_thread(page)
     return nocache_json({"sessions": rows, "next_cursor": None if following is None else str(following)})
 
 

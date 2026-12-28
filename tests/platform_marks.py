@@ -165,3 +165,10 @@ posix_file_owner = pytest.mark.skipif(
     os.name == "nt",
     reason="windows-lane os-posix-api: a file's owning user and chmod are POSIX; Windows has its own replace",
 )
+
+#: ``agents/cli/acp_hub.py`` takes SIGTERM as the end of the editor's pipe. Windows ends a program
+#: without telling it; there the hub lets the conversation go when its lease runs out.
+editor_signal_posix = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane os-posix-api: an editor ends its agent with SIGTERM on POSIX only",
+)

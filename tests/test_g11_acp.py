@@ -225,8 +225,11 @@ async def test_initialize_new_session_and_a_streamed_turn(tmp_path):
         init, sid = await _init(editor, tmp_path)
         assert init["protocolVersion"] == 1
         assert init["agentCapabilities"]["loadSession"] is True
-        assert init["agentCapabilities"]["sessionCapabilities"] == {"list": {}, "resume": {}, "fork": {}}
-        assert init["agentCapabilities"]["mcpCapabilities"] == {"http": False, "sse": False}
+        assert init["agentCapabilities"]["sessionCapabilities"] == {
+            "list": {}, "resume": {}, "fork": {}, "close": {}}
+        # Emacs lists a capability that is sent as false among the ones the agent has, so none is.
+        assert init["agentCapabilities"]["promptCapabilities"] == {"embeddedContext": True}
+        assert "mcpCapabilities" not in init["agentCapabilities"]
         assert backend.opened == [str(tmp_path.resolve())]
         result = await editor.conn.request("session/prompt", {
             "sessionId": sid, "prompt": [{"type": "text", "text": "fix the bug"}]})

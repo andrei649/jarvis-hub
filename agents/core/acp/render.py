@@ -8,7 +8,9 @@ Everything here is projection. Nothing decides, approves or runs anything.
   ``tool_call_update`` with a kind the editor knows how to draw.
 * An approval card the turn queued becomes the ``toolCall`` of a
   ``session/request_permission``: a file write is drawn as the real diff of the text it
-  would leave on disk, a command as the exact command, anything else as its payload.
+  would leave on disk, a command as the exact command, anything else as its payload. The
+  title says it too, and the diff comes first: that is all that some editors show beside
+  their Accept key (CodeCompanion in Neovim).
 * The session's checklist (Nerva's ``todo`` tool) becomes the editor's plan panel.
 
 Text that came from the hub or the model is made safe for a UI first: control, format
@@ -24,6 +26,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 MAX_TITLE_CHARS = 200
+#: The title of a request. A command gets more: it is what the person says yes to.
+MAX_REQUEST_CHARS, MAX_COMMAND_CHARS = 400, 1000
 MAX_BLOCK_CHARS = 8000
 MAX_DIFF_CHARS = 512 * 1024
 
@@ -118,15 +122,57 @@ def _args(card: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
 
 def card_target(card: dict[str, Any]) -> tuple[str, str | None, str | None]:
-    """``(tool, path, new_text)`` for a file mutation card; path/new_text None otherwise."""
+    """``(tool, path, new_text)`` for a file mutation card; path/new_text None otherwise. The
+    text a ``file_patch`` leaves depends on the file, so there it is None (:func:`patch_args`)."""
     tool, args = _args(card)
-    if tool in ("file_write", "file_delete"):
+    if tool in ("file_write", "file_delete", "file_patch"):
         path = args.get("path") if isinstance(args.get("path"), str) else None
+        if tool == "file_patch":
+            return tool, path, None
         if tool == "file_delete":
             return tool, path, ""
         content = args.get("content") if isinstance(args.get("content"), str) else None
         return tool, path, content
     return tool, None, None
+
+
+def patch_args(card: dict[str, Any]) -> dict[str, Any]:
+    """What a ``file_patch`` card would change."""
+    return _args(card)[1]
+
+
+def _request_title(card: dict[str, Any], tool: str, args: dict[str, Any], irreversible: bool) -> str:
+    """One line that says what is asked: the command, the file or the arguments themselves.
+    A cut ends in ``…``; the whole text is in the request's body."""
+    number, flag = f"#{card.get('id')}", "IRREVERSIBLE · " if irreversible else ""
+    command = _command_text(args)
+    if tool == "terminal_run" and command:
+        lines = " ⏎ ".join(command.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
+        return f"{flag}`{safe_line(lines, MAX_COMMAND_CHARS)}` · request {number}"
+    path = card_target(card)[1]
+    if path is not None:
+        return safe_line(f"{flag}{number} {tool_title(tool)} {path}", MAX_REQUEST_CHARS)
+    title = card.get("title") or tool or card.get("kind") or "action"
+    asked = card.get("payload", {}).get("args") if isinstance(card.get("payload"), dict) else None
+    if isinstance(asked, dict) and asked:
+        title = f"{title} {json.dumps(asked, ensure_ascii=False, sort_keys=True, default=str)}"
+    return safe_line(f"{flag}{number} {title}", MAX_REQUEST_CHARS)
+
+
+def card_warnings(card: dict[str, Any], note: str | None) -> str:
+    """What must be read before the answer and is not the diff: said in the chat above the
+    request, because an editor that draws the diff may show nothing else of it."""
+    from agents.core.autonomy.file_undo import undo_label
+
+    said = []
+    if not card.get("reversible") and undo_label(card, "reversible", "irreversible") == "irreversible":
+        said.append("This cannot be undone.")
+    risk = card.get("command_risk")
+    if isinstance(risk, dict) and isinstance(risk.get("summary"), str):
+        said.append("Risk: " + safe_line(risk["summary"], 600))
+    if note:
+        said.append(safe_line(note, 400))
+    return " ".join(said)
 
 
 def _command_text(args: dict[str, Any]) -> str | None:
@@ -156,9 +202,13 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
     reversible = bool(card.get("reversible"))
     tier = safe_line(card.get("tier_name") or card.get("risk_tier") or "?", 24)
     label = undo_label(card, "reversible", "irreversible")
-    flag = "" if reversible else "IRREVERSIBLE · " if label == "irreversible" else ""
-    title = safe_line(f"{flag}#{task_id} {card.get('title') or tool or card.get('kind') or 'action'}")
+    title = _request_title(card, tool, args, not reversible and label == "irreversible")
     content: list[dict[str, Any]] = []
+    locations: list[dict[str, Any]] = []
+    if diff is not None:                # first: CodeCompanion draws a diff only from there
+        content.append({"type": "diff", "path": diff["path"], "oldText": diff.get("oldText"),
+                        "newText": diff["newText"]})
+        locations.append({"path": diff["path"]})
     header = f"Approval #{task_id} · tier {tier} · {label}"
     origin = safe_line(card.get("origin") or "", 40)
     if origin:
@@ -173,12 +223,7 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
         content.append(text_block(f"Terminal: {safe_line(line[0], 40)}\nTyped input: {line[1]}"))
     if note:
         content.append(text_block(safe_line(note, 400)))
-    locations: list[dict[str, Any]] = []
-    if diff is not None:
-        content.append({"type": "diff", "path": diff["path"], "oldText": diff.get("oldText"),
-                        "newText": diff["newText"]})
-        locations.append({"path": diff["path"]})
-    else:
+    if diff is None:
         command, plan = _command_text(args), browser_request(card)
         if plan is not None:            # uncut: the card asks the owner to read every step
             content.append(text_block("```\n" + "\n".join(f"{name}: {text}" for name, text in plan) + "\n```"))
@@ -271,6 +316,7 @@ def plan_entries(todos: Any) -> list[dict[str, Any]]:
 
 
 __all__ = [
-    "card_target", "card_tool_call", "consent_offer", "permission_options", "plan_entries", "prompt_usage",
+    "card_target", "card_tool_call", "card_warnings", "consent_offer", "patch_args", "permission_options",
+    "plan_entries", "prompt_usage",
     "safe_block", "safe_line", "text_block", "tool_kind", "tool_status", "tool_title",
 ]

@@ -1276,6 +1276,27 @@ def _patch_edits(args: Mapping[str, Any]) -> list[Edit]:
     return [Edit(plain.old, plain.new, plain.replace_all)]
 
 
+def _applied_note(applied: Applied) -> str | None:
+    """What an edit's own text does not show about where and how it went in, or None."""
+    loose = [STRATEGIES[name] for name in dict.fromkeys(applied.strategies) if name != "exact"]
+    if not loose:
+        return depth_note(applied) or None
+    spans = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in applied.lines[:8]) + (" and more" if len(applied.lines) > 8 else "")
+    return (f"Not an exact match: the text was found {'; '.join(loose)} (lines {spans}). "
+            "New lines take the indentation of the file, and what the edit leaves alone stays as the file has it.")
+
+
+def edited_text(before: str, args: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """H543 — ``(after, note)`` of a waiting ``file_patch`` request on *before*, as the edit itself
+    makes it, for a surface that draws the difference; ``(None, why)`` when it would be refused."""
+    try:
+        applied = apply_edits(before, _patch_edits(args))
+    except ValueError as exc:
+        return None, (f"As the file is now, this edit would be refused ({str(exc) or 'bad_patch'}). "
+                      f"{getattr(exc, 'detail', '')}").strip()
+    return applied.text, _applied_note(applied)
+
+
 def _unified_diff_preview(label: str, before: str, after: str, *, max_chars: int = 4000) -> str:
     import difflib
 
@@ -2066,13 +2087,7 @@ class FileTools:
         planned = self._plan_patch(target, args)
         if isinstance(planned, dict):
             return f"As the file is now, this edit would be refused ({planned['reason']}). {planned.get('detail', '')}".strip()
-        applied = planned[2]
-        loose = [STRATEGIES[name] for name in dict.fromkeys(applied.strategies) if name != "exact"]
-        if not loose:
-            return depth_note(applied) or None
-        spans = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in applied.lines[:8]) + (" and more" if len(applied.lines) > 8 else "")
-        return (f"Not an exact match: the text was found {'; '.join(loose)} (lines {spans}). "
-                "New lines take the indentation of the file, and what the edit leaves alone stays as the file has it.")
+        return _applied_note(planned[2])
 
     def _lsp_target(self, raw_path: object) -> tuple[Path, Path] | None:
         """``(target, scope root)`` when a language server could check this write; None (no

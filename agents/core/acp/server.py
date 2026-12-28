@@ -15,14 +15,17 @@ tests inject a fake):
   ``agent_message_chunk``; the hub's bounded tool events become ``tool_call`` cards; the
   ``todo`` checklist becomes the plan panel; slash commands go to the hub's command
   registry exactly as typed in the HUD (advertised with ``available_commands_update``).
-* ``session/cancel`` — closes the turn's stream; the hub cancels a turn whose client went
-  away (``/chat/stream`` reaps its runner on disconnect). The prompt answers ``cancelled``.
+* ``session/cancel`` — closes the turn's stream and tells the hub to stop writing it: the hub
+  keeps a turn whose connection merely drops (H177). The prompt answers ``cancelled``.
 * ``session/list`` / ``session/load`` / ``session/resume`` / ``session/fork`` (H542) — the
   editor conversations the hub recorded, 50 a page; an earlier one bound to its folder
   again (``load`` replays its redacted transcript first, ``resume`` does not), or continued
   in a new conversation (``fork``). Each names a conversation an editor opened **for the
   same folder**; the hub refuses any other. ``mcpServers`` on any of them are handled as
   on ``session/new``: remembered, and asked about at the first prompt.
+* ``session/close`` (H056) — ends that one conversation as ``session/cancel`` would end its
+  turn, rejects the cards it still asks about, removes its MCP servers and lets it go on the
+  hub, so any editor can load it again at once.
 
 **Permissions (H543).** A turn that needs the owner queues an approval card on the hub and
 stops — that is Nerva's ordinary approval path, kernel and tier rules included. For each
@@ -59,6 +62,7 @@ from typing import Any, Protocol
 
 from . import PROTOCOL_VERSION, render
 from .jsonrpc import (
+    INTERNAL_ERROR,
     INVALID_PARAMS,
     INVALID_REQUEST,
     METHOD_NOT_FOUND,
@@ -197,14 +201,28 @@ class AcpServer:
             await self._close(session)
         self.sessions.clear()
 
-    async def _close(self, session: _Session) -> None:
+    async def _close(self, session: _Session) -> bool:
+        """Let the session go on the hub; False when the hub did not take it."""
         if session.closed:
-            return
+            return True
         session.closed = True
         try:
             await self.backend.close_session(session.hub)
         except Exception:  # noqa: BLE001 - teardown is best effort, and logged
             logger.warning("ACP session %s could not be closed on the hub", session.id)
+            return False
+        return True
+
+    async def _close_session(self, params: Any) -> dict[str, Any]:
+        """``session/close``: this conversation alone; the others of the editor go on."""
+        session = self._session(params)
+        session.cancel.set()
+        self.sessions.pop(session.id, None)
+        await self._reject_open(session, "the editor closed the conversation")
+        if not await self._close(session):
+            raise RpcError(INTERNAL_ERROR, "the hub did not answer; it lets the conversation go by itself "
+                                           "within five minutes")
+        return {}
 
     async def _notify(self, session: _Session, update: dict[str, Any]) -> None:
         if self.conn is None:
@@ -233,6 +251,8 @@ class AcpServer:
             return await self._prompt(params)
         if method in ("session/load", "session/resume", "session/fork"):
             return await self._earlier_session(method.split("/", 1)[1], params)
+        if method == "session/close":
+            return await self._close_session(params)
         if method == "session/list":
             return await self._list_sessions(params)
         if method in ("session/set_mode", "session/set_model", "session/set_config_option"):
@@ -255,9 +275,10 @@ class AcpServer:
             "protocolVersion": PROTOCOL_VERSION,
             "agentCapabilities": {
                 "loadSession": True,
-                "sessionCapabilities": {"list": {}, "resume": {}, "fork": {}},
-                "promptCapabilities": {"image": False, "audio": False, "embeddedContext": True},
-                "mcpCapabilities": {"http": False, "sse": False},
+                "sessionCapabilities": {"list": {}, "resume": {}, "fork": {}, "close": {}},
+                # What is not named is not supported: images, audio, MCP servers over HTTP or SSE.
+                # agent-shell shows a capability sent as ``false`` as one the agent has.
+                "promptCapabilities": {"embeddedContext": True},
             },
             "authMethods": [],
             "agentInfo": {"name": "nerva", "title": "Nerva", "version": self.version or "dev"},
@@ -367,9 +388,14 @@ class AcpServer:
             if not isinstance(row, dict) or not isinstance(row.get("session_id"), str):
                 continue
             item = {"sessionId": row["session_id"], "cwd": render.safe_line(row.get("cwd"), 4096)}
+            if row.get("empty") is True:
+                continue               # opened and never used: nothing to go back to
             if isinstance(row.get("created"), str):
                 item["updatedAt"] = render.safe_line(row["created"], 40)
-            if isinstance(row.get("parent"), str):
+            title = render.safe_line(row.get("title"), 200)
+            if title:
+                item["title"] = title
+            elif isinstance(row.get("parent"), str):
                 item["title"] = render.safe_line(f"fork of {row['parent']}", 200)
             sessions.append(item)
         following = page.get("next_cursor")
@@ -717,7 +743,7 @@ class AcpServer:
         replaces the disk file. The card's path is the absolute path the hub stored at
         intake, so the diff names the file that is written."""
         tool, raw_path, new_text = render.card_target(card)
-        if raw_path is None or new_text is None:
+        if raw_path is None or (new_text is None and tool != "file_patch"):
             return None, None
         try:
             path = confine(session.root, raw_path)
@@ -728,6 +754,14 @@ class AcpServer:
         except AcpPathError as exc:
             return None, f"The current file could not be read ({exc.reason}); compare before accepting."
         note = None
+        if new_text is None:
+            if old is None:
+                return None, "As it is now, this edit would be refused: the file does not exist."
+            from agents.core.file_tools import edited_text
+
+            new_text, note = await asyncio.to_thread(edited_text, old, render.patch_args(card))
+            if new_text is None:
+                return None, note
         if self._can_read_buffer() and self.conn is not None and old is not None:
             try:
                 answer = await self.conn.request("fs/read_text_file",
@@ -736,8 +770,9 @@ class AcpServer:
             except (RpcError, TimeoutError, ConnectionClosed):
                 buffer = None
             if isinstance(buffer, str) and buffer != old:
-                note = ("The editor has unsaved changes to this file. The diff is against the file "
-                        "on disk, which the write replaces; the unsaved changes are not in it.")
+                note = " ".join(filter(None, (
+                    "The editor has unsaved changes to this file. The diff is against the file "
+                    "on disk, which the write replaces; the unsaved changes are not in it.", note)))
         if len(new_text) > render.MAX_DIFF_CHARS or (old is not None and len(old) > render.MAX_DIFF_CHARS):
             return None, "The change is too large to draw here; review it in the HUD before accepting."
         return {"path": str(path), "oldText": old, "newText": new_text}, note
@@ -771,6 +806,9 @@ class AcpServer:
         diff, note = await self._draw(session, card)
         call = render.card_tool_call(card, diff=diff, note=note)
         options = render.permission_options(card)
+        warnings = render.card_warnings(card, note)
+        if warnings:
+            await self._say(session, f"\n\nBefore you answer request #{task_id}: {warnings}\n\n")
         await self._notify(session, {"sessionUpdate": "tool_call", **call})
         session.open_cards.add(task_id)
         selected = await self._ask(session, call, options)
@@ -841,6 +879,8 @@ class AcpServer:
                                      **({"locations": places} if places else {})})
 
     async def _reject(self, session: _Session, task_id: int, reason: str) -> None:
+        if task_id not in session.open_cards:
+            return                      # answered already: the conversation was closed meanwhile
         session.open_cards.discard(task_id)
         try:
             await self.backend.decide(task_id, "reject", reason)
