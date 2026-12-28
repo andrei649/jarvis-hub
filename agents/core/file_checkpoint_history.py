@@ -744,8 +744,13 @@ class FileCheckpointHistory:
             db.commit()
             try:
                 observed, excluded_paths = scanned or self._scan_group(root, identity)
+                self._require_room(db, len(observed))
+                kept = dict(db.execute("""SELECT path, pre_ref FROM group_files WHERE pre_ref IS NOT NULL
+                    AND group_id=(SELECT id FROM groups WHERE root=? AND root_dev=? AND root_ino=? AND id<>?
+                        AND source_kind<>'file_turn' ORDER BY created_at DESC LIMIT 1)""",
+                    (str(root), *identity, group_id)).fetchall())
                 for rel, (_, _, mode, data) in observed.items():
-                    snap = self._take_checkpoint(
+                    snap = self._kept_copy(kept.get(rel), root / rel, data, mode) or self._take_checkpoint(
                         root / rel, existed=True, data=data, mode=mode
                     )
                     db.execute("""INSERT INTO group_files
@@ -774,6 +779,28 @@ class FileCheckpointHistory:
                 "root_identity": identity,
                 "status": "no_process" if abandoned else "ready", "covered": len(observed),
                 "excluded": len(excluded_paths), "reused": False}
+
+    @staticmethod
+    def _require_room(db: sqlite3.Connection, files: int) -> None:
+        """Refuse a checkpoint that would leave an index too long to restore from or to clear."""
+        from .checkpoint_inventory import MAX_INDEX_ROWS
+
+        rows = db.execute("SELECT COUNT(*) FROM group_files").fetchone()[0]
+        if rows + 2 * files > MAX_INDEX_ROWS:           # every file could be replaced by a new one
+            raise CheckpointRefusal("checkpoint_store_full")
+
+    def _kept_copy(self, ref: str | None, target: Path, data: bytes, mode: int) -> Snapshot | None:
+        """The copy the command before this one kept, when the file is still exactly that."""
+        from .checkpoint_payloads import PayloadRefusal
+
+        try:                      # the checkpoints' own store alone: nothing else may prune what this rests on
+            snap = self.payloads.load(ref) if ref else None
+            same = (snap is not None and snap.existed and snap.path == str(target)
+                    and (snap.size, snap.mode, snap.blob_sha) == (len(data), mode, _sha(data))
+                    and self.payloads.blob(snap.blob_sha, snap.size) == data)
+        except PayloadRefusal:
+            return None
+        return snap if same else None
 
     def _unchanged_since(self, db: sqlite3.Connection, group: dict,
                          scanned: tuple[dict, set[str]], turn: str) -> bool:

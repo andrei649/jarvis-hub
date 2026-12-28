@@ -464,7 +464,11 @@ commands in a folder that holds any of what is left out, as every git project do
 
 **Retention.** Nothing is cleared by itself. `prune --keep-last N` and `prune --max-bytes N` keep the
 newest of each folder, `--include-orphans` adds folders that are gone, and `clear` takes all that are
-complete. Each shows a list first and needs `--execute` and your approval.
+complete. Each shows a list first and needs `--execute` and your approval. When there is no room for
+another command's files, the command is refused with `checkpoint_store_full` until you clear.
+
+**`clear-legacy` is obsolete.** Hermes needs it for archives of an older layout. Nerva never had one, so it
+finds nothing, removes nothing and files no request.
 
 A restore needs `NERVA_ACTION_KERNEL=1` and `NERVA_TASK_MEDIATION=enforce`.
 

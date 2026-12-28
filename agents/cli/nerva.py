@@ -697,7 +697,9 @@ def build_parser() -> argparse.ArgumentParser:
     restore.add_argument("--force", action="store_true",
                          help="preview or request an owner overwrite; never bypass approval")
     for action in ("prune", "clear", "clear-legacy"):
-        change = checkpoint_verbs.add_parser(action, help="preview or request owner approval")
+        change = checkpoint_verbs.add_parser(
+            action, help=("obsolete: Nerva has no older checkpoint layout, so it removes nothing"
+                          if action == "clear-legacy" else "preview or request owner approval"))
         if action == "prune":
             change.add_argument("--project", metavar="ROOT")
             change.add_argument("--keep-last", type=int, metavar="N")

@@ -148,7 +148,7 @@ Prereq: working LLM backend.
   is explicit; legacy maintenance `--force` changes no selection or authority. Execute
   only the exact owner-approved preview; each further clear batch needs fresh approval.
   Verify generic snapshots survive and repeated uncertain operations cannot replay.
-  `clear-legacy` reports no recognized format; native Windows H011 remains unsupported.
+  `clear-legacy` answers that it is obsolete and files no request. The same holds on Windows (NTFS).
 
 ---
 

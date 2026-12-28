@@ -37,7 +37,7 @@ from .file_tools import Snapshot, SnapshotStore
 from .security.store_seal import SealUnavailable, open_file, seal_file
 
 MAX_METADATA_BYTES = 64 * 1024
-MAX_INVENTORY_ASSETS = 10_000
+MAX_INVENTORY_ASSETS = 100_000
 MAX_INVENTORY_READ_BYTES = 512 * 1024 * 1024
 _NAMESPACE = "checkpoint_payloads-v1"
 _MARKER = b'{"domain":"nerva.checkpoint.payloads","version":1}\n'

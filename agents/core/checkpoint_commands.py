@@ -22,6 +22,8 @@ from .turn_notices import record_turn_notice
 logger = logging.getLogger("jarvis.checkpoint_commands")
 _MAINTENANCE = {"prune", "clear", "clear-legacy"}
 _MAX_REPLY = 14_000
+_OBSOLETE = ("clear-legacy is obsolete and removes nothing. It exists in Hermes for archives of an older layout; Nerva "
+             "never had one. To clear old checkpoints, use /checkpoints clear or /checkpoints prune.")
 
 
 def _parse(args: str, *, rollback: bool) -> dict:
@@ -161,6 +163,11 @@ async def checkpoint_command(ctx: CommandContext) -> str:
                        "or prune [--keep-last 1..5000] [--max-bytes 1..1099511627776] "
                        "[--include-orphans] [--force] --dry-run|--execute, "
                        "clear|clear-legacy [--force] --dry-run|--execute.")
+    if query["action"] == "clear-legacy":
+        # H011: no card is made for a request that can never do anything.
+        answer = {"ok": not query["execute"], "action": "clear-legacy", "obsolete": True, "candidates": [],
+                  "detail": _OBSOLETE, **({"status": "refused", "reason": "obsolete_command"} if query["execute"] else {})}
+        return _notice("checkpoint.refused" if query["execute"] else "checkpoint.preview", json.dumps(answer))
     # H064: a restore waits for its approval, so this is where the owner still is.
     session = getattr(ctx.orch, "session_id", None) if ctx.name == "rollback" else None
     state = {"session": await state_line(ctx.orch, session)} if session else {}

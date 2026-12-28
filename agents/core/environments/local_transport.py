@@ -346,8 +346,11 @@ class LocalHostTransport:
                 observer.add_done_callback(_consume_background)
                 await asyncio.wait({observer}, timeout=_CHECKPOINT_CANCEL_OBSERVE_S)
                 raise
-            except Exception:
-                return {"ok": False, "reason": "terminal_checkpoint_unavailable",
+            except Exception as exc:
+                full = getattr(exc, "reason", None) == "checkpoint_store_full"
+                return {"ok": False, "reason": "checkpoint_store_full" if full else "terminal_checkpoint_unavailable",
+                        **({"detail": "Nothing ran: there is no room to keep the files as they were. The owner "
+                                      "clears old checkpoints with `nerva checkpoints clear --execute`."} if full else {}),
                         "argv_sha256": fingerprint}
             if checkpoint["status"] not in {"ready", "running"}:
                 return {"ok": False, "reason": "terminal_checkpoint_unavailable",

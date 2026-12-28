@@ -21,8 +21,11 @@ from .file_tools import FileScope, FileScopeError, SnapshotStore
 from .worktrees import checkout_label
 
 MAX_LIMIT = 500
-MAX_INDEX_ROWS = 5_000
-MAX_STORAGE_FILES = 10_000
+# A command's checkpoint holds a row for each file of the project, so a project of 1,000 files
+# passed the old bound of 5,000 with its sixth command: from then on every restore and every
+# clear was refused. begin_scope refuses to add past this bound instead.
+MAX_INDEX_ROWS = 50_000
+MAX_STORAGE_FILES = 200_000
 _INCOMPLETE = {
     "capturing", "ready", "running", "restore_incomplete", "incomplete",
     "pending", "prepared", "failed",
