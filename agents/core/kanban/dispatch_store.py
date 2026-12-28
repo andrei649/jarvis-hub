@@ -106,9 +106,12 @@ def prepare(conn, task, *, resume=None, prompt_suffix=""):
         if resume is not None:
             inputs["resume"] = resume
         sha = digest(inputs)
+        # One that was refused before it reached the owner's queue is tried again as itself: a card
+        # whose worker is refused at every tick keeps one record, not one more each minute.
         existing = conn.execute(
             "SELECT * FROM nerva_dispatches WHERE task_id=? AND input_sha=? "
-            "AND state IN ('prepared','queued') ORDER BY created_at DESC LIMIT 1",
+            "AND (state IN ('prepared','queued') OR state='refused' AND queue_id IS NULL) "
+            "ORDER BY state='refused', created_at DESC, rowid DESC LIMIT 1",
             (task.id, sha),
         ).fetchone()
         if existing:
@@ -141,10 +144,12 @@ def get(conn, submission_id):
 
 def bind(conn, record, queued):
     with kb.write_txn(conn):
+        # A refused one counts from now, when it is asked: what the owner said last is found by this time.
         conn.execute(
-            "UPDATE nerva_dispatches SET queue_id=?, enqueue_id=?, state='queued', error=NULL "
+            "UPDATE nerva_dispatches SET queue_id=?, enqueue_id=?, state='queued', error=NULL, "
+            "created_at=CASE state WHEN 'refused' THEN MAX(created_at, ?) ELSE created_at END "
             "WHERE id=? AND state IN ('prepared','queued','refused')",
-            (queued.id, queued.mediation_enqueue_id, record["id"]),
+            (queued.id, queued.mediation_enqueue_id, int(time.time()), record["id"]),
         )
     return get(conn, record["id"])
 

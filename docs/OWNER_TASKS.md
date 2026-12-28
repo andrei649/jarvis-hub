@@ -1535,12 +1535,14 @@ to wire:
   `active`/`locked`/`inactive`/`unlocked`/`offline`. The simplest version is a
   Windows idle/lock watcher (session lock → `locked`, unlock → `active`, N min
   idle → `away`); the 0.64 Tauri host overlay can emit the same signal.
-- **Away channels: nothing to set today.** The code reads `autonomy.escalation_channels`, but the hub has no
-  such setting. When you save it, the hub drops it and names it under `skipped` in the answer. So every
-  connected channel except Telegram gets the text. A choice needs an agent to add the setting first.
-- **The time limit of the signal cannot be changed either.** `autonomy.presence_ttl` is dropped in the same way,
-  so the limit is always 900 seconds. If the program goes quiet for longer, the hub no longer treats you as
-  away, so a crashed program cannot keep sending.
+- **Which channels get the text while you are away.** As shipped, every connected one except Telegram, which
+  has the card already. To choose, open Settings → All settings and name them in "Channels that may get a
+  request for your decision while you are away" (`autonomy.escalation_channels`): `web` is the open Nerva
+  pages, `voice` is reading aloud on the computer. With only `web` nothing is read aloud. It counts within
+  30 seconds; the card in your Telegram chat does not depend on it.
+- **How long one signal counts.** 900 seconds, or what you set in `autonomy.presence_ttl` (60 to 86400; restart
+  the hub after a change). If the program goes quiet for longer, the hub no longer treats you as away, so a
+  crashed program cannot keep sending.
 
 Verify from the Mission Control page (`/mission-control`): the **OWNER** chip in
 the header shows `PRESENT` / `AWAY→ESC` / `IDLE` / `STALE`. Nothing here is

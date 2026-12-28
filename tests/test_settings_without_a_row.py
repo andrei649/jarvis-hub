@@ -167,6 +167,46 @@ def test_an_escalation_goes_only_to_the_channels_the_owner_chose(owner, monkeypa
     assert owner.get("/api/autonomy/escalation/targets").json()["targets"] == ["telegram", "voice"]
 
 
+def test_the_owner_steps_for_the_away_channels_do_what_they_say(owner, monkeypatch):
+    """docs/OWNER_TASKS.md: the setting by the label it has, the channels by the names they have."""
+    steps = (REPO / "docs" / "OWNER_TASKS.md").read_text(encoding="utf-8")
+    steps = " ".join(steps.split("desk-presence daemon", 1)[1].split("\n## ", 1)[0].split())
+    shown, (unit, limits) = ROWS["autonomy", "escalation_channels"]["label"], ("900 seconds", "60 to 86400")
+    assert re.search(r'name them in "([^"]+)" \(`autonomy\.escalation_channels`\)', steps)[1] == shown.split(",")[0]
+    assert "restart to apply" in ROWS["autonomy", "presence_ttl"]["label"] and "restart the hub after a change" in steps
+    assert ROWS["autonomy", "presence_ttl"]["value"] == 900 and unit in steps and limits in steps
+    for ttl, stored in ((60, True), (86_400, True), (59, False), (86_401, False)):
+        assert (settings_db.validate_category("autonomy", {"presence_ttl": ttl}) == []) is stored
+    names = re.findall(r"`(\w+)` is ", steps)
+    assert names == ["web", "voice"] and set(names) <= set(web.orch.channels)
+
+    told = []
+
+    def channel(name):
+        async def send(message):
+            told.append(name)
+            return True
+        return SimpleNamespace(send=send)
+
+    async def card(_task):
+        told.append("card")
+        return True
+
+    monkeypatch.setattr(web.orch, "channels", {name: channel(name) for name in ("telegram", *names)})
+    notify = web.orch._autonomy._away_notifier(card, exclude={"telegram"})
+    waiting = {"id": 7, "title": "Delete a file", "agent": "jarvis", "kind": "file.delete", "risk_tier": 2}
+    try:
+        for state, chosen, expected in (("away", [], ["card", "voice", "web"]), ("away", ["web"], ["card", "web"]),
+                                        ("present", ["web"], ["card"])):
+            assert owner.post("/api/presence/owner", json={"state": state, "source": "test"}).status_code == 200
+            _set(owner, "autonomy", escalation_channels=chosen)
+            told.clear()
+            assert owner.portal.call(notify, waiting) is True
+            assert told == expected, (state, chosen)
+    finally:
+        owner.post("/api/presence/owner", json={"state": "unknown", "source": "test"})
+
+
 def test_no_choice_is_every_connected_channel():
     assert chosen_channels(None) is None and chosen_channels(SimpleNamespace()) is None
     assert chosen_channels(SimpleNamespace(get_setting=lambda name, default=None: "telegram")) is None

@@ -109,6 +109,7 @@ class VoicePipeline:
     _before: deque[bytes] = deque(maxlen=0)
     _perhaps = False                         # the last sound beside a question may be somebody who answers it
     _talk_over = "stop"
+    _let_go = False                          # stopped: another pipeline may have the microphone now
     _voice: asyncio.Lock | None = None       # one sound at a time
     _said: tuple[tuple[str, float], ...] = ()    # what Nerva said last, and until when
     _heard_from = float("inf")
@@ -128,7 +129,7 @@ class VoicePipeline:
         self._last_audio: Optional[str] = None
 
     async def start(self):
-        self._running = True
+        self._running, self._let_go = True, False
         for left in TEMP_DIR.glob("input_*.wav"):       # of an earlier version, or of a hub that was ended
             discard_clip(left)
         logger.info("Voice pipeline started")
@@ -138,7 +139,9 @@ class VoicePipeline:
         self._running = False
         self._forget_recording()                 # the microphone is given up: what it was hearing is not kept
         self.detector.stop()
-        listening.set_state(listening.HUB, "off")
+        if not self._let_go:                     # a second stop says nothing about who listens now
+            listening.set_state(listening.HUB, "off")
+        self._let_go = True
         logger.info("Voice pipeline stopped")
 
     def _forget_recording(self) -> None:
@@ -163,7 +166,8 @@ class VoicePipeline:
         called = bool(wake_word)             # they speak after the word; what waits already was said before it
         try:
             while True:
-                listening.set_state(listening.HUB, "listening")
+                if not self._let_go:
+                    listening.set_state(listening.HUB, "listening")
                 if self._understood is not None and not called:
                     self._interruption, text, self._understood = None, self._understood, None
                     await self._answer_one(text)
@@ -177,7 +181,10 @@ class VoicePipeline:
         finally:
             self._exchanges -= 1
             self._interruption = self._understood = None
-            listening.set_state(listening.HUB, "armed" if self.detector.running else "off")
+            if self._let_go:                 # it answered to the end, and the microphone may be another's by now
+                listening.after_letting_go(listening.HUB)
+            else:
+                listening.set_state(listening.HUB, "armed" if self.detector.running else "off")
 
     async def _what_was_said(self) -> Optional[str]:
         interruption, self._interruption = self._interruption, None

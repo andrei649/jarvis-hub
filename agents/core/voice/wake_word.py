@@ -211,12 +211,13 @@ class WakeWordDetector:
 
     def stop(self):
         """Close the microphone and do not open it again. From any thread."""
-        self._halted = True
+        first, self._halted = not self._halted, True
         self._running = False
         if self._loop is not None and not self._loop.is_closed():
             self._loop.call_soon_threadsafe(self._stopped.set)
-        listening.set_held(listening.HUB, False)
-        listening.set_state(listening.HUB, "off")
+        if first:                        # stopped again, it speaks for no microphone: another may be open by now
+            listening.set_held(listening.HUB, False)
+            listening.set_state(listening.HUB, "off")
         self._close()
         logger.info("Wake word detection stopped")
 

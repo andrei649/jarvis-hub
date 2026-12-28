@@ -108,6 +108,14 @@ class ListeningState:
             self._sources[source] = (state, self._clock())
             return True
 
+    def after_letting_go(self, source: str) -> None:
+        """What still ran when *source* let its microphone go has ended: its last thinking or speaking is
+        over. What the one that has the microphone now says of itself stays."""
+        with self._lock:
+            state, held = self._sources.get(source, ("off", 0.0))[0], source in self._held
+        if state in ("thinking", "speaking"):
+            self.set_state(source, "armed" if held else "off")
+
     def _expire_locked(self) -> None:
         now = self._clock()
         stale = [s for s, (state, at) in self._sources.items()
@@ -171,6 +179,10 @@ async def holding(source: str, state: str) -> AsyncIterator[None]:
         refresh.cancel()
 
 
+def after_letting_go(source: str) -> None:
+    STATE.after_letting_go(source)
+
+
 def set_held(source: str, held: bool) -> None:
     STATE.set_held(source, held)
 
@@ -194,6 +206,6 @@ def satellite_source(satellite_id: object) -> str:
 
 
 __all__ = [
-    "HUB", "MIC_OPEN", "ORDER", "STALE_SECONDS", "STATE", "STATES", "ListeningState", "holding", "satellite_source",
+    "HUB", "MIC_OPEN", "ORDER", "STALE_SECONDS", "STATE", "STATES", "ListeningState", "after_letting_go", "holding", "satellite_source",
     "set_held", "set_state", "snapshot", "subscribe", "unsubscribe",
 ]
