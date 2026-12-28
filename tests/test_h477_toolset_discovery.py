@@ -239,6 +239,34 @@ def test_the_skills_are_those_that_the_callers_turn_is_told_of(hub, who):
     assert next(iter(told)) in hub.model.asked[0]
 
 
+def test_a_skill_that_is_only_instructions_is_listed_from_the_moment_it_is_loaded(hub, tmp_path):
+    """Most skills written elsewhere have no command: the prompt names them, and so does the list."""
+    from agents.core.skills import signing
+
+    loader, folder = hub.orch.skills, tmp_path / "tide-notes"
+    folder.mkdir()
+    (folder / "SKILL.md").write_text("---\nname: tide-notes\ndescription: How to read a tide table.\n---\n\nLow first.\n",
+                                     encoding="utf-8")
+
+    def row(who="owner"):
+        listed = hub.http.get("/v1/skills", headers=headers(hub, who)).json()["data"]
+        return next((entry for entry in listed if entry["id"] == "tide-notes"), None)
+
+    async def load():
+        loader._approval_store.approve(folder, snapshot=signing.source_snapshot(folder))       # the owner's yes
+        loader._load_skill(folder)
+    assert row() is None
+    hub.client.portal.call(load)
+    try:
+        assert row() == {"id": "tide-notes", "object": "skill", "description": "How to read a tide table.", "commands": []}
+        for who in CALLERS:
+            turn(hub, who)
+            assert ("tide-notes" in hub.model.asked[0]) is (row(who) is not None), who
+    finally:
+        loader.skills.pop("tide-notes", None)
+    assert row() is None
+
+
 def test_a_skill_that_is_switched_off_is_not_listed(hub):
     listed = [row["id"] for row in hub.http.get("/v1/skills", headers=OWNER).json()["data"]]
     from agents.core.skills import switches

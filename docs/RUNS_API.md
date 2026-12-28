@@ -56,7 +56,8 @@ The events are those of `/chat/stream` (`start`, `token`, `tool` with a tool's n
 `run` says that the state changed, and `steer` that guidance was taken. The stream ends when
 nothing more can happen in the run. A line `: ping` every few seconds only keeps the connection open.
 
-Nerva keeps the events in memory, up to 2 MB for each run and an hour after its end. When the
+Nerva keeps the events in memory, up to 2 MB for each run and an hour after its end, or less when many
+runs followed it: at most 24 runs keep theirs. When the
 events after your number are no longer there one by one, the first event is a `replay` with everything
 up to its own number: draw the reply again from it. After a restart, or when the events are gone,
 you get one `run` event with the state, and the reply is in `GET /v1/runs/{id}`.

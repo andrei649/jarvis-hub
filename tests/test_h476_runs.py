@@ -5,7 +5,9 @@ that a test can hold in the middle of an answer.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -197,6 +199,28 @@ def test_a_hub_that_was_killed_in_the_middle_of_a_run_does_not_say_that_it_works
     assert poll(hub, run)["state"] == "interrupted"
     assert watch(hub, run)[-1][1]["state"] == "interrupted"
     http_runs._live[run["run_id"]] = lost
+
+
+def test_a_hub_that_closes_while_the_end_is_written_lets_it_be_written(words, monkeypatch):
+    hub, writing, go = words, threading.Event(), threading.Event()
+    kept = http_runs._finish
+
+    def slow(*args):
+        writing.set()
+        assert go.wait(10)
+        kept(*args)
+    monkeypatch.setattr(http_runs, "_finish", slow)
+    hub.model.play(["All said."])
+    run = start(hub)
+    assert writing.wait(10)
+    closing = hub.client.portal.start_task_soon(chat_reconnect.cancel)
+    hub.client.portal.call(asyncio.sleep, 0.05)
+    go.set()
+    closing.result(10)
+    live = http_runs._live[run["run_id"]]
+    assert live.done and live.state == "completed"             # or it would count as working for good
+    http_runs._live.clear()
+    assert poll(hub, run)["result"].endswith("All said.")
 
 
 # ── owner authority ──────────────────────────────────────────────────────────

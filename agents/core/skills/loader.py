@@ -2892,15 +2892,15 @@ def register(skill):
                 _INDEX_LRU.popitem(last=False)
         return text
 
-    def _build_prompt_index(self, agent_id: Optional[str], *, switched: dict, seen: dict,
-                            limit: int, chars: int) -> str:
+    def _indexed(self, agent_id: Optional[str], *, switched: dict, seen: dict, limit: int,
+                 chars: int) -> list[tuple["Skill", str, str, str]]:
+        """``(skill, category, label, row)`` of the skills the index names, by name."""
         from ..security import quarantine
         from . import visibility as skill_visibility
 
-        grouped: dict[str, list[tuple[str, str]]] = {}
-        shown = 0
+        found: list[tuple[Skill, str, str, str]] = []
         for name in sorted(self.skills):
-            if shown >= limit:
+            if len(found) >= limit:
                 break
             skill = self.skills[name]
             gate = self.catalog_gate(skill, agent_id, switches=switched, visibility=seen)
@@ -2915,8 +2915,33 @@ def register(skill):
                 logger.warning("Skill '%s' is NOT in the model's skills index — its row is "
                                "injection-flagged: %s", skill.name, quarantine.injection_flag_names(flags))
                 continue
+            found.append((skill, category, label, row))
+        return found
+
+    def indexed_skills(self, agent_id: Optional[str] = None, *, limit: int = 40,
+                       description_chars: int = 120) -> list[dict]:
+        """The skills of :meth:`prompt_index` as data (H477): ``skill`` and ``description``,
+        a skill with no command included."""
+        from . import switches as skill_switches
+        from . import visibility as skill_visibility
+
+        try:
+            switched = skill_switches.state()
+        except Exception:
+            logger.warning("skill switches unreadable; nonessential skills hidden", exc_info=True)
+            switched = {"__unavailable__": True}
+        return [{"skill": skill.name, "description": _catalog_text(skill.description, description_chars)}
+                for skill, *_shown in self._indexed(agent_id, switched=switched, seen=skill_visibility.context(),
+                                                    limit=limit, chars=description_chars)]
+
+    def _build_prompt_index(self, agent_id: Optional[str], *, switched: dict, seen: dict,
+                            limit: int, chars: int) -> str:
+        from . import visibility as skill_visibility
+
+        grouped: dict[str, list[tuple[str, str]]] = {}
+        for _skill, category, label, row in self._indexed(agent_id, switched=switched, seen=seen,
+                                                          limit=limit, chars=chars):
             grouped.setdefault(category, []).append((label, row))
-            shown += 1
         if not grouped:
             return ""
         demoted = self._index_demoted(seen)

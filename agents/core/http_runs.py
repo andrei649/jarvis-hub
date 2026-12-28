@@ -218,7 +218,7 @@ class Run:
         self.readers = 0
         self.told: tuple | None = None
         self.changed = asyncio.Event()
-        self.done = self.stop_wanted = False
+        self.done = self.settling = self.stop_wanted = False
         self.actor: str | None = None
         self.binding: _Binding | None = None
         self.loop = self.task = self.halted = None
@@ -261,8 +261,9 @@ class Run:
             self.tell(self.binding.orch)
 
     def halt(self, state: str, error: dict | None) -> None:
-        """End the work from outside; the driver writes the row."""
-        if self.halted is None and not self.done:
+        """End the work from outside; the driver writes the row. Work that has ended already is
+        left to write it: a task cancelled there would never be done."""
+        if self.halted is None and not (self.done or self.settling):
             self.halted = (state, error)
             if self.task is not None and self.task is not asyncio.current_task():
                 self.task.cancel()
@@ -437,6 +438,7 @@ async def _drive(orch: Any, cp: Any, run: Run, source: AsyncIterator[str]) -> No
     except Exception as exc:
         # The reason can quote the prompt, so only its kind is logged.
         logger.warning("a run ended with %s", type(exc).__name__)
+    run.settling = True
     await _settle(orch, cp, run, ended)
 
 

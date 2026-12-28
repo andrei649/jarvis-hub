@@ -3,7 +3,7 @@
 ``GET /v1/toolsets`` and ``GET /v1/skills`` answer for one caller and one agent. The caller is who
 the credential makes the speaker of a turn, so the answer is what the next turn of that caller is
 offered: it is asked of the tool runtime and the skill catalog themselves
-(``AgentToolRuntime._resolve_offer``, ``SkillLoader.prompt_catalog``), as the Inspector does (H227).
+(``AgentToolRuntime._resolve_offer``, ``SkillLoader.indexed_skills``, the rows of the prompt's index).
 There is no second rule to keep in step, and no list that is written down anywhere: every row comes
 from what is registered at this moment.
 
@@ -26,6 +26,7 @@ from .commands import Principal
 
 DESCRIPTION_CHARS = 200
 MAX_SKILLS = 500
+MAX_COMMANDS = 4 * MAX_SKILLS
 _NO_LOOP = "switched_off:llm.tool_loop_enabled"
 
 
@@ -177,7 +178,8 @@ async def _toolsets(orch: Any, caller: Caller, agent: str) -> dict:
 
 
 async def skills(orch: Any, caller: Caller, agent: str) -> dict:
-    """The body of ``GET /v1/skills``: the skills a turn of this caller is told of."""
+    """The body of ``GET /v1/skills``: the skills open to a turn of this caller, those with no
+    command included. The prompt itself names the first 40."""
     return await asyncio.create_task(_skills(orch, caller, agent))
 
 
@@ -186,19 +188,21 @@ async def _skills(orch: Any, caller: Caller, agent: str) -> dict:
 
     look = await _look(orch, caller, agent)
     loader = project_skills.turn_view(getattr(orch, "skills", None))
-    catalog = getattr(loader, "prompt_catalog", None)
-    rows: list[dict] = []
-    if callable(catalog):
+    shown: list[dict] = []
+    commands: dict[str, list[dict]] = {}
+    if callable(getattr(loader, "indexed_skills", None)):
         token = visibility.bind_offer(look.offered)
         try:
-            rows = await asyncio.to_thread(catalog, agent, limit=MAX_SKILLS, description_chars=DESCRIPTION_CHARS)
+            shown = await asyncio.to_thread(loader.indexed_skills, agent, limit=MAX_SKILLS + 1,
+                                            description_chars=DESCRIPTION_CHARS)
+            for row in await asyncio.to_thread(loader.prompt_catalog, agent, limit=MAX_COMMANDS,
+                                               description_chars=DESCRIPTION_CHARS):
+                commands.setdefault(row["skill"], []).append(
+                    {"command": row["command"], "description": row["description"]})
         finally:
             visibility.reset_offer(token)
-    data: dict[str, dict] = {}
-    for row in rows:
-        entry = data.setdefault(row["skill"], {"id": row["skill"], "object": "skill",
-                                               "description": row["description"], "commands": []})
-        entry["commands"].append({"command": row["command"], "description": row["description"]})
+    data = [{"id": row["skill"], "object": "skill", "description": row["description"],
+             "commands": commands.get(row["skill"], [])} for row in shown[:MAX_SKILLS]]
     return {"object": "list", "schema": 1, "scope": look.scope,
             "in_prompt": bool(orch.get_setting("llm.skills_in_prompt", True)),
-            "truncated": len(rows) >= MAX_SKILLS, "data": list(data.values())}
+            "truncated": len(shown) > MAX_SKILLS, "data": data}

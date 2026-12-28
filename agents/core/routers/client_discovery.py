@@ -55,5 +55,5 @@ async def list_toolsets(request: Request, agent: str = _AGENT):
 
 @router.get("/v1/skills")
 async def list_skills(request: Request, agent: str = _AGENT):
-    """The skills that a turn of the caller is told of, each with its commands."""
+    """The skills that are open to a turn of the caller, each with its commands if it has any."""
     return await _answer(request, agent, toolset_discovery.skills)

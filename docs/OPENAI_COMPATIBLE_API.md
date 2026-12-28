@@ -93,7 +93,7 @@ If Nerva is reachable from other machines, put it behind HTTPS (a reverse proxy 
 | `GET /v1/responses/{id}`, `DELETE /v1/responses/{id}` | Read or delete a stored response. Only the key that made it can see it. |
 | `GET /v1/models` | `nerva` and `nerva/<agent>` for each Nerva agent. |
 | `GET /v1/toolsets` | The groups of tools and the tools in each, as a turn of this key gets them (`?agent=` for another agent than `jarvis`). |
-| `GET /v1/skills` | The skills that a turn of this key is told of, each with its commands. |
+| `GET /v1/skills` | The skills that are open to a turn of this key, each with its commands. One that only gives instructions has none. A turn's own list names the first 40; with `"in_prompt": false` it names none (`llm.skills_in_prompt` is off). |
 
 **What can it do?** `/v1/toolsets` and `/v1/skills` are read from what Nerva has at that moment: a
 tool of a server that you connect is there at the next request, and it is gone when the server
