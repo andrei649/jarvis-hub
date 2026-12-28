@@ -214,7 +214,8 @@ def talk_over(host, seconds: float = 1.5):
 
 
 def stops_written(host) -> list[dict]:
-    return [row["metadata"] for row in host.orch.intent_log.list(200) if row["action"] == "chat.stop"]
+    """The stops in the order they were written (the log lists its newest first)."""
+    return [row["metadata"] for row in host.orch.intent_log.list(200)[::-1] if row["action"] == "chat.stop"]
 
 
 def test_talking_over_the_answer_stops_its_turn_and_the_new_question_is_heard_from_its_first_word(host):

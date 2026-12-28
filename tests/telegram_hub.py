@@ -180,6 +180,9 @@ def booted(root):
                 router._backend, router._backend_name, router._detected_model = api.model, "fake-local", FAKE_MODEL
                 router._local_model, router._local_available = FAKE_MODEL, True
                 router._ollama_available = router._cloud_available = router._claude_available = False
+                # The router outlives a test file. A list another file left as "read, and empty" would make the
+                # first message probe the servers again and replace the model put here.
+                router._served_models_known = False
 
             client.portal.call(detect)
             api.orch, api.root, api.client = web.orch, root, client
