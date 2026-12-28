@@ -1050,14 +1050,15 @@ def build_parser() -> argparse.ArgumentParser:
     hooks_list.add_argument("--json", action="store_true")
     hooks_add = hooks_verbs.add_parser(
         "add", help="define a hook: queues an approval card showing the exact command; nothing runs until accepted")
-    hooks_add.add_argument("event", help="tool.before, tool.after, message.received, turn.completed, "
+    hooks_add.add_argument("event", help="tool.before, tool.after, verify.before_stop, message.received, turn.completed, "
                                          "session.started, session.ended, command.completed, "
                                          "approval.requested or approval.decided")
     hooks_add.add_argument("argv", nargs="+",
                            help="the program (absolute path) and its fixed arguments; put -- before them")
     hooks_add.add_argument("--matcher", help="tool events only: a tool name or glob (terminal_*)")
     hooks_add.add_argument("--guard", action="store_true",
-                           help="tool.before only: if the hook fails, block the call (fail closed)")
+                           help="tool.before and verify.before_stop only: if the hook fails, block the call or "
+                                "hold the answer (fail closed)")
     hooks_add.add_argument("--timeout", type=int, help="seconds before the hook is killed")
     hooks_add.add_argument("--name", help="a label")
     hooks_add.add_argument("--replaces", help="the id of a hook this one replaces once accepted")

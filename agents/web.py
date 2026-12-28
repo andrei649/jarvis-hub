@@ -1893,6 +1893,13 @@ class TurnUsageDetail(TypedDict):
     cost_basis: Literal['price_table', 'owner_price', 'local_zero', 'measured_zero', 'unknown']
 
 
+class TurnVerification(TypedDict):
+    """The answer stands over code whose checks did not all pass (H405)."""
+    status: Literal['unverified', 'failed', 'error', 'targeted', 'adhoc', 'stale', 'held']
+    check: NotRequired[str]
+    exit_code: NotRequired[int]
+
+
 class TurnOutcome(TypedDict):
     # The completion is source-assigned; latency remains an optional display choice.
     latency_ms: NotRequired[int]
@@ -1913,6 +1920,7 @@ class TurnOutcome(TypedDict):
     output: NotRequired[TurnOutputFlow]
     file_mutations: NotRequired[list[TurnFileMutation]]
     file_mutation_attribution: NotRequired[Literal['unknown']]
+    verification: NotRequired[TurnVerification]
     failure: NotRequired[TurnFailure]
     recall: NotRequired[list[TurnRecall]]   # one per provider that prefetched, in display order
 
@@ -2104,7 +2112,7 @@ def _selected_turn_outcome(orchestrator, measured: dict | None, *, usage: dict |
     if measured is None:
         return None
     result = {name: measured[name] for name in (
-        'completion', 'tools', 'output', 'file_mutations', 'file_mutation_attribution', 'recall', 'failure')
+        'completion', 'tools', 'output', 'file_mutations', 'file_mutation_attribution', 'verification', 'recall', 'failure')
               if name in measured}
     try:
         from agents.core.settings_db import selected_status_fields

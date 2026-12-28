@@ -384,7 +384,7 @@ async def test_ollamas_own_words_for_a_silent_model_are_kept_when_the_nudge_does
 async def test_a_finished_answer_is_not_lost_when_the_check_after_it_says_nothing(rig, monkeypatch, after):
     from agents.core import agent_runtime
 
-    async def nudge(_offered):
+    async def nudge(_turn_end, _offered):
         return "Check what you changed."
 
     monkeypatch.setattr(agent_runtime, "_verify_on_stop_nudge", nudge)

@@ -7,9 +7,12 @@ an edit both run *after* an approval and outside the turn that asked:
 
 * **Passive.** It runs nothing and blocks nothing. A row is written when an approved
   ``terminal_run`` finished (``autonomy_coordinator._rpc_terminal_run`` calls
-  :func:`record_terminal` with the redacted result) and its command is one of the
-  project's verify commands (:func:`.project.verify_commands`); an approved
-  ``file_write``/``file_delete`` marks the project edited (:func:`mark_edited`).
+  :func:`record_terminal` with the redacted result; for a program in the background,
+  ``process_commands.note_check`` when it ends) and its command is a check: one of the
+  project's verify commands (:func:`.project.verify_commands`), another known check
+  program, or a script named ``nerva-verify-…`` (:func:`classify_other`). A check that
+  could not start is a row too (``error``). An approved ``file_write``/``file_patch``/
+  ``file_delete`` marks the project edited (:func:`mark_edited`).
 * **Attributed.** The session is the one whose turn queued the call (:func:`note_task`,
   called at intake). A call queued before a restart has no session and counts for the
   project only.
@@ -17,7 +20,11 @@ an edit both run *after* an approval and outside the turn that asked:
   with the same equivalences (``npm test`` = ``npm run test``, ``python3 -m pytest`` =
   ``pytest``, ``./scripts/x.sh`` = ``bash scripts/x.sh``); trailing arguments that name
   a file or test make it ``targeted``, otherwise ``full``. Kind: test, lint, typecheck,
-  build, format or check, from the command's words.
+  build, format or check, from the command's words. A check that is not one of the
+  project's own is ``adhoc`` and a run of the owner's ``verify.before_stop`` program is
+  ``hook``: both are kept, and neither ever stands for the project's checks.
+* **A failure stays open** until the same check passes (:func:`open_failure`): another
+  check that passes, or one test of a suite that failed, does not close it.
 * **Not back-dated.** Each row carries the hash of the row before it (``row_hash`` over
   ``prev_hash`` and its fields) and, when the hub's signed intent log is available, the
   hash of the intent-log entry that anchored it (``audit_hash``, action
@@ -85,7 +92,26 @@ _SCHEMA = (
         nudges INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (session_id, root)
     )""",
+    # What the turn's end still owes (``stop.py``). ``heard``: the newest failed check this
+    # conversation was told about. ``edited_at``/``changed_paths``: the edits the owner's
+    # ``verify.before_stop`` programs have not let pass; ``holds`` and ``held_by``: how often
+    # one held them, and which.
+    """CREATE TABLE IF NOT EXISTS gates (
+        session_id TEXT NOT NULL,
+        root TEXT NOT NULL,
+        heard INTEGER NOT NULL DEFAULT 0,
+        edited_at REAL,
+        changed_paths TEXT NOT NULL DEFAULT '[]',
+        holds INTEGER NOT NULL DEFAULT 0,
+        held_by TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (session_id, root)
+    )""",
 )
+
+#: A script somebody wrote to check one change (Hermes: ``hermes-verify-…``). The name is how
+#: it is told from any other script; it is no part of the project, so neither writing nor
+#: removing it changes what was proved.
+_SCRIPT_RE = re.compile(r"(?:nerva|hermes)-(?:verify|ad-hoc)-[A-Za-z0-9_.-]+")
 
 # Prose/data with nothing to verify (Hermes ``_NON_CODE_VERIFY_*``).
 NON_CODE_EXTENSIONS = frozenset({".md", ".markdown", ".mdx", ".rst", ".txt", ".text", ".adoc", ".asciidoc",
@@ -168,7 +194,8 @@ def tree_fingerprint(root: str) -> str:
                 st = os.lstat(path)
             except OSError:
                 continue
-            if name.endswith((".pyc", ".pyo")) or name in {".coverage", "junit.xml"}:
+            if (name.endswith((".pyc", ".pyo")) or name in {".coverage", "junit.xml"}
+                    or _SCRIPT_RE.fullmatch(name)):
                 continue
             rel = os.path.relpath(path, root)
             digest.update(f"{rel}\0{st.st_size}\0{st.st_mtime_ns}\n".encode("utf-8", "surrogateescape"))
@@ -306,9 +333,85 @@ def classify(command: str, canonical_commands: list[str]) -> tuple[str, str, str
     return None
 
 
+#: Programs that only check, whatever follows them (``WEAK_ARGS`` aside).
+_CHECK_PROGRAMS = {
+    **dict.fromkeys(("pytest", "tox", "nox", "unittest", "doctest", "jest", "vitest", "mocha", "ava", "rspec", "phpunit",
+                     "ctest"), "test"),
+    **dict.fromkeys(("mypy", "pyright", "basedpyright", "tsc", "vue-tsc"), "typecheck"),
+    **dict.fromkeys(("flake8", "pylint", "eslint", "stylelint", "shellcheck", "hadolint", "golangci-lint"), "lint"),
+}
+#: Programs that check when this word follows them.
+_CHECK_VERBS = {
+    ("ruff", "check"): "lint", ("biome", "check"): "lint", ("biome", "lint"): "lint", ("playwright", "test"): "test",
+    ("cargo", "test"): "test", ("cargo", "nextest"): "test", ("cargo", "clippy"): "lint", ("cargo", "check"): "check",
+    ("cargo", "build"): "build", ("go", "test"): "test", ("go", "vet"): "lint", ("go", "build"): "build",
+    ("deno", "test"): "test", ("deno", "lint"): "lint", ("deno", "check"): "typecheck", ("node", "--test"): "test",
+    ("dotnet", "test"): "test", ("dotnet", "build"): "build", ("swift", "test"): "test", ("swift", "build"): "build",
+    ("mix", "test"): "test", ("mvn", "test"): "test", ("mvn", "verify"): "test", ("mvn", "package"): "build",
+    ("gradle", "test"): "test", ("gradle", "check"): "check", ("gradle", "build"): "build",
+    ("gradlew", "test"): "test", ("gradlew", "check"): "check", ("gradlew", "build"): "build",
+}
+#: Formatters check only with this option; without it they rewrite the files.
+_CHECK_FORMATS = {"ruff": "--check", "black": "--check", "prettier": "--check", "cargo": "--check"}
+_SCRIPT_RUNNERS = frozenset({"npm", "pnpm", "yarn", "bun"})
+_LAUNCHERS = (("uv", "run"), ("poetry", "run"), ("pipenv", "run"), ("hatch", "run"), ("pdm", "run"), ("bundle", "exec"),
+              ("pnpm", "exec"), ("yarn", "exec"), ("npx",), ("bunx",), ("python", "-m"))
+_LAUNCHER_FLAGS = frozenset({"--yes", "-y", "--no-install"})
+_RUNS_A_SCRIPT = frozenset({"python", "node", "bash", "sh", "ruby", "perl", "tsx", "ts-node", "php"})
+_SHELL_RUN_FLAG_RE = re.compile(r"-[eux]+")
+
+
+def _program(token: str) -> str:
+    name = token.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return re.sub(r"\.(?:exe|cmd|bat)$", "", name)
+
+
+def classify_other(command: str) -> tuple[str, str] | None:
+    """``(what it is called, kind)`` when *command* is a check without being one of the
+    project's own: a known check program, a package script or make target named like one, or
+    a script named ``nerva-verify-…``. The list is closed: a command that is not on it is
+    not a check, whatever its words say."""
+    from .project import VERIFY_TARGETS
+
+    tokens = _normalize(_strip_prefix(_tokens(command)))
+    called = " ".join(command.split())[:300]
+    for launcher in _LAUNCHERS:
+        if tuple(tokens[: len(launcher)]) == launcher:
+            tokens = tokens[len(launcher):]
+            while tokens and tokens[0] in _LAUNCHER_FLAGS:
+                tokens = tokens[1:]
+            tokens = _normalize(tokens)
+            break
+    if not tokens:
+        return None
+    script = tokens[0]
+    if script in _RUNS_A_SCRIPT:
+        rest = tokens[1:]
+        while script in {"bash", "sh"} and rest and _SHELL_RUN_FLAG_RE.fullmatch(rest[0]):
+            rest = rest[1:]
+        script = rest[0] if rest else ""
+    if _SCRIPT_RE.fullmatch(script.replace("\\", "/").rsplit("/", 1)[-1]):
+        return called, "check"
+    program, rest = _program(tokens[0]), tokens[1:]
+    weak = WEAK_ARGS | (MAKE_WEAK_ARGS if program == "make" else frozenset())
+    if any(arg in weak or arg.split("=", 1)[0] in weak for arg in rest):
+        return None
+    if program in _CHECK_PROGRAMS:
+        return called, _CHECK_PROGRAMS[program]
+    if rest and (program, rest[0]) in _CHECK_VERBS:
+        return called, _CHECK_VERBS[program, rest[0]]
+    if _CHECK_FORMATS.get(program) in rest and (program in {"black", "prettier"} or rest[0] in {"format", "fmt"}):
+        return called, "format"
+    named = rest[1:] if program in _SCRIPT_RUNNERS and rest[:1] == ["run"] else rest
+    if (named and (program in _SCRIPT_RUNNERS or program == "make")
+            and re.split(r"[:._-]", named[0])[0] in VERIFY_TARGETS):
+        return called, kind_for(named[0])
+    return None
+
+
 def is_code_path(raw: object) -> bool:
     path = Path(str(raw or ""))
-    if not path.name:
+    if not path.name or _SCRIPT_RE.fullmatch(path.name):
         return False
     suffix = path.suffix.lower()
     return not (suffix in NON_CODE_EXTENSIONS or (not suffix and path.name.lower() in NON_CODE_NAMES))
@@ -354,10 +457,14 @@ def _insert(row: dict[str, Any], audit=None) -> dict[str, Any]:
                            tuple(row[c] for c in cols))
         row["id"] = int(cur.lastrowid or 0)
         if row["status"] == "passed" and row["scope"] == "full":
-            # A full passing check proves the project for every session that edited it.
-            conn.execute("UPDATE state SET changed_paths = '[]', nudges = 0, last_edit_at = NULL "
-                         "WHERE root = ? AND (last_edit_at IS NULL OR last_edit_at <= ?)",
-                         (row["root"], row["created_at"]))
+            # A full passing check proves the project for every session that edited it, except
+            # one whose own check failed and did not pass since.
+            edited = conn.execute("SELECT session_id FROM state WHERE root = ? AND last_edit_at <= ?",
+                                  (row["root"], row["created_at"])).fetchall()
+            for (session,) in edited:
+                if _open_failure(conn, row["root"], session=session) is None:
+                    conn.execute("UPDATE state SET changed_paths = '[]', nudges = 0, last_edit_at = NULL "
+                                 "WHERE root = ? AND session_id = ?", (row["root"], session))
         count = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
         if count > MAX_EVENTS:
             conn.execute("DELETE FROM events WHERE id IN (SELECT id FROM events ORDER BY id LIMIT ?)",
@@ -366,16 +473,31 @@ def _insert(row: dict[str, Any], audit=None) -> dict[str, Any]:
     return row
 
 
+#: An approved command that never became a process. Any other answer without an exit code is
+#: a refusal of the hub (nothing was tried) or a program that goes on in the background.
+_NOT_STARTED = frozenset({"executable_not_found", "executable_not_permitted", "spawn_failed"})
+#: The exit code a row carries when there is none: the program did not start or was killed.
+NO_EXIT_CODE = -1
+
+
 def record_terminal(task_id: object, args: dict, result: dict, *, audit=None, now: float | None = None,
                     scope=None) -> dict[str, Any] | None:
-    """Record an approved ``terminal_run`` that finished, when its command is one of the
-    project's verify commands. Returns the row, or None (not evidence / not run)."""
+    """Record an approved ``terminal_run`` that finished, or could not start, when its command
+    is a check. Returns the row, or None (not a check / nothing was tried)."""
     from .project import facts_for, load_recipe, verify_commands
 
     if not isinstance(args, dict) or not isinstance(result, dict):
         return None
     command = args.get("command")
-    exit_code = result.get("exit_code")
+    exit_code, reason, status = result.get("exit_code"), result.get("reason"), ""
+    said = _tail(result)
+    if reason in _NOT_STARTED:
+        exit_code, status, said = NO_EXIT_CODE, "error", f"It did not run: {reason}"
+    elif reason == "timeout":
+        said = said or "It was ended at its time limit."
+    elif reason == "stopped":
+        exit_code, status = NO_EXIT_CODE, "error"
+        said = f"{said}\nIt was stopped before it ended.".strip()
     cwd = args.get("cwd") or result.get("cwd")
     if (not isinstance(command, str) or not command.strip() or isinstance(exit_code, bool)
             or not isinstance(exit_code, int) or not cwd):
@@ -387,9 +509,13 @@ def record_terminal(task_id: object, args: dict, result: dict, *, audit=None, no
         recipe, _source = load_recipe(Path(facts.root))
     except Exception:  # noqa: BLE001 — a recipe that cannot be read only narrows the match
         recipe = None
-    match = classify(command, verify_commands(facts, recipe))
+    commands = verify_commands(facts, recipe)
+    match = classify(command, commands)
     if match is None:
-        return None
+        other = classify_other(command)
+        if other is None:
+            return None
+        match = (*other, "adhoc")
     canonical, kind, scope_name = match
     with _lock:
         session = _tasks.pop(task_id, "") if isinstance(task_id, int) else ""
@@ -397,10 +523,24 @@ def record_terminal(task_id: object, args: dict, result: dict, *, audit=None, no
         "created_at": float(now if now is not None else time.time()), "session_id": session,
         "task_id": task_id if isinstance(task_id, int) and not isinstance(task_id, bool) else None,
         "root": facts.root, "cwd": str(cwd), "command": command[:1000], "canonical": canonical,
-        "kind": kind, "scope": scope_name, "status": "passed" if exit_code == 0 else "failed",
-        "exit_code": exit_code, "output_tail": _tail(result), "tree": tree_fingerprint(facts.root),
+        "kind": kind, "scope": scope_name, "status": status or ("passed" if exit_code == 0 else "failed"),
+        "exit_code": exit_code, "output_tail": said, "tree": tree_fingerprint(facts.root),
     }
     return _insert(row, audit)
+
+
+def record_hook(session: str, root: str, run: dict, *, audit=None, now: float | None = None) -> dict[str, Any]:
+    """One run of the owner's ``verify.before_stop`` program (``hooks.runner.before_stop``): it
+    let the answer pass, held it, or could not say."""
+    status = "failed" if run["held"] else "passed" if run["outcome"] == "ok" else "error"
+    code = run.get("exit_code")
+    said = str(run.get("message") or run.get("reason") or "")
+    return _insert({
+        "created_at": float(now if now is not None else time.time()), "session_id": session, "task_id": None,
+        "root": root, "cwd": root, "command": str(run["command"])[:1000], "canonical": str(run["name"])[:300],
+        "kind": "hook", "scope": "hook", "status": status, "exit_code": code if isinstance(code, int) else NO_EXIT_CODE,
+        "output_tail": said[-MAX_OUTPUT_CHARS:], "tree": tree_fingerprint(root),
+    }, audit)
 
 
 def record_start(record: dict, tail: str, *, audit=None, now: float | None = None, scope=None) -> dict[str, Any] | None:
@@ -442,6 +582,8 @@ def mark_edited(task_id: object, path: object, *, now: float | None = None, scop
     root = str(found[0])
     with _lock:
         session = _tasks.pop(task_id, "") if isinstance(task_id, int) else ""
+    if _SCRIPT_RE.fullmatch(Path(str(path)).name):
+        return None
     edited_at = float(now if now is not None else time.time())
     with _lock, closing(_connect()) as conn:
         row = conn.execute("SELECT changed_paths FROM state WHERE session_id = ? AND root = ?",
@@ -456,11 +598,41 @@ def mark_edited(task_id: object, path: object, *, now: float | None = None, scop
             "ON CONFLICT(session_id, root) DO UPDATE SET last_edit_at = excluded.last_edit_at, "
             "changed_paths = excluded.changed_paths, nudges = 0",
             (session, root, edited_at, json.dumps(merged)))
+        if session and is_code_path(path):
+            owed = conn.execute("SELECT changed_paths FROM gates WHERE session_id = ? AND root = ?",
+                                (session, root)).fetchone()
+            paths = sorted({*(_paths(owed["changed_paths"]) if owed is not None else ()), str(path)})[-MAX_CHANGED_PATHS:]
+            conn.execute(
+                "INSERT INTO gates (session_id, root, edited_at, changed_paths) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(session_id, root) DO UPDATE SET edited_at = excluded.edited_at, "
+                "changed_paths = excluded.changed_paths, holds = 0, held_by = ''",
+                (session, root, edited_at, json.dumps(paths)))
         conn.commit()
     return {"session_id": session, "root": root, "last_edit_at": edited_at, "changed_paths": merged}
 
 
 # ── reading ─────────────────────────────────────────────────────────────────
+
+def _paths(raw: str) -> list[str]:
+    try:
+        return [p for p in json.loads(raw) if isinstance(p, str)]
+    except (TypeError, ValueError):
+        return []
+
+
+def _open_failure(conn, root: str, *, session: str | None = None, tree: str = "") -> sqlite3.Row | None:
+    """The newest check of *root* that failed and did not pass since: one of *session*, or,
+    without a session, one that failed on the files as they are now (*tree*). The same check
+    closes it: the whole one, or the same command again. A pass elsewhere in the repository
+    is not the same check. A check that is not one of the project's own is also closed by a
+    full pass of one that is. The owner's program is not a check here: it has its own turn."""
+    whose, value = ("session_id = ?", session) if session is not None else ("tree = ? AND tree != ''", tree)
+    return conn.execute(
+        f"SELECT * FROM events AS f WHERE root = ? AND {whose} AND status = 'failed' AND scope != 'hook' "  # nosec B608 - fixed clauses
+        "AND NOT EXISTS (SELECT 1 FROM events AS p WHERE p.root = f.root AND p.id > f.id AND p.status = 'passed' AND "
+        "((p.canonical = f.canonical AND (p.scope = 'full' OR p.command = f.command) AND (p.cwd = f.cwd OR p.cwd = f.root)) "
+        "OR (p.scope = 'full' AND f.scope NOT IN ('full', 'targeted')))) ORDER BY f.id DESC LIMIT 1",
+        (root, value)).fetchone()
 
 def _fresh_pass(conn, root: str, since: float | None, tree: str) -> sqlite3.Row | None:
     """The newest full passing check of *root* after *since* whose file fingerprint is the
@@ -474,17 +646,21 @@ def _fresh_pass(conn, root: str, since: float | None, tree: str) -> sqlite3.Row 
 
 def status(root: str, session: str | None = None) -> dict[str, Any]:
     """The project's verification state: ``passed`` (a full passing check newer than the
-    last edit, with the project's files unchanged since), ``stale`` (evidence older than an
-    edit, or files changed since), ``failed``, ``targeted`` or ``unverified``."""
+    last edit, with the project's files unchanged since, and no check that fails on these
+    files), ``stale`` (evidence older than an edit, or files changed since), ``failed``,
+    ``error`` (it could not run), ``targeted``, ``adhoc`` or ``unverified``."""
     tree = tree_fingerprint(root)
     with _lock, closing(_connect()) as conn:
         params: tuple = (root, session) if session is not None else (root,)
         where = "root = ? AND session_id = ?" if session is not None else "root = ?"
         edits = conn.execute(f"SELECT MAX(last_edit_at) AS at FROM state WHERE {where}", params).fetchone()  # nosec B608 - fixed clauses
         last_edit = edits["at"] if edits is not None else None
-        latest = conn.execute("SELECT * FROM events WHERE root = ? ORDER BY id DESC LIMIT 1", (root,)).fetchone()
+        latest = conn.execute("SELECT * FROM events WHERE root = ? AND scope != 'hook' ORDER BY id DESC LIMIT 1",
+                              (root,)).fetchone()
         fresh = _fresh_pass(conn, root, last_edit, tree)
-    if fresh is not None:
+        failure = _open_failure(conn, root, tree=tree)
+    latest = failure or latest
+    if fresh is not None and failure is None:
         return {"status": "passed", "root": root, "last_edit_at": last_edit, "evidence": dict(fresh)}
     if latest is None:
         return {"status": "unverified", "root": root, "last_edit_at": last_edit, "evidence": None}
@@ -493,7 +669,7 @@ def status(root: str, session: str | None = None) -> dict[str, Any]:
     state = ("stale" if (last_edit is not None and last_edit > evidence["created_at"])
              or (evidence["status"] == "passed" and changed) else evidence["status"])
     if state == "passed" and evidence["scope"] != "full":
-        state = "targeted"
+        state = "adhoc" if evidence["scope"] == "adhoc" else "targeted"
     return {"status": state, "root": root, "last_edit_at": last_edit, "evidence": evidence}
 
 
@@ -524,28 +700,62 @@ def passed_since_edit(root: str, command: str) -> bool:
 
 
 def pending(session: str) -> list[dict[str, Any]]:
-    """Projects this session edited (code, not prose) with no full passing check since,
-    and nudges left in this generation of edits."""
-    if not session:
+    """Projects this session edited (code, not prose) whose checks did not all pass since: no
+    full passing one, or one that failed and is still open (``failure``, and ``heard``, the
+    newest failure the session was told about). ``nudges`` counts this generation of edits;
+    ``adhoc``: a check that is not the project's own passed on the files as they are."""
+    if not session or not db_path().exists():
         return []
     with _lock, closing(_connect()) as conn:
-        rows = conn.execute("SELECT * FROM state WHERE session_id = ? AND last_edit_at IS NOT NULL",
-                            (session,)).fetchall()
-    trees = {row["root"]: tree_fingerprint(row["root"]) for row in rows}
+        rows = [(row, paths) for row in conn.execute(
+            "SELECT s.*, COALESCE(g.heard, 0) AS heard FROM state AS s LEFT JOIN gates AS g "
+            "ON g.session_id = s.session_id AND g.root = s.root "
+            "WHERE s.session_id = ? AND s.last_edit_at IS NOT NULL ORDER BY s.last_edit_at DESC", (session,)).fetchall()
+            if (paths := [p for p in _paths(row["changed_paths"]) if is_code_path(p)])]
+    trees = {row["root"]: tree_fingerprint(row["root"]) for row, _ in rows}
+    out = []
     with _lock, closing(_connect()) as conn:
-        out = []
-        for row in rows:
-            try:
-                paths = [p for p in json.loads(row["changed_paths"]) if is_code_path(p)]
-            except ValueError:
-                paths = []
-            if not paths or row["nudges"] >= MAX_NUDGES:
+        for row, paths in rows:
+            root, tree = row["root"], trees[row["root"]]
+            failure = _open_failure(conn, root, session=session)
+            if failure is None and _fresh_pass(conn, root, row["last_edit_at"], tree) is not None:
                 continue
-            if _fresh_pass(conn, row["root"], row["last_edit_at"], trees[row["root"]]) is not None:
-                continue
-            out.append({"root": row["root"], "changed_paths": paths, "nudges": row["nudges"],
-                        "last_edit_at": row["last_edit_at"]})
+            adhoc = conn.execute("SELECT 1 FROM events WHERE root = ? AND status = 'passed' AND scope = 'adhoc' "
+                                 "AND created_at >= ? AND tree = ? AND tree != '' LIMIT 1",
+                                 (root, row["last_edit_at"], tree)).fetchone()
+            out.append({"root": root, "changed_paths": paths, "nudges": row["nudges"], "last_edit_at": row["last_edit_at"],
+                        "heard": row["heard"], "failure": dict(failure) if failure is not None else None,
+                        "adhoc": adhoc is not None})
     return out
+
+
+def note_heard(session: str, root: str, failure: int) -> None:
+    """The conversation was told about this failed check."""
+    with _lock, closing(_connect()) as conn:
+        conn.execute("INSERT INTO gates (session_id, root, heard) VALUES (?, ?, ?) ON CONFLICT(session_id, root) "
+                     "DO UPDATE SET heard = MAX(heard, excluded.heard)", (session, root, int(failure)))
+        conn.commit()
+
+
+def owed(session: str) -> list[dict[str, Any]]:
+    """The projects whose edits the owner's ``verify.before_stop`` programs did not let pass yet."""
+    if not session or not db_path().exists():
+        return []
+    with _lock, closing(_connect()) as conn:
+        rows = conn.execute("SELECT * FROM gates WHERE session_id = ? AND edited_at IS NOT NULL ORDER BY edited_at DESC",
+                            (session,)).fetchall()
+    return [{**dict(row), "changed_paths": _paths(row["changed_paths"])} for row in rows]
+
+
+def settle_owed(session: str, root: str, edited_at: float, held_by: str = "") -> None:
+    """The programs ran on the edits of *edited_at*: one held the answer (*held_by*), or they
+    let it pass. An edit made meanwhile is still owed."""
+    change = ("holds = holds + 1, held_by = ?", (held_by,)) if held_by else (
+        "edited_at = NULL, changed_paths = '[]', holds = 0, held_by = ''", ())
+    with _lock, closing(_connect()) as conn:
+        conn.execute(f"UPDATE gates SET {change[0]} WHERE session_id = ? AND root = ? AND edited_at = ?",  # nosec B608 - fixed clauses
+                     (*change[1], session, root, edited_at))
+        conn.commit()
 
 
 def note_nudged(session: str, root: str) -> None:
@@ -607,7 +817,8 @@ def reset_for_tests() -> None:
 
 
 __all__ = [
-    "MAX_NUDGES", "classify", "db_path", "is_code_path", "kind_for", "mark_edited", "note_nudged", "note_task",
-    "pending", "recent", "record_terminal", "reset_for_tests", "set_db_path", "status", "task_session",
+    "MAX_NUDGES", "NO_EXIT_CODE", "classify", "classify_other", "db_path", "is_code_path", "kind_for", "mark_edited",
+    "note_heard", "note_nudged", "note_task", "owed", "pending", "recent", "record_hook", "record_terminal",
+    "reset_for_tests", "set_db_path", "settle_owed", "status", "task_session",
     "tree_fingerprint", "verify_chain",
 ]

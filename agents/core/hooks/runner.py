@@ -47,7 +47,8 @@
 **The wire protocol** follows Hermes's shell hooks so scripts move between the two:
 stdin carries ``hook_event_name`` (the Hermes name, e.g. ``pre_tool_call``), ``event`` (the
 Nerva name), ``tool_name``, ``tool_input`` (``tool.before`` only), ``session_id``, ``cwd`` and
-``extra``. For ``tool.before`` a hook blocks the call with exit code 2, or with
+``extra``. ``verify.before_stop`` (:func:`before_stop`) is answered the same way and holds the
+model's answer instead of a call. For ``tool.before`` a hook blocks the call with exit code 2, or with
 ``{"action": "block", "message": …}`` / ``{"decision": "block", "reason": …}`` on stdout.
 **Nothing else is honoured**: ``allow``/``approve`` and ``modify`` directives are recorded
 as ignored, so a hook can never turn a refusal into a run or change a call's arguments, and
@@ -93,7 +94,8 @@ MESSAGE_CHARS = 400
 EXCERPT_CHARS = 300
 MAX_CONCURRENT = 4
 MAX_PENDING_OBSERVERS = 32
-#: The most wall-clock time all ``tool.before`` hooks together may take for one tool call.
+#: The most wall-clock time all ``tool.before`` hooks together may take for one tool call, and
+#: all ``verify.before_stop`` hooks for one answer.
 TOOL_BEFORE_BUDGET_S = 60
 #: How often a running hook is checked against a switch-off, safe mode or the emergency stop.
 STOP_POLL_S = 0.5
@@ -428,7 +430,8 @@ def evaluate(event: str, result: dict) -> dict:
     verb = None
     if directive is not None:
         verb = str(directive.get("action") or directive.get("decision") or "").strip().lower() or None
-    if code == BLOCK_EXIT_CODE or verb == "block":
+    # Hermes's ``pre_verify`` scripts say "continue" for "do not end the turn yet".
+    if code == BLOCK_EXIT_CODE or verb == "block" or verb == "continue" and event == "verify.before_stop":
         message = None
         if directive is not None:
             message = directive.get("message") or directive.get("reason")
@@ -616,6 +619,44 @@ async def before_tool(tool: str, args: Any, *, agent_id: str = "", session_id: s
     return verdict
 
 
+def intent_log() -> Any:
+    """The signed log of the hub these hooks run in, or None."""
+    return getattr(_orch(), "intent_log", None)
+
+
+async def before_stop(*, orch: Any = None, **fields: Any) -> dict:
+    """Run the active ``verify.before_stop`` hooks, in order, until one holds the answer.
+
+    Returns ``{"blocked", "message", "name", "runs"}``; ``runs`` has one entry for each hook
+    that was started or refused (not for one that is off here), for the evidence ledger."""
+    _remember_loop()
+    event = "verify.before_stop"
+    verdict: dict = {"blocked": False, "message": None, "name": None, "runs": []}
+    try:
+        rows = store.active_for(event, strict=True)
+    except store.StoreUnreadable:
+        store._audit(_orch(orch), "hooks", "hook.store_unreadable", "the hook store cannot be read; an answer was held", {})
+        return {**verdict, "blocked": True, "name": "hook store",
+                "message": "The owner hook store cannot be read, so its guards cannot run; "
+                           "fix or remove <data>/hooks/hooks.json."}
+    started = time.monotonic()
+    for row in rows:
+        name, remaining = row.get("name") or row["id"], TOOL_BEFORE_BUDGET_S - (time.monotonic() - started)
+        if remaining < 1:
+            run = {"outcome": "skipped", "reason": "hook_budget_exceeded", "blocked": row["guard"],
+                   "message": f"Owner hook {name} failed closed: hook_budget_exceeded"}
+            _record(_orch(orch), row, event, run)
+        else:
+            run = await run_hook(row, event, fields, orch=orch, timeout_s=int(remaining))
+        if run.get("reason") not in OFF_STATES:
+            verdict["runs"].append({"name": name, "command": store.command_line(row["argv"]),
+                                    "held": run["outcome"] == "blocked",
+                                    **{k: run.get(k) for k in ("outcome", "reason", "exit_code", "message")}})
+        if run["blocked"]:
+            return {**verdict, "blocked": True, "message": run["message"], "name": name}
+    return verdict
+
+
 def observe(event: str, **fields: Any) -> int:
     """Hand an event to the active hooks that watch it, without waiting. Safe from any
     thread; never raises. Returns how many runs were scheduled."""
@@ -691,5 +732,5 @@ def status() -> dict:
             "dropped_observations": _STATE["dropped"]}
 
 
-__all__ = ["BLOCK_EXIT_CODE", "before_tool", "build_stdin", "drain", "evaluate", "observe",
+__all__ = ["BLOCK_EXIT_CODE", "before_stop", "before_tool", "build_stdin", "drain", "evaluate", "intent_log", "observe",
            "recent_runs", "run_hook", "status"]

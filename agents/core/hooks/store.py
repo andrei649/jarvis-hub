@@ -87,6 +87,13 @@ EVENTS: dict[str, dict[str, Any]] = {
         "fields": ("tool_name", "status"),
         "doc": "After a tool call finished or failed: its name and status (never its arguments or result).",
     },
+    "verify.before_stop": {
+        "blocking": True, "hermes": "pre_verify", "matcher": False,
+        "fields": ("session_id", "root", "status", "changed_paths", "changed_count", "attempt"),
+        "doc": "The model wants to end a turn, and this conversation changed code that no such hook has let pass. "
+               "A hook may hold the answer (exit 2, or {\"action\": \"block\"} or \"continue\" with a message) and the "
+               "model gets its message, at most twice for the same changes. It never marks the code as checked.",
+    },
     "message.received": {
         "blocking": False, "hermes": "pre_llm_call", "matcher": False,
         "fields": ("channel", "session_id", "chars"),
@@ -425,13 +432,13 @@ def get(ident: str) -> dict | None:
 
 
 class StoreUnreadable(Exception):
-    """The hook store exists but cannot be read: a ``tool.before`` caller fails closed."""
+    """The hook store exists but cannot be read: the caller of a blocking event fails closed."""
 
 
 def active_for(event: str, tool: str | None = None, *, strict: bool = False) -> list[dict]:
     """The active hooks for *event* (and, for a tool event, whose matcher takes *tool*), in
     the order they were defined. A store that cannot be read holds no hook for an observer
-    (logged); with ``strict`` (the blocking ``tool.before`` path) it raises
+    (logged); with ``strict`` (a blocking event) it raises
     :class:`StoreUnreadable`, so a guard the owner set up cannot be lost to a corrupt file."""
     try:
         rows = all_hooks()
@@ -561,7 +568,12 @@ _EFFECT = ("Runs on this machine as the hub's user, with that user's permissions
 def _preview(row: dict, *, operation: str) -> dict:
     spec = EVENTS[row["event"]]
     effect = _EFFECT
-    if row["event"] in BLOCKING_EVENTS:
+    if row["event"] == "verify.before_stop":
+        effect += (" It may hold the model's answer (exit 2 or {\"action\": \"block\"}) and send the model its message, at "
+                   "most twice for the same changes; it cannot approve anything or mark the code as checked.")
+        effect += (" As a guard, a hook that fails (timeout, crash, unreadable answer) holds the answer."
+                   if row["guard"] else " If it fails, the answer goes out and the failure is audited.")
+    elif row["event"] in BLOCKING_EVENTS:
         effect += (" It may block a tool call (exit 2 or {\"action\": \"block\"}); it can never allow "
                    "one that would otherwise be refused, and it cannot change a call's arguments.")
         effect += (" As a guard, a hook that fails (timeout, crash, unreadable answer) blocks the call."
@@ -604,7 +616,7 @@ def validate_definition(*, event: Any, argv: Any, matcher: Any = None, guard: An
     if type(guard) is not bool:
         raise HookRefused("invalid_guard")
     if guard and event not in BLOCKING_EVENTS:
-        raise HookRefused("guard_not_blocking", "only a tool.before hook can be a guard")
+        raise HookRefused("guard_not_blocking", "only a tool.before or verify.before_stop hook can be a guard")
     if matcher in ("", None):
         matcher = None
     elif not spec["matcher"]:

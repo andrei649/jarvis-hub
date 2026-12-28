@@ -78,6 +78,8 @@ CODING_BRIEF = (
     "- Run the project's own test, lint or build command (the Workspace block lists them) with "
     "`terminal_run` and read the result before claiming the work is done. A command waits for the "
     "owner's approval; say what you queued and stop instead of claiming success.\n"
+    "- When none of them covers the change, a small script can: name it `nerva-verify-<what>` so that its run is "
+    "recorded, delete it afterwards, and call it an ad-hoc check, not a passing test suite.\n"
     "- Fix root causes, not symptoms; check sibling call paths for the same flaw.\n"
     "- After about three failed attempts on the same file, stop and ask the owner rather than looping.\n"
     "- Track multi-step work with `todo` when it is offered. Reference code as `path:line`.\n"

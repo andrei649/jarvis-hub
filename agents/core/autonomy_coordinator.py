@@ -1562,10 +1562,12 @@ class AutonomyCoordinator:
 
             if approved_task_id is not None and args.get("cwd"):
                 await asyncio.to_thread(project_context.note_terminal, approved_task_id, result, args["cwd"])
-            if approved_task_id is not None and args.get("cwd"):
+            if approved_task_id is not None:
                 # G5 — a finished verify command is evidence (passive; never changes the result).
+                from .environments.local_transport import default_roots
                 from .verify import evidence as verify_evidence
 
+                args = {**args, "cwd": args.get("cwd") or (str(default_roots()[0]) if local else None)}
                 try:
                     await asyncio.to_thread(verify_evidence.record_terminal, approved_task_id, args, result,
                                             audit=getattr(self._orch, "intent_log", None))
@@ -2152,7 +2154,7 @@ class AutonomyCoordinator:
         # that reads, waits for and stops it.
         from .environments.processes import Processes
         from .estop import is_engaged
-        from .process_commands import note_server, register_process_tool
+        from .process_commands import note_check, note_server, register_process_tool
 
         processes = getattr(self._orch, "processes", None)
         if processes is None:
@@ -2160,6 +2162,7 @@ class AutonomyCoordinator:
             bind_external_orchestrator_attribute(self._orch, "processes", processes)
         processes.on_ready.append(partial(note_server, self._orch))
         processes.on_end.append(partial(note_server, self._orch))
+        processes.on_end.append(partial(note_check, self._orch))
         register_process_tool(server, processes=lambda: getattr(self._orch, "processes", None),
                               usable=lambda: bool(self._background_target()))
 

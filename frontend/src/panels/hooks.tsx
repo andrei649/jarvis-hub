@@ -8,7 +8,8 @@
    - Adding a hook, or turning one back on, only queues an approval card that shows the
      exact command and the files' digests; it runs after the owner accepts it there.
    - Switching a hook off and removing it apply at once.
-   - A tool.before hook may block a call; it can never allow one. A guard fails closed. */
+   - A tool.before hook may block a call; it can never allow one. A verify.before_stop hook may
+     hold an answer over changed code. A guard fails closed. */
 import React, { useState } from 'react';
 import { apiDelete, apiPost } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.

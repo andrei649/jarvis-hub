@@ -7,7 +7,8 @@
     /verify start [path]           start the app in the background and wait until its port answers
     /verify stop [path]            end the app this project has running, with all it started
     /verify ledger                 recent evidence and the ledger's hash-chain check
-    /verify on-stop on|off         the verify-on-stop nudge (off by default)
+    /verify on-stop failed|on|off  hold an answer over a check that failed (default), or also
+                                   when none passed since the edit (on), or never (off)
     /verify coding auto|on|off     the coding posture (brief + workspace snapshot)
 
 The project is the one *path* is in, else the conversation's working folder (the default
@@ -28,7 +29,7 @@ from agents.core import owner_clock
 logger = logging.getLogger("jarvis.verify.command")
 
 USAGE = ("Usage: /verify [status|detect|save|run [bootstrap|build|test|all]|start|stop|ledger] [path] · "
-         "/verify on-stop on|off · /verify coding auto|on|off")
+         "/verify on-stop failed|on|off · /verify coding auto|on|off")
 _PHASE_WORDS = {"bootstrap": ("bootstrap",), "build": ("build",), "test": ("test",),
                 "all": ("bootstrap", "build", "test")}
 
@@ -80,6 +81,7 @@ def _recipe_lines(recipe, source: str) -> list[str]:
 
 def _status_text(root: Path, facts, recipe, source: str) -> str:
     from . import config, evidence
+    from .stop import ended
 
     lines = [f"Project: {root}" + (" (git)" if facts.git else "")]
     if facts.manifests:
@@ -91,7 +93,7 @@ def _status_text(root: Path, facts, recipe, source: str) -> str:
     summary = state["status"]
     if last:
         when = owner_clock.shown(last["created_at"])
-        summary += f" — last `{last['canonical']}` {last['status']} (exit {last['exit_code']}, {when})"
+        summary += f" — last `{last['canonical']}` {last['status']} ({ended(last)}, {when})"
     lines.append(f"Evidence: {summary}")
     settings = config.load()
     lines.append(f"Verify-on-stop: {settings['verify_on_stop']} · coding posture: {settings['coding_context']}")

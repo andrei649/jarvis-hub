@@ -27,9 +27,31 @@ export type TurnOutcome = {
   output?: { tokens: number | null; basis: 'provider_complete' | 'visible_estimate' | 'unknown' };
   file_mutations?: Array<{ attempt: number; operation: 'write' | 'delete'; outcome: 'refused' | 'unknown' | 'applied_unverified' }>;
   file_mutation_attribution?: 'unknown';
+  verification?: TurnVerification;
   recall?: TurnRecall[];
   failure?: TurnFailure;
 };
+
+// H405: why the code this conversation changed does not count as checked (``verify/stop.py`` standing()).
+const UNVERIFIED = {
+  unverified: 'no check of it ran since', failed: 'this check fails', error: 'this check could not run',
+  targeted: 'only a part of its tests passed since', adhoc: 'only a check that is not the project\u2019s own passed since',
+  stale: 'its last check is older than the change', held: 'your program did not let the answer pass',
+} as const;
+export type TurnVerification = { status: keyof typeof UNVERIFIED; check?: string; exit_code?: number };
+
+function turnVerification(value: unknown): TurnVerification | null {
+  if (!object(value) || typeof value.status !== 'string' || !Object.prototype.hasOwnProperty.call(UNVERIFIED, value.status)) return null;
+  const result: TurnVerification = { status: value.status as TurnVerification['status'] };
+  if (typeof value.check === 'string' && value.check && value.check.length <= 200) result.check = value.check;
+  if (typeof value.exit_code === 'number' && Number.isInteger(value.exit_code)) result.exit_code = value.exit_code;
+  return result;
+}
+
+function verificationText({ status, check, exit_code }: TurnVerification): string {
+  const named = check ? `: ${check}${exit_code === undefined ? '' : ` (exit ${exit_code})`}` : '';
+  return `Code changed in this conversation is not checked: ${UNVERIFIED[status]}${named}`;
+}
 
 /** H430: what one memory provider's last prefetch this turn put in the prompt — counts
  *  and closed words. A turn carries one per provider that prefetched. */
@@ -201,6 +223,8 @@ export function turnOutcome(value: unknown): TurnOutcome | null {
       result.file_mutations = items;
   }
   if (value.file_mutation_attribution === 'unknown') result.file_mutation_attribution = 'unknown';
+  const verification = turnVerification(value.verification);
+  if (verification) result.verification = verification;
   const recall = turnRecalls(value.recall);
   if (recall) result.recall = recall;
   const failure = turnFailure(value.failure);
@@ -306,6 +330,10 @@ export function StatusStrip({ outcome, power, receipt }: {
     </aside>}
     {outcome.file_mutation_attribution === 'unknown' && <div role="note" aria-label="File mutation attribution">
       A file mutation result could not be linked to this turn.
+    </div>}
+    {outcome.verification && <div role="note" aria-label="Code verification"
+      style={{ color: outcome.verification.status === 'failed' ? 'var(--amber)' : 'var(--ink-2)' }}>
+      {verificationText(outcome.verification)}
     </div>}
   </section>;
 }

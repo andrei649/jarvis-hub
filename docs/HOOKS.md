@@ -1,7 +1,7 @@
 # Owner event hooks (G17)
 
 An owner hook is a program you name that Nerva runs when something happens: before or after
-a tool call, when a message arrives or a turn ends, when a session starts or ends, after a
+a tool call, before an answer over changed code goes out, when a message arrives or a turn ends, when a session starts or ends, after a
 slash command, and when an approval is asked for or decided. It is how you make Nerva fit
 your machine without writing a plugin: log every command the agent runs, ping your phone
 when a turn fails, or refuse a tool call your own script does not like.
@@ -69,6 +69,7 @@ change.
 |---|---|---|---|
 | `tool.before` | `pre_tool_call` | yes | `agent_id` (plus top-level `tool_name`, `tool_input`, `session_id`) |
 | `tool.after` | `post_tool_call` | no | `status` (plus `tool_name`; never the arguments or the result) |
+| `verify.before_stop` | `pre_verify` | yes | `root`, `status`, `changed_paths` (at most 50), `changed_count`, `attempt` (plus top-level `session_id`) |
 | `message.received` | `pre_llm_call` | no | `channel`, `chars` (never the text) |
 | `turn.completed` | `post_llm_call` | no | `channel`, `status` (`ok`, `refused`, `error`), `duration_ms` |
 | `session.started` / `session.ended` | `on_session_start` / `on_session_end` | no | — |
@@ -99,6 +100,13 @@ stderr are the reason) or by printing `{"action": "block", "message": "…"}` or
 hook; the reason is masked the same way and handed over fenced as untrusted text, not as
 instructions.
 
+A `verify.before_stop` hook answers the same way, and may say `continue` for `block` as Hermes's
+`pre_verify` scripts do. It runs when the model wants to end a turn of a conversation that changed code
+which these hooks have not let pass yet, and it holds the model's answer: the model gets the message and
+goes on. It can do that at most twice for the same changes; then the answer goes out, and the app says that
+your program did not let it pass. Each run is a row in the evidence ledger (`/verify ledger`). A hook that
+lets the answer pass does not mark the code as checked. It does not run in plan mode.
+
 Nothing else is honoured. `allow`, `approve` and `modify` answers are recorded as ignored:
 **a hook can never allow a call** that the approval queue or the Action Kernel would refuse
 (it runs before them and they still decide everything they decided before), and it cannot
@@ -108,9 +116,9 @@ change a call's arguments. For every other event, nothing a hook prints is read.
 something that is not a JSON object, its files changed since approval, the hub has no admin
 credential, the action contract or one of the refusals in the next section stopped it, or the
 tool call's hooks used up their 60-second budget), a
-hook you marked as a guard (`--guard`, `tool.before` only) blocks the call: it fails closed.
-Any other hook lets the call through and the failure is audited (it fails open). A hook store
-that cannot be read blocks every tool call (its guards cannot run) until it is fixed or
+hook you marked as a guard (`--guard`, for `tool.before` and `verify.before_stop`) blocks the call or holds
+the answer: it fails closed. Any other hook lets it through and the failure is audited (it fails open). A hook store
+that cannot be read blocks every tool call and holds an answer over changed code (its guards cannot run) until it is fixed or
 removed; malformed rows in it are dropped, never run, and audited.
 
 **Off is not a failure.** With `NERVA_HOOKS=0`, in safe mode or while the emergency stop is on,
@@ -147,7 +155,7 @@ process group: at the timeout the whole group is killed (what the hook started t
 running hook's group is killed as soon as hooks are switched off, safe mode or the emergency
 stop comes on, or the hook is switched off or removed. `tool.before` hooks and observers each
 have four slots, so observers never make a tool call wait; all `tool.before` hooks of one call
-share a 60-second budget; at most 32 observer runs wait.
+share a 60-second budget, and so do all `verify.before_stop` hooks of one answer; at most 32 observer runs wait.
 
 While you refuse websites or list the only hosts programs may reach, a hook's connections are held to
 that, and where the machine cannot do this the hook does not run (`child_network_not_held`) until you add
@@ -199,6 +207,6 @@ must come from this origin as JSON.
 ## Not built (yet)
 
 - Hermes's other events (context injection before a model call, `transform_*`, stream,
-  sub-agent, kanban, gateway platform events, `pre_command`, `pre_verify`).
+  sub-agent, kanban, gateway platform events, `pre_command`).
 - Rewriting a tool call's arguments (`modify`): refused by design for now.
 - Python plugin hooks that veto or rewrite (H080): signed extensions still only observe.

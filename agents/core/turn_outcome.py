@@ -60,6 +60,7 @@ class TurnOutcomeCollector:
         self._visible_bytes = 0
         self._file_attempts: list[tuple[str, str, str]] = []
         self._file_attribution_unknown = False
+        self._verification: dict | None = None
         self._recall: dict[str, dict] = {}
         self._progress_observers: list = []
         self._failure: dict | None = None
@@ -286,6 +287,14 @@ class TurnOutcomeCollector:
             self._file_attribution_unknown = True
             return True
 
+    def verification(self, state: dict | None) -> bool:
+        """H405: what the answer stands over (``verify.stop.standing``); a later one replaces it."""
+        with self._lock:
+            if self._closed or self._completion is not None:
+                return False
+            self._verification = _copy(state)
+            return True
+
     def recall_observation(self, status: dict | None, *, provider: str) -> bool:
         """H430 — the state *provider*'s LAST memory prefetch this turn left, replacing that
         provider's earlier one: a provider that prefetches twice reports the second, never
@@ -367,6 +376,8 @@ class TurnOutcomeCollector:
                     ]
                 if self._file_attribution_unknown:
                     result['file_mutation_attribution'] = 'unknown'
+                if self._verification is not None:
+                    result['verification'] = _copy(self._verification)
             if (type(usage) is dict and usage.get('usage_basis') == 'provider_complete'
                     and type(usage.get('output_tokens')) is int
                     and usage['output_tokens'] >= 0):
@@ -574,6 +585,17 @@ def record_tool_executed(*, success: bool | None, known_invocation: bool = True)
 def record_tool_refused() -> bool:
     sink = _current.get()
     return bool(sink and sink.tool_refused())
+
+
+def record_verification(state: dict | None) -> bool:
+    """H405 — an answer over code whose checks did not all pass. It names a command of the
+    owner's project, so only the owner's turn keeps it."""
+    sink = _current.get()
+    if sink is None:
+        return False
+    from .orchestrator import current_principal
+
+    return current_principal().admin is True and sink.verification(state)
 
 
 def record_visible_output(piece: str) -> bool:

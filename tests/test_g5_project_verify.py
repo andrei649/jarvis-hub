@@ -362,7 +362,7 @@ def _edited_session(files: Path) -> Path:
     return root
 
 
-def test_verify_on_stop_is_off_by_default_and_nudges_when_on(_isolated):
+def test_an_edit_that_nothing_checked_is_not_nudged_as_shipped_and_is_when_on(_isolated):
     _edited_session(_isolated)
     assert stop.turn_end_nudge("s1", frozenset({"terminal_run"})) is None
     config.save("verify_on_stop", "on")

@@ -197,6 +197,8 @@ def synthetic_fields(event: str, tool: str, tool_input: dict) -> dict:
         "tool.before": {"tool_name": tool, "tool_input": tool_input, "agent_id": "jarvis",
                         "session_id": "hook-test"},
         "tool.after": {"tool_name": tool, "status": "ok"},
+        "verify.before_stop": {"session_id": "hook-test", "root": "/path/of/the/project", "status": "unverified",
+                               "changed_paths": ["/path/of/the/project/app.py"], "changed_count": 1, "attempt": 1},
         "message.received": {"channel": "web", "session_id": "hook-test", "chars": 42},
         "turn.completed": {"channel": "web", "session_id": "hook-test", "status": "ok", "duration_ms": 1200},
         "session.started": {"session_id": "hook-test"},

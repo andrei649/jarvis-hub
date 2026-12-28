@@ -7,9 +7,9 @@ starts or ends, after a slash command, and when an approval is asked or decided.
 * :mod:`.store` — the event catalogue, the hook definitions (``<data>/hooks/hooks.json``),
   the argv rules and the approval card (``hooks.define`` at the irreversible tier).
 * :mod:`.runner` — one governed run (kernel ``hook.exec``, the local host transport,
-  event JSON on stdin), the wire protocol, the audit trail, and the two entry points the
-  hub calls: :func:`.runner.before_tool` (may block, never allow) and
-  :func:`.runner.observe` (fire and forget).
+  event JSON on stdin), the wire protocol, the audit trail, and the entry points the
+  hub calls: :func:`.runner.before_tool` (may block, never allow), :func:`.runner.before_stop`
+  (may hold an answer over changed code) and :func:`.runner.observe` (fire and forget).
 
 Docs: ``docs/HOOKS.md``.
 """

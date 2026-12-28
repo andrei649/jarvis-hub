@@ -4,7 +4,7 @@ pages: /v2/console/processes, /v2/console/files, /v2/console/outside-agents, /v2
 commands: nerva processes list, nerva processes show, nerva processes stop, nerva processes restart, nerva outside add, nerva outside login, nerva outside run, nerva outside show, nerva lsp list, nerva lsp install, nerva lsp trust, nerva kernel explain
 settings: llm.tool_loop_enabled, llm.project_dir, llm.execute_code, llm.execute_code_image, security.sandbox_timeout, security.sandbox_memory
 variables: NERVA_FILE_TOOLS, NERVA_FILE_ROOTS, NERVA_FILE_WRITE_ROOTS, NERVA_TERMINAL_TARGETS, NERVA_TERMINAL_LOCAL_HOST, NERVA_TERMINAL_LOCAL_ROOTS
-tests: tests/test_file_tools.py, tests/test_h505_file_tool_confinement.py, tests/test_local_transport.py, tests/test_h302_background_processes.py, tests/test_code_tools.py, tests/test_h421_outside_agents.py, tests/test_lsp_rows.py, frontend/src/panels/files.test.tsx, tests/test_h216_file_preview.py
+tests: tests/test_file_tools.py, tests/test_h505_file_tool_confinement.py, tests/test_local_transport.py, tests/test_h302_background_processes.py, tests/test_code_tools.py, tests/test_h421_outside_agents.py, tests/test_lsp_rows.py, tests/test_h405_verification_gate.py, frontend/src/panels/files.test.tsx, tests/test_h216_file_preview.py
 ---
 # Files, terminal and code
 
@@ -16,6 +16,7 @@ Nerva can work in folders of yours: look for something, change a file, run the t
 - **Changes files**: writes one, replaces a passage or deletes one, each after your yes. The text from before is kept, and you can [take a change back](tasks-and-approvals.md).
 - **Runs a command** in a folder you name, after your yes. The request says in words what the command would do, such as "High risk: recursive delete". A few commands, such as erasing a whole disk, are refused whoever approves them.
 - **Keeps a long program going** while you write on: a build, a server, a download. It has a time limit, and the chat hears when it ends.
+- **Goes on when a test fails.** When a check of the project fails after a change, the model gets the turn back and repairs it, or says what still fails. The line under the answer says when changed code was not checked. `/verify on-stop off` in a chat stops the first, and `/verify ledger` lists the checks that ran.
 - **Runs a script it wrote** in a container, without your files and without the internet, to count or compare a lot of data. This needs no yes from you.
 - **Checks code after a change** with a language server, and tells the model which new mistakes the change brought in.
 - **Gives a task to a coding agent of another maker**, which works on its own copy of your project. You get its changes as a branch of git and merge them if you like them.

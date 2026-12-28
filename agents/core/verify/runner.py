@@ -192,7 +192,7 @@ async def run(tool_rpc, *, root: Path, recipe, session: str | None, phases: tupl
             # Run inside the call (a smart approval or a standing consent) but answered
             # without the transport's result (a failing command): the ledger has it.
             row = evidence.for_task(task_id)
-            exit_code = row["exit_code"] if row is not None else None
+            exit_code = row["exit_code"] if row is not None and row["status"] != "error" else None
         if isinstance(exit_code, int) and not isinstance(exit_code, bool):
             entry["exit_code"] = exit_code
             entry["result"] = "passed" if exit_code == 0 else "failed"

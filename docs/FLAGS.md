@@ -298,8 +298,8 @@ and that one folder without a card, and the model gets the result in the same tu
     because the chat does not keep it;
   - what a project says about itself, when the working folder (`llm.project_dir`, else the first of
     `JARVIS_FILE_ROOTS`) is one: its `AGENTS.md` or a file like it, its last commits, its commands.
-    Switch off the setting *Read the project's convention files* to keep these out of prompts, and
-    `/verify on-stop` if you had switched it on;
+    Switch off the setting *Read the project's convention files* and send `/verify on-stop off` to keep
+    these out of prompts;
   - saved memory in the prompt (`nerva memory off` takes it out) and long-term recall
     (`memory.recall_enabled`, off by default). A desktop chat sends neither to a model that is not on
     this computer, so there they do not count;

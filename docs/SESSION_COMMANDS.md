@@ -670,7 +670,8 @@ with it is a message of its own: reply to that one too.
 /verify start [path]           start the app in the background and see whether it answers
 /verify stop [path]            end the app this project has running, with all it started
 /verify ledger                 the last checks and whether the evidence ledger is intact
-/verify on-stop on|off         ask the model to verify before it says it is done (off by default)
+/verify on-stop failed|on|off  hold an answer over a check that failed (as shipped), also over code
+                               that nothing checked (on), or never (off)
 /verify coding auto|on|off     the coding posture (brief + workspace snapshot)
 ```
 
@@ -710,8 +711,13 @@ request again instead of filing another, and says when the recipe names another 
 by now. A start command that needs a shell (`&&`, pipes) is refused: put it
 in a script.
 
-**Evidence.** Every finished test, lint or build command of a project — yours or the model's —
-is recorded with its result in an evidence ledger (`<data>/verify/evidence.db`). Each row is
+**Evidence.** A finished test, lint or build command of a project — yours or the model's, in the
+turn, after your approval or in the background — is recorded with its result in an evidence ledger
+(`<data>/verify/evidence.db`). So is one that could not start (`error`), and a check that is not one
+of the project's own commands (`adhoc`): a known check program (`ruff check`, `mypy`, `npx vitest`,
+`cargo clippy` and others) or a script whose file name begins with `nerva-verify-`. Such a check never
+stands for the project's own, and neither writing nor deleting the script counts as an edit. Nerva
+cannot tell that any other script is a check, so it is not recorded. Each row is
 hash-chained to the one before and anchored in the signed audit log, so a result cannot be
 back-dated; `/verify ledger` checks both, and also says when a row is not anchored or when rows
 were cut off the end. Any change to the project's files — an approved edit, a command, your own
@@ -719,11 +725,21 @@ editor, a `git pull` — makes earlier evidence stale (each result carries a fin
 files). A command that checks nothing (`--version`, `--collect-only`, `make -n`, `--listTests`)
 is not evidence.
 
-**Verify-on-stop.** With `/verify on-stop on`, when the model is about to finish a turn and this
-conversation's edits to code (not prose) have no fresh passing check, Nerva hands the turn back
-once with a note listing the project's commands (shown as data, and only commands that are plain
-one-line strings). The model can only ask to run one, which again waits for you; a queued check
-is never reported as a passing one, and the answer it first gave is kept.
+**A check that failed keeps the turn open.** When this conversation changed code (not prose), a check
+of that project failed and did not pass since, and the model is about to end its turn, Nerva hands the
+turn back with the command, how it ended and the last lines it printed. The failure is closed only by
+the same check: lint that passes, or one test of a suite that failed, does not close it. (A check that is
+not one of the project's own is also closed when one of the project's own passes.) The model gets
+another round for each new failure, at most twice for the same edits and within the turn's own limit of
+steps, and then its last answer stands. A check that you approved after the turn ended is taken up by
+the next turn, once. With `/verify on-stop on`, a turn is also handed back once when no full check passed
+since the edit; `/verify on-stop off` never hands one back. The model can only ask to run a command,
+which again waits for you unless a rule of yours lets it run; a queued check is never reported as a
+passing one, and the answer it gave is kept. In plan mode and under the emergency stop nothing is handed back.
+
+Whatever you chose, the line under your answer in the app says when code changed in the conversation
+is not checked, and names the check that fails. A program of yours can hold the answer too: see
+`verify.before_stop` in [Hooks](HOOKS.md).
 
 **Coding posture.** When the model can edit or run code and the conversation's folder is a
 project, its instructions carry a short coding brief and a snapshot taken once per conversation:

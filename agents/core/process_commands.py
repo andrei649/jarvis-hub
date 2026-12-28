@@ -178,6 +178,33 @@ def note_server(orch: Any, record: Mapping) -> None:
     _keep(asyncio.ensure_future(note()))
 
 
+def note_check(orch: Any, record: Mapping) -> None:
+    """A check that ran in the background ended: evidence like one that ran in the turn. One that was
+    ended from outside proves nothing, and that is recorded too; a time limit is a failure of the check."""
+    if record["ready_port"] or not record["cwd"]:
+        return
+
+    async def note() -> None:
+        from .security.log_redaction import SecretRedactionFilter
+        from .verify import evidence
+
+        result = {"exit_code": record["exit_code"]}
+        if record["why"] == "time_limit":
+            result.update(exit_code=evidence.NO_EXIT_CODE, reason="timeout")
+        elif record["why"]:
+            result["reason"] = "stopped"
+        try:
+            tail = await asyncio.to_thread(orch.processes.log(record).read, None, 2000)
+            result["stdout"] = SecretRedactionFilter().redact_text(tail["text"])
+            await asyncio.to_thread(evidence.record_terminal, record["task_id"],
+                                    {"command": record["command"], "cwd": record["cwd"]}, result,
+                                    audit=getattr(orch, "intent_log", None), now=time.time())
+        except Exception:
+            logger.warning("a check that ran in the background was not recorded as evidence", exc_info=True)
+
+    _keep(asyncio.ensure_future(note()))
+
+
 _noting: set[asyncio.Future] = set()
 
 
@@ -186,5 +213,5 @@ def _keep(work: asyncio.Future) -> None:
     work.add_done_callback(_noting.discard)
 
 
-__all__ = ["READ_BYTES", "TOOL_NAME", "USAGE", "brief", "line", "note_server", "processes_command", "register_process_tool",
+__all__ = ["READ_BYTES", "TOOL_NAME", "USAGE", "brief", "line", "note_check", "note_server", "processes_command", "register_process_tool",
            "start_again"]

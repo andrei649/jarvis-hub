@@ -4,7 +4,7 @@ pages: /v2/console/mcp, /v2/console/integrations, /v2/console/webhooks, /v2/cons
 commands: nerva mcp catalog, nerva mcp install, nerva mcp add, nerva mcp choose, nerva mcp inbound on, nerva webhook subscribe, nerva webhook outbound add, nerva hooks add, nerva extensions consent
 settings: llm.tool_loop_enabled, mcp.server_enabled, mcp.exposed_agents, openai_api.enabled, openai_api.rate_limit_per_min, webhooks.receiver_enabled, acquisition.enabled
 variables: NERVA_MCP_HTTP_CLIENT, NERVA_MCP_AUTOCONNECT, NERVA_MCP_ROUTE_TOOLS, NERVA_HOOKS
-tests: tests/test_h651_mcp_guide.py, tests/test_h355_mcp_catalog_install.py, tests/test_mcp_trust.py, tests/test_google_sign_in_mail_and_calendar.py, tests/test_spotify_skill.py, tests/test_g12_openai_compat.py, tests/test_h153_webhook_subscriptions.py, tests/test_h479_webhook_transform.py, tests/test_h409_outbound_webhooks.py, tests/test_g17_hooks.py, tests/test_h211_ui_plugins.py, frontend/e2e/ui-plugin-isolation.spec.ts
+tests: tests/test_h651_mcp_guide.py, tests/test_h355_mcp_catalog_install.py, tests/test_mcp_trust.py, tests/test_google_sign_in_mail_and_calendar.py, tests/test_spotify_skill.py, tests/test_g12_openai_compat.py, tests/test_h153_webhook_subscriptions.py, tests/test_h479_webhook_transform.py, tests/test_h409_outbound_webhooks.py, tests/test_g17_hooks.py, tests/test_h211_ui_plugins.py, frontend/e2e/ui-plugin-isolation.spec.ts, tests/test_h405_verification_gate.py
 ---
 # Tools from other programs
 
@@ -19,7 +19,7 @@ Other programs can lend Nerva their tools, and Nerva can answer other programs. 
 - **Reads your Google mail and calendar, and controls Spotify.** Under **Connect → Integrations** you connect one Google account. When you ask about your mail or your agenda, the agent gets the five newest mails or the events of today. To add events, or to play music on Spotify, install the skill **calendar** or **spotify** under **Build → Skills → Import skills** and approve it.
 - **Starts work when another service calls.** A webhook is an address of Nerva. What arrives goes to one agent or workflow; the answer goes to the log, to Telegram or to voice. A small [script of yours](../automations-operations.md#drop-or-rewrite-a-webhooks-deliveries-with-your-own-script) can first rewrite what arrives, or drop it. It needs Docker.
 - **Tells another service when something happens.** Under **Connect → Webhooks → Outbound webhooks** you register an address and choose events, such as a finished answer or tool. Each is a signed message with names, states and ids, never what was said.
-- **Runs your own program at a moment you choose.** Such a program is called a hook. It runs before or after a tool, when a message arrives or when a turn ends. It can stop a tool, never allow one.
+- **Runs your own program at a moment you choose.** Such a program is called a hook. It runs before or after a tool, when a message arrives or when a turn ends. It can stop a tool, never allow one, and it can hold an answer while the code that was changed is not as you want it.
 - **Takes an extension**: tools and commands in a sealed container. You first read what it declares, and agree to all of it or a part.
 - **Adds a page made by somebody else.** Under **Build → UI plugins** you name a repository on GitHub, read every file of the plugin and ask to install it. After you approve the card on **Decisions** you can open it there. It runs in a sealed frame.
 

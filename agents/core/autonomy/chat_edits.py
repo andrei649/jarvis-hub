@@ -107,7 +107,7 @@ REFUSALS = {
                     "memory and long-term recall off in prompts, then start a new chat."),
     "chat_project": ("The model was given what a project says about itself in this chat: its AGENTS.md or a file like "
                      "it, its last commits, its commands. So every edit in it asks. To use this, switch off the "
-                     "setting \"Read the project's convention files\" (and /verify on-stop, when it is on), then "
+                     "setting \"Read the project's convention files\" and send /verify on-stop off, then "
                      "start a new chat."),
     "chat_prompt": ("The model was given more than your messages in this chat: an attached file, a loaded skill, the "
                     "description of a skill you added, a personality or instructions of a channel. So every edit in "

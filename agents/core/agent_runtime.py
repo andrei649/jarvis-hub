@@ -939,6 +939,8 @@ class AgentToolRuntime:
             from .session_runtime import note_stopped
 
             note_stopped()   # H076: this message still waits for its answer
+        if result.exit_reason is ToolLoopExitReason.MODEL_RESPONSE or result.answered:
+            await _note_verification()
         if result.exit_reason is not ToolLoopExitReason.MODEL_RESPONSE:
             from .turn_outcome import record_agent_observation
 
@@ -1240,7 +1242,9 @@ class AgentToolRuntime:
         seen_results: dict[str, str] = {}
         output_risks: dict[int, ToolOutputRisk] = {}
         guardian_stopped = False
-        verify_held: str | None = None   # G5: the answer a verify-on-stop nudge held back
+        from .verify.stop import TurnEnd
+        verify_end = TurnEnd()           # H405: may this turn end over the checks of the code it changed
+        verify_held: str | None = None   # G5: the latest answer it held back
         steer_held: str | None = None    # H395: completed draft held across a late-steer continuation
 
         # H298 — what this turn has already put in the window, and how big that window
@@ -1628,11 +1632,11 @@ class AgentToolRuntime:
                             messages.append(assistant_draft)
                             trajectory.note_message(assistant_draft)
                             continue
-                    # G5 verify-on-stop (H405): edited code with no fresh passing check
-                    # gets one nudge and one more round; the answer is held as fallback.
+                    # G5 verify-on-stop (H405): a check of the edited code that failed, or the
+                    # owner's own gate, gets another round; the answer is held as fallback.
                     # Not after a guardian stop (the model has no tools to verify with).
-                    if verify_held is None and not guardian_stopped:
-                        nudge = await _verify_on_stop_nudge(frozenset(gated_tools))
+                    if not guardian_stopped and budget.remaining > 0:
+                        nudge = await _verify_on_stop_nudge(verify_end, frozenset(gated_tools))
                         if nudge:
                             verify_held = ending.held = turn.content
                             messages.append({"role": "assistant", "content": turn.content})
@@ -3214,20 +3218,28 @@ def _coding_block(metadata: list[dict[str, Any]], model: str) -> str:
         return ""
 
 
-async def _verify_on_stop_nudge(offered: frozenset[str]) -> str | None:
-    """G5 (H405) — the verify-on-stop nudge for this session's turn, or None. Off by
-    default (``/verify on-stop``); off the event loop; never raises."""
+async def _verify_on_stop_nudge(turn_end, offered: frozenset[str]) -> str | None:
+    """G5 (H405) — what to put to the model instead of ending this session's turn
+    (``verify.stop``), or None. Off the event loop; never raises."""
     try:
         from .llm.request_context import current_session
-        from .verify.stop import turn_end_nudge
 
-        session = current_session()
-        if not session:
-            return None
-        return await asyncio.to_thread(turn_end_nudge, session, offered)
+        return await turn_end.hold(current_session(), offered)
     except Exception:
         logger.warning("verify-on-stop unavailable", exc_info=True)
         return None
+
+
+async def _note_verification() -> None:
+    """H405 — say in the turn's outcome what the answer stands over, when the checks of the
+    code this session changed did not all pass."""
+    from .llm.request_context import current_session
+    from .turn_outcome import record_verification
+    from .verify.stop import standing
+
+    session = current_session()
+    if session:
+        record_verification(await asyncio.to_thread(standing, session))
 
 
 def _approval_reply(results: Iterable[Mapping[str, Any]]) -> str:
