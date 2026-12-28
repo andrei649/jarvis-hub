@@ -15,7 +15,6 @@ opened as its own readers open it.
 from __future__ import annotations
 
 import difflib
-import hashlib
 import os
 import sqlite3
 import stat
@@ -69,9 +68,12 @@ def file_change(path: str, old: bytes | None, new: bytes | None, parse: Callable
 
 
 def untracked(repo: Path, parse: Callable[[str], dict], budget: int) -> list[dict]:
-    """The files git does not know, with their text while *budget* bytes last."""
+    """The files git does not know, with their text while *budget* bytes last. One that was only taken out
+    of the index is there too: it is shown against the last commit."""
     rows = []
-    for name in sorted(name for name, code in git_actions.status(repo).items() if code == "??"):
+    for name, code in sorted(git_actions.status(repo).items()):
+        if code[1] != "?":
+            continue
         shown = git_actions._text(name)
         if name.endswith("/"):
             rows.append({**file_change(shown, None, b"", parse), "omitted": "git_project", "untracked": True})
@@ -80,10 +82,11 @@ def untracked(repo: Path, parse: Callable[[str], dict], budget: int) -> list[dic
             place = git_actions._place(repo, name)
             size = place.lstat().st_size
             kind, data, _mode = read_file(place) if size <= min(budget, MAX_TEXT) else ("large", b"", 0)
+            old = git(repo, "cat-file", "blob", f"HEAD:{name}") if code[0] == "D" else None
         except (OSError, GitActionRefused):
-            kind, data, size = "other", b"", 0
+            kind, data, size, old = "other", b"", 0, None
         budget -= len(data)
-        row = file_change(shown, None, data, parse)
+        row = file_change(shown, old, data, parse)
         omitted = {"large": "too_large", "other": "unreadable", "absent": "unreadable"}.get(kind)
         rows.append({**row, **({"omitted": omitted} if omitted else {}), "untracked": True})
     return rows
@@ -242,10 +245,10 @@ def _bytes_after(history: Any, after: tuple) -> bytes | bool | None:
 def _moved_on(repo: Path, name: str, after: tuple) -> bool:
     existed, sha, _size = after
     try:
-        kind, data, _mode = read_file(git_actions._place(repo, name))
+        kind, data, _mode = read_file(git_actions._place(repo, name), digest=True)
     except (OSError, GitActionRefused):
         return True
-    return kind != "absent" if not existed else kind != "file" or hashlib.sha256(data).hexdigest() != sha
+    return kind != "absent" if not existed else kind != "file" or data.hex() != sha
 
 
 # ── which projects there are ─────────────────────────────────────────────────

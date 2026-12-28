@@ -72,6 +72,8 @@ MAX_PATHS = 2000
 MAX_DISCARD = 500
 MAX_KEPT_BYTES = worktrees.ARCHIVE_MAX_BYTES
 MAX_MESSAGE = 8000
+#: One text of a signed card holds 16,384 characters.
+MAX_PULL_TEXT = 16_000
 #: Files named on a card; the count is always there.
 MAX_LISTED = 100
 #: Receipts kept. An older discard loses its row and keeps its ``refs/nerva/undo`` in the repository.
@@ -79,6 +81,8 @@ MAX_RECEIPTS = 300
 UNDO_REF = "refs/nerva/undo/"
 _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
 _CODE = re.compile(r"[ MADRCUT?!]{2}\Z")
+#: ``git add -N``: the index has the name and not the text. The second is of a file that HEAD has.
+_NOTED = (" A", "DA")
 _BUSY_FILES = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_LOG")
 _HOOKS = {"commit": ("pre-commit", "prepare-commit-msg", "commit-msg", "post-commit"), "push": ("pre-push",)}
 #: One local change of a repository at a time; a push does not hold it.
@@ -201,8 +205,9 @@ def _place(repo: Path, name: str) -> Path:
     return repo.joinpath(*parts)
 
 
-def read_file(path: Path) -> tuple[str, bytes, int]:
-    """``(kind, bytes, mode)`` without following a link: ``file``, ``link`` (its target), ``absent`` or ``other``."""
+def read_file(path: Path, *, digest: bool = False) -> tuple[str, bytes, int]:
+    """``(kind, bytes, mode)`` without following a link: ``file``, ``link`` (its target), ``absent`` or ``other``.
+    With *digest* the SHA-256 of a file stands for its bytes, and a file of any size is never held whole."""
     try:
         info = path.lstat()
     except (FileNotFoundError, NotADirectoryError):
@@ -213,15 +218,15 @@ def read_file(path: Path) -> tuple[str, bytes, int]:
         return "other", b"", 0
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(fd, "rb") as handle:
-        return "file", handle.read(), stat.S_IMODE(info.st_mode)
+        return "file", hashlib.file_digest(handle, "sha256").digest() if digest else handle.read(), stat.S_IMODE(info.st_mode)
 
 
 def _state(repo: Path, name: str) -> list:
     try:
-        kind, data, mode = read_file(_place(repo, name))
+        kind, data, mode = read_file(_place(repo, name), digest=True)
     except OSError as exc:
         raise GitActionRefused("unreadable", f"{shown(name)} cannot be read") from exc
-    return [kind, hashlib.sha256(data).hexdigest(), mode] if kind in ("file", "link") else [kind, "", 0]
+    return [kind, data.hex() if kind == "file" else hashlib.sha256(data).hexdigest(), mode] if kind in ("file", "link") else [kind, "", 0]
 
 
 def _states(repo: Path, names: Iterable[str]) -> dict[str, list]:
@@ -335,15 +340,17 @@ def scoped_repo(raw: str | None, scope: Any = None) -> Path:
 
 def why_not(repo: Path, session_id: str | None = None) -> GitActionRefused | None:
     """Why Nerva changes nothing in *repo* now, or None."""
+    from agents.core.file_tools import FileScope, _write_scope_from_env
+
     own = app_root().resolve()
     if repo == own or own in repo.parents or repo in own.parents:
         return GitActionRefused("install_tree", "this folder is Nerva's own installation. Work on a clone of it in another folder")
     main = worktrees.main_repo(repo)
-    if main is not None and main != repo:
-        from agents.core.file_tools import FileScope
-
-        if FileScope.from_env().root_for(main) is None:
-            return GitActionRefused("outside_file_roots", "this is a worktree of a project outside the folders Nerva may work in")
+    if main is not None and main != repo and FileScope.from_env().root_for(main) is None:
+        return GitActionRefused("outside_file_roots", "this is a worktree of a project outside the folders Nerva may work in")
+    writable = _write_scope_from_env()
+    if writable is not None and writable.root_for(repo) is None:
+        return GitActionRefused("outside_write_roots", "this folder is not one of those Nerva may change files in (NERVA_FILE_WRITE_ROOTS)")
     held = worktrees.write_refusal(session_id=session_id)
     return GitActionRefused("not_now", held) if held else None
 
@@ -402,7 +409,7 @@ def _chosen(repo: Path, args: dict, most: int) -> tuple[list[str], dict[str, str
         if name not in now:
             raise GitActionRefused("not_changed", f"{shown(name)} has no change in this project. Load the diff again")
         if name.endswith("/") or _state(repo, name)[0] == "other":
-            raise GitActionRefused("not_a_file", f"{shown(name)} is a folder with a git project of its own; work on it there")
+            raise GitActionRefused("not_a_file", f"{shown(name)} is not a file here now, but a folder or a git project of its own; use git in a terminal")
     return names, now
 
 
@@ -555,8 +562,8 @@ def _plan_pull(repo: Path, args: dict) -> dict:
     title = re.sub(r"\s+", " ", args.get("title") if isinstance(args.get("title"), str) else "").strip()
     body = args.get("body") if isinstance(args.get("body"), str) else ""
     body = body.replace("\r\n", "\n").strip()
-    if not title or len(title) > 200 or len(body) > 20_000:
-        raise GitActionRefused("bad_text", "a pull request needs a title of at most 200 characters and a text of at most 20,000")
+    if not title or len(title) > 200 or len(body) > MAX_PULL_TEXT:
+        raise GitActionRefused("bad_text", f"a pull request needs a title of at most 200 characters and a text of at most {MAX_PULL_TEXT:,}")
     _refuse_hidden(title, "the title")
     _refuse_hidden(body, "the text")
     branch, head = head_of(repo)
@@ -705,6 +712,8 @@ async def apply_approved(task: Any, orch: Any) -> dict:
         done = await _apply(orch, row)
     except _CommitStands as exc:
         return {"status": "failed", "reason": exc.code, "detail": exc.detail, "receipt": row["id"]}
+    except _AlreadyApplied:
+        return {"status": "refused", "reason": "already_applied"}
     except GitActionRefused as exc:
         with suppress(StopIteration):
             await asyncio.to_thread(_change, row["id"], state="failed", reason=exc.detail or exc.code)
@@ -719,6 +728,7 @@ async def _apply(orch: Any, row: dict) -> dict:
         return await _apply_undo(orch, row)
 
     def begin() -> tuple[dict, dict]:
+        _still_waits(row["id"])
         found = _same(plan(row["repo"], row["action"], row["args"]), row["digest"])
         if row["action"] in ("discard", "commit"):
             return found, _do_local(orch, _change(row["id"], state="running"), found)
@@ -750,6 +760,16 @@ async def _apply(orch: Any, row: dict) -> dict:
 
 class _CommitStands(GitActionRefused):
     """Of a commit and a push, the push failed."""
+
+
+class _AlreadyApplied(GitActionRefused):
+    """The same card is being applied, or was, by somebody else."""
+
+
+def _still_waits(ident: str) -> None:
+    """Asked again under :data:`_LOCAL`, so that a second run of one card leaves the receipt of the first alone."""
+    if receipt(ident)["state"] != "requested":
+        raise _AlreadyApplied("already_applied")
 
 
 def _do_local(orch: Any, row: dict, found: dict) -> dict:
@@ -805,7 +825,7 @@ def _index_before(repo: Path, row: dict) -> dict:
     """The index entries of the named files, held and written down."""
     names, now = row["args"]["paths"], status(repo)
     entries = index(repo)
-    ita = [name for name in names if now.get(name) == " A"]
+    ita = [name for name in names if now.get(name) in _NOTED]
     was = {name: [] if name in ita else entries.get(name, []) for name in names}
     _keep(repo, row["id"], {}, _blobs(was))
     _change(row["id"], was=was, ita=ita)
@@ -839,7 +859,7 @@ def _do_unstage(repo: Path, row: dict, found: dict) -> dict:
 def _do_discard(repo: Path, row: dict, found: dict) -> dict:
     names = row["args"]["paths"]
     entries, now = index(repo), status(repo)
-    ita = [name for name in names if now.get(name) == " A"]
+    ita = [name for name in names if now.get(name) in _NOTED]
     was = {name: [] if name in ita else entries.get(name, []) for name in names}
     held = {name: read_file(_place(repo, name)) for name in names}
     states = {name: [kind, hashlib.sha256(data).hexdigest(), mode] if kind in ("file", "link") else [kind, "", 0]
@@ -938,6 +958,7 @@ async def _apply_undo(orch: Any, back: dict) -> dict:
 
     def begin() -> dict:
         with _LOCAL:
+            _still_waits(back["id"])
             _same(_undo_plan(row), back["digest"])
             running = _change(back["id"], state="running")
             return _undo_local(orch, running, row) if row["action"] in _UNDO else running

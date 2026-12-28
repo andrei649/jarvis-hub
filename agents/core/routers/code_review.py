@@ -323,9 +323,9 @@ def _read_repo_diff(repo_path: str | None, *, base_ref: str, staged: bool, scope
             new = git_scopes.untracked(repo_root, parse_unified_diff, MAX_DIFF_BYTES - len(diff_proc.stdout))
         except git_actions.GitActionRefused as exc:
             raise CodeReviewError(exc.code, 409, exc.detail) from None
-        parsed["files"] += new
-        parsed["stats"]["files_changed"] += len(new)
-        parsed["stats"]["additions"] += sum(item["additions"] for item in new)
+        there = {item["path"] for item in new}       # git calls one that only left the index deleted
+        files = parsed["files"] = [item for item in parsed["files"] if item["path"] not in there] + new
+        parsed["stats"] = {"files_changed": len(files), **{key: sum(item[key] for item in files) for key in ("additions", "deletions")}}
     more["compared"] = compared
     return {
         **more,

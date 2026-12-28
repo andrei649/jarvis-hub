@@ -66,6 +66,18 @@ describe('H186 the review ships', () => {
     await waitFor(() => expect(calls.filter((call) => call.path === '/api/code-review/diff').length).toBe(before + 1));
   });
 
+  it('takes both names of a renamed file, or half of the rename would stay behind', async () => {
+    const [code, found] = answers['GET /api/code-review/diff'](null, new URL('http://hub')) as [number, any];
+    answers['GET /api/code-review/diff'] = () => [code, { ...found, files: [{ ...change('moved.py', 'two'), old_path: 'app.py', status: 'renamed' }],
+      seen: { files: { 'app.py': 's1', 'moved.py': 's3' }, index: 'i1' } }];
+    render(<CodeReviewPanel />);
+    const region = await bar();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Tick moved.py' }));
+    fireEvent.click(within(region).getByRole('button', { name: 'Unstage' }));
+    await waitFor(() => expect(sent('/api/git/actions')).toEqual([
+      { repo_path: REPO, action: 'unstage', paths: ['moved.py', 'app.py'], seen: { 'app.py': 's1', 'moved.py': 's3' }, digest: DIGEST }]));
+  });
+
   it('shows the whole plan of a commit with its undo, and asks for approval only on a second click', async () => {
     render(<CodeReviewPanel />);
     const region = await bar();

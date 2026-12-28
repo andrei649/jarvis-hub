@@ -466,6 +466,10 @@ function CodeReviewBody() {
       .then((found) => setBases((found.branches || []).map((each) => each.name)), () => setBases([]));
   }, [shownRepo, view]);
 
+  // A renamed file is two names to git; one of them alone would leave half of the rename behind.
+  const chosen = Array.from(new Set((diff?.files || []).filter((file) => ticked.includes(file.path))
+    .flatMap((file) => (file.status === 'renamed' ? [file.path, file.old_path] : [file.path]))));
+
   const show = (next: View) => { setView(next); setTicked([]); void loadDiff({ repoPath, baseRef, view: next }); };
 
   const startSession = async () => {
@@ -655,7 +659,7 @@ function CodeReviewBody() {
 
       {diff && (
         <>
-          <ShipBar repoPath={diff.repo_path} chosen={ticked} seen={diff.seen} loaded={diff} onChanged={() => void loadDiff()} onStatus={setStands} />
+          <ShipBar repoPath={diff.repo_path} chosen={chosen} seen={diff.seen} loaded={diff} onChanged={() => void loadDiff()} onStatus={setStands} />
           <WorktreeList onReview={(path) => { setRepoPath(path); setView('uncommitted'); setTicked([]); void loadDiff({ repoPath: path, baseRef, view: 'uncommitted' }); }} />
           {diff.seen && diff.files.length > 1 && (
             <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 'var(--n-fs-meta)', marginBottom: 6 }}>

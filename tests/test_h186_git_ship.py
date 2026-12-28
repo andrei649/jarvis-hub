@@ -4,10 +4,12 @@ The hub's routes over the real queue, worker, kernel gate and git, on projects m
 repository in a folder as the remote. GitHub answers from a dict.
 """
 
+import asyncio
 import json
 import os
 import subprocess
 import threading
+import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -506,6 +508,66 @@ async def test_a_hub_that_stopped_in_the_middle_leaves_a_discard_that_can_be_tak
     assert project.picture() == before
 
 
+async def test_a_branch_that_was_on_the_remote_already_is_not_this_push_to_take_back(project):
+    sh(project.repo, "commit", "-qam", "mine")
+    sh(project.repo, "push", "-q", str(project.remote), "work")          # by its address: git notes nothing here
+    asked = project.do("push")
+    task = await project.approve(asked)
+    assert "nothing_to_push" in json.dumps(task.result) and not project.receipt(asked["receipt"]["id"])["can_undo"]
+    assert project.there() == project.head and sh(project.repo, "rev-parse", "origin/work") == project.head
+
+
+async def test_one_card_applied_twice_at_once_leaves_the_receipt_of_what_was_done(project):
+    sh(project.repo, "add", "app.py")
+    asked = project.do("commit", message="Once")
+    kept = project.hub.queue.get(asked["task_id"])
+    task = SimpleNamespace(id=kept.id, kind=kept.kind, payload=kept.payload, decision="accept", decided_by="owner")
+    answers = await asyncio.gather(*(git_actions.apply_approved(task, project.hub.orch) for _ in range(3)))
+    assert sorted(each.get("reason", each["status"]) for each in answers) == ["already_applied", "already_applied", "ok"]
+    row = project.receipt(asked["receipt"]["id"])
+    assert row["state"] == "done" and row["commit"] == project.head
+
+
+async def test_nothing_is_changed_outside_the_folders_the_owner_lets_nerva_write_in(project, monkeypatch):
+    elsewhere = project.repo.parent / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setenv("JARVIS_FILE_WRITE_ROOTS", str(elsewhere))
+    for action, args in (("stage", {"paths": ["app.py"]}), ("discard", {"paths": ["app.py"]}), ("push", {})):
+        refused = project.preview(action, 409, **args)
+        assert refused["error"] == "outside_write_roots" and "NERVA_FILE_WRITE_ROOTS" in refused["detail"]
+    assert diff(project)["files"], "reading goes on"
+    monkeypatch.setenv("JARVIS_FILE_WRITE_ROOTS", str(project.repo))
+    assert project.do("stage", paths=["app.py"])["receipt"]["state"] == "done"
+
+
+async def test_a_file_that_only_left_the_index_is_shown_as_it_is_and_comes_back_as_it_was(project):
+    sh(project.repo, "rm", "-q", "--cached", "keep.txt")
+    project.write(keep__txt="keep\r\nand more\n")
+    found = diff(project)
+    rows = [row for row in found["files"] if row["path"] == "keep.txt"]
+    assert len(rows) == 1 and words(rows[0])[-1] == ("add", "and more") and rows[0]["status"] == "modified"
+    assert found["stats"]["files_changed"] == len(found["files"]) == 4
+    sh(project.repo, "add", "-N", "keep.txt")            # and noted in the index again, without its text
+    before, stood = project.picture(), project.status()
+    await project.undone(await project.done("discard", paths=["keep.txt"]))
+    assert (project.picture(), project.status()) == (before, stood)
+    (project.repo / "gone.txt").mkdir()
+    (project.repo / "gone.txt" / "in").write_text("x", encoding="utf-8")
+    assert "folder" in project.preview("discard", 409, paths=["gone.txt"])["detail"]
+
+
+async def test_a_review_does_not_read_a_huge_file_into_memory(project):
+    with open(project.repo / "model.bin", "wb") as handle:
+        handle.truncate(200_000_000)
+    tracemalloc.start()
+    try:
+        found = diff(project)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert "model.bin" in found["seen"]["files"] and peak < 50_000_000
+
+
 # ── what is reviewed ─────────────────────────────────────────────────────────────
 
 def diff(project, scope="uncommitted", status=200, **more):
@@ -655,6 +717,9 @@ async def test_a_pull_request_is_opened_for_the_pushed_commit_and_closed_again(p
     assert {host for host, _args, _env in github.sent} == {"github.com"}
     assert all("Authorization: Basic" in env["GIT_CONFIG_VALUE_0"] and KEY not in " ".join(args) for _host, args, env in github.sent)
 
+    long = {"title": "T", "base": "main", "body": "word\n" * 3200}
+    assert "16,000" in project.preview("pull_request", 409, **{**long, "body": long["body"] + "more"})["detail"]
+    assert project.do("pull_request", **long)["task_id"], "the longest text there may be fits on a card"
     assert project.do("pull_request", 409, title="T", body=f"it is {KEY}")["error"] == "holds_key", "nor is it written down here"
     row = await project.done("pull_request", base="main", **text)
     assert github.pulls[0]["sent"] == {**text, "head": "work", "base": "main", "draft": True}
@@ -700,6 +765,19 @@ async def test_a_commit_that_holds_a_stored_key_is_not_sent(project, github):
     sh(project.repo, "commit", "-q", "--allow-empty", "-m", "clean")
     task = await project.approve(project.do("push"))
     assert "github_pr_token" in json.dumps(task.result) and github.sent == []
+
+
+@pytest.mark.parametrize("name, data", [("x.cfg", b"key = %s\n"), ("x.bin", b"\0\1%s\n")])
+async def test_a_stored_key_is_found_where_a_diff_shows_no_lines(project, name, data):
+    """A project can say that a file has no diff, and git shows none of one that is not text."""
+    project.hub.orch.secret_broker = SecretBroker()
+    project.hub.orch.secret_broker.put("other_service", "walnut-harbour-4471")
+    (project.repo / ".gitattributes").write_bytes(b"*.cfg -diff\n")
+    (project.repo / name).write_bytes(data % b"walnut-harbour-4471")
+    sh(project.repo, "add", "-A")
+    sh(project.repo, "commit", "-qm", "oops")
+    task = await project.approve(project.do("push"))
+    assert "holds_key" in json.dumps(task.result) and project.there() == ""
 
 
 # ── the suggestion ───────────────────────────────────────────────────────────────

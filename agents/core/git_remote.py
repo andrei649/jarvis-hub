@@ -11,8 +11,8 @@ its environment, never in an argument, and goes to no other host.
 * A protected branch (``main``, ``release/*``, the remote's default branch …) is refused.
 * Nothing is overwritten: the remote is asked first, its branch must be where this computer last saw it
   and be an ancestor of what is pushed, and git is told to refuse when it moved in between.
-* A commit that holds a value of the hub's secret store is refused. When there is too much
-  to look through, the card says that nobody looked.
+* A commit that holds a value of the hub's secret store is refused, also in a file that git shows no
+  lines of. More than can be looked through is refused too.
 * When the answer is lost, the remote is asked what it has; a push is never reported by guess.
 
 Taking a push back is a request of its own. It moves the remote's branch to where it was, or
@@ -47,7 +47,7 @@ PLUGIN = "git-review"
 PUSH_SECONDS = 120.0
 #: Commits named on a card, and how much of what is sent is looked through for a stored key.
 MAX_COMMITS = 50
-MAX_LOOKED = 16 * 1024 * 1024
+MAX_LOOKED = 64 * 1024 * 1024
 MAX_COMMENTS = 100
 MAX_COMMENT = 4000
 _REMOTE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -228,7 +228,7 @@ def _refuse_keys(orch: Any, repo: Path, row: dict) -> None:
     broker = getattr(orch, "secret_broker", None)
     if broker is None:
         return
-    done = worktrees.run_git_bytes(repo, "log", "-p", "-m", "--no-color", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--format=%B%n%an %ae",
+    done = worktrees.run_git_bytes(repo, "log", "-p", "-m", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--format=%B%n%an %ae",
                                    row["head"], "--not", *([row["before"]] if row.get("before") else []), f"--remotes={row['remote']}",
                                    limit=MAX_LOOKED, timeout=60.0, errors=False)
     if done.stderr or done.returncode:
@@ -250,6 +250,9 @@ def push(orch: Any, row: dict) -> dict:
     if now not in (before, commit):
         raise GitActionRefused("remote_moved", f"{branch} on {row['remote']} is at {now[:12] or 'nothing'}, not where this computer last saw it. "
                                                "Run `git fetch --prune` in the project, look again and ask again")
+    if now == commit:                        # somebody else put it there, so it is not this push that an undo may take away
+        _follow(repo, row["remote"], branch, commit)
+        raise GitActionRefused("nothing_to_push", f"{row['remote']} has {branch} at {commit[:12]} already, so nothing was sent")
     way.move(branch, commit, now)
     _follow(repo, row["remote"], branch, commit)
     done = git_actions._change(row["id"], state="done", commit=commit)

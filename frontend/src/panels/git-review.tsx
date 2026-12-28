@@ -178,7 +178,7 @@ export function ShipBar({ repoPath, chosen, seen, loaded, onChanged, onStatus }:
     </div>
     {github && <details style={{ marginTop: 6 }}><summary>{t('Pull request', 'Pull request')}</summary>
       <label style={{ display: 'grid', gap: 4 }}>{t('Title', 'Titlu')}<input style={inpS} value={pull.title} maxLength={200} onChange={(event) => setPull({ ...pull, title: event.target.value })} /></label>
-      <label style={{ display: 'grid', gap: 4 }}>{t('Text', 'Text')}<textarea rows={4} style={taS} value={pull.body} maxLength={20000} onChange={(event) => setPull({ ...pull, body: event.target.value })} /></label>
+      <label style={{ display: 'grid', gap: 4 }}>{t('Text', 'Text')}<textarea rows={4} style={taS} value={pull.body} maxLength={16000} onChange={(event) => setPull({ ...pull, body: event.target.value })} /></label>
       <div style={{ ...line, marginTop: 4 }}>
         <label style={line}>{t('into', 'în')}<input style={{ ...inpS, width: 140 }} aria-label={t('Base branch of the pull request', 'Ramura de bază a pull requestului')} value={pull.base} placeholder={status.base || 'main'} onChange={(event) => setPull({ ...pull, base: event.target.value })} /></label>
         <label style={line}><input type="checkbox" checked={pull.draft} onChange={(event) => setPull({ ...pull, draft: event.target.checked })} />{t('as a draft', 'ca ciornă')}</label>
