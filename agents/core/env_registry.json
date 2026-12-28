@@ -4933,7 +4933,7 @@
    "section": "",
    "purpose": "Before an approved command runs on this machine, save the project's files so its changes can be shown and undone.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_TERMINAL_LOCAL_HOST": {
    "aliases": [

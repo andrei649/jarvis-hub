@@ -97,6 +97,7 @@
   "action:tech_scout.finding": "wired",
   "action:terminal.exec": "wired",
   "action:tool.rpc": "wired",
+  "action:ui_plugins.install": "wired",
   "action:writeback.*": "wired",
   "component:action_approvals": "wired",
   "component:arena": "wired",
