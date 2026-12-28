@@ -1680,7 +1680,8 @@ async def admin_get_audit(page: int = Query(1, ge=1), limit: int = Query(50, ge=
 async def admin_memory_clear(request: Request):
     """Close every conversation the hub holds open (``MemoryManager.close_conversations``). The
     saved ones stay and load again; what waits to be sent, unfinished answers and the steps
-    under replies go for good. ``left_open`` counts those the disk does not hold whole."""
+    under replies go for good. ``left_open`` counts those that stay in memory: with pictures,
+    imported, taken back to an earlier message, or not on the disk whole."""
     from agents.core.data_purge import purge_contract_denial
     from agents.core.routers._maintenance import refused_by_kernel
     from agents.core.routers.integrations_setup import _audit

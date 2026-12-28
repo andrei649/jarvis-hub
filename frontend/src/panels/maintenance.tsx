@@ -98,8 +98,8 @@ export const WORDS: Record<string, Words> = {
   },
   forget: {
     name: { en: 'Forget everything about me', ro: 'Uită tot despre mine' },
-    does: { en: 'Erases conversations, memory, notes and the backups in the data folder. Settings, keys and skills stay.',
-      ro: 'Șterge conversațiile, memoria, notițele și copiile din folderul de date. Setările, cheile și abilitățile rămân.' },
+    does: { en: 'Erases conversations, memory, notes and the backups in the data folder. Settings, keys and skills stay. In a named profile, its own skills are erased too.',
+      ro: 'Șterge conversațiile, memoria, notițele și copiile din folderul de date. Setările, cheile și abilitățile rămân. Într-un profil cu nume se șterg și abilitățile lui.' },
     back: { en: 'One copy is made first, in a folder beside the data folder. The next forget replaces it.',
       ro: 'Se face întâi o copie, într-un folder de lângă cel de date. Următoarea uitare o înlocuiește.' },
   },
@@ -133,7 +133,8 @@ function CloseConversations() {
     setSaid(null);
     return apiPost('/api/admin/memory/clear', {}, { admin: true })
       .then((r: any) => setSaid({ text: t(`closed: ${r?.closed}`, `închise: ${r?.closed}`)
-        + (r?.left_open ? t(` · left open, not saved whole: ${r.left_open}`, ` · lăsate deschise, nesalvate întregi: ${r.left_open}`) : '') }))
+        + (r?.left_open ? t(` · left open (with pictures, imported, taken back to an earlier message, or not saved whole): ${r.left_open}`,
+          ` · lăsate deschise (cu imagini, importate, întoarse la un mesaj anterior sau nesalvate întregi): ${r.left_open}`) : '') }))
       .catch((err: any) => { setSaid({ text: notDone(t('not closed', 'nu s-au închis'), err), bad: true }); return false; });
   };
   return <><ConfirmAction tier={RISK_TIER.IRREVERSIBLE_OR_MONEY} phrase="CLEAR" label={t('Close them…', 'Închide-le…')} armedLabel={t('confirm', 'confirmă')}

@@ -758,7 +758,7 @@ function LLMTest() {
 function MemoryClear({ onToast }) {
   const clear = () => {
     if (!confirm(_t('admin.confirm_clear'))) return;
-    afetch('/api/admin/memory/clear',{method:'POST'}).then(r=>r.json()).then(d=>{onToast(d.message||_t('admin.btn_clear'))}).catch(()=>onToast(_t('admin.error_unknown')));
+    afetch('/api/admin/memory/clear',{method:'POST'}).then(r=>r.json()).then(d=>{onToast(d.message||d.error||_t('admin.error_unknown'))}).catch(()=>onToast(_t('admin.error_unknown')));
   };
   return h('button',{className:'admin-btn is-danger', onClick:clear}, _t('admin.btn_clear'));
 }

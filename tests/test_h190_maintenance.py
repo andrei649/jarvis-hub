@@ -151,6 +151,31 @@ def test_a_conversation_the_disk_does_not_hold_whole_stays_open(hub):
     assert (got["closed"], got["left_open"]) == (0, 1) and hub.open() == {"talk-1"}
 
 
+def test_a_saved_conversation_with_a_picture_stays_open_and_is_counted(hub):
+    picture = {"kind": "image", "count": 1, "model": "local-vision", "backend": "ollama", "local": True}
+    asyncio.run(hub.memory.conversation.add_turn("talk-1", "user", "what is this", media=picture))
+    asyncio.run(hub.memory.conversation.settled("talk-1"))
+    assert "what is this" in (hub.root / "talk-1.json").read_text(encoding="utf-8")
+    got = hub.http.post(CLEAR, json={}).json()
+    assert (got["closed"], got["left_open"]) == (0, 1) and hub.open() == {"talk-1"}
+
+
+def test_the_hub_keeps_its_current_conversation_while_the_open_ones_are_closed(hub, monkeypatch):
+    hub.say("talk-1", "the red kettle")
+    hub.say("talk-2", "the blue cup")
+    conversation, seen = hub.memory.conversation, []
+    conversation.current_session_id = "talk-1"
+    read = conversation._read_saved
+
+    async def watched(session):
+        seen.append(conversation.current_session_id)      # what another door would read meanwhile
+        return await read(session)
+
+    monkeypatch.setattr(conversation, "_read_saved", watched)
+    assert hub.http.post(CLEAR, json={}).json()["closed"] == 2
+    assert seen == ["talk-1", "talk-1"] and conversation.current_session_id == "talk-1"
+
+
 def test_a_clear_that_cannot_be_audited_is_not_made(hub):
     hub.say("talk-1", "the red kettle")
     hub.orch.audit = None

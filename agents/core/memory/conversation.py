@@ -371,16 +371,17 @@ class ConversationMemory:
             self.current_session_id = sid
             return sid
 
-    async def evict(self, session_id: str) -> bool:
+    async def evict(self, session_id: str, *, in_use: bool = False) -> bool:
         """H061 — let an idle session's transcript leave memory; whether it did.
 
         Only one the disk holds whole: the snapshot is read back and must rebuild exactly the
-        turns in memory. The session in use stays, and so does one whose load has checks of
-        its own (an import, a rewound history) or whose turns others ask about in memory (an
-        image turn, H586). The identity and the revision stay known."""
+        turns in memory. The session in use stays (unless *in_use*: the owner closes them all,
+        and it stays the selected one), and so does one whose load has checks of its own (an
+        import, a rewound history) or whose turns others ask about in memory (an image turn,
+        H586). The identity and the revision stay known."""
         async with self._lock:
             turns = self.sessions.get(session_id)
-            if (not self.persist or not turns or session_id == self.current_session_id
+            if (not self.persist or not turns or (session_id == self.current_session_id and not in_use)
                     or session_id in self.foreign_origins or session_id in self.rewound_sessions
                     or session_id in self.pending_rewinds or any(turn.media is not None for turn in turns)
                     or persist_lane.LANE.busy(lane_key(session_id))):

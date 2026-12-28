@@ -101,6 +101,8 @@ describe('Maintenance', () => {
       expect(within(row(op.id)).getAllByRole('button').length, op.id).toBeGreaterThan(0);
     }
     expect(row('memory_reset').textContent).toContain('cannot be undone');
+    // A named profile keeps its skills in its data folder, and a forget empties that.
+    expect(row('forget').textContent).toContain('In a named profile, its own skills are erased too.');
   });
 
   it('is in Romanian on a Romanian page', () => {
@@ -140,7 +142,7 @@ describe('Maintenance', () => {
     expect((await clear.findByRole('alert')).textContent).toBe('not closed · kernel denied: halted (403)');
     hub({ '/api/admin/memory/clear': { ok: true, closed: 3, left_open: 1 } });
     fireEvent.click(clear.getByRole('button', { name: 'confirm' }));
-    expect((await clear.findByRole('status')).textContent).toBe('closed: 3 · left open, not saved whole: 1');
+    expect((await clear.findByRole('status')).textContent).toBe('closed: 3 · left open (with pictures, imported, taken back to an earlier message, or not saved whole): 1');
   });
 
   it('rebuilds the code index in its row', async () => {

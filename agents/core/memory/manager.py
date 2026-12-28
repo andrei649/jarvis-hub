@@ -1409,8 +1409,10 @@ class MemoryManager:
 
     async def close_conversations(self) -> dict:
         """H190 — the owner empties the working memory. Every open conversation that the disk
-        holds whole leaves memory and loads again with its next message; one it does not hold
-        stays open. What waits to be sent, unfinished answers and the steps under replies go.
+        holds whole leaves memory and loads again with its next message. One it does not hold
+        stays open, and so do those :meth:`ConversationMemory.evict` never lets go: with
+        pictures, imported, or taken back to an earlier message. What waits to be sent,
+        unfinished answers and the steps under replies go.
 
         Not :meth:`clear`: after that a chat that goes on under the same id starts at nothing,
         and its first message is saved over the whole conversation."""
@@ -1420,11 +1422,7 @@ class MemoryManager:
         async with self._lock:
             conversation = self.conversation
             await conversation.settled()
-            current, conversation.current_session_id = conversation.current_session_id, None
-            try:
-                closed = [sid for sid in list(conversation.sessions) if await conversation.evict(sid)]
-            finally:
-                conversation.current_session_id = current
+            closed = [sid for sid in list(conversation.sessions) if await conversation.evict(sid, in_use=True)]
             await self._clear_unfinished(None)
             return {"closed": len(closed), "left_open": sum(1 for turns in conversation.sessions.values() if turns)}
 
