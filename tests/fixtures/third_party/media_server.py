@@ -78,7 +78,8 @@ class Handler(BaseHTTPRequestHandler):
             self.answer(b"<html>a page</html>", kind="text/html")
         elif parts.path == "/find-odd":
             self.answer({"results": [None, {"title": "no address"}, {"title": "a file", "url": "file:///etc/passwd"},
-                                     {"title": ["a", "list"], "url": "https://example.org/kept", "snippet": 7}]})
+                                     {"title": ["a", "list"], "url": "https://example.org/kept", "snippet": 7},
+                                     {"title": "half a sign \ud83d", "url": "https://example.org/cut"}]})
         elif parts.path.startswith("/v1/videos/"):
             name, _, rest = parts.path[len("/v1/videos/"):].partition("/")
             VIDEOS[name] += 1

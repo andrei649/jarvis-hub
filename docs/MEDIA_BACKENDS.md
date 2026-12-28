@@ -21,23 +21,26 @@ it can be used now, and how one is added.
 Choose the kind, give a name and the address, and for pictures and videos the models it serves.
 Registering sends nothing to it.
 
-- **A picture** is asked of it by its name, under Build → Images. It needs `NERVA_LOCAL_IMAGE_GENERATION=1`
-  and `NERVA_ACTION_KERNEL=1`. You approve each one.
+- **A picture** is asked of it by its name, under Build → Images. When ComfyUI is not set up, a picture for which
+  nobody names a program goes to the first one you registered. Pictures need `NERVA_LOCAL_IMAGE_GENERATION=1` and
+  `NERVA_ACTION_KERNEL=1`. You approve each one.
 - **Searches and videos** go to it after **use for searches** or **use for videos**. The page first says
   what it will receive and at which address. Your yes is written to the audit log.
 - **Each video** waits for your yes like any other. The card says that it is your own backend, its address,
   the model, the seconds and the size. It has no price. Videos need `NERVA_ACTION_KERNEL=1` and
   `NERVA_TASK_MEDIATION=enforce`.
 - **When it fails**, no other service is asked instead, unless you set `NERVA_WEB_RESCUE=1` for searches.
-- **Remove** stops its use at once. A card that you approved before does not run. If you register the
-  same name with another address or other models, an old yes does not count for it.
+- **Remove** stops its use at once. A card that you approved before does not run while it is gone. If you
+  register the same name with another address, an old yes does not count for it. For a video, an old yes also
+  ends when you change the models. A picture that you approved is still made when its address and its model
+  are the same.
 
 What is refused:
 
 - An address with a user name, a key or a question mark. There is no field for a key: a service that needs
   one needs a small program of yours in between.
 - Pictures and videos from anywhere but `http://127.0.0.1:PORT` or `http://[::1]:PORT`.
-- For a search, `http` to anything but `localhost` or an IP address of your own network. A name needs
+- For a search, `http` to anything but `localhost` or an address such as `192.168.1.20` or `10.0.0.5`. A name needs
   `https`, and Nerva reaches it only when it leads to a public address.
 - The name of a backend that comes with Nerva, and a name that you used already. There is room for eight
   of each kind.

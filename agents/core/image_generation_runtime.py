@@ -408,6 +408,7 @@ class LocalImageRuntime:
                 provider = resolve_provider(args)
                 if provider is None or provider.config(args) != config:
                     raise ImageGenerationError("backend_binding_changed")
+                comfyui.__name__ = provider.name      # what the gallery calls it, also when nobody named one (H517)
                 sources = image_origin.sources(opts, config.output_root)
                 made = await provider.generate(config, prompt, opts, guard=recheck,
                                                backend_factories={"comfyui": lambda _config: program,

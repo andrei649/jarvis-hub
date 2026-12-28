@@ -122,7 +122,7 @@ def _clean_url(kind: str, raw: object) -> str:
         # An address needs no lookup, so this asks nobody.
         near = resolve_and_validate(host, mode="lan")[1] is None
         if not near and (parts.scheme != "https" or resolve_and_validate(host, mode="public")[1] is not None):
-            raise _bad_url("http is taken for this computer and your own network only, and this address is neither.")
+            raise _bad_url("http is taken for this computer and for an address such as 192.168.1.20 or 10.0.0.5 only.")
     return f"{parts.scheme}://{_netloc(host, port)}{parts.path.rstrip('/')}"
 
 

@@ -378,6 +378,49 @@ def test_a_restart_with_a_broken_list_searches_nowhere_instead_of_somewhere_else
     assert hub.tool("web_search", query="tide tables")["result"]["provider"] == "elsewhere"
 
 
+def test_the_list_says_what_a_registered_backend_still_waits_for(hub, monkeypatch):
+    hub.register("image")
+    hub.register("video")
+    hub.register("web", path="/find", models=())
+    choose(hub, "video")
+    choose(hub, "web")
+    assert all(hub.rows(kind)["elsewhere"]["ready"] for kind in ("image", "video", "web"))
+    with monkeypatch.context() as off:
+        off.setenv("JARVIS_ACTION_KERNEL", "0")
+        off.setenv("JARVIS_WEB_PROVIDER_TIER", "paid")
+        for kind, needs in (("image", "JARVIS_ACTION_KERNEL=1"), ("video", "JARVIS_ACTION_KERNEL=1"),
+                            ("web", "JARVIS_WEB_PROVIDER_TIER")):
+            row = hub.rows(kind)["elsewhere"]
+            assert row["ready"] is False and needs in row["reason"], row
+        assert hub.tool("video_generate", prompt="a kite")["ok"] is False
+        assert hub.tool("web_search", query="tide tables")["result"]["available"] is False
+
+
+def test_the_gallery_names_the_backend_that_made_a_picture_nobody_named_one_for(hub, monkeypatch):
+    from agents.core import media_catalog
+
+    monkeypatch.setenv("JARVIS_MEDIA_CATALOG", "1")
+    monkeypatch.setattr(media_catalog, "_DEFAULT_FILE", hub.home / "data" / "media" / "catalog.json")
+    hub.register("image")
+    asked = hub.client.post("/api/media/generate", headers=OWNER, json={
+        "kind": "image", "prompt": "a red kite", "width": 64, "height": 64}).json()
+    assert hub.say_yes(asked["task_id"]).result["status"] == "ok"
+    kept = hub.call("GET", "/api/media/catalog?kind=image")["items"]
+    assert [row["backend"] for row in kept] == ["elsewhere"]
+
+
+def test_an_old_yes_for_a_picture_is_not_for_the_same_name_at_another_address(hub):
+    hub.register("image")
+    asked = hub.client.post("/api/media/generate", headers=OWNER, json={
+        "kind": "image", "prompt": "a red kite", "width": 64, "height": 64}).json()
+    hub.call("DELETE", f"{PATH}/image/elsewhere")
+    hub.call("POST", PATH, {"kind": "image", "name": "elsewhere", "models": ["theirs-1"],
+                            "url": f"http://[::1]:{hub.port}"}, status=201)
+    done = hub.say_yes(asked["task_id"])
+    assert done.result["status"] == "failed" and done.result["reason"] == "backend_binding_changed", done.result
+    assert hub.requests() == []
+
+
 def test_the_video_tool_offers_the_backend_with_only_what_it_takes(hub):
     hub.register("video", models=("theirs-1", "theirs-2"))
     choose(hub, "video")
@@ -406,7 +449,8 @@ def test_only_rows_with_a_web_address_and_texts_come_out_of_a_search(hub):
     hub.register("web", path="/find-odd", models=())
     choose(hub, "web")
     found = hub.tool("web_search", query="tide tables")["result"]
-    assert [(row["title"], row["url"], row["snippet"]) for row in found["results"]] == [("", "https://example.org/kept", "")]
+    assert [(row["title"], row["url"], row["snippet"]) for row in found["results"]] == [
+        ("", "https://example.org/kept", ""), ("half a sign ?", "https://example.org/cut", "")]
 
 
 @pytest.mark.parametrize(("model", "reason", "asked"), [

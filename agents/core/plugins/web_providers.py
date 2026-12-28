@@ -344,8 +344,10 @@ class OwnSearchProvider(SearchProvider):
             return None
         if not raw["url"].lower().startswith(("http://", "https://")):
             return None
-        title, snippet = (raw.get(key) if isinstance(raw.get(key), str) else "" for key in ("title", "snippet"))
-        return {"title": title, "url": raw["url"], "snippet": snippet, "published": raw.get("published")}
+        # Half of a surrogate pair cannot be written as UTF-8, and one such row would fail the whole search.
+        title, url, snippet = (raw[key].encode("utf-8", "replace").decode() if isinstance(raw.get(key), str) else ""
+                               for key in ("title", "url", "snippet"))
+        return {"title": title, "url": url, "snippet": snippet, "published": raw.get("published")}
 
 
 # ── the registry ─────────────────────────────────────────────────────────────

@@ -87,6 +87,22 @@ def _chosen(kind: str) -> str:
     return ""
 
 
+def _waits_for(kind: str) -> str:
+    """What the registered and chosen backend of *kind* still needs before it is asked anything; "" when nothing."""
+    from types import SimpleNamespace
+
+    from agents.core import tool_setup
+    from agents.core.kernel import kernel_enabled
+    from agents.core.plugins.web_providers import TIER_ENV, resolve
+
+    if kind == "web":
+        return "" if resolve(SimpleNamespace()).primary else f"{TIER_ENV} in the .env file leaves it out. It counts as free."
+    if kind == "video":
+        note = tool_setup.provider_notes(get_orch(), {"video_generate"}).get("video_generate", "")
+        return f"Not yet: {note}." if note else ""
+    return "" if kernel_enabled() else f"Not yet: {tool_setup.KERNEL_NOTE}."
+
+
 def _own(kind: str) -> list[dict]:
     chosen = _chosen(kind)
     taken = catalog.reserved_names(kind)
@@ -97,6 +113,8 @@ def _own(kind: str) -> list[dict]:
             why = "This name now belongs to a backend that comes with Nerva. Remove it and choose another name."
         elif kind != "image" and chosen != row.name:
             why = "Not in use. Choose it to use it."
+        else:
+            why = _waits_for(kind)
         out.append({**catalog.as_dict(row), "source": "registered", "removable": True, "ready": not why, "reason": why,
                     "chosen": None if kind == "image" else chosen == row.name})
     return out
@@ -115,7 +133,7 @@ def _images() -> list[dict]:
     except ValueError:
         why = "The picture backends in the .env file cannot be read, so none is used."
         return [{**row, "ready": False, "reason": why} for row in own.values()]
-    out = []
+    out, why = [], _waits_for("image")
     for name, provider in live.items():
         mine = own.pop(name, None)
         if mine is not None and mine["url"] == provider.url:
@@ -123,7 +141,7 @@ def _images() -> list[dict]:
         else:
             out.append({"kind": "image", "name": name, "protocol": provider.protocol, "url": provider.url,
                         "models": list(provider.models), "source": "environment", "removable": mine is not None,
-                        "ready": True, "reason": "", "chosen": None})
+                        "ready": not why, "reason": why, "chosen": None})
     return out + list(own.values())
 
 
