@@ -28,6 +28,10 @@ that connects:
 3. **It cannot let itself in.** The switch, the agents offered and the tokens are changed only with the
    owner's credential, on the MCP page, with `nerva mcp inbound` or in the settings.
 
+*2026-12-28 (H558, H559):* two narrower kinds of token exist now, and the page and `nerva mcp inbound` do make them:
+`mcp:read` opens the four reads alone, `mcp:events` tells that a card waits or a conversation went on. Neither asks an
+agent, answers a card or changes anything, so the three points above stand.
+
 ## Why
 
 - There is one owner and mostly one hub. Several hubs are started and updated from the desktop's Gateways page,

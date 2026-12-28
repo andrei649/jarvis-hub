@@ -73,6 +73,19 @@ describe('other programs that ask Nerva (H651)', () => {
     expect(sent).toEqual([['POST', '/api/mcp/token', { subject: 'my editor', ttl: 2592000 }]]);
   });
 
+  it('makes a narrow token for a program that asks no agent, and says what it still needs', async () => {
+    state = { ...state, route_tools: false };
+    render(<McpPanel />);
+    const here = within(await section());
+    fireEvent.change(await here.findByLabelText('Program'), { target: { value: 'status bar' } });
+    expect(here.queryByText(/JARVIS_MCP_ROUTE_TOOLS/)).toBeNull();
+    fireEvent.change(here.getByLabelText('may'), { target: { value: 'mcp:events' } });
+    expect(here.getByText(/opens nothing until the hub is started with JARVIS_MCP_ROUTE_TOOLS=1/)).toBeTruthy();
+    fireEvent.click(here.getByRole('button', { name: 'make its token' }));
+    await here.findByRole('group', { name: 'settings for status bar' });
+    expect(sent).toEqual([['POST', '/api/mcp/token', { subject: 'status bar', ttl: 2592000, scopes: ['mcp:events'] }]]);
+  });
+
   it('does not call a refused change done', async () => {
     refuse = [409, { error: 'managed', message: 'An administrator set this.' }];
     render(<McpPanel />);

@@ -105,7 +105,8 @@ def test_agents_that_stay_on_this_machine_are_offered_only_by_name(hub, monkeypa
 
 
 @pytest.mark.parametrize("argv", [["on", "x"], ["off", "--agents", "jarvis"], ["token"], ["token", "x", "--days", "91"],
-                                  ["revoke"], ["on", "--agents", " "]])
+                                  ["revoke"], ["on", "--agents", " "], ["on", "--may", "read"],
+                                  ["token", "x", "--may", "events", "--days", "31"]])
 def test_wrong_use_of_the_command_changes_nothing(hub, argv, monkeypatch):
     before = settings_db.get_value("mcp", "server_enabled")
     code, _out, err = cli(hub, "inbound", *argv)

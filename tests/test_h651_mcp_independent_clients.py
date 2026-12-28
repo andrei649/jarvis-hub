@@ -81,8 +81,8 @@ async def visit():
     async with way as streams, ClientSession(*streams[:2]) as session:
         seen["server"] = (await session.initialize()).serverInfo.name
         seen["tools"] = [tool.name for tool in (await session.list_tools()).tools]
-        for tool, text in calls:
-            got = await session.call_tool(tool, {"text": text})
+        for tool, given in calls:
+            got = await session.call_tool(tool, given if isinstance(given, dict) else {"text": given})
             seen["answers"].append([bool(got.isError), got.content[0].text])
 
 try:
@@ -127,8 +127,8 @@ seen["server"] = ask(1, "initialize", protocolVersion="2025-06-18", capabilities
                      clientInfo={"name": "plain", "version": "1"})["serverInfo"]["name"]
 send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 seen["tools"] = [tool["name"] for tool in ask(2, "tools/list")["tools"]]
-for number, (tool, text) in enumerate(calls, 3):
-    got = ask(number, "tools/call", name=tool, arguments={"text": text})
+for number, (tool, given) in enumerate(calls, 3):
+    got = ask(number, "tools/call", name=tool, arguments=given if isinstance(given, dict) else {"text": given})
     seen["answers"].append([got["isError"], got["content"][0]["text"]])
 print(json.dumps(seen))
 '''
@@ -201,8 +201,9 @@ class Place:
     def say(self, text: str) -> str:
         return self.hub.json("POST", "/chat", {"message": text})["reply"]
 
-    def visit(self, kind: str, way: str, token: str, *calls: tuple[str, str]) -> dict:
-        """One visit of an independent program, set up with what ``nerva mcp inbound`` prints."""
+    def visit(self, kind: str, way: str, token: str, *calls: tuple[str, str | dict]) -> dict:
+        """One visit of an independent program, set up with what ``nerva mcp inbound`` prints. A
+        call is a tool with the question to it, or with its arguments."""
         told = self.inbound()
         if way == "http":
             to = {"url": told["url"], "headers": {"Authorization": f"Bearer {token}"} if token else {}}

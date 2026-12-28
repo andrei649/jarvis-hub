@@ -17,6 +17,7 @@ This page says when to use it and takes you through both. Every field, refusal a
 | Something Nerva already does: web search, mail, calendar, files | Nothing; a second way to do it only makes the model choose |
 | Your editor to talk to Nerva as its agent | [ACP_EDITORS.md](ACP_EDITORS.md) |
 | Another program to ask Nerva's agents a question | [Let other programs ask Nerva](#let-other-programs-ask-nerva) |
+| A program that tells you when a card waits | [Follow approvals](#follow-approvals-and-answer-them-from-an-editor) |
 | A chat app that speaks the OpenAI API to use Nerva | [OPENAI_COMPATIBLE_API.md](OPENAI_COMPATIBLE_API.md) |
 
 An agent can only call tools while the tool loop is on, which it is not on a fresh install:
@@ -173,9 +174,39 @@ address that was printed with it.
 token at the address it will use: open the MCP page there, or set `NERVA_HUB_URL` to it for the command. Never send a
 token over plain `http` outside your own network.
 
+**A token for less.** `--may events` makes one for a program that only watches, and `--may read` one that reads the
+four things below. Neither can ask an agent. On the MCP page, choose it beside the program's name.
+
 Two settings of the hub's environment add tools: `JARVIS_MCP_ROUTE_TOOLS=1` lets these programs also read the hub's status,
 dashboard, memory search and code index, and `JARVIS_MCP_MUTATING_TOOLS=1` on top of it lets them save to memory. Leave
-both off unless you need them: the first shows your memory to every program with a token.
+both off unless you need them: the first shows your memory to every program with a token, except one that may only
+hear of events.
+
+### Follow approvals and answer them from an editor
+
+With `JARVIS_MCP_ROUTE_TOOLS=1` a program can be told what happens in Nerva without asking for it all the time. There
+are two kinds of token for it:
+
+- `nerva mcp inbound token my-status-bar --may events` hears that a card waits, was postponed or was answered, and that
+  a conversation of yours went on. It gets numbers, states and times, and no title or text.
+- An owner token also lists your conversations and cards. With `JARVIS_MCP_MUTATING_TOOLS=1` it answers cards too, all but
+  approving one that cannot be undone. Whoever holds it speaks as you, so the page and the command do not make one. You make
+  it with your admin token: `POST /api/mcp/token` with `{"subject": "my editor", "scopes": ["mcp:owner"], "ttl": 2592000}`.
+  It lasts 30 days at most.
+
+The program does this:
+
+1. `events_poll` without a cursor gives the current `cursor`. Then it reads `approvals_list` once.
+2. `events_wait` with that cursor is answered when something happens, or after `timeout_s` (25 seconds, at most 300) with
+   no events. The answer has the next cursor. A card that waits a second time is announced a second time. `events_poll` with a cursor is the same without the wait.
+3. After a lost connection or a restart of Nerva it goes on with the last cursor it kept, and gets every event since. If some
+   of them are no longer kept (the last 20,000 are), or the hub was restored from a backup or erased, the answer says
+   `reset: true`: the program reads its lists again and goes on with the cursor that came with it.
+4. It answers a card with `approval_respond` and a `request_id` of its own, a new one for each answer. When the reply is
+   lost, it sends the same call again. The card is answered once, and the reply says `replayed: true`.
+
+One client may leave four waiting calls open; a fifth ends its oldest. The stdio command lets other calls through while one
+waits.
 
 ## When something is wrong
 
@@ -195,9 +226,11 @@ both off unless you need them: the first shows your memory to every program with
 | Tools were there and are gone after an update of the server | It changed them, or you changed its address | `nerva mcp refresh NAME`, then `nerva mcp choose NAME` |
 | Another program is told **403** by Nerva | Nerva does not answer other programs | `nerva mcp inbound on` |
 | Another program is told **401** by Nerva | Its token is missing, revoked, ran out, or was made for another address | `nerva mcp inbound token NAME` |
+| `outside what this token was made for` in the other program | It is a token for reading or for events | Make one without `--may` |
 | Another program sees no agent, or too few | They are not offered | `nerva mcp inbound on --agents A,B` |
 | `rate limited` in the other program | More than 20 questions in a minute, or 200 in an hour | Wait as long as it says |
 
 `tests/test_h651_mcp_guide.py` runs the tutorial's file and commands as they stand here.
+`tests/test_h558_client_scopes.py` shows what each kind of token opens and what a program finds after a restart.
 `tests/test_h651_mcp_independent_clients.py` connects a server and programs that are not Nerva's, the official MCP SDK
 among them, to a hub as you run it.

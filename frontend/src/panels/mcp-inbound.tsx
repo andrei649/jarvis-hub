@@ -3,8 +3,9 @@
    - The door (`GET /api/admin/mcp/inbound`): open or shut, whether each program needs a token
      of its own, and which agents are offered. The switches are settings (`PUT
      /api/admin/settings/mcp`); the hub reads them again at once.
-   - A new program: name it, and the hub makes a token (`POST /api/mcp/token`), shown once
-     inside the settings to type into that program. The list below takes tokens back. */
+   - A new program: name it, say what it may do (H558), and the hub makes a token (`POST
+     /api/mcp/token`), shown once inside the settings to type into that program. The list below
+     takes tokens back. */
 import React, { useState } from 'react';
 import { apiPost, apiPut } from '../api/client';
 import { Tag, inpS, mono, refusalReason, useApi } from '../panel-kit';
@@ -13,11 +14,17 @@ import { LABEL } from '../theme/type';
 export const INBOUND_PATH = '/api/admin/mcp/inbound';
 const SETTINGS_PATH = '/api/admin/settings/mcp';
 const DAYS = 30;
+/** What a token may be for: the scope the hub is asked for, and the words for it. */
+const MAY = [
+  { scope: 'mcp', words: 'ask the agents' },
+  { scope: 'mcp:read', words: 'only read: status, dashboard, memory search, code index' },
+  { scope: 'mcp:events', words: 'only hear that a card waits or a conversation went on' },
+];
 
 type Bridge = { command: string; args: string[]; token_env: string };
 type Inbound = {
   enabled: boolean; token_required: boolean; url: string; chosen: boolean; bridge: Bridge | null;
-  agents: { id: string; offered: boolean; local_only: boolean }[]; tools?: string[];
+  agents: { id: string; offered: boolean; local_only: boolean }[]; tools?: string[]; route_tools?: boolean;
 };
 
 /** What the owner types into a program: its address with the token, and the command for one that only starts programs. */
@@ -37,6 +44,7 @@ export function McpInbound({ onToken }: { onToken?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [name, setName] = useState('');
+  const [may, setMay] = useState('mcp');
   const [made, setMade] = useState<{ name: string; token: string } | null>(null);
   const failed = (err: any) => setMsg(`not done · ${refusalReason(err, String(err?.status || 'error'))}`);
 
@@ -54,7 +62,7 @@ export function McpInbound({ onToken }: { onToken?: () => void }) {
   const makeToken = () => {
     const subject = name.trim();
     setBusy(true); setMsg(null); setMade(null);
-    apiPost('/api/mcp/token', { subject, ttl: DAYS * 86400 }, { admin: true })
+    apiPost('/api/mcp/token', { subject, ttl: DAYS * 86400, ...(may === 'mcp' ? {} : { scopes: [may] }) }, { admin: true })
       .then((r: any) => { setMade({ name: subject, token: String(r.token) }); setName(''); onToken?.(); })
       .catch(failed)
       .finally(() => setBusy(false));
@@ -93,12 +101,18 @@ export function McpInbound({ onToken }: { onToken?: () => void }) {
           </fieldset>
           {!!now.tools?.length && <details><summary>What they can call ({now.tools.length})</summary>
             <p style={{ ...mono, overflowWrap: 'anywhere' }}>{now.tools.join(', ')}</p></details>}
-          <form style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '6px 0' }}
+          <form style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', margin: '6px 0' }}
             onSubmit={(ev) => { ev.preventDefault(); if (name.trim()) makeToken(); }}>
             <label htmlFor="mcp-client-name">Program</label>
             <input id="mcp-client-name" value={name} maxLength={128} placeholder="my editor" onChange={(ev) => setName(ev.target.value)} style={{ ...inpS, minWidth: 140 }} />
+            <label htmlFor="mcp-client-may">may</label>
+            <select id="mcp-client-may" value={may} onChange={(ev) => setMay(ev.target.value)} style={{ ...inpS, maxWidth: '100%' }}>
+              {MAY.map((m) => <option key={m.scope} value={m.scope}>{m.words}</option>)}
+            </select>
             <button className="tool-btn" type="submit" disabled={busy || !name.trim()}>make its token</button>
           </form>
+          {may !== 'mcp' && now.route_tools === false && <p style={{ color: 'var(--amber)' }}>Such a token opens nothing until the hub is started with JARVIS_MCP_ROUTE_TOOLS=1.</p>}
+          {may !== 'mcp' && !now.token_required && <p style={{ color: 'var(--amber)' }}>The limit counts only while each program needs a token of its own.</p>}
           {made && settings && (
             <div role="group" aria-label={`settings for ${made.name}`} style={{ padding: 8, border: '1px solid var(--amber)', borderRadius: 4 }}>
               <p style={{ margin: 0 }}>The token of <bdi>{made.name}</bdi> is shown this once and lasts {DAYS} days. Type this into a program that takes an address:</p>

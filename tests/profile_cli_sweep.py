@@ -113,6 +113,7 @@ h mcp edit x --url https://mcp.example --test
 h mcp inbound on --agents jarvis
 h mcp inbound on --all-agents
 h mcp inbound token x --days 5
+h mcp inbound token x --may events
 h mcp inbound revoke x
 r mcp identity --url https://id.example.test/c.json --hub-url https://hub.example.test
 r moa list --offline
