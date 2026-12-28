@@ -365,12 +365,14 @@ def tone(hz: int, seconds: float, rate: int = 22050) -> bytes:
 def pitches(data: bytes) -> list[int]:
     """The tones of a clip in order, by counting how often the wave crosses zero in each tenth of a second."""
     pcm = audio_container._samples(data, "ffmpeg")
-    found = []
+    found, last, held = [], 0, 0
     for at in range(0, len(pcm) - 9600, 9600):
         part = struct.unpack("<4800h", pcm[at:at + 9600])
         if max(part) > 4000:
             hz = round(sum(a < 0 <= b for a, b in zip(part, part[1:], strict=False)) * 10, -2)
-            if hz and (not found or found[-1] != hz):
+            # A tenth that straddles two tones reads as a third one: a tone counts once it is held.
+            last, held = hz, held + 1 if hz == last else 1
+            if hz and held == 3 and (not found or found[-1] != hz):
                 found.append(hz)
     return found
 

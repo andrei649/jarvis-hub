@@ -8,6 +8,7 @@ keeps what was asked for, why the place was chosen and which place it was.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 
 import httpx
@@ -108,7 +109,8 @@ async def test_a_reminder_armed_from_telegram_lands_in_that_topic_and_records_wh
     assert row["route"] in run.summary
     # Neither the receipt nor the job shows whose chat it is.
     shown = json.dumps([row, armed(jobs).as_dict()])
-    assert str(OWNER_CHAT) not in shown and f'"{OWNER_USER}"' not in shown
+    # As a number of its own: a time or an id may hold the same three figures.
+    assert not re.search(rf"(?<![\w.:-]){OWNER_CHAT}(?![\w.:-])", shown) and f'"{OWNER_USER}"' not in shown
 
 
 @pytest.mark.parametrize("line", ['/blueprint reminder time=09:00 message="drink water"', None])
