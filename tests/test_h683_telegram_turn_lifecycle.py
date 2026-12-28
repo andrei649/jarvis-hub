@@ -209,6 +209,31 @@ def test_a_message_that_still_waits_when_the_bot_stops_loses_its_mark_and_is_ans
     assert sum("clouds" in call["prompt"] for call in hub.model.calls) == 1
 
 
+def test_the_emergency_stop_does_not_wait_behind_a_cancel_that_looks_for_its_answer(hub, monkeypatch):
+    from agents.core import commands
+
+    answered(hub, {"text": "a question"})
+    monkeypatch.setattr(commands, "CANCEL_WAIT_S", 3.0)
+    done = asyncio.Event()
+
+    async def on_its_way():
+        hub.adapter.run_in_session(OWNER, done.wait)
+
+    async def over():
+        done.set()
+
+    hub.client.portal.call(on_its_way)
+    before = len(hub.calls)
+    try:
+        hub._arrives({"text": "/cancel"}, OWNER)
+        say(hub, {"text": "/stop"}, "mergency stop")
+        assert not said(hub.calls[before:], "No answer is being written here")
+        say(hub, {"text": "/resume"}, "lifted")
+    finally:
+        hub.client.portal.call(over)
+    settled(hub)
+
+
 def test_only_the_person_an_answer_is_for_or_the_owner_stops_it_and_a_stranger_gets_no_sign(hub):
     calls = hub.send(named("go on about seas"), lambda c: said(c, "comes."), sender=GUEST)
     assert "is for somebody else" not in words(calls)

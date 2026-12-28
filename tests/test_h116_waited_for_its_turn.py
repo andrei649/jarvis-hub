@@ -90,6 +90,30 @@ async def test_a_message_that_waited_behind_a_running_answer_is_answered_once_af
     assert rows(ledger) == []
 
 
+@pytest.mark.parametrize("written", ["@nerva_bot /pair K4-CODE", "/pair K4-CODE @nerva_bot"])
+async def test_of_a_command_behind_a_mention_only_the_name_is_kept_and_its_sender_is_told(
+        tmp_path, ledger, monkeypatch, written):
+    server = FakeTelegram()
+    monkeypatch.setattr(tg.TelegramChannel, "_open_client", lambda self: setattr(
+        self, "client", httpx.AsyncClient(transport=httpx.MockTransport(server.handle))))
+    gateway, seen = slow_gateway(tmp_path)
+    first = bot(server, gateway)
+    await first.start()
+    for text in ("@nerva_bot slow", written):
+        server.message(text, chat_id=-5)["message"]["chat"]["type"] = "supergroup"
+        await _until(lambda: len(seen) == 1)
+    await _until(lambda: len(rows(ledger)) == 1)
+    (number, body, _tries), = rows(ledger)
+    assert "K4-CODE" not in str(unbegun.opened([(number, body)]))
+    await first.stop()
+    again = bot(server, gateway)
+    await again.start()
+    await _until(lambda: server.sent)
+    await again.stop()
+    assert [text for text, *_ in seen] == ["slow"] and rows(ledger) == []
+    assert [(m["chat_id"], m["text"]) for m in server.sent] == [(-5, backfill.COMMAND_REFUSED)]
+
+
 async def test_what_a_dead_line_interrupts_in_the_middle_of_catching_up_is_not_lost(tmp_path, ledger, monkeypatch):
     server = FakeTelegram()
     server.page_size = 1

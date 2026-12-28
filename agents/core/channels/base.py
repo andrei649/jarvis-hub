@@ -332,7 +332,8 @@ class ChannelAdapter(ABC):
         H414: a ``/btw`` is asked beside that turn. H065: an approval never waits behind a side
         question's model call. H072: nor does a look at, or a stop of, background work. H060: nor
         a stop, which must never wait behind the turn it stops. H683: nor ``/cancel``, for the
-        same reason, nor ``/delete``."""
+        same reason, nor ``/delete``; each has a lane of its own, because it may wait for a moment
+        and a stop must not wait behind it."""
         from ..commands import side_question_command_name
 
         name = side_question_command_name(text)
@@ -340,8 +341,8 @@ class ChannelAdapter(ABC):
             return None
         return ("approval" if name in {"approve", "deny"}
                 else "background" if name in {"bg", "agents"}
-                else "control" if name in {"stop", "pause", "resume", "queue", "cancel"}
-                else "delete" if name == "delete"
+                else "control" if name in {"stop", "pause", "resume", "queue"}
+                else name if name in {"cancel", "delete"}
                 else "side-question")
 
     def run_in_session(self, key: Hashable, turn: Callable[[], Awaitable]) -> asyncio.Task:

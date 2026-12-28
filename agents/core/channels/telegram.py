@@ -1262,11 +1262,16 @@ class TelegramChannel(ChannelAdapter):
             msg = _in_real_topic(up[key])
             field = "text" if isinstance(msg.get("text"), str) else "caption"
             words, uid = msg.get(field) or "", msg["from"]["id"]
-            if (key != "message" and "location" in msg or not self._answers_sender(uid)
-                    or self._gate(msg, uid, words).action != ANSWER):
+            if key != "message" and "location" in msg or not self._answers_sender(uid):
                 return None
-            if looks_like_command(words):
-                msg = {**msg, field: words.split(None, 1)[0], "entities": [], "caption_entities": []}
+            decision = self._gate(msg, uid, words)
+            if decision.action != ANSWER:
+                return None
+            if looks_like_command(decision.text):
+                name = decision.text.split(None, 1)[0]
+                if msg["chat"].get("type", "private") != "private" and self._bot_username:
+                    name = f"@{self._bot_username} {name}"      # still meant for the bot when it is read back
+                msg = {**msg, field: name, "entities": [], "caption_entities": []}
             return {"update_id": up["update_id"], key: msg}
         except (KeyError, TypeError, ValueError, StopIteration):
             return None         # no message, or one without a sender
