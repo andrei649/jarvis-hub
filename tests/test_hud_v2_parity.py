@@ -978,8 +978,6 @@ COMPUTED_URL_CALLERS: dict[str, str] = {
     # HermesRuntimePanel composes `/api/hermes/${action}` from its start/stop controls.
     "/api/hermes/start": "frontend/src/hermes-runtime-panel.tsx",
     "/api/hermes/stop": "frontend/src/hermes-runtime-panel.tsx",
-    # H211: `open` answers the address of the frame; the panel loads it when it begins with '/ui-plugins/frame/'.
-    "/ui-plugins/frame/{ticket}/{what:path}": "frontend/src/panels/ui-plugin-frame.tsx",
     # Kanban transport composes the shared root and scoped task paths in api.ts.
     # The test above verifies each expression and its mounted UI consumer.
     **dict.fromkeys(KANBAN_HTTP_CONSUMERS, "frontend/src/panels/kanban/api.ts"),
