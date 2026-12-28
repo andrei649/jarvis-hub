@@ -10,7 +10,7 @@
 > fetched web page), the security posture + skill signing + capability quarantine + supply-chain gates,
 > A2A, MCP server mode and its kill-switches, pairing, widget tokens, a **tier-leak hunt** across every
 > user/open read route, and privacy (`SOUL.local.md`, forget/export, evidence redaction).
-> Deliberately left to siblings: the *existence and tier* enumeration of all 404 routes (§14 — this
+> Deliberately left to siblings: the *existence and tier* enumeration of all routes (§14 — this
 > section proves **behaviour** for the security-owned groups §14 delegates here), the approval-queue and
 > kill-switch *governance semantics* and `ungoverned_actions == 0` (§07), Console panel rendering and
 > empty/loading states for the Trust cards (§04), memory/RAG correctness (§09), workflow step semantics
@@ -146,7 +146,7 @@ Auto: ✅ covered offline / ⚠️ partial / ❌ none · Severity: BLOCKER / MAJ
 
 Run every row against `$B` (the LAN URL from SEC-004, or a phone). Three columns of truth per route:
 **no token**, **user token**, **admin token**. Tiers are quoted from `tests/_snapshots/route_auth.json`.
-§14 enumerates all 404 routes; this group proves the *guard actually fires* on a representative,
+§14 enumerates all routes; this group proves the *guard actually fires* on a representative,
 security-relevant sample and on **every** class boundary.
 
 Set up: `export UA="X-User-Token: $JARVIS_USER_TOKEN"` and `export AA="X-Admin-Token: $JARVIS_ADMIN_TOKEN"`.

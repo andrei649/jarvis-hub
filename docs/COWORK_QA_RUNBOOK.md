@@ -30,7 +30,7 @@ cannot run a model, a browser or this hardware.** So run 3 has two jobs.
 |---|---|---|
 | Focus | regression + coverage against run 1 | **§3c** (run-2 regressions) **+ chapter 15** (the adversarial audit) |
 | Verdict | ✗ not cleared — 3 blockers, 1 major | to be determined |
-| Manual | 14 chapters | **15** — chapter 15 is new and has never been run |
+| Manual | 14 chapters | **15** — of chapter 15, the 109 cases that need only a checkout were run on 2026-12-28; the other 50 need this box |
 
 **Job 1 — §3c: re-prove the run-2 fixes.** Same rule as §3b: unverifiable anywhere but this box.
 
@@ -485,7 +485,7 @@ READ FIRST, and follow as the authority (do not re-derive):
                                         output on, the run record, the evidence/redaction discipline.
   docs/COWORK_QA_RUNBOOK.md             §3c — the run-2 regression pass (S1-S6). That is job 1.
   docs/test-manual/15-audit-gap-verification.md
-                                        job 2 — 160 cases (ADV-001..160) verifying a 26-agent
+                                        job 2 — the 50 cases marked 🔑 🤖 👁 🖥 or 🌐, verifying a 26-agent
                                         adversarial audit against THIS machine, plus a gap ledger of
                                         what has no code at all. Read §15.0 before anything else: it
                                         defines the verdict vocabulary you must use (CONFIRMED /
@@ -496,7 +496,9 @@ READ FIRST, and follow as the authority (do not re-derive):
                                         file; its findings are the S1-S6 table in §3c.
 
   Cite CASE IDs in every finding (ADV-001, S3 — not "the audit chain thing"). They are stable.
-  Chapter 15 has never been executed. If a case's expected result is wrong, that is a finding about
+  The other 109 cases of chapter 15 were run on 2026-12-28 without this box:
+  docs/qa-runs/2026-12-28-chapter-15-checkout-cases.md. Do not repeat them, except to doubt one.
+  If a case's expected result is wrong, that is a finding about
   the chapter — record it and fix the chapter in the same PR.
 
 INTAKE (autonomous, no questions yet):

@@ -79,6 +79,63 @@ def test_a_failing_probe_reports_na_not_closed(probes, monkeypatch):
     assert "dependency vanished" in out["detail"]["probe_error"]
 
 
+def _without(monkeypatch, file_name: str, old: str, new: str) -> None:
+    """The source as it would read after a rename, without touching the tree."""
+    real = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        text = real(self, *args, **kwargs)
+        if self.name == file_name:
+            assert old in text, f"{file_name} no longer holds {old!r}: rewrite this case"
+            return text.replace(old, new)
+        return text
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
+@pytest.mark.parametrize("probe, file_name, old", [
+    ("reality", "reality_harness.py", "_make_action_kernel_probe"),
+    ("ambient", "ambient_reality.py", '"ungoverned_actions"'),
+])
+def test_a_probe_that_finds_nothing_to_measure_says_so(probes, monkeypatch, probe, file_name, old):
+    """ADV-157: both read one name in one file. With that name gone they measured nothing and
+    said CLOSED, which reads as a fix."""
+    _without(monkeypatch, file_name, old, old.replace("_a", "_renamed_a"))
+    out = probes.run([probe])[probe]
+    assert out["verdict"] == probes.NA and "probe_error" in out["detail"], out
+
+
+def test_the_clear_probe_does_not_answer_for_a_store_it_could_not_load(probes, monkeypatch):
+    from agents.core.memory import qdrant_store
+
+    monkeypatch.delattr(qdrant_store, "QdrantVectorStore")
+    out = probes.run(["clear"])["clear"]
+    assert out["detail"]["could_not_import"] == ["QdrantVectorStore"]
+    assert out["verdict"] == probes.NA
+
+
+def test_the_honesty_probe_does_not_answer_when_it_finds_no_plugin(probes, monkeypatch):
+    real = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self, **kw: self.parent.name != "plugins" and real(self, **kw))
+    assert probes.run(["honesty"])["honesty"]["verdict"] == probes.NA
+
+
+def test_the_cost_probe_counts_calls_and_not_words(probes, monkeypatch):
+    """It took any line that names the tracker and the word record, a comment included."""
+    calls = probes.run(["cost"])["cost"]["detail"]["record_call_sites_outside_the_tracker"]
+    assert any(site.startswith("agents/core/orchestrator.py:") for site in calls)
+    for site in calls:
+        name, _, line = site.rpartition(":")
+        assert "cost_tracker.record(" in (REPO / name).read_text(encoding="utf-8").splitlines()[int(line) - 1]
+    real = Path.read_text
+
+    def nobody_records(self, *args, **kwargs):
+        return real(self, *args, **kwargs).replace("cost_tracker.record(", "print(")
+
+    monkeypatch.setattr(Path, "read_text", nobody_records)
+    assert probes.run(["cost"])["cost"]["verdict"] == probes.OPEN
+
+
 def test_every_probe_returns_the_documented_shape(probes):
     results = probes.run(list(probes.PROBES))
     assert set(results) == set(probes.PROBES)
@@ -229,3 +286,59 @@ def test_chapter_15_points_at_the_tool():
             f"chapter 15 never invokes the {name!r} probe — either wire it into its case "
             "or drop the probe"
         )
+
+
+# ── the cases of the chapter that need only a checkout ────────────────────────────────
+
+VERDICTS = ("CONFIRMED", "PARTIAL", "REFUTED", "NOT-REPRODUCIBLE", "FIXED-SINCE")   # section 15.0.2
+NEEDS_MORE = "🔑🤖👁🖥🌐♿"                     # a key, a model, eyes, the owner's computer, a second device
+RECORDS = (REPO / "docs/qa-runs", REPO / "docs/archive/qa-runs")
+
+
+def _checkout_cases() -> set[str]:
+    """The cases whose only mark is the clock, without the retired ones."""
+    headings = re.findall(r"(?m)^#### (ADV-\d{3}) — (.*)$", CHAPTER.read_text(encoding="utf-8"))
+    return {case for case, title in headings
+            if "⏱" in title and "retired" not in title and not any(mark in title for mark in NEEDS_MORE)}
+
+
+def _recorded() -> dict[str, tuple[str, str]]:
+    """case -> (verdict, second source), from every record; the newest record wins."""
+    found: dict[str, tuple[str, str]] = {}
+    for path in sorted((p for root in RECORDS for p in root.glob("*.md")), key=lambda p: p.name):
+        for block in re.split(r"(?m)^(?=#{2,5} )", path.read_text(encoding="utf-8")):
+            case = re.match(r"#{2,5} (ADV-\d{3})\b", block)
+            verdict = re.search(r"(?m)^- \*\*Verdict:\*\* \*\*([A-Z-]+)\b", block)
+            cross = re.search(r"(?m)^- \*\*CROSS:\*\* +(\S.*)$", block)
+            if case and verdict and cross and verdict[1] in VERDICTS:
+                found[case[1]] = (verdict[1], cross[1])
+    return found
+
+
+def test_every_case_that_needs_only_a_checkout_has_a_verdict_and_a_second_source():
+    """Row A1: 83 of them stood in no record, and nothing said so."""
+    cases = _checkout_cases()
+    assert len(cases) >= 109, "the marks of chapter 15 changed: this would ask for nothing"
+    missing = sorted(cases - set(_recorded()))
+    assert not missing, (
+        f"{len(missing)} cases of chapter 15 need only a checkout and have no verdict of section 15.0.2 with a "
+        f"CROSS line in a record under docs/qa-runs/ or docs/archive/qa-runs/: {missing}")
+
+
+def test_the_gap_ledger_has_the_verdicts_of_the_records():
+    """The column 'Your verdict' is filled, and says what the record of the case says."""
+    ledger = re.findall(r"(?m)^\| (G\d\d) \|(.*)\|$", CHAPTER.read_text(encoding="utf-8"))
+    assert len(ledger) == 38
+    recorded, cases, wrong = _recorded(), _checkout_cases(), []
+    for row, cells in ledger:
+        mine = re.split(r"(?<!\\)\|", cells)[-2].strip()
+        named = re.findall(r"(CONFIRMED|PARTIAL|REFUTED|NOT-REPRODUCIBLE|FIXED-SINCE|owner's pass) \((ADV-\d{3})\)", mine)
+        if not named:
+            wrong.append(f"{row}: no verdict that names its case")
+        for verdict, case in named:
+            if verdict == "owner's pass":
+                if case in cases:
+                    wrong.append(f"{row}: {case} needs only a checkout")
+            elif recorded.get(case, ("",))[0] != verdict:
+                wrong.append(f"{row}: {case} is {recorded.get(case, ('not recorded',))[0]}, not {verdict}")
+    assert not wrong, wrong

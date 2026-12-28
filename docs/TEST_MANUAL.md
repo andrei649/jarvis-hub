@@ -131,20 +131,21 @@ Record what you **exercised**, not what you read. A short honest run beats a ful
 ☐ Every **BLOCKER** closed or explicitly accepted as out-of-scope (say which)
 ☐ Chapter 12 (A8 owner-host) passed **or** recorded as skipped; that gate was cleared on 2026-08-28 and blocks nothing
 ☐ Chapters 01, 02, 07, 08 fully exercised (the truth, governance and security core)
-◐ Chapter 15's §15.1, §15.2, §15.3 signing gate, and targeted §15.8 reality-gate probes run, with a verdict recorded for each
-  no-hardware claim — **hermetic pass partial**
+◐ Chapter 15: the 109 cases that need only a checkout are run, each with a verdict and a second source
+  ([`record of 2026-12-28`](qa-runs/2026-12-28-chapter-15-checkout-cases.md)). The other 50 need a key, a model on the card,
+  a page to look at, the owner's computer or a second device, and wait for the owner's pass. Earlier runs of single sections:
   ([`§15.1/15.2 evidence`](qa-runs/2026-08-11-hermetic-adv-run.md) ·
   [`§15.3 signing evidence`](archive/qa-runs/2026-08-12-hermetic-adv-signing.md) ·
   [`ADV-038 closure`](archive/qa-runs/2026-08-12-hermetic-adv-exec-boundary.md) ·
   [`§15.8 reality coverage`](archive/qa-runs/2026-08-12-hermetic-adv-reality-coverage.md) ·
   [`ADV-131 ingestion lifecycle`](archive/qa-runs/2026-08-13-hermetic-adv-ingestion-lifecycle.md)):
   ADV-001 audit-chain forgery + ADV-015 forget file-half both **FIXED-SINCE**, each cross-confirmed
-  (probe + hand/seeded repro). ADV-035/036 signing enforcement is **FIXED-SINCE** and ADV-037's
+  (probe + hand/seeded repro); the record of 2026-12-28 found a second way into each and closed it (ADV-006, ADV-016). ADV-035/036 signing enforcement is **FIXED-SINCE** and ADV-037's
   keyed refusal is confirmed; ADV-038's external unsigned import is **FIXED-SINCE**, with bundled
   behavior and keyed external imports preserved. ADV-087 and ADV-098 are **FIXED-SINCE**:
   declared actuators resolve before certification and the readiness matrix computes zero unclassified
-  proof gaps across 93 eligible records. ADV-131 is **CONFIRMED → CLOSED** hermetically: both Howard
-  private roots share one export/retention/forget inventory. Live-endpoint (ADV-009/010) and destructive backend (ADV-016–024) cases remain
+  proof gaps across 93 eligible records of a hub that has not loaded its agents (ADV-098 of the newest record). ADV-131 is **CONFIRMED → CLOSED** hermetically: both Howard
+  private roots share one export/retention/forget inventory. The live endpoints (ADV-009/010) and a forget with a real Qdrant or Neo4j (ADV-033) remain
   NOT-REPRODUCIBLE without the RTX box.
 ☐ The offline suite green locally, matching `project-status.json` → `tests.*`
 ☐ Every 🔑/🖥/🌐 skip carries a written reason
