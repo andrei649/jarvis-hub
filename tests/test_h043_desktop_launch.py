@@ -13,6 +13,7 @@ import os
 import signal
 import socket
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -40,8 +41,10 @@ if mode == "crash":
 if mode == "refuses-checkout":
     say("Nerva hub: not starting one: /srv/nerva is not safe to run: /srv is writable by other users (group or world)")
     time.sleep(60)
+    sys.exit(0)                     # it never goes on to serve: a copy the test missed ends by itself
 if mode == "never-ready":
     time.sleep(60)
+    sys.exit(0)
 class Ready(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200); self.send_header("Content-Length", "15"); self.end_headers()
@@ -290,6 +293,10 @@ def test_no_wait_starts_it_and_claims_no_more(desk):
     desk.env["FAKE_APP"] = "never-ready"
     code, out, _ = desk.run("--no-wait", "--json")
     assert code == 0 and json.loads(out)["result"] == "started"
+    until = time.monotonic() + 20                  # the command did not wait, so the test does, to end what it started
+    while not desk.started() and time.monotonic() < until:
+        time.sleep(0.05)
+    assert desk.started()
 
 
 # ── nothing to start ─────────────────────────────────────────────────────────
