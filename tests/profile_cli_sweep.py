@@ -167,6 +167,9 @@ h extensions consent extension.json --preview
 h extensions consent extension.json --yes --decline tools
 h extensions activate extension.json
 - extensions install --installed none  # posts to the hub when the extension is there
+h extensions show boats
+h extensions remove boats --yes
+- extensions update boats --installed  # asks the hub when the extension is there
 - extensions pack export out/pack.zip old  # writes the file it is given
 - extensions pack install extension.json  # posts to the hub when the pack is valid
 r config list --reveal

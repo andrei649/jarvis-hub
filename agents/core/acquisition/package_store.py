@@ -306,6 +306,23 @@ class AcquiredPackageStore:
             self._commit([row for row in records if row is not current])
             return True
 
+    def remove_all(self, name: str) -> list[AcquiredRecord]:
+        """Every version of a package, the kept earlier ones too: nothing is left to roll back to
+        (H028). The files go first, so a crash in between leaves a record that cannot run and that
+        a second call takes away."""
+        with self._lock:
+            records = self._load()
+            gone = [row for row in records if row.name == name]
+            for row in gone:
+                self._remove_tree(row.path)
+                if row.path.exists():
+                    raise PackageStoreError("the files of an acquired package could not be deleted")
+            if gone:
+                self._commit([row for row in records if row.name != name])
+                with suppress(OSError):
+                    (self.root / name).rmdir()
+            return gone
+
     def restore_previous(self, name: str) -> AcquiredRecord | None:
         """After a broken install was removed: the version that ran before it runs again, or
         None when there was none or the owner had revoked it (H353)."""

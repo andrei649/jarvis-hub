@@ -63,7 +63,7 @@ another job:
 | `migrate` | The commands sit under settings. | `nerva config migrate` |
 | `pause` | Another name. | `nerva estop engage` |
 | `peer` | Another name. The owner of the other hub decides about each task. | `nerva peers ask home "…"`; `nerva rooms status` for rooms shared by two hubs |
-| `plugins` | Another name, and other rules: the host never runs code of an extension in its own process. | `nerva extensions list` |
+| `plugins` | Another name, and other rules: the host never runs code of an extension in its own process. | `nerva extensions list`, `install`, `show`, `update`, `remove` |
 | `proxy` | Nerva does not lend the owner's provider accounts to other programs. | Other programs can talk to Nerva: [OPENAI_COMPATIBLE_API.md](OPENAI_COMPATIBLE_API.md) |
 | `resume` | Another name. | `nerva estop resume` |
 | `serve` | The hub is started by its own script. | `python serve.py`, or `nerva profile start demo --port 8081` for a named profile |

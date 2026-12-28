@@ -113,7 +113,7 @@ import { TodayReceiptPanel } from './panels/today-receipt';
 import { JobsPanel } from './panels/jobs';
 import { ModelSetupPanel } from './panels/model-setup';
 import { HostReadinessPanel } from './panels/host-readiness';
-import { ExtensionInspectionPanel } from './panels/extension-inspection';
+import { ExtensionsPage } from './panels/extension-packages';
 import { UiPluginsPanel } from './panels/ui-plugins';
 import { BrowserBrokerPanel } from './panels/browser-broker';
 import { CodeReviewPanel } from './panels/code-review';
@@ -6997,7 +6997,7 @@ const PANEL_COMPONENTS = {
   SandboxPanel,
   TemplatesPanel,
   AcquisitionPanel,
-  ExtensionInspectionPanel,
+  ExtensionInspectionPanel: ExtensionsPage,   // the inspection, below what the owner can do with each one
   UiPluginsPanel,
   MediaDirectorPanel,
   MediaGalleryPanel,

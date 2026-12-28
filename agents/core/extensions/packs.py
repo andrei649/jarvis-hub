@@ -21,7 +21,7 @@ flow on install (never bulk-granted) and are capped at 1 MiB
   ``main.py``, its ``test_extension.py``, its canonical descriptor (``version`` and
   ``requires`` included) and its declared surface (the consent digest).
   There is no range, tag or "latest": a pin is 64 lowercase hex characters or the pack
-  is refused. Nerva fetches no remote code, so an entry's bytes come from a directory
+  is refused. A pack fetches nothing, so an entry's bytes come from a directory
   beside the pack or an installed distribution, and they must hash to the pins.
 * **Nothing but pins.** Consent (``consent``, ``granted_capabilities``,
   ``capabilities_consent``) and config seeds are refused by name: a pack cannot carry an
@@ -40,7 +40,7 @@ import json
 import re
 from pathlib import Path, PurePosixPath
 
-from .manifest import ManifestError, _unique_object, validate_catalog
+from .manifest import ExtensionManifest, ManifestError, _unique_object, validate_catalog
 from .submission import AuthoredExtension, SubmissionError, read_directory, read_installed
 
 PACK_VERSION = 1
@@ -61,23 +61,27 @@ class PackError(ValueError):
         self.index = index
 
 
-def descriptor_sha256(authored: AuthoredExtension) -> str:
+def descriptor_sha256(manifest: ExtensionManifest) -> str:
     """SHA-256 of the canonical descriptor — what the card and the package hash bind,
     including ``version`` and ``requires``, which the consent digest leaves out."""
     import hashlib
 
     from .submission import canonical_descriptor
 
-    canonical = json.dumps(canonical_descriptor(authored.manifest), sort_keys=True, separators=(",", ":"),
+    canonical = json.dumps(canonical_descriptor(manifest), sort_keys=True, separators=(",", ":"),
                            ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _pins(authored: AuthoredExtension) -> dict:
+def pins(manifest: ExtensionManifest, source_sha256: str, test_sha256: str) -> dict:
     from .consent import declared_digest
 
-    return {"declared_digest": declared_digest(authored.manifest), "descriptor_sha256": descriptor_sha256(authored),
-            "source_sha256": authored.source_sha256, "test_sha256": authored.test_sha256}
+    return {"declared_digest": declared_digest(manifest), "descriptor_sha256": descriptor_sha256(manifest),
+            "source_sha256": source_sha256, "test_sha256": test_sha256}
+
+
+def _pins(authored: AuthoredExtension) -> dict:
+    return pins(authored.manifest, authored.source_sha256, authored.test_sha256)
 
 
 def parse_pack(raw: bytes) -> list[dict]:

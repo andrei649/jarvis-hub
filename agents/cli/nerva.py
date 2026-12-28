@@ -36,6 +36,7 @@ from agents.core.owner_config import typed as _coerce
 from . import (
     desktop_guide,
     desktop_launch,
+    extension_packages,
     owner_time,
     service_install,
     skill_documents,
@@ -440,7 +441,7 @@ def build_parser() -> argparse.ArgumentParser:
     extension_list = extension_verbs.add_parser("list", help="inspect already-composed acquired packages (user)")
     extension_list.add_argument("--json", action="store_true")
     extension_consent = extension_verbs.add_parser("consent", help="agree to exactly what a descriptor declares, or withdraw it (owner)")
-    extension_consent.add_argument("path", metavar="MANIFEST")
+    extension_consent.add_argument("path", metavar="MANIFEST|ID", help="its extension.json, or the id of an installed extension")
     extension_consent.add_argument("--revoke", action="store_true", help="withdraw consent and take its tools off the surface")
     extension_consent.add_argument("--preview", action="store_true",
                                    help="show the consent screen (risks and what changed) and record nothing")
@@ -450,7 +451,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    help="leave this declared capability off and grant the rest (repeatable)")
     extension_consent.add_argument("--json", action="store_true")
     extension_activate = extension_verbs.add_parser("activate", help="prove a consented descriptor in the sandbox and expose its tools and commands (owner)")
-    extension_activate.add_argument("path", metavar="MANIFEST")
+    extension_activate.add_argument("path", metavar="MANIFEST|ID", help="its extension.json, or the id of an installed extension")
     extension_activate.add_argument("--json", action="store_true")
     extension_install = extension_verbs.add_parser(
         "install", help="verify an author's extension in the sandbox and queue its install card (owner)")
@@ -458,7 +459,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    help="a folder with extension.json, main.py and test_extension.py")
     extension_install.add_argument("--installed", metavar="ID",
                                    help="an extension an installed Python distribution declares (never imported)")
-    extension_install.add_argument("--json", action="store_true")
+    extension_packages.from_git(extension_install)
     extension_pack = extension_verbs.add_parser("pack", help="pin a set of extensions, or install a pinned set one card each")
     pack_verbs = extension_pack.add_subparsers(dest="pack_action", required=True, metavar="action")
     pack_export = pack_verbs.add_parser("export", help="write a pack pinning these author folders (offline)")
@@ -468,6 +469,7 @@ def build_parser() -> argparse.ArgumentParser:
     pack_install = pack_verbs.add_parser("install", help="verify every pin, then queue one install card per extension (owner)")
     pack_install.add_argument("pack", metavar="PACK")
     pack_install.add_argument("--json", action="store_true")
+    extension_packages.register(extension_verbs)
 
     status = verbs.add_parser("status", help="what the hub is doing right now")
     status.add_argument("--json", action="store_true")
@@ -1897,6 +1899,8 @@ def _extension_descriptor(path, ctx):
     from agents.core.extensions.manifest import ManifestError, load_manifest
     from agents.core.extensions.submission import canonical_descriptor
 
+    if extension_packages.NAME.fullmatch(path) and not Path(path).is_file():
+        return extension_packages.descriptor_of(path, ctx)      # an installed one: the hub kept it
     try:
         manifest = load_manifest(path)
     except ManifestError as exc:
@@ -2071,7 +2075,8 @@ def _say_install(ctx: Context, report: Any) -> bool:
         ctx.err.write("extension install returned a malformed response\n")
         return False
     ctx.say(f"Verified {ident} {version} in the sandbox; install card #{task} is waiting for you.")
-    ctx.say(f"  Accept it in the HUD or with `nerva approvals accept {task}`; then consent and activate it.")
+    ctx.say(f"  Accept it in the HUD or with `nerva approvals accept {task}`. It runs only after "
+            f"`nerva extensions consent {ident}` and `nerva extensions activate {ident}`.")
     return True
 
 
@@ -2091,6 +2096,11 @@ def cmd_extension_install(ns: argparse.Namespace, ctx: Context) -> int:
         else:
             ctx.say(f"Pinned {len(pack['extensions'])} extension(s) in {ns.pack}.")
         return EXIT_OK
+    if ns.action == "install" and (ns.git or ns.ref or ns.path or ns.preview or ns.yes):
+        if not ns.git or ns.directory or ns.installed:
+            ctx.err.write("--git takes no folder and no --installed; --ref, --path, --preview and --yes go with --git\n")
+            return EXIT_FAILED
+        return extension_packages.install_git(ns, ctx)
     try:
         if ns.action == "pack":
             authored = load_pack(ns.pack)
@@ -2123,6 +2133,8 @@ def cmd_extension_install(ns: argparse.Namespace, ctx: Context) -> int:
 
 
 def cmd_extensions(ns: argparse.Namespace, ctx: Context) -> int:
+    if ns.action in extension_packages.VERBS:
+        return extension_packages.run(ns, ctx)
     if ns.action in {"install", "pack"}:
         return cmd_extension_install(ns, ctx)
     if ns.action == "doctor":

@@ -323,6 +323,74 @@ descriptor's version and with provenance `owner-submitted`, which is never regis
 as a generic acquired tool: **installing grants nothing**, and the extension's surface
 appears only after `consent` and `activate`.
 
+After the install, `consent` and `activate` take the id of the extension as well as its file
+(`nerva extensions consent boats`): the hub keeps the descriptor beside the package and gives it out
+only while it hashes to what the hub signed.
+
+## Install one from a Git address (H148)
+
+```console
+nerva extensions install --git https://github.com/acme/boats --path extensions/boats
+nerva extensions install --git acme/boats --ref v1.2.0 --preview   # read it, ask for nothing
+nerva extensions update boats                                       # read the same address again
+```
+
+The same is on the desktop, under **Build**, **Extensions**. The repository holds the three files of an author's
+folder, at its top or in a folder that you name with `--path`. Any public Git server that speaks protocol version
+2 over HTTPS will do; `owner/repo` is short for GitHub.
+
+You see, before anything is asked for: the commit, what the extension declares with each risk, and all of its code,
+with every character that a screen hides or reorders written out as `\uXXXX`. The first of the static checks run on
+it at once, so what cannot be installed says so there. Your yes then sends the commit and the sha256 of all you
+saw. The hub reads that commit again, refuses anything else, and hands it to the pipeline above: sandbox, card,
+signature. An address is never a direct install, and an approval card stays the only way in. The card names the
+address, the commit and the folder as the hub's own finding.
+
+What it says is where the code was served. It does not say who wrote it, and a Git server may serve, under the
+address of a repository, a commit out of somebody's copy of it. No signature of an author is checked: "signed" is
+the hub's own signature on the bytes you accepted.
+
+How it is read (`agents/core/extensions/git_read.py`): no `git` program, no checkout, no hook, no submodule, no
+filter. The hub asks for one commit with its folders and then for the three files, and checks each object
+against the name that Git gives it. Every request goes through the Action Kernel (`plugin.egress`) and the
+**Network monitor** as `extension-fetch`, to the one host of the address. That host has to be public: for a Git
+server on your own network give Nerva the folder. No name or password goes out, so a private repository cannot be read,
+and a redirect is not followed. A link in place of a file, a file over 64 KiB and a commit with more than 32 MiB of
+folders are refused.
+
+`update` without a folder reads the address again: the branch or tag you named the first time, or the default one.
+An extension that was installed at a commit has no branch, so say `--ref`, or it reads the default branch. It
+shows and asks like the first time, and refuses another extension under that address.
+
+## Look at one, update it, remove it (H028)
+
+```console
+nerva extensions show                       # the installed ones, and what is left over from others
+nerva extensions show boats                 # what it asked for beside what you granted, and where it is from
+nerva extensions update boats ./boats       # a newer version, to a card like the first
+nerva extensions remove boats               # asks first; --yes where there is no terminal
+```
+
+`show` puts each capability the extension declared beside whether you granted it, and says whether the
+package on disk is the one this hub signed, which tools and commands can be called now and which earlier
+versions are kept. "Signed" means signed by this hub when you accepted the card. It does not say who wrote it.
+
+`update` is `install` for an extension that is there: static checks, the sandbox and a card. It refuses,
+before any container runs, what is not installed, the same package and a version that is not newer. The
+installed version stays until you accept. Then its tools go and the new version waits for `activate`, and for
+`consent` when it declares other things than you agreed to. To go back to an older version on purpose use
+`install`, whose card says what it replaces.
+
+`remove` takes away your agreement, the tools and commands (a call that is running is stopped), a messenger it
+added, the note that brings its commands back after a restart, an install card that waits, its descriptor and
+every version of its package. It needs no card, because it only takes away. It refuses while another installed
+extension names this one in `requires.extensions`. When the disk refuses in the middle, nothing of the
+extension can run any more and the same command finishes the rest. What stays: the encrypted quarantine record
+of the package, marked revoked, the entries of the audit log, and keys you gave its messenger
+(`nerva channels key ID NAME --remove`).
+
+The rollback on the **Acquisition** page is something else: it brings an earlier version back.
+
 ## Reproduce a set of extensions: packs (H571)
 
 ```console
@@ -343,7 +411,7 @@ configuration, and an agreement cannot travel in a file.
 whole pack before anything is sent. It then submits each extension separately, in
 dependency order (`requires.extensions`), so a pack of N extensions is N install
 cards, each accepted on its own and each still needing its own consent. Nerva fetches
-no remote code: a pack reproduces a set across machines from the bytes it is given.
+code for a pack: a pack reproduces a set across machines from the bytes it is given.
 
 ## Isolation, and what is not proven here
 

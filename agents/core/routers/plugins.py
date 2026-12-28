@@ -211,6 +211,9 @@ class ExtensionInstallBody(BaseModel):
     source: str = Field(..., max_length=64 * 1024)
     test: str = Field(..., max_length=64 * 1024)
     provenance: dict | None = None
+    # H028: this is an update of the installed version named here, so an older one, the same
+    # package or one that is not installed is refused before any container runs.
+    updates: str | None = Field(default=None, min_length=1, max_length=64)
 
     @field_validator("manifest", "provenance")
     @classmethod
@@ -239,6 +242,8 @@ class ExtensionActivateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     manifest: dict
+    # H356: activate only this exact package; the agreement does not cover the version or the code.
+    package_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 def _extension_manifest(body):
@@ -277,6 +282,46 @@ def _extension_menu_refresh(orch):
         logger.warning("Extension commands changed; menu refresh could not be queued")
 
 
+async def withdraw_consent(app, extension_id: str) -> dict:
+    """Take the owner's agreement back, for the consent route and for a removal (H028).
+
+    It also takes the tools off the surface, if a runtime is composed: a grant the owner took
+    back must not stay callable."""
+    from agents.core.extensions.consent import ExtensionConsentStore
+
+    removed = ExtensionConsentStore().revoke(extension_id)
+    packaged = getattr(app.state, "packaged_channels", None)
+    if packaged is not None:
+        try:
+            await packaged.withdraw(extension_id)    # H091: a messenger it added stops at once
+        except Exception:       # each of its requests asks for the consent as well, which is gone
+            logger.warning("Extension consent revoked; its channels are not confirmed as closed", exc_info=True)
+    orch, acquisition, error = require_component("acquisition", "extension acquisition not available")
+    status = {"state": "remove_failed"}
+    if error is None and callable(getattr(acquisition, "deactivate_extension", None)):
+        try:
+            await acquisition.deactivate_extension(extension_id)
+            status = _extension_restart_status(acquisition, extension_id, failure="remove_failed")
+        except Exception:
+            logger.warning("Extension consent revoked; runtime cleanup unconfirmed")
+    else:
+        # Consent withdrawal is durable even when no runtime has been composed.
+        from agents.core.extensions.activation_hints import ActivationHintStore
+
+        try:
+            ActivationHintStore().remove(extension_id)
+            status = {"state": "removed"}
+        except Exception:
+            logger.warning("Extension consent revoked; restart hint removal unconfirmed")
+        if error is None:
+            runtime = acquisition.extensions()
+            if runtime is not None:
+                await runtime.deactivate(extension_id)
+    if error is None:
+        _extension_menu_refresh(orch)
+    return {"revoked": removed, "restart_restore": status}
+
+
 @router.post("/api/plugins/extensions/consent", dependencies=[Depends(admin_guard)])
 async def extension_consent(body: ExtensionConsentBody, request: Request):
     """Record or withdraw the owner's consent to exactly these declarations."""
@@ -297,40 +342,8 @@ async def extension_consent(body: ExtensionConsentBody, request: Request):
         return nocache_json({"ok": True, "preview": True, "revoked": False, **decision,
                              "screen": consent_screen(manifest, decision)})
     if body.revoke:
-        # Withdrawing consent also takes the tools off the surface, if a runtime
-        # is composed: a grant the owner took back must not stay callable.
-        removed = store.revoke(manifest.id)
-        packaged = getattr(request.app.state, "packaged_channels", None)
-        if packaged is not None:
-            try:
-                await packaged.withdraw(manifest.id)    # H091: a messenger it added stops at once
-            except Exception:       # each of its requests asks for the consent as well, which is gone
-                logger.warning("Extension consent revoked; its channels are not confirmed as closed", exc_info=True)
-        orch, acquisition, error = require_component("acquisition", "extension acquisition not available")
-        status = {"state": "remove_failed"}
-        if error is None and callable(getattr(acquisition, "deactivate_extension", None)):
-            try:
-                await acquisition.deactivate_extension(manifest.id)
-                status = _extension_restart_status(acquisition, manifest.id, failure="remove_failed")
-            except Exception:
-                logger.warning("Extension consent revoked; runtime cleanup unconfirmed")
-        else:
-            # Consent withdrawal is durable even when no runtime has been composed.
-            from agents.core.extensions.activation_hints import ActivationHintStore
-
-            try:
-                ActivationHintStore().remove(manifest.id)
-                status = {"state": "removed"}
-            except Exception:
-                logger.warning("Extension consent revoked; restart hint removal unconfirmed")
-            if error is None:
-                runtime = acquisition.extensions()
-                if runtime is not None:
-                    await runtime.deactivate(manifest.id)
-        if error is None:
-            _extension_menu_refresh(orch)
-        return nocache_json({"ok": True, "revoked": removed,
-                             "restart_restore": status, **store.check(manifest).as_dict()})
+        done = await withdraw_consent(request.app, manifest.id)
+        return nocache_json({"ok": True, **done, **store.check(manifest).as_dict()})
     try:
         decision = store.grant(manifest, capabilities=body.capabilities)
     except ValueError as exc:
@@ -355,7 +368,8 @@ async def extension_install(body: ExtensionInstallBody):
     if error is not None:
         return error
     try:
-        result = await submit(acquisition, authored, orch=orch, runner=_extension_sandbox_runner())
+        result = await submit(acquisition, authored, orch=orch, runner=_extension_sandbox_runner(),
+                              updates=body.updates)
     except SubmissionError as exc:
         unavailable = {"acquisition_unavailable", "approval_queue_unavailable", "install_requests_unavailable"}
         return nocache_json({"ok": False, "reason": exc.reason, "detail": exc.detail[:200]},
@@ -388,7 +402,8 @@ async def extension_activate(body: ExtensionActivateBody):
     if runtime is None:
         return nocache_json({"ok": False, "reason": "extensions_unavailable"}, status_code=503)
     try:
-        activation = await runtime.activate(manifest)
+        activation = await runtime.activate(
+            manifest, **({"expected_package_hash": body.package_hash} if body.package_hash else {}))
     except ExtensionRuntimeError as exc:
         # Bounded reason codes only; nothing the extension printed reaches here.
         return nocache_json({"ok": False, "reason": exc.reason}, status_code=422)

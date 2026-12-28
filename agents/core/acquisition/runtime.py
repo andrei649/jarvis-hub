@@ -537,6 +537,11 @@ class AcquisitionRuntime:
             await self._reconcile_once(broker)
             return await broker.execute_task(task)
 
+    async def remove_package(self, name: str) -> list:
+        """Every version of an installed package goes (H028), never while another is installed."""
+        async with self._install_lock:
+            return await self.ensure_promotion().remove(name)
+
     async def _reconcile_once(self, broker) -> None:
         """Asked again while something waits for the key that signed it."""
         if not self._reconciled:

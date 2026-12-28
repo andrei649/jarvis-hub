@@ -3550,6 +3550,7 @@ from agents.core.routers.heartbeat import router as _heartbeat_router  # noqa: E
 from agents.core.routers.learning import router as _learning_router  # noqa: E402
 from agents.core.routers.workflows import router as _workflows_router  # noqa: E402
 from agents.core.routers.plugins import router as _plugins_router  # noqa: E402
+from agents.core.routers.extension_packages import router as _extension_packages_router  # noqa: E402  (H028)
 from agents.core.routers.quality import router as _quality_router  # noqa: E402
 from agents.core.routers.review import router as _review_router  # noqa: E402
 from agents.core.routers.sessions import router as _sessions_router  # noqa: E402
@@ -3613,6 +3614,7 @@ app.include_router(_skill_curator_router)
 app.include_router(_skill_setup_router)   # G20: a skill's declared variables (H342)
 app.include_router(_skill_taps_router)   # G20: skill taps, the trusted sources (H025)
 app.include_router(_skill_publish_router)   # H352: publishing a skill to a GitHub repository
+app.include_router(_extension_packages_router)   # H028: one installed extension, and how it goes away
 app.include_router(_ui_plugins_router)   # H211: UI plugins by other people, in a sealed frame
 app.include_router(_skill_projects_router)   # H343: the skills of a trusted project
 app.include_router(_skill_documents_router)   # H619: a skill made from a document

@@ -53,6 +53,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from . import descriptors
 from .manifest import (
     MAX_MANIFEST_BYTES,
     ExtensionManifest,
@@ -320,6 +321,34 @@ def _removals(broker, name: str) -> tuple[str, list[str]]:
     return replaced_hash, lines
 
 
+def _version_key(version: str) -> tuple:
+    """Semantic order: a pre-release comes before its release, and a build number says nothing."""
+    core, _, pre = version.split("+", 1)[0].partition("-")
+    words = tuple((0, int(part), "") if part.isdigit() else (1, 0, part) for part in pre.split(".")) if pre else ()
+    return tuple(int(part) for part in core.split(".")), not pre, words
+
+
+def _require_newer(broker, authored: AuthoredExtension, installed: str) -> None:
+    """An update (H028) goes from the version the owner saw to a newer one, or is refused here,
+    before any container runs. A plain install may still go back: its card says what it replaces."""
+    manifest = authored.manifest
+    current = broker.packages.get(manifest.id)
+    if current is None:
+        raise SubmissionError("not_installed", f"{manifest.id} is not installed, so there is nothing to update")
+    if current.version != installed:
+        raise SubmissionError("installed_version_moved", f"{manifest.id} {current.version} is installed now, "
+                                                         f"not {installed}")
+    files = {row.get("path"): row.get("sha256") for row in current.manifest.get("files", [])}
+    kept = descriptors.read(current.manifest)
+    if (files.get("main.py") == authored.source_sha256 and files.get("test_generated.py") == authored.test_sha256
+            and (kept.descriptor == canonical_descriptor(manifest) if kept else current.version == manifest.version)):
+        raise SubmissionError("same_package", f"this is exactly what is installed ({manifest.id} {current.version})")
+    if _version_key(manifest.version) <= _version_key(current.version):
+        raise SubmissionError("version_not_newer", f"{manifest.id} {current.version} is installed and an update needs a "
+                                                   f"newer version than that; this one is {manifest.version}. To go "
+                                                   "back on purpose, use install")
+
+
 def _mediation_refusal(orch) -> str | None:
     """With task mediation enforced, an unclassified card kind is refused at intake: say
     so before anything is quarantined, so a refusal leaves no orphan behind."""
@@ -348,8 +377,6 @@ def build_package(authored: AuthoredExtension, *, clock=time.time):
         authored_goal,
     )
 
-    from .consent import declared_digest
-
     manifest = authored.manifest
     goal = authored_goal(manifest.id, manifest.version)
     contract = CapabilityContract(goal=goal, entrypoint="register",
@@ -360,9 +387,7 @@ def build_package(authored: AuthoredExtension, *, clock=time.time):
         "name": manifest.id,
         "entrypoint": "register",
         "goal_hash": hashlib.sha256(goal.encode("utf-8")).hexdigest(),
-        "plan_hash": _canonical_hash({"descriptor": canonical_descriptor(manifest),
-                                      "declared_digest": declared_digest(manifest),
-                                      "provenance": authored.provenance}),
+        "plan_hash": _canonical_hash(descriptors.members(manifest, authored.provenance)),
         "contract_hash": contract.contract_hash,
         "model_route": OWNER_SUBMITTED_ROUTE,
         "generated_at": float(clock()),
@@ -468,6 +493,18 @@ def _write_requests(path: Path, rows: dict) -> None:
         raise
 
 
+def provenance_line(source: dict) -> str:
+    """Where a package came from, for the card. Only the hub itself writes the kinds it fetched
+    (:data:`_PROVENANCE_KINDS` are the ones a request may name)."""
+    if source.get("kind") not in {"git", "catalog"}:
+        return "owner-asserted, not verified: " + ", ".join(f"{k}={v}" for k, v in sorted(source.items()))
+    listed = f", as {source['entry']} of your source {source['source']}" if source["kind"] == "catalog" else ""
+    return (f"fetched by this hub from {source['url']} at commit {source['commit']}"
+            + (f", folder {source['path']}" if source.get("path") else "")
+            + (f" (you asked for {source['ref']})" if source.get("ref") else "") + listed
+            + ". This says where the code was served, not who wrote it")
+
+
 def _card(authored: AuthoredExtension, proposal, package, receipt_hash: str, replaced_hash: str,
           removals: list[str]) -> tuple[dict, dict]:
     from .capabilities import consent_screen
@@ -499,8 +536,7 @@ def _card(authored: AuthoredExtension, proposal, package, receipt_hash: str, rep
         **({"channels": screen["channels"]} if screen["channels"] else {}),
         "source": (f"main.py sha256 {authored.source_sha256} ({len(authored.code.encode('utf-8'))} bytes); "
                    f"test_extension.py sha256 {authored.test_sha256}"),
-        "provenance": "owner-asserted, not verified: " + ", ".join(
-            f"{k}={v}" for k, v in sorted(authored.provenance.items())),
+        "provenance": provenance_line(authored.provenance),
         "replaces": "; ".join(removals) or "nothing",
         "effect": ("signs and stores this exact code after it passed its tests and the declared-surface "
                    "contract in the sealed sandbox. Nothing becomes callable until you also consent "
@@ -509,8 +545,10 @@ def _card(authored: AuthoredExtension, proposal, package, receipt_hash: str, rep
     return payload, preview
 
 
-async def submit(acquisition, authored: AuthoredExtension, *, orch, runner=None, clock=time.time) -> dict:
-    """Static checks -> quarantine -> sandbox verification -> proposal -> the owner's card."""
+async def submit(acquisition, authored: AuthoredExtension, *, orch, runner=None, clock=time.time,
+                 updates: str | None = None) -> dict:
+    """Static checks -> quarantine -> sandbox verification -> proposal -> the owner's card.
+    *updates* is the installed version this one is an update of (H028)."""
     from agents.core.acquisition.promotion import PromotionError, score_ahead
     from agents.core.acquisition.quarantine import QuarantineError
     from agents.core.autonomy import irreversible
@@ -524,6 +562,8 @@ async def submit(acquisition, authored: AuthoredExtension, *, orch, runner=None,
     if broker is None:
         raise SubmissionError("acquisition_unavailable")
     _require_free_name(authored.manifest, broker.tool_rpc)
+    if updates is not None:
+        _require_newer(broker, authored, updates)
     refusal = _mediation_refusal(orch)
     if refusal:
         raise SubmissionError(refusal)
@@ -564,6 +604,7 @@ async def submit(acquisition, authored: AuthoredExtension, *, orch, runner=None,
                     del rows[key]
                 if len(rows) >= MAX_REQUESTS:
                     raise SubmissionError("install_request_capacity")
+            descriptors.keep(package.package_hash, descriptors.members(authored.manifest, authored.provenance))
             queued = irreversible.enqueue(orch, APPROVAL_KIND,
                                           title=f"Install extension {authored.manifest.id} {authored.manifest.version}",
                                           payload=payload, preview=preview)
@@ -573,11 +614,69 @@ async def submit(acquisition, authored: AuthoredExtension, *, orch, runner=None,
             rows[proposal.proposal_id] = {"task_id": queued["pending"], "payload": payload, "status": "pending",
                                           "requested_at": float(clock())}
             _write_requests(path, rows)
+            descriptors.sweep(_wanted_descriptors(rows, broker))
     except StoreLockError:
         raise SubmissionError("install_requests_unavailable") from None
     return {"pending": queued["pending"], "proposal_id": proposal.proposal_id,
             "extension": authored.manifest.id, "version": authored.manifest.version,
-            "package_hash": package.package_hash, "replaces": replaces}
+            "package_hash": package.package_hash, "replaces": replaces,
+            "consent": _consent_state(acquisition, authored.manifest)}
+
+
+def _consent_state(acquisition, manifest: ExtensionManifest) -> str:
+    """Whether what the owner agreed to before covers this version, so an update can say it."""
+    from .consent import ExtensionConsentStore
+
+    try:
+        return (getattr(acquisition, "extension_consent", None) or ExtensionConsentStore()).check(manifest).state
+    except Exception:  # noqa: BLE001 - what cannot be read is no agreement
+        return "not_granted"
+
+
+def _wanted_descriptors(rows: dict, broker) -> set[str]:
+    wanted = {record.package_hash for record in broker.packages.list_records(include_retained=True)}
+    return wanted | {str((row.get("payload") or {}).get("package_hash")) for row in rows.values()
+                     if row.get("status") in {"pending", "installing"}}
+
+
+def close_requests(orch: Any, broker, extension: str) -> list[int]:
+    """The extension is being removed (H028): its waiting install cards install nothing any more.
+    Raises when one is being installed at this moment."""
+    path = _requests_path()
+    try:
+        with locked_store(path):
+            rows, now, closed = _read_requests(path), time.time(), []
+            _reconcile(rows, orch, broker, now=now, force=False)
+            mine = {key: row for key, row in rows.items() if (row.get("payload") or {}).get("extension") == extension}
+            if any(row.get("status") == "installing" for row in mine.values()):
+                raise SubmissionError("install_in_progress", f"{extension} is being installed at this moment; "
+                                                             "try again when that is done")
+            for key, row in mine.items():
+                if row.get("status") == "pending":
+                    _retire(rows, key, broker, "removed", now)
+                    closed.append(row.get("task_id"))
+            if rows:
+                _write_requests(path, rows)
+            return [task for task in closed if isinstance(task, int)]
+    except StoreLockError:
+        raise SubmissionError("install_requests_unavailable", "the list of install requests is in use; try again") from None
+
+
+def forget_descriptors(broker) -> None:
+    """After a removal: keep only what an installed package or a waiting card still needs."""
+    path = _requests_path()
+    try:
+        with locked_store(path):
+            descriptors.sweep(_wanted_descriptors(_read_requests(path), broker))
+    except (StoreLockError, OSError):
+        logger.warning("the descriptors of a removed extension wait for the next install", exc_info=True)
+
+
+def waiting_cards() -> dict[str, int]:
+    """extension id -> its waiting install card."""
+    return {row["payload"]["extension"]: row["task_id"] for row in _read_requests(_requests_path()).values()
+            if row.get("status") == "pending" and isinstance(row.get("task_id"), int)
+            and isinstance((row.get("payload") or {}).get("extension"), str)}
 
 
 def _waiting_task_ids(orch) -> set | None:
@@ -689,7 +788,7 @@ async def apply_approved(task: Any, orch: Any) -> dict:
             row = rows.get(proposal_id) if isinstance(proposal_id, str) else None
             if row is None or row.get("task_id") != getattr(task, "id", None):
                 return {"status": "refused", "reason": "not_requested"}
-            if row.get("status") in {"superseded", "expired"}:
+            if row.get("status") in {"superseded", "expired", "removed"}:
                 return {"status": "refused", "reason": f"card_{row['status']}"}
             if row.get("status") != "pending":
                 return {"status": "refused", "reason": "already_applied"}
@@ -737,6 +836,10 @@ async def apply_approved(task: Any, orch: Any) -> dict:
         _settle(path, proposal_id, "failed")
         return {"status": "failed", "reason": str(result.get("reason") or "install_failed")}
     _settle(path, proposal_id, "installed")
+    if current is not None:
+        # The code that ran is gone: its tools would only be refused at each call. The new code
+        # is activated by the owner, like the first.
+        await _stop_replaced(acquisition, expected["extension"])
     _audit(orch, actor, "extension.install",
            f"extension {expected['extension']} {expected['version']} installed (task {getattr(task, 'id', None)})",
            {"extension": expected["extension"], "version": expected["version"],
@@ -745,6 +848,15 @@ async def apply_approved(task: Any, orch: Any) -> dict:
             "package_hash": expected["package_hash"]}
 
 
+async def _stop_replaced(acquisition, extension: str) -> None:
+    stop = getattr(acquisition, "deactivate_extension", None)
+    if callable(stop):
+        try:
+            await stop(extension)
+        except Exception:  # noqa: BLE001 - each call checks the package hash as well
+            logger.warning("the replaced extension could not be taken off the surface", exc_info=True)
+
+
 __all__ = ["APPROVAL_KIND", "AuthoredExtension", "SubmissionError", "apply_approved", "build_package",
-           "canonical_descriptor", "check_source", "from_parts", "read_directory", "read_installed",
-           "registration", "reserved_names", "submit"]
+           "canonical_descriptor", "check_source", "close_requests", "forget_descriptors", "from_parts", "read_directory", "read_installed",
+           "registration", "reserved_names", "submit", "waiting_cards"]
