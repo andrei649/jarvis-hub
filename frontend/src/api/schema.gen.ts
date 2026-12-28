@@ -17457,6 +17457,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/acp/sessions/{session_id}/mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Acp Set Session Mode
+         * @description The mode the owner chose in the editor that holds the conversation (H543). It counts from
+         *     the next tool call, also in an answer that already runs.
+         */
+        post: operations["acp_set_session_mode_api_acp_sessions__session_id__mode_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/acp/sessions/{session_id}/mcp": {
         parameters: {
             query?: never;
@@ -26377,6 +26398,14 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** AcpModeBody */
+        AcpModeBody: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "default" | "plan";
+        };
         /** AcpSessionBody */
         AcpSessionBody: {
             /** Cwd */
@@ -27366,6 +27395,11 @@ export interface components {
              * @default false
              */
             tool_events: boolean;
+            /**
+             * Tool Places
+             * @default false
+             */
+            tool_places: boolean;
             /**
              * Turn Events
              * @default false
@@ -62008,6 +62042,43 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    acp_set_session_mode_api_acp_sessions__session_id__mode_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-ACP-Holder"?: string | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcpModeBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

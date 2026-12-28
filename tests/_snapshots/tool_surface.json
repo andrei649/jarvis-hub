@@ -634,7 +634,7 @@
       "gated": false,
       "capability_id": "tool:execute_code",
       "untrusted_output": true,
-      "live_overrides": false,
+      "live_overrides": true,
       "risk": "sensitive",
       "rollback": {
         "mode": "implementation_specific",
@@ -2062,7 +2062,7 @@
         "handler_ref": null,
         "limitations": ""
       },
-      "description": "Look after a program that terminal_run left running in the background (background_minutes): list them, read what one printed, wait until it ends or answers on its port, or stop it with all it started. Read with after=next from the last answer to get only what is new. One on an SSH target goes on while this hub is off or its machine does not answer; unreachable says so, and then nothing is known of it. To start one again, ask terminal_run for the same command.",
+      "description": "Look after a program that terminal_run left running in the background (background_minutes): list them, read what one printed, wait until it ends or answers on its port, or stop it with all it started. A program that another conversation started cannot be stopped from here. Read with after=next from the last answer to get only what is new. One on an SSH target goes on while this hub is off or its machine does not answer; unreachable says so, and then nothing is known of it. To start one again, ask terminal_run for the same command.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -3244,7 +3244,7 @@
           "gated": false,
           "capability_id": "tool:execute_code",
           "untrusted_output": true,
-          "live_overrides": false,
+          "live_overrides": true,
           "risk": "sensitive",
           "rollback": {
             "mode": "implementation_specific",

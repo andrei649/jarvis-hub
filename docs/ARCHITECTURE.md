@@ -977,7 +977,7 @@ table, the snapshot, or a tool named in these docs drifts from the registry.
 | `desktop_plan` | ungated | read_only | none | trusted | static | `tool:desktop_plan` |
 | `desktop_run` | gated | sensitive | implementation_specific | trusted | narrowed live | `tool:desktop_run` |
 | `echo` | ungated | read_only | none | trusted | static | `tool:echo` |
-| `execute_code` | ungated | sensitive | implementation_specific | untrusted | static; other shape per host: `session_kernels` | `tool:execute_code` |
+| `execute_code` | ungated | sensitive | implementation_specific | untrusted | narrowed live; other shape per host: `session_kernels` | `tool:execute_code` |
 | `file_delete` | gated | sensitive | implementation_specific | trusted | static | `tool:file_delete` |
 | `file_list` | ungated | read_only | none | trusted | static | `tool:file_list` |
 | `file_patch` | gated | sensitive | implementation_specific | trusted | narrowed live | `tool:file_patch` |

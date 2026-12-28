@@ -2915,7 +2915,7 @@
     "set_in": "a .env file or the process environment"
    },
    "section": "",
-   "purpose": "Comma-separated players the media director may use; local_file is the one that ships, and an unknown name switches all of them off.",
+   "purpose": "Comma-separated players the media director may use: browser_tab (a TV or tablet that has /screen open) and local_file (a trial without sound). An unknown name switches all of them off.",
    "required_when": "",
    "doc": "scripts/gen_env_registry.py"
   },
@@ -4090,7 +4090,7 @@
     "takes_effect": "after a restart of the hub",
     "set_in": "a .env file or the process environment"
    },
-   "section": "Admin / Security",
+   "section": "Governance & hardening (all default OFF; ADV-117)",
    "purpose": "Refuse installing or loading an unsigned or tampered skill package; without NERVA_SKILL_SIGNING_KEY the gate fails closed.",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
@@ -4169,13 +4169,13 @@
    "default_varies": false,
    "applies": {
     "feature": "Voice",
-    "when": "a Wyoming satellite is connected",
+    "when": "a program of yours builds the room voice server",
     "platform": "any",
     "takes_effect": "after a restart of the hub",
     "set_in": "a .env file or the process environment"
    },
    "section": "",
-   "purpose": "Answer in the room whose satellite heard you, instead of the default speaker.",
+   "purpose": "Let a program of your own build the room voice server. Nerva's own port for room satellites is the setting voice.wyoming_enabled.",
    "required_when": "",
    "doc": "scripts/gen_env_registry.py"
   },
@@ -4615,7 +4615,7 @@
     "takes_effect": "after a restart of the hub",
     "set_in": "a .env file or the process environment"
    },
-   "section": "Admin / Security",
+   "section": "Governance & hardening (all default OFF; ADV-117)",
    "purpose": "HMAC key for skill package signatures (without it a signature is a plain content hash); keep it off the published machine.",
    "required_when": "",
    "doc": ".env.example"
