@@ -17,7 +17,8 @@ from agents.core.session_words import cost_line, stats_lines
 
 STAMPS = ("pin", "unpin", "archive", "unarchive")
 VERBS = ("find", "stats", "pinned", *STAMPS)
-USAGE = "[find [filter] | stats [filter] | pinned | pin | unpin | archive | unarchive [title or ID]]"
+USAGE = ("[find [<filter>] | stats [<filter>] | pinned | pin [<title or ID>] | unpin [<title or ID>] | "
+         "archive [<title or ID>] | unarchive [<title or ID>]]")
 _SHOWN = 10
 _NOT_HERE = ("Deleting asks for a review of exactly what goes, so it is not done from chat. Use Console → "
              "Sessions, or nerva sessions prune on the hub's machine. /sessions archive only puts a chat away.")

@@ -452,6 +452,11 @@ IN_HANDLER_TIER_SITES = {
         "tests/test_h226_cli_governance_prompts.py::test_secret_prompt_answer_requires_owner_and_a_stored_value"),
     "agents/core/routers/commands.py:command_catalog": (
         "tests/test_commands_catalog.py::test_user_catalog_contains_only_commands_visible_to_that_chat_principal",),
+    "agents/core/routers/commands.py:command_completions": (
+        "tests/test_h243_command_completion.py::test_a_guest_completes_only_what_they_may_run",),
+    "agents/core/routers/quickbar.py:quickbar_resolve": (
+        "tests/test_h231_shared_resolution.py::test_a_guest_learns_no_owner_command_in_either",
+        "tests/test_h231_shared_resolution.py::test_an_owner_command_a_guest_names_is_refused_in_the_chats_words"),
     "agents/core/routers/skills.py:_request_principal": (_INH + "test_sandbox_principal_follows_the_credential",),
     "agents/core/routers/chat_pending.py:http_actor": (
         "tests/test_pending_input_http_poll.py::test_revocation_retires_polled_or_unpolled_wait",

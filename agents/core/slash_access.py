@@ -333,6 +333,25 @@ async def _audit(orch: Any, principal, name: str, reason: str) -> None:
         logger.warning("slash command denial for /%s could not be audited", name, exc_info=True)
 
 
+def _denied_owner_tier(registry, name: str, quick: bool) -> bool:
+    from .commands import ADMIN
+
+    command = None if quick else registry.get(name)
+    return quick or (command is not None and command.tier == ADMIN)
+
+
+def denial_text(registry, name: str, *, orch: Any, principal, quick: bool = False) -> str:
+    """The words a refused ``/name`` is answered with; :func:`refusal` also writes them down."""
+    if principal.admin is True:
+        return _room_reply(name, principal, listable=name not in _owner_commands())
+    # Never offer the refused name back, nor one this channel refuses as a reset trigger:
+    # an owner's reset trigger spelled like an allowed command (``/status``) is refused here
+    # as the owner command it is.
+    allowed = [allowed_name for allowed_name in listed_names(registry, principal, orch=orch) or FLOOR
+               if allowed_name != name]
+    return denial_reply(name, allowed, owner_tier=_denied_owner_tier(registry, name, quick), scope=principal.scope)
+
+
 async def refusal(registry, name: str, *, orch: Any, principal, quick: bool = False):
     """None when *principal* may run ``/name``; otherwise the audited denial outcome.
 
@@ -341,25 +360,18 @@ async def refusal(registry, name: str, *, orch: Any, principal, quick: bool = Fa
     carry only command names."""
     if can_run(registry, principal, name, quick=quick):
         return None
-    from .commands import ADMIN, CommandOutcome
+    from .commands import CommandOutcome
 
-    command = None if quick else registry.get(name)
-    owner_tier = quick or (command is not None and command.tier == ADMIN)
     if principal.admin is True:
         logger.info("Slash command /%s not answered in a group on %s: its reply may show what is the owner's",
                     name, _safe(principal.channel, 32))
-        await _audit(orch, principal, name, "read_by_a_room")
-        return CommandOutcome(name, "refused", _room_reply(name, principal, listable=name not in _owner_commands()))
-    logger.info("Slash command /%s denied for %s:%s (%s, not the owner, not in %s)",
-                name, _safe(principal.channel, 32), _safe(principal.sender) or "?", principal.scope, SETTING)
-    await _audit(orch, principal, name, "owner_tier" if owner_tier else "not_allowed")
-    # Never offer the refused name back, nor one this channel refuses as a reset trigger:
-    # an owner's reset trigger spelled like an allowed command (``/status``) is refused here
-    # as the owner command it is.
-    allowed = [allowed_name for allowed_name in listed_names(registry, principal, orch=orch) or FLOOR
-               if allowed_name != name]
-    return CommandOutcome(name, "refused", denial_reply(
-        name, allowed, owner_tier=owner_tier, scope=principal.scope))
+        reason = "read_by_a_room"
+    else:
+        logger.info("Slash command /%s denied for %s:%s (%s, not the owner, not in %s)",
+                    name, _safe(principal.channel, 32), _safe(principal.sender) or "?", principal.scope, SETTING)
+        reason = "owner_tier" if _denied_owner_tier(registry, name, quick) else "not_allowed"
+    await _audit(orch, principal, name, reason)
+    return CommandOutcome(name, "refused", denial_text(registry, name, orch=orch, principal=principal, quick=quick))
 
 
 def gated_name(registry, text: str) -> tuple[str, bool] | None:

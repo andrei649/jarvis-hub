@@ -6,6 +6,24 @@ other channels. `/plan`, `/loop`, `/proactive`, `/context`, `/compress`, `/setho
 command in the next section except `/sessions`, `/status`, `/cancel` and `/delete`.
 Those four and `/btw` follow the channel's access list (`commands.user_allowed_commands`).
 
+## Find a command and its words
+
+`/help` lists what you may run here, and `/commands WORDS` searches it. In what they show, a bare word is
+typed as it stands, `<…>` is something you fill in, `[…]` may be left out and `|` separates one way from
+another.
+
+While you type a slash line in the message box or in the Quickbar, the words that can come next are
+listed: first the names, then the arguments of the command, read from that same line of `/help`. Values
+the hub holds are listed too, for the owner: bundles, personalities, skins, channels, automations,
+presets of several models, and the actions of `/kanban` and `/project`. Tab or a click takes the marked
+one, the arrow keys mark another, Enter then takes it, and Esc closes the list. Tab does the same in
+`nerva chat -i`. What somebody else may not run is not listed for them.
+
+A name nobody knows runs nothing. The chat answers with up to three close ones, by name and by what
+they do, and the Quickbar shows the same ones as buttons; one of those only goes into the message box.
+Where a name is a command and a page (`/memory`), the Quickbar asks which one you mean; `/memory pending`
+is the command, and `open memory` is the page.
+
 ## Manage the conversation from chat
 
 Each of these acts on the conversation you type it in. For the owner, the answer ends with

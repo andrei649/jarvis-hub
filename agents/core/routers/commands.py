@@ -78,6 +78,41 @@ async def command_catalog(request: Request, agent: Annotated[str | None, Query(m
     })
 
 
+class CompletionBody(BaseModel):
+    line: str = Field(default="", max_length=4_096)
+    agent: str = Field(default="jarvis", min_length=1, max_length=64)
+
+
+class Completion(BaseModel):
+    value: str
+    description: str
+    kind: Literal["command", "quick", "bundle", "skill", "argument", "value"]
+    usage: str
+
+
+class Completions(BaseModel):
+    ok: bool
+    items: list[Completion]
+
+
+@router.post("/api/commands/complete", response_model=Completions, dependencies=[Depends(user_guard)])
+async def command_completions(body: CompletionBody, request: Request):
+    """H243: what the last word of a slash line can become, from the live registry, for the same
+    person the chat would answer. Read-only: no handler is entered.
+
+    A POST because the line is what somebody is typing: it belongs in no address and no log."""
+    import asyncio
+
+    from agents.core.command_completion import complete
+
+    orch = get_orch()
+    if not isinstance(getattr(orch, "commands", None), CommandRegistry):
+        return nocache_json({"ok": False, "reason": "commands_unavailable", "items": []}, status_code=503)
+    principal = _web()._web_principal(request)
+    items = await asyncio.to_thread(complete, body.line, orch=orch, principal=principal, agent=body.agent)
+    return nocache_json({"ok": True, "items": items})
+
+
 class ContextRef(BaseModel):
     ref: str
     kind: Literal["file", "dir"]

@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 logger = logging.getLogger("jarvis.learn_command")
 
-LEARN_USAGE = "[for AGENT:] [what to learn]"
+LEARN_USAGE = "[for <agent>:] [<what to learn>]"
 
 
 def _asked(orch, args: str) -> tuple[str, str]:

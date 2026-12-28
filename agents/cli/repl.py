@@ -17,9 +17,9 @@ Ctrl+X Ctrl+E, /edit   compose in ``$VISUAL``/``$EDITOR`` (owner-only 0600 temp
                        file, removed afterwards); the text comes back as the draft
 Ctrl+L                 redraw (clear the screen, keep the draft)
 Esc Esc                discard the draft (Ctrl+Y brings it back: it is killed, not lost)
-Tab / Shift+Tab        cycle completions: the hub's slash commands
-                       (``GET /api/commands``, what this credential may run), this
-                       client's own commands, and ``@file:`` paths
+Tab / Shift+Tab        cycle completions: the hub's slash commands and their arguments
+                       (``POST /api/commands/complete``, what this credential may
+                       run), this client's own commands, and ``@file:`` paths
                        (``GET /api/context-refs``)
 Up / Down              history (persistent, owner-only file in the user's config
                        dir; ``--no-history`` or ``NERVA_CHAT_HISTORY=off`` keeps none)
@@ -95,6 +95,13 @@ LOCAL_COMMANDS: dict[str, str] = {
     "/quit": "leave",
 }
 
+#: H243: the first word after a client command, for Tab. The hub completes the rest of its own.
+LOCAL_ARGUMENTS: dict[str, tuple[str, ...]] = {
+    "/switch": ("new",),
+    "/preload": ("clear",),
+    "/queue": ("clear", "drop", "edit", "send", "hold", "resume"),
+}
+
 #: What /keys prints.
 KEY_HELP: tuple[str, ...] = (
     "Enter            send",
@@ -104,7 +111,7 @@ KEY_HELP: tuple[str, ...] = (
     "Ctrl+X Ctrl+E    compose in $VISUAL/$EDITOR (also /edit)",
     "Ctrl+L           redraw",
     "Esc Esc          discard the draft (Ctrl+Y brings it back)",
-    "Tab / Shift+Tab  cycle completions: /commands, @file: paths, @diff and @url:",
+    "Tab / Shift+Tab  cycle completions: /commands and their arguments, @file: paths, @diff and @url:",
     "Up / Down        history",
     "Ctrl+A/E/W/U/K/Y and the other readline chords edit the line",
     *(f"{name:<16} {text}" for name, text in LOCAL_COMMANDS.items()),
@@ -124,7 +131,7 @@ STOP_RETRY_EVERY = 2.0
 REATTACH_WAIT_SECONDS = 5.0
 #: What an ``@`` can name (``agents.core.context_refs``): a file, the working diff, a web page.
 REFERENCE_KINDS = ("@file:", "@diff", "@url:")
-#: Tab asks the hub for ``@file:`` paths with this budget; an unreachable hub is not
+#: Tab asks the hub for a word or for ``@file:`` paths with this budget; an unreachable hub is not
 #: asked again for COMPLETION_BACKOFF seconds, so Tab never freezes the prompt.
 COMPLETION_TIMEOUT = 1.0
 COMPLETION_BACKOFF = 30.0
@@ -212,19 +219,26 @@ def route_line(line: str) -> tuple[str, str]:
 
 def completions(text: str, *, line: str, begin: int, commands: Iterable[str],
                 refs: Callable[[str], list[str]] | None = None,
-                described: Iterable[tuple[str, str]] = ()) -> list[str]:
+                described: Iterable[tuple[str, str]] = (),
+                ask: Callable[[str], list[str] | None] | None = None) -> list[str]:
     """Candidates for the word *text* that starts at *begin* in *line*.
 
     A ``/word`` at the start of the line completes from the hub's commands and this
     client's own; when no name starts with it, the closest names by name and
     *described* description are offered instead (H231/H235, ``agents.core.fuzzy_match``:
-    ``/sesion`` → ``/sessions``, ``/quota`` → ``/usage``). ``@file:prefix`` anywhere
+    ``/sesion`` → ``/sessions``, ``/quota`` → ``/usage``). *ask* gives what the hub itself
+    completes the line to now (H243; None when it did not answer): a command it has since
+    learned, a quick command, a skill, and a command's arguments. ``@file:prefix`` anywhere
     completes from *refs* (the hub's scope), and an ``@`` alone the kinds of reference."""
-    if text.startswith("/") and not line[:begin].strip():
+    before = line[:begin]
+    if text.startswith("/") and not before.strip():
+        asked = ask(text) if ask is not None and len(text) > 1 else None
         names = sorted(set(commands) | set(LOCAL_COMMANDS))
         matches = [name for name in names if name.startswith(text)]
         if matches or len(text) < 3:
-            return matches
+            return matches + [name for name in asked or () if name.startswith(text) and name not in matches]
+        if asked:
+            return asked
         from agents.core.fuzzy_match import rank
 
         catalog = dict.fromkeys(names, "")
@@ -238,6 +252,12 @@ def completions(text: str, *, line: str, begin: int, commands: Iterable[str],
         return [ref for ref in refs(prefix) if ref.startswith("@file:")]
     if text.startswith("@"):
         return [kind for kind in REFERENCE_KINDS if kind.startswith(text)]
+    typed = before.split()
+    if typed and typed[0].startswith("/") and before[-1:].isspace():
+        own = [word for word in LOCAL_ARGUMENTS.get(typed[0], ()) if len(typed) == 1 and word.startswith(text)]
+        if typed[0] in LOCAL_COMMANDS and typed[0] != "/model":
+            return own              # this client answers it, not the hub
+        return (ask(before + text) if ask is not None else None) or []
     return []
 
 
@@ -592,30 +612,48 @@ class Repl:
         self.commands = names
         self.described = described
 
-    def file_refs(self, prefix: str) -> list[str]:
-        """The hub's ``@file:`` references for *prefix* (``GET /api/context-refs``), as the
-        hub wrote them. Asked with a short budget; an unreachable hub is not asked again
-        for a while, so Tab never freezes the prompt. A reference with a control, bidi or
-        zero-width character is dropped, not drawn (and not "fixed": it would not resolve)."""
-        from .chat_prompts import terminal_unsafe
+    def _completion_items(self, method: str, path: str, body: Any = None) -> list[Any] | None:
+        """The ``items`` of one completion route, or None. Asked with a short budget; an
+        unreachable hub is not asked again for a while, so Tab never freezes the prompt."""
         from .client import HubError, HubUnavailable
 
         if time.monotonic() < self._refs_down_until:
-            return []
-        path = f"/api/context-refs?prefix={quote(prefix[:1024], safe='')}"
+            return None
         client = self.ctx.client()
         request = getattr(client, "request", None)
         try:
             if callable(request) and _accepts(request, "timeout"):
-                reply = request("GET", path, timeout=COMPLETION_TIMEOUT)
+                reply = request(method, path, body, timeout=COMPLETION_TIMEOUT)
             else:
-                reply = client.get(path)
+                reply = client.get(path) if body is None else client.post(path, body)
         except HubUnavailable:
             self._refs_down_until = time.monotonic() + COMPLETION_BACKOFF
-            return []
+            return None
         except HubError:
-            return []
+            return None
         items = reply.get("items") if isinstance(reply, dict) else None
+        return items if isinstance(items, list) else None
+
+    def slash_words(self, line: str) -> list[str] | None:
+        """H243: what the hub completes the last word of the slash *line* to, None when it did
+        not say (an older hub has no such route). A value a terminal cannot show is left out."""
+        from .chat_prompts import terminal_unsafe
+
+        body = {"line": line.lstrip(), **({"agent": self.agent} if self.agent else {})}
+        items = self._completion_items("POST", "/api/commands/complete", body)
+        if items is None:
+            return None
+        values = [item.get("value") if isinstance(item, dict) else None for item in items[:50]]
+        return [value for value in values
+                if isinstance(value, str) and 0 < len(value) <= 200 and not terminal_unsafe(value)]
+
+    def file_refs(self, prefix: str) -> list[str]:
+        """The hub's ``@file:`` references for *prefix* (``GET /api/context-refs``), as the
+        hub wrote them. A reference with a control, bidi or zero-width character is dropped,
+        not drawn (and not "fixed": it would not resolve)."""
+        from .chat_prompts import terminal_unsafe
+
+        items = self._completion_items("GET", f"/api/context-refs?prefix={quote(prefix[:1024], safe='')}")
         refs = []
         for item in items if isinstance(items, list) else []:
             ref = item.get("ref") if isinstance(item, dict) else None
@@ -645,7 +683,7 @@ class Repl:
                 line = rl.get_line_buffer()
                 state["c"] = completions(text, line=line, begin=rl.get_begidx(),
                                          commands=self.commands, refs=self.file_refs,
-                                         described=self.described)
+                                         described=self.described, ask=self.slash_words)
             options = state.get("c", [])
             return options[index] if index < len(options) else None
 

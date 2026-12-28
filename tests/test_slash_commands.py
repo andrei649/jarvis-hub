@@ -95,7 +95,7 @@ async def test_help_lists_what_the_principal_may_use(user_tier_allowed):
     owner = await registry.dispatch("/help", orch=_orch(), principal=OWNER)
     assert "/status" in guest.reply and "/pause" not in guest.reply.split("Owner commands")[0]
     assert "Owner commands" in guest.reply
-    assert "/pause [reason|off] — engage the emergency stop  (owner)" in owner.reply
+    assert "/pause [<reason>|off] — engage the emergency stop  (owner)" in owner.reply
     assert "/resume" in owner.reply
 
 

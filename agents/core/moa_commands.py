@@ -16,7 +16,7 @@ from . import session_runtime as runtime
 from .plan_commands import TurnRewrite
 from .runtime_commands import choose_committee
 
-MOA_USAGE = "[preset] <question> | last"
+MOA_USAGE = "[<preset>] <question> | last"
 _MAKE_ONE = "Make one in Admin → MoA Committees, or with `nerva moa set <name> --proposers a,b --aggregator c`."
 
 

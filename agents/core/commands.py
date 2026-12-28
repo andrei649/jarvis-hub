@@ -27,9 +27,9 @@ import logging
 import re
 import shlex
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import owner_language
@@ -279,6 +279,9 @@ class SlashCommand:
     #: Its reply quotes what someone else worded and the owner decides by: a channel sends
     #: it whole and unformatted (:func:`reply_form`).
     literal: bool = False
+    #: H243: the values of a ``<name>`` in ``usage``, by that name: a function of the running hub
+    #: (``command_fills``). ``usage`` itself says the rest: a bare word is typed as it stands.
+    fills: Mapping[str, Callable[[Any], Any]] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def summary(self) -> str:
@@ -360,6 +363,12 @@ def _oversized(name: str, text: str) -> CommandOutcome | None:
     return None
 
 
+def nerva_refusal() -> str:
+    """The answer to a ``/nerva`` line that names no command it can stand in for."""
+    return say("Use /nerva <command> [arguments]; this command needs its direct slash form.",
+               "Folosește /nerva <comandă> [argumente]; comanda aceasta are nevoie de forma ei directă.")
+
+
 class CommandRegistry:
     def __init__(self) -> None:
         self._commands: dict[str, SlashCommand] = {}
@@ -425,32 +434,19 @@ class CommandRegistry:
             if (command.tier == USER or principal.admin) and (allowed is None or command.name in allowed)
         ]
 
-    def _suggest(self, name: str, principal: Principal, orch: Any = None) -> str:
-        """H231: the closest commands *principal* may run here, by name and description
-        (``agents.core.fuzzy_match``), as " Did you mean /a (…) or /b (…)?" — or "".
-        Only what ``/help`` lists for *principal* is named — :meth:`visible`, and for a
-        non-owner :func:`slash_access.listed_names`, so a guest never learns an owner
-        command or a reset-trigger name the channel would refuse — and nothing is run: a
+    def _suggest(self, name: str, principal: Principal, orch: Any = None, agent: str = "") -> str:
+        """H231: the closest commands *principal* may run here, as " Did you mean /a (…) or
+        /b (…)?" — or "". The names are :func:`command_resolution.suggestions`, which the quickbar
+        asks too. Only what ``/commands`` lists for *principal* is named, so a guest never learns
+        an owner command or a reset-trigger name the channel would refuse, and nothing is run: a
         guess is a suggestion, never a dispatch."""
         try:
-            from .fuzzy_match import rank
-            from .slash_access import listed_names
+            from .command_resolution import sentence, suggestions
 
-            visible = self.visible(principal)
-            if not principal.admin:
-                listed = listed_names(self, principal, orch=orch)
-                visible = [command for command in visible if listed is None or command.name in listed]
-            names = rank(name, [(command.name, command.description) for command in visible])
+            return sentence(suggestions(self, name, orch=orch, principal=principal, agent=agent))
         except Exception:      # a suggestion never breaks the unknown-command reply
             logger.debug("command suggestion failed", exc_info=True)
             return ""
-        if not names:
-            return ""
-        described = {command.name: known(command.description) for command in visible}
-        options = [f"/{item} ({described[item][:60]})" for item in names]
-        joined = options[0] if len(options) == 1 else ", ".join(options[:-1]) + say(" or ", " sau ") + options[-1]
-        return say(f" Did you mean {joined}?",
-            f" Ai vrut {joined}?")
 
     @staticmethod
     def parse(text: str) -> tuple[str, str] | None:
@@ -486,9 +482,7 @@ class CommandRegistry:
                       _quick_seen: frozenset[str]) -> CommandOutcome:
         command = self.get(name)
         if name == "nerva":
-            return self._observed(CommandOutcome(
-                "nerva", "refused", say("Use /nerva <command> [arguments]; this command needs its direct slash form.",
-                    "Folosește /nerva <comandă> [argumente]; comanda aceasta are nevoie de forma ei directă.")))
+            return self._observed(CommandOutcome("nerva", "refused", nerva_refusal()))
         if command is None:
             from .quick_commands import dispatch_quick
 
@@ -503,8 +497,9 @@ class CommandRegistry:
             # Deliberately NOT observed. `name` here is whatever the sender typed, so
             # emitting it would push arbitrary message text through a field that
             # promises to carry command names — a body leak wearing a safe label.
-            return CommandOutcome(name, "unknown", say(f"Unknown command /{name}.{self._suggest(name, principal, orch)} Try /help.",
-                f"Comandă necunoscută: /{name}.{self._suggest(name, principal, orch)} Încearcă /help."))
+            close = await asyncio.to_thread(self._suggest, name, principal, orch, agent)    # reads skill folders
+            return CommandOutcome(name, "unknown", say(f"Unknown command /{name}.{close} Try /help.",
+                f"Comandă necunoscută: /{name}.{close} Încearcă /help."))
         from .slash_access import refusal
 
         # H058, the cold path: the access gate answers first — before any handler, and
@@ -2092,7 +2087,7 @@ async def _approvals(ctx: CommandContext) -> str:
     return "\n".join(lines)
 
 
-_MEMORY_USAGE = "Usage: /memory pending | approve <id|all> | reject <id|all> [reason] | approval [on|off]"
+_MEMORY_USAGE = "Usage: /memory pending | approve <id|all> | reject <id|all> [<reason>] | approval [on|off]"
 
 
 def _memory_age(seconds) -> str:
@@ -2344,6 +2339,7 @@ async def _memory_reply(ctx: CommandContext, shown: list[str]) -> str:
 def build_default_registry() -> CommandRegistry:
     from agents.core.session_verbs import USAGE as session_verbs_usage
 
+    from . import command_fills
     from .agent_commands import agents_command
     from .blueprint_commands import blueprint_command, suggestions_command
     from .channel_directory_commands import channels_command, sethome_command
@@ -2374,7 +2370,7 @@ def build_default_registry() -> CommandRegistry:
     registry = CommandRegistry()
     registry.register(SlashCommand("help", "the commands you can use here", _help))
     registry.register(SlashCommand("commands", "browse or search commands, bundles and available skill shortcuts",
-                                   _commands, usage="[words] [page]"))
+                                   _commands, usage="[<words>] [<page>]"))
     registry.register(SlashCommand("whoami", "your platform, scope, sender id, tier and the commands you can run",
                                    _whoami))
     registry.register(SlashCommand("status", "backend, agents, autonomy mode, e-stop and this conversation", _session_status))
@@ -2383,50 +2379,51 @@ def build_default_registry() -> CommandRegistry:
     from .approval_commands import approve_command, deny_command
 
     registry.register(SlashCommand("approve", "list requests waiting for you, or read and approve one exactly",
-                                   approve_command, tier=ADMIN, usage="[id] [code]", literal=True))
+                                   approve_command, tier=ADMIN, usage="[<id>] [<code>]", literal=True))
     registry.register(SlashCommand("deny", "refuse waiting requests; the reason goes back to what asked",
-                                   deny_command, tier=ADMIN, usage="<id|all> [reason]", requires_args=True, literal=True))
+                                   deny_command, tier=ADMIN, usage="<id|all> [<reason>]", requires_args=True, literal=True))
     registry.register(SlashCommand("sessions", "the five most recent sessions, and this one; find, pin and archive others",
                                    _list_sessions, usage=session_verbs_usage))
     registry.register(SlashCommand("title", "show or rename this conversation", _rename,
-                                   tier=ADMIN, usage="[new name]"))
+                                   tier=ADMIN, usage="[<new name>]"))
     registry.register(SlashCommand("new", "start a fresh conversation and save this one", _session_change,
-                                   tier=ADMIN, usage="[title]"))
-    registry.register(SlashCommand("reset", "same as /new", _session_change, tier=ADMIN, usage="[title]"))
+                                   tier=ADMIN, usage="[<title>]"))
+    registry.register(SlashCommand("reset", "same as /new", _session_change, tier=ADMIN, usage="[<title>]"))
     registry.register(SlashCommand("topic", "this chat topic's own conversation; /topic new starts another here",
-                                   _topic, tier=ADMIN, usage="[new [title]]"))
+                                   _topic, tier=ADMIN, usage="[new [<title>]]"))
     registry.register(SlashCommand("undo", "remove the last exchanges while preserving history", _session_change,
-                                   tier=ADMIN, usage="[N]"))
+                                   tier=ADMIN, usage="[<N>]"))
     registry.register(SlashCommand("retry", "send your last message again for a new reply", _session_change,
                                    tier=ADMIN))
     registry.register(SlashCommand("branch", "copy this conversation into a new one and switch to it", _session_change,
-                                   tier=ADMIN, usage="[--through N] [title]"))
+                                   tier=ADMIN, usage="[--through <N>] [<title>]"))
     registry.register(SlashCommand("open", "switch to a saved conversation", _session_change, tier=ADMIN,
                                    usage="<title or ID>", requires_args=True))
     registry.register(SlashCommand("save", "save this conversation as a file, attached here when the chat takes files",
                                    save_command, tier=ADMIN))
     registry.register(SlashCommand("insights", "recent conversations, messages, tokens and models in total",
-                                   insights_command, tier=ADMIN, usage="[days]"))
-    registry.register(SlashCommand("recap", "this conversation's last exchanges, with no model call", _recap, usage="[exchanges]"))
+                                   insights_command, tier=ADMIN, usage="[<days>]"))
+    registry.register(SlashCommand("recap", "this conversation's last exchanges, with no model call", _recap, usage="[<exchanges>]"))
     registry.register(SlashCommand("btw", "ask a side question about this conversation; nothing is added to it",
                                    _btw, usage="<question>"))
     registry.register(SlashCommand("steer", "send mid-turn guidance to a running turn in this conversation",
                                    _steer, tier=ADMIN, usage="<instruction>"))
     registry.register(SlashCommand("usage", "cloud provider quota left, any 429 hold, and what this conversation used", _usage, tier=ADMIN))
-    registry.register(SlashCommand("pause", "engage the emergency stop", _pause, tier=ADMIN, usage="[reason|off]"))
+    registry.register(SlashCommand("pause", "engage the emergency stop", _pause, tier=ADMIN, usage="[<reason>|off]"))
     registry.register(SlashCommand("stop", "engage the emergency stop and stop the reply being written in this chat", _pause,
-                                   tier=ADMIN, usage="[reason]"))
+                                   tier=ADMIN, usage="[<reason>]"))
     registry.register(SlashCommand("cancel", "stop the reply being written in this chat, and nothing else", _cancel))
     registry.register(SlashCommand("delete", "reply to an answer of Nerva's with this to delete it from the chat", _delete))
     registry.register(SlashCommand("queue", "messages that wait unsent in this chat; send, change or drop one", _queue,
-                                   tier=ADMIN, usage="[send N|edit N <new words>|drop N|hold <message>|resume]", literal=True))
+                                   tier=ADMIN, usage="[send <N>|edit <N> <new words>|drop <N>|hold <message>|resume]", literal=True))
     registry.register(SlashCommand("resume", "lift the emergency stop", _resume_hub, tier=ADMIN))
     registry.register(SlashCommand("restart", "request a human-approved hub restart", restart_command,
                                    tier=ADMIN))
     registry.register(SlashCommand("jobs", "your scheduled jobs and whether the scheduler is alive", _jobs))
     registry.register(SlashCommand("remind", "arm a reminder: /remind <when> | <message>", _remind, tier=ADMIN, usage="<when> | <message>"))
     registry.register(SlashCommand("blueprint", "schedule a ready-made automation; a name alone asks for each value",
-                                   blueprint_command, tier=ADMIN, usage="[<name> [field=value …] | set <field> <value> | done | cancel]"))
+                                   blueprint_command, tier=ADMIN, usage="[<name> [<field=value> …] | set <field> <value> | done | cancel]",
+                                   fills={"name": command_fills.blueprint_names}))
     registry.register(SlashCommand("suggestions", "automations Nerva suggests or an agent proposed; accept or dismiss each",
                                    suggestions_command, tier=ADMIN, usage="[accept <name> | dismiss <name>]",
                                    literal=True))
@@ -2434,23 +2431,25 @@ def build_default_registry() -> CommandRegistry:
     registry.register(SlashCommand("verbose", "what a long turn shows in this chat: quiet, tools, or log", _verbose,
                                    tier=ADMIN, usage="[quiet|tools|log|default]"))
     registry.register(SlashCommand("personality", "switch this conversation's personality preset", _personality,
-                                   tier=ADMIN, usage="[<name>|none [--once]|default|global <name|none>]"))
+                                   tier=ADMIN, usage="[<name> [--once]|none [--once]|default|global <name|none>]",
+                                   fills={"name": command_fills.personality_names}))
     registry.register(SlashCommand("model", "show or choose the model that answers here", model_command,
                                    tier=ADMIN, usage=MODEL_USAGE))
     registry.register(SlashCommand("moa", "ask several models one question; one of them writes the answer",
-                                   moa_command, tier=ADMIN, usage=MOA_USAGE))
+                                   moa_command, tier=ADMIN, usage=MOA_USAGE, fills={"preset": command_fills.committee_names}))
     registry.register(SlashCommand("reasoning", "how hard the model thinks here, and whether you see it",
                                    reasoning_command, tier=ADMIN, usage=REASONING_USAGE))
     registry.register(SlashCommand("learn", "draft a skill from this conversation, for you to edit and approve",
                                    learn_command, tier=ADMIN, usage=LEARN_USAGE, literal=True))
-    registry.register(SlashCommand("refine", "review this conversation now for memories and skill changes", _refine, tier=ADMIN, usage="[focus]"))
+    registry.register(SlashCommand("refine", "review this conversation now for memories and skill changes", _refine, tier=ADMIN, usage="[<focus>]"))
     registry.register(SlashCommand("memory", "memory writes waiting for your approval: pending, approve, reject, approval",
-                                   _memory, tier=ADMIN, usage="pending | approve <id|all> | reject <id|all> [reason] | approval [on|off]",
+                                   _memory, tier=ADMIN, usage="pending | approve <id|all> | reject <id|all> [<reason>] | approval [on|off]",
                                    literal=True))
     registry.register(SlashCommand("bundles", "your skill bundles, and how to load one into a turn", _bundles,
                                    tier=ADMIN))
     registry.register(SlashCommand("bundle", "load every skill of a bundle into this turn (/<bundle> works too)",
-                                   _bundle, tier=ADMIN, usage="<name> [instruction]"))
+                                   _bundle, tier=ADMIN, usage="<name> [<instruction>]",
+                                   fills={"name": command_fills.bundle_names}))
     registry.register(SlashCommand("reload_skills", "rescan installed skills and report what changed",
                                    reload_skills, tier=ADMIN, aliases=("reload-skills",)))
     registry.register(SlashCommand("reload_mcp", "preview saved MCP config reload and confirm tool changes",
@@ -2462,47 +2461,50 @@ def build_default_registry() -> CommandRegistry:
                                    egress_command, tier=ADMIN, usage="[status]"))
     registry.register(SlashCommand("diff", "show local unstaged, staged or HEAD changes",
                                    diff_command, tier=ADMIN,
-                                   usage="[staged|all|session] [--stat] [--] path..."))
+                                   usage="[staged|all|session] [--stat] [--] <path>..."))
     registry.register(SlashCommand("version", "show the running Nerva version",
                                    version_command, aliases=("v",)))
     registry.register(SlashCommand("profile", "show the active profile and its data home",
                                    profile_command, tier=ADMIN))
     registry.register(SlashCommand("platform", "inspect channels or pause and resume a failing channel",
                                    platform_command, tier=ADMIN,
-                                   usage="[list|pause <name>|resume <name>]"))
+                                   usage="[list|show <name>|pause <name>|resume <name>]",
+                                   fills={"name": command_fills.channel_names}))
     registry.register(SlashCommand("update", "request a human-approved update to the trusted target",
                                    update_command, tier=ADMIN, usage="[status]"))
     registry.register(SlashCommand("checkpoints", "checkpoint previews and approved owner operations",
                                    checkpoint_command, tier=ADMIN,
                                    usage="[status|list|diff|restore|prune|clear|clear-legacy]"))
     registry.register(SlashCommand("rollback", "list checkpoints or request an approved restore",
-                                   checkpoint_command, tier=ADMIN, usage="[checkpoint]"))
+                                   checkpoint_command, tier=ADMIN, usage="[<checkpoint>]"))
     registry.register(SlashCommand("kanban", "manage your task boards", _kanban,
-                                   tier=ADMIN, usage="<action> [arguments]"))
+                                   tier=ADMIN, usage="<action> [<arguments>]",
+                                   fills={"action": command_fills.kanban_verbs}))
     registry.register(SlashCommand("project", "manage your projects and folders", _project,
-                                   tier=ADMIN, usage="<action> [arguments]"))
+                                   tier=ADMIN, usage="<action> [<arguments>]",
+                                   fills={"action": command_fills.project_verbs}))
     registry.register(SlashCommand("goal", "propose a goal for a work run; it waits for your approval",
                                    goal_command, tier=ADMIN,
-                                   usage="<text> | status | pause | resume | stop [run id]"))
+                                   usage="<text> | status | pause | resume | stop [<run id>]"))
     registry.register(SlashCommand("subgoal", "add an acceptance criterion to the running goal",
                                    subgoal_command, tier=ADMIN,
-                                   usage="[run id] <criterion> | remove <N> | clear"))
+                                   usage="[<run id>] <criterion> | remove <N> | clear"))
     registry.register(SlashCommand("plan", "plan mode: only reads run here, and the plan is saved as a file",
-                                   plan_command, tier=ADMIN, usage="[task] | status | off"))
+                                   plan_command, tier=ADMIN, usage="[<task>] | status | off"))
     registry.register(SlashCommand("loop", "repeat a prompt in this conversation on a cadence, or self-paced",
                                    loop_command, tier=ADMIN,
-                                   usage="[interval] <prompt> [--times N] [--until <cond>] | status | pause | resume | stop"))
+                                   usage="[<interval>] <prompt> [--times <N>] [--until <cond>] | status | pause | resume | stop"))
     registry.register(SlashCommand("proactive", "same as /loop", loop_command, tier=ADMIN,
-                                   usage="[interval] <prompt> | status | pause | resume | stop"))
+                                   usage="[<interval>] <prompt> | status | pause | resume | stop"))
     registry.register(SlashCommand("bg", "run a local turn in the background and get its reply here",
                                    background_command, tier=ADMIN, usage="<instruction> | status | cancel"))
     registry.register(SlashCommand("agents", "what is running now: background tasks, sub-agents, jobs, approved work",
                                    agents_command, tier=ADMIN, usage="[stop <id>]"))
     registry.register(SlashCommand("processes", "programs an approved command left running in the background: read, stop or restart one",
-                                   processes_command, tier=ADMIN, usage="[show|stop|restart <id>]"))
+                                   processes_command, tier=ADMIN, usage="[show <id>|stop <id>|restart <id>]"))
     registry.register(SlashCommand("heartbeat", "repeat a bounded prompt in this conversation",
                                    heartbeat_command, tier=ADMIN, aliases=("hb",),
-                                   usage="every <interval> <prompt> [--times N] | status | pause | resume | clear"))
+                                   usage="every <interval> <prompt> [--times <N>] | status | pause | resume | clear"))
     registry.register(SlashCommand("sethome", "make this chat the home for Nerva's own Telegram messages",
                                    sethome_command, tier=ADMIN, usage="[off]"))
     registry.register(SlashCommand("channels", "name this chat so sends and jobs can deliver to it, or list the names",
@@ -2510,28 +2512,30 @@ def build_default_registry() -> CommandRegistry:
     registry.register(SlashCommand("context", "what fills the model's window in this conversation",
                                    _context_meter, tier=ADMIN, usage="[all]"))
     registry.register(SlashCommand("compress", "summarise the older messages and keep the last ones; the full conversation stays saved",
-                                   _compress, tier=ADMIN, usage="[--preview] [--keep N]"))
+                                   _compress, tier=ADMIN, usage="[--preview] [--keep <N>]"))
     registry.register(SlashCommand("verify", "detect, save and run a project's test/build recipe; its evidence",
                                    verify_command, tier=ADMIN,
-                                   usage="[status|detect|save|run [phases]|start|stop|ledger] [path] | on-stop failed|on|off | coding auto|on|off"))
+                                   usage="[status|detect|save|run [bootstrap|build|test|all]|start|stop|ledger] [<path>] "
+                                         "| on-stop [failed|on|off] | coding [auto|on|off]"))
     # G18 — worktrees (H474), the read-only reviewer (H404), durable delegation results (H401).
     registry.register(SlashCommand("worktree", "work in a git worktree of your own, go on in one, list or reclaim them",
                                    worktree_command, tier=ADMIN,
-                                   usage="new [name] [--from <base>] [--fetch] | use <name> | off | status | list | "
+                                   usage="new [<name>] [--from <base>] [--fetch] | use <name> | off | status | list | "
                                          "prune [--apply] [--max-age <h>] | remove <name> [--archive-ignored]"))
     registry.register(SlashCommand("review", "a read-only reviewer sub-agent reviews this conversation's work and diff",
-                                   review_command, tier=ADMIN, usage="[--branch <name>] [--wait] [focus]"))
+                                   review_command, tier=ADMIN, usage="[--branch <name>] [--wait] [<focus>]"))
     registry.register(SlashCommand("delegations", "sub-agents that ran, and their results (each delivered once)",
                                    delegations_command, tier=ADMIN, usage="[list|collect|resume <id>]"))
     registry.register(SlashCommand("pet", "inspect, switch, scale or toggle your Petdex companion",
                                    _pet_command, tier=ADMIN,
-                                   usage="[info|show|list|gallery|select <id>|scale <0.5..3>|roam on|off|overlay on|off|off|on|doctor]"))
+                                   usage="[info|show|list|gallery|select <id>|scale <0.5..3>|roam [on|off]|overlay [on|off]|off|on|doctor]"))
     registry.register(SlashCommand("hatch", "generate Hatch-a-Pet candidate drafts or adopt one",
                                    _hatch_command, tier=ADMIN,
-                                   usage="<concept prompt> | adopt <job_id> <draft_id> [name]"))
+                                   usage="<concept prompt> | adopt <job_id> <draft_id> [<name>]"))
     registry.register(SlashCommand("skin", "list, inspect or switch the CLI terminal colour skin",
                                    _skin_command, tier=ADMIN,
-                                   usage="[list|use <name>|set <name>|show [name]|reset]"))
+                                   usage="[list|use <name>|set <name>|show [<name>]|reset]",
+                                   fills={"name": command_fills.skin_names}))
     return registry
 
 

@@ -59,6 +59,7 @@ import { ChatSessionDialog, type ChatCommand } from './chat-session-dialog';
 import { plainWords } from './home/talk/HeldEdit';
 import { useHeldOnHub } from './home/talk/held-on-hub';
 import { HubRefusal, postStop, stopWhenBack } from './stop-turn';
+import { onComposerLine } from './composer-line';
 import { CHAT_RECIPIENT_KEY, CHAT_SESSION_KEY, endPopout, hadChat, isPopout, noteChatOwner, readChatView, savedCutOff, savedReconnect, saveCutOff, saveReconnect, saveSelection, sessionChange, startsNewChat, windowInstance, windowCommand } from './chat-window';
 import { floatingChat, popOutChat, popoutProblem, receivePopout, type PopoutProblem } from './chat-popout';
 import { chatIsMissing, watchChat } from './session-presence';
@@ -319,6 +320,15 @@ function App({ floating = false }: {
     composerDraft.current.add(waitingDraft.current);
     waitingDraft.current = '';
   });
+  // A command chosen in the quickbar becomes the draft. It has to start the message, so a box that
+  // already holds something keeps it, and the quickbar says so.
+  useEffect(() => onComposerLine(line => {
+    if (composerDraft.current ? !composerDraft.current.idle() : waitingDraft.current) return false;
+    addDraft(line);
+    if (!document.querySelector('[data-composer]')) navigateHud(HOME_PATH);
+    window.setTimeout(() => { (document.querySelector('[data-composer]') as HTMLElement | null)?.focus(); }, 0);
+    return true;
+  }), [addDraft]);
   const [poppedOut, setPoppedOut] = useState(false);
   const [elsewhere, setElsewhere] = useState(false);
   const liveAttempt = useRef(0);

@@ -16,6 +16,7 @@ import { BoardResultReview, useBoardResult, type BoardResultRef } from './compos
 import { BoardSources } from './board-sources';
 import type { WorkshopRef } from './workshop-projects';
 import { ContextRefHints, acceptRef, useContextRefs } from './context-refs';
+import { SlashHints, useSlashComplete } from './slash-complete';
 /* HUD v2 · COCKPIT — conversation + cognition trace + input */
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useId } from 'react';
 import { createPortal } from 'react-dom';
@@ -678,6 +679,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     return true;
   };
   const refs=useContextRefs(val);   // H579: @file: completion
+  const slash = useSlashComplete(val, next => { draftEdit.current++; setVal(next); }, { agent, on: selectedTurn && !demo && !draft.enabled });   // H243
   /* What the hub would receive, counted as it counts (code points): a chat message takes 4,096, an
      image question 4,000 (the routes images go to). Text over the limit stays in the field — a
      paste is never cut — and is not sent. The Blender instruction has its own check
@@ -1007,6 +1009,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   const previousImageDisabled = boardInUse || officeActive || !!currentHistory;
   const showImages = draft.enabled || !!draft.note || draft.activeState !== 'idle' || draft.xaiUnsupported;
   const keyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slash.onKey(e)) return;
     if (e.key === 'Tab' && refs.length) { e.preventDefault(); setVal(acceptRef(val, refs[0].ref)); return; }
     if (e.key !== 'Enter' || e.shiftKey) return;   // Shift+Enter adds a line
     // An IME uses Enter to pick its candidate: nothing is sent while it composes.
@@ -1289,9 +1292,11 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
         </div>}
         <div className="n-composer__field" style={{position:'relative'}}>
           <ContextRefHints items={refs} onPick={ref=>setVal(acceptRef(val,ref))}/>
+          <SlashHints of={slash}/>
           <label className="n-composer__label" htmlFor={inputId} data-visually-hidden="">{recipientName ? fmt(s.composerLabel, { agent: recipientName }) : s.toChoose}</label>
           <textarea id={inputId} ref={composerInput} data-composer="1" data-anchor="composer" className="n-composer__input" rows={1}
             value={val} onChange={e=>{draftEdit.current++;setVal(e.target.value);}} placeholder={placeholder} onKeyDown={keyDown} onFocus={chatWindow?.peer?.focus}
+            aria-autocomplete="list" aria-controls={slash.activeId && slash.listId} aria-activedescendant={slash.activeId}
             aria-describedby={typedLength > COUNT_FROM ? countId : undefined}/>
           {typedLength > COUNT_FROM && <span className="n-composer__count" id={countId} data-over={typedLength > limit ? '' : undefined}>
             {fmt(s.count, { n: typedLength.toLocaleString(locale), max: limit.toLocaleString(locale) })}</span>}

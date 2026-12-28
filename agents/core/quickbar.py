@@ -9,10 +9,12 @@ side effect (agent requests still route through the orchestrator + Action Kernel
 
 Grammar the bar understands, in precedence order:
 
-1. **Slash navigation** — ``/artifacts``, ``/memory``, ``/agents`` … jump straight to a
-   real HUD destination. The targets are grounded in the frontend's own grammar
-   (``app.tsx`` number-key modes + the center tabs), so a plan can never point at a
-   view that doesn't exist.
+1. **Slash lines** — ``/status`` is a chat command, ``/artifacts`` a real HUD destination,
+   ``/friday …`` an agent. The caller hands in what the *chat* makes of the line
+   (``command_resolution.resolve``, H231), so a command name, an alias or a typo reads the same in
+   both places. A name that is a command and a page is ``ambiguous``: both are named, neither is
+   picked. The pages are grounded in the frontend's own grammar (``app.tsx`` number-key modes + the
+   center tabs), so a plan can never point at a view that doesn't exist.
 2. **Verb navigation** — ``open artifacts`` / ``go to memory`` / ``show cognition`` — the
    same destinations via natural phrasing (the bar's ergonomics).
 3. **Direct agent summon** — ``@friday …`` or ``friday: …`` addresses one cabinet agent.
@@ -32,9 +34,12 @@ from __future__ import annotations
 
 import re
 from collections import deque
+from collections.abc import Callable
+from typing import Any
 
 # Single source of truth for routing — reuse the intent router's data instead of
 # duplicating the agent list or the keyword→agent table here.
+from agents.core.fuzzy_match import rank
 from agents.core.router import INTENT_RULES, IntentRouter
 
 # Cabinet agents that can be directly summoned (@name / "name:"), roster-order preserved.
@@ -60,9 +65,12 @@ _NAV["artifact"] = {"mode": "cockpit", "tab": "artifacts"}   # singular alias
 _NAV["home"] = {"mode": "cockpit"}
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
+_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]*")
 _VERB_NAV = ("open", "go to", "goto", "show", "jump to", "switch to")
 _MAX_LEN = 2000
 _MAX_HISTORY = 50
+#: How many pages with a name close to a mistyped one are offered, after the commands.
+_CLOSE_PAGES = 2
 
 
 def _route_hint(text: str) -> dict:
@@ -93,30 +101,69 @@ def _nav_plan(key: str, raw: str) -> dict | None:
     return {"kind": "navigate", **dest, "input": raw}
 
 
-def parse_command(text: str) -> dict:
+def _command_plan(choice: Any, line: str) -> dict:
+    """A chat command as a plan: ``line`` is what would be sent in the chat."""
+    return {"kind": "command", "name": choice.name, "command": choice.command, "origin": choice.origin,
+            "description": choice.about, "usage": choice.usage, "tier": choice.tier, "line": line}
+
+
+def _page_choice(key: str) -> dict:
+    dest = _NAV[key]
+    return {"kind": "navigate", **dest, "command": f"open {key}",
+            "description": f"go to {dest.get('tab', dest['mode'])}"}
+
+
+def _slash_plan(raw: str, resolve_command: Callable[[str], Any] | None) -> dict:
+    name = _NAME_RE.match(raw[1:].lower())
+    key = name.group(0) if name else ""
+    rest = raw[1 + len(key):].strip()
+    help_plan = {"kind": "help", "commands": help_commands(), "input": raw}
+    if key in ("help", ""):
+        return help_plan
+    found = resolve_command(raw) if resolve_command is not None else None
+    if found is not None and found.status == "exact" and found.name == "help":
+        return help_plan
+    meanings: list[dict] = []
+    if found is not None and found.status == "exact":
+        meanings.append(_command_plan(found.choice, raw))
+    # A page takes no words after its name: with some, a command of that name is what was meant.
+    if key in _NAV and not (meanings and rest):
+        meanings.append(_page_choice(key))
+    if key in _AGENT_ORDER:
+        meanings.append({"kind": "summon", "agent": key, "text": rest, "command": f"@{key}",
+                         "description": f"ask {key}"})
+    if len(meanings) > 1:
+        return {"kind": "ambiguous", "reason": f"/{key} has more than one meaning", "choices": meanings, "input": raw}
+    if key in _NAV and meanings and meanings[0]["kind"] == "navigate":
+        return _nav_plan(key, raw)
+    if key in _AGENT_ORDER and meanings and meanings[0]["kind"] == "summon":     # "/friday what's up"
+        return {"kind": "summon", "agent": key, "text": rest, "input": raw}
+    if meanings:
+        return {**meanings[0], "input": raw}
+    if found is not None and found.status == "refused":
+        return {"kind": "unresolved", "reason": found.reason, "choices": [], "input": raw}
+    choices = [_command_plan(choice, f"{choice.command} {found.args}".strip())
+               for choice in (found.suggestions if found is not None else ())]
+    choices += [_page_choice(page) for page in rank(key, [(page, "") for page in _NAV], limit=_CLOSE_PAGES)]
+    return {"kind": "unresolved", "reason": f"unknown command /{key}", "choices": choices, "input": raw}
+
+
+def parse_command(text: str, resolve_command: Callable[[str], Any] | None = None) -> dict:
     """Resolve one bar line into a plan. Never performs the action — returns intent only.
 
-    Plan ``kind`` is one of: ``empty`` · ``help`` · ``navigate`` · ``summon`` · ``query``
-    · ``unresolved``. Every plan echoes the (length-capped) ``input``.
+    Plan ``kind`` is one of: ``empty`` · ``help`` · ``navigate`` · ``command`` · ``summon`` ·
+    ``query`` · ``ambiguous`` · ``unresolved``. Every plan echoes the (length-capped) ``input``; the
+    last two carry ``choices``, commands first. *resolve_command* is what the chat makes of a slash
+    line (a ``command_resolution.Resolution``); without it only pages and agents are known.
     """
     raw = (text or "").strip()[:_MAX_LEN]
     if not raw:
         return {"kind": "empty", "input": ""}
     low = raw.lower()
 
-    # 1 — slash: "/artifacts", "/memory", "/help", "/friday hello"
+    # 1 — slash: "/status", "/artifacts", "/help", "/friday hello"
     if raw.startswith("/"):
-        m = _WORD_RE.match(low[1:])
-        key = m.group(0) if m else ""
-        rest = raw[1 + len(key):].strip()
-        if key in ("help", "?", ""):
-            return {"kind": "help", "commands": help_commands(), "input": raw}
-        nav = _nav_plan(key, raw)
-        if nav is not None:
-            return nav
-        if key in _AGENT_ORDER:                      # "/friday what's up" → summon
-            return {"kind": "summon", "agent": key, "text": rest, "input": raw}
-        return {"kind": "unresolved", "reason": f"unknown command /{key}", "input": raw}
+        return _slash_plan(raw, resolve_command)
 
     # 2 — direct agent summon: "@friday …" or "friday: …"
     m = re.match(r"^@([a-z][a-z0-9_]*)\b[:,]?\s*(.*)$", low, re.S)

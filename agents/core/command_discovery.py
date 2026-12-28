@@ -52,15 +52,16 @@ class Catalogue:
     collisions: int = 0
 
 
-def catalogue(orch, principal, agent: str = "") -> Catalogue | None:
-    """What *principal* may run in this chat, uncapped; None when there is no registry."""
+def catalogue(orch, principal, agent: str = "", *, registry=None) -> Catalogue | None:
+    """What *principal* may run in this chat, uncapped; None when there is no registry (*orch*'s
+    own, unless the registry that is answering is given)."""
     from .channels.native_metadata import safe_description
     from .commands import ALIASES, CommandRegistry
     from .principal import PRIVATE, audience_of
     from .quick_commands import help_lines, stored_names
     from .slash_access import answers_the_room, listed_names
 
-    registry = getattr(orch, "commands", None)
+    registry = getattr(orch, "commands", None) if registry is None else registry
     if not isinstance(registry, CommandRegistry):
         return None
     visible = registry.visible(principal)
