@@ -1,5 +1,7 @@
 # Mobile ⇄ Browser parity ledger
 
+**Hooks on commands, messages and reactions (`H080`, mobile: frozen, 2026-11-25).**
+Desktop **Connect → Hooks** (`frontend/src/panels/hooks.tsx`) and the line under a message on Comms. Mobile: frozen, 2026-11-25.
 **A lane in a git project is made from a base branch and a chat is attached to it (`H196`, mobile: frozen, 2026-11-25).**
 Desktop chat page, **Projects** in its side column (`frontend/src/projects/ProjectLanes.tsx`, `GET /api/projects`). Mobile: frozen, 2026-11-25.
 **Ctrl K finds sessions, projects and skills in one ranked list (`H189`, mobile: frozen, 2026-11-25).**

@@ -53,7 +53,14 @@ model's answer instead of a call. For ``tool.before`` a hook blocks the call wit
 **Nothing else is honoured**: ``allow``/``approve`` and ``modify`` directives are recorded
 as ignored, so a hook can never turn a refusal into a run or change a call's arguments, and
 it runs *before* the approval queue and the kernel judge the call, which still decide
-everything they decided before. For every other event, nothing a hook prints is read.
+everything they decided before.
+
+``command.before`` and ``message.before`` (:func:`decide`, H080) are answered the same way, and
+may also give the answer to show (``handled``, a command only) or other words for the command or
+the message (``rewrite``). They are asked after the sender was admitted and after the access
+gate, whose refusals no hook sees; the caller names what replaced words may be, and refuses the rest
+(``agents.core.command_hooks``, ``agents.core.channels.message_hooks``). For every other event,
+nothing a hook prints is read.
 
 **Failure.** A hook that fails (refused for a reason that is not an off state, timed out,
 crashed, exited with neither 0 nor 2, printed something that is not a JSON object, or ran out
@@ -75,6 +82,7 @@ import asyncio
 import collections
 import contextlib
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -82,6 +90,7 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -102,6 +111,12 @@ MAX_PENDING_TOTAL = 256
 #: The most wall-clock time all ``tool.before`` hooks together may take for one tool call, and
 #: all ``verify.before_stop`` hooks for one answer.
 TOOL_BEFORE_BUDGET_S = 60
+#: The same for all ``command.before`` hooks of one command, and all ``message.before`` hooks of
+#: one message: a person waits for the answer.
+DECIDE_BUDGET_S = 30
+#: What a hook may print as the answer to a command, and how much of a text it reads.
+ANSWER_CHARS = 4_000
+SHOWN_BYTES = 40_000
 #: How often a running hook is checked against a switch-off, safe mode or the emergency stop.
 STOP_POLL_S = 0.5
 #: Characters of one string in ``tool_input`` kept (before masking), and of all of them.
@@ -360,11 +375,26 @@ def _masked_input(value: Any) -> Any:
     return walk(value, 0)
 
 
+def shown_text(text: str) -> tuple[str, bool]:
+    """*text* as a hook reads it (at most :data:`SHOWN_BYTES` as JSON, secrets masked like a tool
+    call's arguments), and whether that is all of it as it is."""
+    cut = text[:SHOWN_BYTES]
+    while (size := len(json.dumps(cut, ensure_ascii=False).encode("utf-8", "surrogatepass"))) > SHOWN_BYTES:
+        cut = cut[:len(cut) * SHOWN_BYTES // size]
+    from agents.core.log_catalogue import CatalogueScanner
+    from agents.core.security.scanner import SecretScanner
+
+    masked = CatalogueScanner().redact(SecretScanner().redact(cut)).encode("utf-8", "replace").decode("utf-8")
+    return masked + ("…" if len(cut) < len(text) else ""), masked == text
+
+
 def build_stdin(row: dict, event: str, fields: dict) -> bytes:
     """The one JSON object a hook reads on stdin (the production and the test path)."""
     spec = store.EVENTS[event]
     extra = {k: _jsonable(v) for k, v in fields.items()
              if k in spec["fields"] and k not in ("tool_name", "tool_input", "session_id")}
+    if (text := spec.get("text")) is not None:
+        extra[text], extra[f"{text}_exact"] = shown_text(str(fields.get(text) or ""))
     body = {
         "hook_event_name": spec["hermes"], "event": event,
         "tool_name": fields.get("tool_name"),
@@ -375,8 +405,6 @@ def build_stdin(row: dict, event: str, fields: dict) -> bytes:
     }
     data = json.dumps(body, ensure_ascii=False, default=str, allow_nan=False).encode("utf-8")
     if len(data) > MAX_STDIN_BYTES and body["tool_input"] is not None:
-        import hashlib
-
         raw = json.dumps(body["tool_input"], sort_keys=True, default=str).encode("utf-8")
         body["tool_input"] = {"truncated": True, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
         data = json.dumps(body, ensure_ascii=False, default=str, allow_nan=False).encode("utf-8")
@@ -402,9 +430,10 @@ def _redacted(text: str, limit: int) -> str:
 
 
 def evaluate(event: str, result: dict) -> dict:
-    """What a run's result means: ``{"block", "message", "error", "ignored", "exit_code"}``.
-    ``error`` is a failure reason (fail closed for a guard, open otherwise)."""
-    out = {"block": False, "message": None, "error": None, "ignored": None,
+    """What a run's result means: ``{"block", "message", "error", "ignored", "exit_code"}``, and for an
+    event whose hooks may do more, ``handled`` (``message`` is the answer) and ``rewrite`` (the new
+    text). ``error`` is a failure reason (fail closed for a guard, open otherwise)."""
+    out = {"block": False, "handled": False, "rewrite": None, "message": None, "error": None, "ignored": None,
            "exit_code": result.get("exit_code")}
     if "exit_code" not in result:                      # refused before a process existed
         out["error"] = str(result.get("reason") or "spawn_failed")
@@ -436,8 +465,8 @@ def evaluate(event: str, result: dict) -> dict:
     verb = None
     if directive is not None:
         verb = str(directive.get("action") or directive.get("decision") or "").strip().lower() or None
-    # Hermes's ``pre_verify`` scripts say "continue" for "do not end the turn yet".
-    if code == BLOCK_EXIT_CODE or verb == "block" or verb == "continue" and event == "verify.before_stop":
+    means = store.EVENTS[event]["verbs"].get(verb)
+    if code == BLOCK_EXIT_CODE or means == store.BLOCK:
         message = None
         if directive is not None:
             message = directive.get("message") or directive.get("reason")
@@ -447,21 +476,35 @@ def evaluate(event: str, result: dict) -> dict:
         out["error"] = None
         out["message"] = _redacted(str(message or ""), MESSAGE_CHARS) or DEFAULT_BLOCK_MESSAGE
         return out
-    if verb is not None:
-        # allow / approve / ask / modify / anything else: a hook only ever blocks.
-        out["ignored"] = verb if verb in ("allow", "approve", "ask", "modify", "continue") else "unknown"
+    if verb is not None and means is None:
+        # allow / approve / ask / modify / anything this event has no use for.
+        out["ignored"] = (verb if verb in ("allow", "approve", "ask", "modify", "continue", "handled", "rewrite")
+                          else "unknown")
     if code not in (0, None) and out["error"] is None:
         out["error"] = f"exit_{code}"
+    if out["error"] is not None or means is None:
+        return out
+    if means == store.HANDLED:
+        said = str(directive.get("message") or directive.get("reason") or "")
+        out.update(handled=True, message=_redacted(said, ANSWER_CHARS) + (" …" if len(said) > ANSWER_CHARS else ""))
+        return out
+    text = store.EVENTS[event]["text"]
+    new = directive.get(text)
+    if isinstance(new, str):
+        out["rewrite"] = _CONTROL.sub(" ", new)
+    else:
+        out["error"] = f"rewrite_without_{text}"
     return out
 
 
 # ── one run ────────────────────────────────────────────────────────────────────
 
-def _slot(blocking: bool) -> asyncio.Semaphore:
-    """``tool.before`` and observers each have their own slots, so observers never make a
-    tool call wait."""
+def _slot(kind: bool | str) -> asyncio.Semaphore:
+    """``tool.before`` (``True``) and observers (``False``) each have their own slots, so observers
+    never make a tool call wait; and so do commands and messages, so a burst of messages
+    makes neither a tool call nor a command wait."""
     loop = asyncio.get_running_loop()
-    key = (id(loop), blocking)
+    key = (id(loop), kind)
     if key not in _SLOTS:
         for stale in [k for k in _SLOTS if k[0] != id(loop)]:
             del _SLOTS[stale]
@@ -512,13 +555,18 @@ def _receipt(row: dict) -> dict:
 def _record(orch: Any, row: dict, event: str, run: dict) -> None:
     entry = {"at": round(time.time(), 3), "hook": row["id"], "name": row.get("name") or "", "event": event,
              **{k: run.get(k) for k in ("outcome", "reason", "exit_code", "duration_ms", "blocked",
-                                        "fail_open", "ignored", "tool", "test")}}
+                                        "fail_open", "ignored", "tool", "test")},
+             **{k: run[k] for k in ("about", "before_sha256", "after_sha256") if run.get(k)}}
     with _RUNS_LOCK:
         _RUNS.append(entry)
     store._audit(orch, f"hook:{row['id']}", "hook.run",
                  f"hook {row['id']} on {event}: {run.get('outcome')}"
                  + (f" ({run.get('reason')})" if run.get("reason") else ""),
                  {**{k: v for k, v in entry.items() if k != "at"}, **_receipt(row)})
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def recent_runs(limit: int = 50, hook: str | None = None) -> list[dict]:
@@ -528,13 +576,16 @@ def recent_runs(limit: int = 50, hook: str | None = None) -> list[dict]:
 
 
 async def run_hook(row: dict, event: str, fields: dict, *, orch: Any = None, test: bool = False,
-                   timeout_s: int | None = None) -> dict:
-    """Run one hook once and say what it meant. Never raises; always audited."""
+                   timeout_s: int | None = None, accept: Callable[[str], str | None] | None = None) -> dict:
+    """Run one hook once and say what it meant. Never raises; always audited. *accept* says why
+    the caller cannot take a replaced text, or None; without it any is taken (a test run)."""
     orch = _orch(orch)
     started = time.monotonic()
     run: dict = {"outcome": "ok", "reason": None, "exit_code": None, "blocked": False, "fail_open": False,
                  "ignored": None, "tool": fields.get("tool_name") if event.startswith("tool.") else None,
-                 "test": test, "message": None}
+                 "test": test, "message": None, "rewrite": None}
+    if (text_field := store.EVENTS.get(event, {}).get("text")) is not None:
+        run["about"] = str(fields.get(store.EVENTS[event]["matcher"]) or "")[:100]
     result: dict = {}
     try:
         refusal = _gate(row, orch, event, timeout_s)
@@ -543,7 +594,7 @@ async def run_hook(row: dict, event: str, fields: dict, *, orch: Any = None, tes
         else:
             stdin = build_stdin(row, event, fields)
             limit = _limit(row, timeout_s)
-            async with _slot(event in store.BLOCKING_EVENTS):
+            async with _slot(event if text_field else event in store.BLOCKING_EVENTS):
                 # It may have waited for its slot: what was switched off meanwhile starts nothing.
                 stopped = _stop_reason(row, orch)
                 result = ({"ok": False, "reason": stopped} if stopped is not None
@@ -559,6 +610,11 @@ async def run_hook(row: dict, event: str, fields: dict, *, orch: Any = None, tes
     off = result.get("reason") if result.get("reason") in OFF_STATES else None
     meaning = evaluate(event, result) if off is None else {"block": False, "error": None, "ignored": None,
                                                            "exit_code": result.get("exit_code")}
+    new = meaning.get("rewrite")
+    if new is not None and new == str(fields.get(text_field) or ""):
+        new = None                                      # nothing changed
+    elif new is not None and accept is not None and (why := accept(new)) is not None:
+        new, meaning["error"] = None, f"rewrite_{why}"
     run["exit_code"] = meaning["exit_code"]
     run["ignored"] = meaning["ignored"]
     if off is not None:
@@ -577,6 +633,11 @@ async def run_hook(row: dict, event: str, fields: dict, *, orch: Any = None, tes
                                                  f"{meaning['error']}")
             else:
                 run["fail_open"] = True
+    elif meaning.get("handled"):
+        run.update(outcome="handled", message=meaning["message"])
+    elif new is not None:
+        run.update(outcome="rewritten", rewrite=new, before_sha256=_sha256(str(fields.get(text_field) or "")),
+                   after_sha256=_sha256(new))
     run["duration_ms"] = int((time.monotonic() - started) * 1000)
     if test:
         run["stdout"] = _redacted(str(result.get("stdout") or ""), EXCERPT_CHARS * 4)
@@ -669,6 +730,54 @@ async def before_stop(*, orch: Any = None, **fields: Any) -> dict:
     return verdict
 
 
+async def decide(event: str, fields: dict, *, accept: Callable[[str], str | None] = lambda _text: "not_taken",
+                 orch: Any = None) -> dict:
+    """Run the active ``command.before`` or ``message.before`` hooks for *fields*, in order, until
+    one stops it or answers for it. A hook reads the text as the ones before it left it.
+
+    Returns ``{"verb", "message", "text", "hook", "name", "failed", "asked", "changed_by"}``: ``verb`` is
+    :data:`store.BLOCK`, :data:`store.HANDLED`, or None (it goes on, with ``text``). ``failed`` says that
+    nobody decided to stop it: a guard, or the list of hooks, could not do its work. ``asked`` is
+    whether any hook was asked, which took time. *accept* says why a replaced text cannot be taken; a
+    hook that did not read the whole text as it is (``<text>_exact``) can never replace it."""
+    _remember_loop()
+    spec = store.EVENTS[event]
+    key = spec["text"]
+    text = str(fields.get(key) or "")
+    verdict: dict = {"verb": None, "message": None, "text": text, "hook": None, "name": None, "failed": False,
+                     "asked": False, "changed_by": []}
+    about = str(fields.get(spec["matcher"]) or "")
+    try:
+        rows = store.active_for(event, about, strict=True)
+    except store.StoreUnreadable:
+        if _off_state(_orch(orch)) is not None:
+            return verdict
+        store._audit(_orch(orch), "hooks", "hook.store_unreadable", f"the hook store cannot be read; {event} was stopped", {})
+        return {**verdict, "verb": store.BLOCK, "failed": True, "name": "hook store",
+                "message": "The owner hook store cannot be read, so its guards cannot run; "
+                           "fix or remove <data>/hooks/hooks.json."}
+    started = time.monotonic()
+    for row in rows:
+        name, remaining = row.get("name") or row["id"], DECIDE_BUDGET_S - (time.monotonic() - started)
+        verdict["asked"] = True
+        if remaining < 1:
+            run = {"outcome": "skipped", "reason": "hook_budget_exceeded", "blocked": row["guard"], "about": about[:100],
+                   "message": f"Owner hook {name} failed closed: hook_budget_exceeded"}
+            _record(_orch(orch), row, event, run)
+        else:
+            exact = await asyncio.to_thread(shown_text, verdict["text"])
+            run = await run_hook(row, event, {**fields, key: verdict["text"]}, orch=orch, timeout_s=int(remaining),
+                                 accept=accept if exact[1] else lambda _text: "of_a_text_it_did_not_read_whole")
+        if run["blocked"]:
+            return {**verdict, "verb": store.BLOCK, "message": run["message"], "hook": row["id"], "name": name,
+                    "failed": run["outcome"] != "blocked"}
+        if run["outcome"] == "handled":
+            return {**verdict, "verb": store.HANDLED, "message": run["message"], "hook": row["id"], "name": name}
+        if run.get("rewrite") is not None:
+            verdict.update(text=run["rewrite"], changed_by=[*verdict["changed_by"], name])
+    return verdict
+
+
 def observe(event: str, **fields: Any) -> int:
     """Hand an event to the active hooks that watch it, without waiting. Safe from any
     thread; never raises. Returns how many runs were scheduled.
@@ -738,5 +847,5 @@ def status() -> dict:
             "dropped_observations": _STATE["dropped"] + _LANES.dropped}
 
 
-__all__ = ["BLOCK_EXIT_CODE", "aclose", "backlog", "before_stop", "before_tool", "build_stdin", "drain", "evaluate", "intent_log", "observe",
+__all__ = ["BLOCK_EXIT_CODE", "aclose", "backlog", "before_stop", "before_tool", "build_stdin", "decide", "drain", "evaluate", "intent_log", "observe",
            "recent_runs", "run_hook", "status", "withdraw"]

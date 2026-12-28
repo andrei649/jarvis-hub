@@ -253,6 +253,7 @@ class ChannelInboxStore(JsonStore):
             # H120: the provider's id for this message (adapter-supplied), so a
             # redelivery of it can be recognised by the reply queue.
             taint_fields["provider_id"] = metadata.get("provider_id")
+            taint_fields["hook"] = metadata.get("hook")
         rec = self._public({
             "id": message_id,
             "thread_id": thread_id,
@@ -306,7 +307,18 @@ class ChannelInboxStore(JsonStore):
         provider_id = _provider_id(message.get("provider_id"))
         if provider_id and out["direction"] == "in":
             out["provider_id"] = provider_id
+        hook = _hook_note(message.get("hook"))
+        if hook is not None and out["direction"] == "in":
+            out["hook"] = hook
         return out
+
+
+def _hook_note(value: Any) -> dict | None:
+    """H080: what a hook of the owner's made of this message: ``did`` (``dropped``, ``failed`` when a hook
+    that had to look at it could not, or ``rewritten``), ``by`` whom, and the words that went on instead."""
+    if not isinstance(value, dict) or value.get("did") not in ("dropped", "failed", "rewritten"):
+        return None
+    return {"did": value["did"], "by": str(value.get("by") or "")[:80], "text": str(value.get("text") or "")[:_MAX_TEXT]}
 
 
 def _reply_metadata(channel: str, metadata: dict[str, Any]) -> dict:

@@ -282,6 +282,9 @@ class SlashCommand:
     #: H243: the values of a ``<name>`` in ``usage``, by that name: a function of the running hub
     #: (``command_fills``). ``usage`` itself says the rest: a bare word is typed as it stands.
     fills: Mapping[str, Callable[[Any], Any]] = field(default_factory=dict, compare=False, repr=False)
+    #: H080: its words are text for a reader or a model, and none of them chooses what Nerva does,
+    #: approves or sends. Only then may the owner's ``command.before`` hook replace them.
+    free_text: bool = False
 
     @property
     def summary(self) -> str:
@@ -305,6 +308,8 @@ class CommandOutcome:
     #: H443: a hub command that is not on that list, and whose handler did not say it quotes
     #: anyone (:func:`note_outside_words`).
     unlisted: bool = False
+    #: H080: the reply holds words that a hook of the owner's printed.
+    quotes_a_program: bool = False
 
     @property
     def taint(self) -> str | None:
@@ -312,6 +317,8 @@ class CommandOutcome:
         not. A refusal, an unknown command and a request put in a queue are fixed sentences."""
         from .learning.memory_proposals import COMMAND_REPLY, COMMAND_UNPROVEN
 
+        if self.quotes_a_program:
+            return COMMAND_REPLY
         if self.own_words or self.status in ("refused", "unknown", "queued"):
             return None
         return COMMAND_UNPROVEN if self.unlisted else COMMAND_REPLY
@@ -525,6 +532,22 @@ class CommandRegistry:
         oversized = _oversized(name, text)
         if oversized is not None:
             return self._observed(oversized)
+        from . import command_hooks
+
+        # H080: the owner's hooks, once the sender may run it and before anything of it runs.
+        asked = await command_hooks.ask(command.name.lower(), args, orch=orch, principal=principal,
+                                        may_rewrite=command.free_text)
+        if asked.outcome is not None:
+            return self._observed(asked.outcome)
+        if asked.waited:
+            # That took time: what allowed the sender may be gone.
+            denied = await refusal(self, name, orch=orch, principal=principal)
+            if denied is not None:
+                return self._observed(denied)
+        if asked.changed_by:
+            args, text = asked.args, f"/{name} {asked.args}"
+            if (oversized := _oversized(name, text)) is not None:
+                return self._observed(oversized)
         if name == "resume" and args:
             return self._observed(CommandOutcome(
                 name, "refused", say("/resume and /unpause take no arguments. To continue a chat, use /open <title or ID>. Emergency stop unchanged.",
@@ -540,17 +563,18 @@ class CommandRegistry:
             from .command_source import source_for_dispatch
 
             source = source_for_dispatch(text=text, principal=principal, orch=orch)
-            self._started(command)
+            self._started(command.name)
             form = _REPLY_FORM.get()
             if command.literal and form is not None:
                 form["literal"] = True
             quoted: list[bool] = []
             watch = _OUTSIDE_WORDS.set(quoted)
             try:
-                result = command.handler(CommandContext(orch=orch, principal=principal, name=name, args=args,
-                                                        source=source, raw_text=text, agent=agent))
-                if inspect.isawaitable(result):
-                    result = await result
+                with command_hooks.asked_about(command.name.lower()):
+                    result = command.handler(CommandContext(orch=orch, principal=principal, name=name, args=args,
+                                                            source=source, raw_text=text, agent=agent))
+                    if inspect.isawaitable(result):
+                        result = await result
             finally:
                 _OUTSIDE_WORDS.reset(watch)
             from .plan_commands import TurnRewrite
@@ -560,6 +584,11 @@ class CommandRegistry:
                     return self._observed(CommandOutcome(name, "refused", say("Nothing changed.",
                         "Nu s-a schimbat nimic.")))
                 return self._observed(CommandOutcome(name, "continue", result.reply, continuation=result))
+            if asked.changed_by:
+                # The words the hook put there may be anybody's, and the owner is told of them.
+                told = say(f"(Your hook “{asked.changed_by[-1]}” changed what this command read to: {args})",
+                           f"(Hook-ul „{asked.changed_by[-1]}” a schimbat ce a citit comanda în: {args})")
+                return self._observed(CommandOutcome(name, "answered", f"{result}\n\n{told}", quotes_a_program=True))
             own = not quoted and (command.name in OWN_WORDS or isinstance(result, HubWords))
             return self._observed(CommandOutcome(name, "answered", str(result), own_words=own,
                                                  unlisted=not own and not quoted))
@@ -570,9 +599,9 @@ class CommandRegistry:
                                                  own_words=True))
 
     @staticmethod
-    def _started(command: SlashCommand) -> None:
-        """Observe entry into a registered handler without granting an extension control."""
-        canonical = command.name
+    def _started(canonical: str) -> None:
+        """Observe entry into a registered handler, or into a fixed quick command of the owner's, by
+        the name it is configured under, without granting an extension control."""
         if type(canonical) is not str or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", canonical):
             return
         canonical = canonical.lower()
@@ -2415,7 +2444,7 @@ def build_default_registry() -> CommandRegistry:
     registry.register(SlashCommand("sessions", "the five most recent sessions, and this one; find, pin and archive others",
                                    _list_sessions, usage=session_verbs_usage))
     registry.register(SlashCommand("title", "show or rename this conversation", _rename,
-                                   tier=ADMIN, usage="[<new name>]"))
+                                   tier=ADMIN, usage="[<new name>]", free_text=True))
     registry.register(SlashCommand("new", "start a fresh conversation and save this one", _session_change,
                                    tier=ADMIN, usage="[<title>]"))
     registry.register(SlashCommand("reset", "same as /new", _session_change, tier=ADMIN, usage="[<title>]"))
@@ -2435,7 +2464,7 @@ def build_default_registry() -> CommandRegistry:
                                    insights_command, tier=ADMIN, usage="[<days>]"))
     registry.register(SlashCommand("recap", "this conversation's last exchanges, with no model call", _recap, usage="[<exchanges>]"))
     registry.register(SlashCommand("btw", "ask a side question about this conversation; nothing is added to it",
-                                   _btw, usage="<question>"))
+                                   _btw, usage="<question>", free_text=True))
     registry.register(SlashCommand("steer", "send mid-turn guidance to a running turn in this conversation",
                                    _steer, tier=ADMIN, usage="<instruction>"))
     registry.register(SlashCommand("redirect", "stop the answer being written here and go on with your message at once",
@@ -2472,8 +2501,8 @@ def build_default_registry() -> CommandRegistry:
     registry.register(SlashCommand("reasoning", "how hard the model thinks here, and whether you see it",
                                    reasoning_command, tier=ADMIN, usage=REASONING_USAGE))
     registry.register(SlashCommand("learn", "draft a skill from this conversation, for you to edit and approve",
-                                   learn_command, tier=ADMIN, usage=LEARN_USAGE, literal=True))
-    registry.register(SlashCommand("refine", "review this conversation now for memories and skill changes", _refine, tier=ADMIN, usage="[<focus>]"))
+                                   learn_command, tier=ADMIN, usage=LEARN_USAGE, literal=True, free_text=True))
+    registry.register(SlashCommand("refine", "review this conversation now for memories and skill changes", _refine, tier=ADMIN, usage="[<focus>]", free_text=True))
     registry.register(SlashCommand("memory", "memory writes waiting for your approval: pending, approve, reject, approval",
                                    _memory, tier=ADMIN, usage="pending | approve <id|all> | reject <id|all> [<reason>] | approval [on|off]",
                                    literal=True))

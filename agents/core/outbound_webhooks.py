@@ -128,6 +128,7 @@ _WORDS = {
     "task.claimed": "a card of the board is taken: its id, board and agent",
     "task.completed": "a card of the board is done: its id, board and agent",
     "task.blocked": "a card of the board is blocked: its id, board and agent",
+    "reaction.changed": "somebody put an emoji on a message, or took one away: which ones",
 }
 
 

@@ -3051,6 +3051,8 @@ class Orchestrator:
             # on the cold path, inside the turn.
             denied = (None if observe_only or not self._route_busy(source)
                       else await self._slash_access_denial(text, reset_trigger=self._reset_trigger(text)))
+            if denied is None and not observe_only:
+                denied = await self._session_command_held(text, source)      # H080
             if pending is not None and not observe_only and denied is None:
                 command_reply = await pending.command(source, text, kwargs)
                 if command_reply is not None:
@@ -3093,7 +3095,7 @@ class Orchestrator:
                 reset = service.reset_requested(text)
                 change, malformed = self._channel_session_change(text, reset=reset)
                 if denied is not None:
-                    turn_sign.ended(turn_sign.NOT_DONE)
+                    turn_sign.command_ended(denied.status)
                     response = denied.reply
                 elif (reset or change or malformed) and not observe_only and not current_principal().admin:
                     turn_sign.ended(turn_sign.NOT_DONE)
@@ -3172,6 +3174,24 @@ class Orchestrator:
             _reset_trigger_turn.reset(reset_trigger_token)
             reset_turn_principal(principal_token)
             reset_action_origin(origin_token)
+
+    async def _session_command_held(self, text: str, source: SessionSource):
+        """H080: what the owner's ``command.before`` hooks make of a channel message that changes the
+        conversation (``/new``, one of the owner's reset triggers, ``/undo``…): the outcome that ends it,
+        or None. Such a command never comes to the registry, which asks about every other one."""
+        if current_principal().admin is not True:
+            return None                 # refused where it is judged; a hook hears of no refused command
+        from .command_hooks import ask_about
+
+        reset = self._reset_trigger(text)
+        if not reset and self._channel_session_change(text, reset=False)[0] is None:
+            return None
+        parsed = CommandRegistry.parse(text)
+        named = parsed is not None and (not reset or parsed[0] in {"new", "reset"})
+        shared = (shares_conversation(self.get_setting, source)
+                  or not (source.thread_id or source.sender or source.client_id))
+        return await ask_about(text if named else "/new", orch=self, principal=current_principal(),
+                               session=self._channel_session_now(source, shared))
 
     def _is_command(self, text: str) -> bool:
         registry = getattr(self, "commands", None)
@@ -3612,6 +3632,12 @@ class Orchestrator:
                 # H343: a project's skill that waits is not "unknown": say what it waits for.
                 held = "" if preload else project_skills.held_answer(text, taken=self._command_name_taken)
                 return (CommandOutcome("skill", "refused", held), False) if held else (None, False)
+            if not preload:
+                from .command_hooks import ask_about_skills
+
+                stopped = await ask_about_skills(inv.skill_names, inv.instruction, orch=self, principal=current_principal())      # H080
+                if stopped is not None:
+                    return stopped, False
             answer = slash_load.begin_load(inv, loader, owner=True, agent=agent_override or "",
                                            session=str(self.session_id or ""),
                                            template_vars=self.get_setting(TEMPLATE_VARS_SETTING, {}))
@@ -3660,8 +3686,12 @@ class Orchestrator:
                      "(/bundles lists them; /<name> works too when no command has that name).")
             return CommandOutcome(skill_bundles.EXPLICIT_COMMAND, "refused" if inv.named else "answered",
                                   reply, own_words=True), False
+        from .command_hooks import ask_about_skills
         from .skills.template_vars import SETTING as TEMPLATE_VARS_SETTING
 
+        held = await ask_about_skills([inv.bundle.slug], inv.instruction, orch=self, principal=current_principal())      # H080
+        if held is not None:
+            return held, False
         answer = skill_bundles.begin_load(inv, loader, session=str(self.session_id or ""), agent=agent_override or "",
                                           template_vars=self.get_setting(TEMPLATE_VARS_SETTING, {}))
         if answer is not None:
@@ -3745,6 +3775,11 @@ class Orchestrator:
                 f"{command} is an owner command — send it from the owner's channel or with an admin token.")
         if refused is not None:
             return refused
+        from .command_hooks import ask_about
+
+        held = await ask_about(text, orch=self, principal=current_principal(), session=base)      # H080
+        if held is not None:
+            return held.reply
         from .foreign_history import ForeignHistoryRefused
         from .memory.manager import RewindRefused
         from .session_continuation import ContinuationRefused

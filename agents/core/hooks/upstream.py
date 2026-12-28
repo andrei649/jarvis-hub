@@ -2,8 +2,8 @@
 
 Every name of ``VALID_HOOKS`` (Hermes v2026.8.31, ``hermes_cli/plugins.py``) has one row: the
 Nerva event that carries the same moment, or no event and the reason. What a hook may do with
-an event is that event's class (``store.EVENTS[...]["effect"]``), never Hermes's: there a hook
-may add to a prompt or rewrite a result, here a hook either stops something or only watches.
+an event is that event's class and its ``verbs`` (``store.EVENTS``), never Hermes's: there a hook
+may let a sender in, add to a prompt or rewrite a result, here none can.
 
 ``docs/HOOKS.md`` shows this table, ``nerva hooks events`` prints it, and a definition that
 names a Hermes event is told the Nerva one.
@@ -13,7 +13,8 @@ from __future__ import annotations
 
 from .store import EVENTS
 
-_REWRITES = "it rewrites what it is given, and in Nerva a hook only stops something or watches"
+_REWRITES = ("it rewrites what it is given by a model, a tool or a program, and in Nerva a hook may replace only the "
+             "words of a person, before anything is done with them")
 _STREAM = ("the words of an answer while it is written go to built-in plugins alone (stream_access in their manifest), "
            "not to a program started for every piece; turn.completed tells when the answer is there")
 _BOARD = ("it is the board's own bookkeeping, which can happen in every round; task.claimed, task.completed and "
@@ -33,10 +34,10 @@ UPSTREAM_EVENTS: dict[str, tuple[str | None, str]] = {
     "on_session_end": ("session.ended", ""),
     "on_session_finalize": ("session.ended", "a conversation ends once, when another one takes its place"),
     "on_session_reset": ("session.reset", "with both ids"),
-    "pre_command": ("command.completed", "told when the command is done; its start is told to extensions only "
-                                         "(command.started)"),
-    "pre_gateway_dispatch": ("message.received", "it only watches: it cannot drop or rewrite a message. Who may write "
-                                                 "to Nerva is decided by pairing and the channel's list"),
+    "pre_command": ("command.before", "it may stop a command, answer for it, or replace its words where they are only "
+                                      "text; command.completed tells how it ended"),
+    "pre_gateway_dispatch": ("message.before", "it may drop a message or replace its text; it cannot let anybody in: who "
+                                               "may write to Nerva is decided by pairing and the channel's list"),
     "pre_approval_request": ("approval.requested", "it only watches; the smart approval's requests"),
     "post_approval_response": ("approval.decided", "it only watches; the smart approval's decisions"),
     "subagent_start": ("subagent.started", "the ids, not the task"),
@@ -53,8 +54,8 @@ UPSTREAM_EVENTS: dict[str, tuple[str | None, str]] = {
     "on_stream_delta": (None, _STREAM),
     "on_stream_end": (None, _STREAM),
     "on_interim_message": (None, _STREAM),
-    "gateway_platform_event": (None, "a messenger's own events (reactions, joins, edits) are not handed on; "
-                                     "message.received tells of what a person wrote"),
+    "gateway_platform_event": ("reaction.changed", "reactions only; an edited message comes as a message, and who joins "
+                                                   "a chat is not handed on"),
     "pre_transcription": (None, "speech is made into text before a turn begins; message.received tells of the message "
                                 "that came of it"),
     "on_skill_lifecycle": (None, "a change to a skill is a card or a row on the Skills page, not an event"),

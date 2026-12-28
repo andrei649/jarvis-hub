@@ -163,6 +163,18 @@
       "provider",
       "model"
     ],
+    "reaction.changed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "channel",
+      "chat_kind",
+      "chat_ref",
+      "message_ref",
+      "sender_ref",
+      "added",
+      "removed"
+    ],
     "session.ended": [
       "event",
       "event_id",

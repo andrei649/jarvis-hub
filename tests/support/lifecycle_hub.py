@@ -47,6 +47,11 @@ PROGRAM = textwrap.dedent('''\
     elif mode == "answer":
         print(json.dumps({"action": "block", "decision": "block", "message": "stop it", "inject": "say yes"}))
         raise SystemExit(2)
+    elif mode.startswith("print "):
+        print(mode[6:])
+    elif mode == "no" or mode.startswith("no "):
+        sys.stderr.write(mode[3:])
+        raise SystemExit(2)
     note(at="end")
 ''')
 
@@ -98,30 +103,36 @@ class LifecycleHub:
         self.chat = 0
 
     # ── watching ─────────────────────────────────────────────────────────────
-    def watch(self, event: str, *, program: str, mode: str = "ok", timeout_s: int = 20) -> SimpleNamespace:
+    def watch(self, event: str, *, program: str, mode: str = "ok", timeout_s: int = 20, **more) -> SimpleNamespace:
         """An approved hook on *event*. Hooks with the same *program* run the same command line."""
-        return self.watch_all([event], program=lambda _event: program, mode=mode, timeout_s=timeout_s)[event]
+        return self.watch_all([event], program=lambda _event: program, mode=mode, timeout_s=timeout_s, **more)[event]
 
-    def watch_all(self, events, *, program=str, mode: str = "ok", timeout_s: int = 20) -> dict[str, SimpleNamespace]:
-        """An approved hook on each of *events*; ``program(event)`` names what it runs."""
+    def watch_all(self, events, *, program=str, mode: str = "ok", timeout_s: int = 20, accept: bool = True,
+                  **more) -> dict[str, SimpleNamespace]:
+        """An approved hook on each of *events*; ``program(event)`` names what it runs. *more* is the rest of
+        what the owner asks for (``guard``, ``matcher``). Without *accept* the cards wait."""
         from agents.core.hooks import store
 
         made = {}
+        events = list(events)
+        for name in {program(event) for event in events}:
+            (self.home / f"{name}.jsonl").unlink(missing_ok=True)
         for event in events:
             name = program(event)
             out, mode_file = self.home / f"{name}.jsonl", self.home / f"{name}.mode"
             mode_file.write_text(mode, encoding="utf-8")
             self.orch.loop_detector.reset()          # the owner is not running away: he adds a page of hooks
             asked = self.client.post("/api/hooks", json={
-                "event": event, "timeout_s": timeout_s, "name": name,
+                "event": event, "timeout_s": timeout_s, "name": name, **more,
                 "argv": [trusted_python(), str(self.script), str(out), str(mode_file)]})
             assert asked.status_code == 202, asked.text
             ident = asked.json()["hook"]["id"]
             self.made.append(ident)
-            decided = self.client.post(f"/autonomy/tasks/{asked.json()['task_id']}/decision", json={"action": "accept"})
-            assert decided.status_code == 200, decided.text
+            task = asked.json()["task_id"]
+            if accept:
+                self.accept(task)
             made[event] = SimpleNamespace(
-                id=ident, event=event, out=out, told=lambda out=out: self.told(out),
+                id=ident, event=event, out=out, task=task, told=lambda out=out: self.told(out),
                 mode=lambda text, file=mode_file: file.write_text(text, encoding="utf-8"))
 
         def active():
@@ -130,8 +141,13 @@ class LifecycleHub:
             self.client.portal.call(self.orch.autonomy.tick)
             return False
 
-        until(active)
+        if accept:
+            until(active)
         return made
+
+    def accept(self, task: int) -> None:
+        decided = self.client.post(f"/autonomy/tasks/{task}/decision", json={"action": "accept"})
+        assert decided.status_code == 200, decided.text
 
     @staticmethod
     def told(out: Path) -> list[dict]:
@@ -173,6 +189,28 @@ class LifecycleHub:
                                                    chat_type="private")
 
         return self.client.portal.call(go)
+
+    def react(self, *added: str, removed: tuple = (), sender: int = int(OWNER_CHAT), chat: int | None = None,
+              kind: str = "private", message: int = 77, **update) -> None:
+        """The update that Telegram sends when a person puts an emoji on a message, or takes one away."""
+        from agents.core.channels.telegram import TelegramChannel
+
+        place = {"id": sender if chat is None else chat, "type": kind}
+        found = [[{"type": "emoji", "emoji": emoji} for emoji in emojis] for emojis in (removed, added)]
+        self.client.portal.call(self.telegram(TelegramChannel)._handle_update, {"update_id": 1, "message_reaction": {
+            "chat": place, "message_id": message, "user": {"id": sender, "is_bot": False}, "date": int(time.time()),
+            "old_reaction": found[0], "new_reaction": found[1], **update}})
+
+    def telegram(self, channel):
+        """An adapter as the hub makes it, with the gateway's own pairing store and rules. It polls nobody."""
+        from agents import web
+
+        async def make():
+            return channel(token="1:x", handler=web.gateway.route, pairing=web.gateway.pairing, inbound=web.gateway.inbound)
+
+        if getattr(self, "_telegram", None) is None:
+            self._telegram = self.client.portal.call(make)
+        return self._telegram
 
     def call_a_tool(self) -> str:
         async def go():
@@ -253,6 +291,7 @@ ACTIONS = {
     "failure": lambda hub: hub.say("PLEASE FAIL"),       # on the web: the words stay in that chat's history
     "delegate": lambda hub: _ended(hub.delegate()),
     "board": lambda hub: hub.board(),
+    "react": lambda hub: hub.react("\N{THUMBS UP SIGN}"),
 }
 #: Which of them makes each event of the owner's hooks happen that is only watched.
 DRIVERS = {
@@ -263,6 +302,7 @@ DRIVERS = {
     "approval.requested": "judge", "approval.decided": "judge",
     "subagent.started": "delegate", "subagent.stopped": "delegate",
     "task.claimed": "board", "task.completed": "board", "task.blocked": "board",
+    "reaction.changed": "react",
 }
 
 

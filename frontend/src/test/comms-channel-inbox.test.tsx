@@ -195,6 +195,22 @@ describe('CommsMode — the whole message and the earlier replies are readable b
     expect(screen.getByText(/an answer to them may be missing/i)).toBeTruthy();
   });
 
+  it('says what a hook of the owner made of a message, and shows both texts of a changed one', async () => {
+    const view = render(<CommsMode t={t} />);
+    await screen.findByText(LONG);
+    threads['telegram:abc'] = { thread: { count: 3 }, messages: [
+      message('m1', 'in', 'Buy a boat', { hook: { did: 'dropped', by: 'sieve', text: '' } }),
+      message('m2', 'in', 'Buna', { hook: { did: 'rewritten', by: 'translator', text: 'Hello' } }),
+      message('m4', 'in', 'Good night', { hook: { did: 'failed', by: '', text: '' } }),
+    ] };
+    show([row({ newest_id: 'm4' })]);
+    view.rerender(<CommsMode t={{ ...t }} />);
+    const dropped = await screen.findByText('Your hook “sieve” dropped this message: Nerva did not read it.');
+    expect(dropped.closest('article').textContent).toContain('Buy a boat');
+    expect(screen.getByText('Your hook “translator” changed this message. Nerva read: Hello').closest('article').textContent).toContain('Buna');
+    expect(screen.getByText('A hook of yours could not check this message, so Nerva did not read it.')).toBeTruthy();
+  });
+
   it('says what is not in the thread, and in a group that it holds one sender only', async () => {
     const view = render(<CommsMode t={t} />);
     await screen.findByText(LONG);

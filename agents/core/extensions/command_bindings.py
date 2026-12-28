@@ -172,6 +172,7 @@ class ExtensionCommandBindings:
                     usage="<arguments>" if requires_args else "[arguments]",
                     aliases=aliases,
                     requires_args=requires_args,
+                    free_text=True,         # what the sandboxed code does with them, it does in the sandbox
                 )
                 binding[0] = command
                 # Record before register: a hostile/partial registry wrapper may

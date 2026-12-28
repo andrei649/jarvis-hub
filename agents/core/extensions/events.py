@@ -28,9 +28,9 @@ that something happened. Four properties make that different in kind from a hook
 * **It ends with the agreement.** `cancel` drops what waits for an extension and ends the
   delivery that runs; the runtime calls it when the extension is deactivated.
 
-Every event here is of the ``observe`` class (:data:`EFFECT`). The two that decide,
-``tool.before`` and ``verify.before_stop``, exist for the owner's own hooks only
-(``hooks.store.EVENTS``) and cannot be declared by an extension.
+Every event here is of the ``observe`` class (:data:`EFFECT`). Those that decide
+(``tool.before``, ``verify.before_stop``, ``command.before`` and ``message.before``) exist for the
+owner's own hooks only (``hooks.store.EVENTS``) and cannot be declared by an extension.
 
 The cost of that isolation is real and worth naming: one container per delivered
 event. This is not a hot-path hook system and is not trying to be one.
@@ -77,6 +77,7 @@ FIELDS: dict[str, tuple[str, ...]] = {
     "task.claimed": ("task_id", "board", "agent_id", "run_id"),
     "task.completed": ("task_id", "board", "agent_id", "run_id"),
     "task.blocked": ("task_id", "board", "agent_id", "run_id"),
+    "reaction.changed": ("channel", "chat_kind", "chat_ref", "message_ref", "sender_ref", "added", "removed"),
 }
 #: What an extension can do with any of them: see it. ``hooks.store`` names the other class.
 EFFECT = "observe"
@@ -365,7 +366,7 @@ OWNER_HOOK_EVENTS = {
     "approval.smart.decided": "approval.decided",
     **{name: name for name in (
         "message.received", "turn.completed", "session.reset", "model.requested", "model.completed", "model.failed",
-        "subagent.started", "subagent.stopped", "task.claimed", "task.completed", "task.blocked")},
+        "subagent.started", "subagent.stopped", "task.claimed", "task.completed", "task.blocked", "reaction.changed")},
 }
 
 

@@ -579,7 +579,8 @@ capability token and a hash-pinned script. Autonomous local kernel development i
 owner-authorized; these broader mechanisms remain unimplemented in this observer
 bus. Their absence remains a functional gap, not an active scope exclusion.
 
-Every event has one class. The two that may **stop** something, `tool.before` and `verify.before_stop`, exist only
+Every event has one class. Those that may **stop** or change something (`tool.before`, `verify.before_stop`,
+`command.before` and `message.before`) exist only
 for the owner's own hooks (`docs/HOOKS.md`), each approved by hand; a manifest that declares one is refused. Every
 event below is only **watched**.
 
@@ -600,7 +601,7 @@ event below is only **watched**.
 
 | event | fields | raised at |
 |---|---|---|
-| `command.started` | `command` | immediately before an admitted registered handler; canonical name only, never arguments, sender or reply; unknown, refused and quick-exec commands do not emit |
+| `command.started` | `command` | immediately before an admitted registered handler or a fixed quick command of the owner's; the name it is configured under only, never arguments, sender or reply; unknown and refused commands do not emit |
 | `command.completed` | `command`, `status` | `CommandRegistry.dispatch` — the **reply never goes**, and an *unknown* command is not observed at all, because its "name" is whatever the sender typed |
 | `session.started` | `session_id` | when a conversation begins: `/new` and every change that opens a new one, a conversation that is cleared, the first message of a messenger chat, a guest's, an editor's or a caller's own conversation. Those the hub opens for itself (as it starts, for a job's run, for a worktree) are not told |
 | `session.ended` | `session_id` | the same boundary, emitted before `session.started` |
@@ -618,6 +619,7 @@ event below is only **watched**.
 | `task.claimed` | `task_id`, `board`, `agent_id`, `run_id` | when the hub takes a card of the board for work; never the card's text |
 | `task.completed` | `task_id`, `board`, `agent_id`, `run_id` | when the card is completed |
 | `task.blocked` | `task_id`, `board`, `agent_id`, `run_id` | when it is blocked; never the reason |
+| `reaction.changed` | `channel`, `chat_kind`, `chat_ref`, `message_ref`, `sender_ref`, `added`, `removed` | when a person Nerva answers puts an emoji on a Telegram message or takes one away; the references mean nothing outside this hub and change when it restarts; never the message |
 
 Each event costs one container, so declare the `model` events only when you need them: a turn can make several
 requests.

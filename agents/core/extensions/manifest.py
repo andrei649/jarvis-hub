@@ -23,7 +23,7 @@ CAPABILITIES = frozenset({"tools", "commands", "events.observe", "channels"})
 EVENTS = frozenset({"command.started", "command.completed", "session.started", "session.ended", "tool.completed",
                     "approval.smart.requested", "approval.smart.decided", "message.received", "turn.completed",
                     "session.reset", "model.requested", "model.completed", "model.failed", "subagent.started",
-                    "subagent.stopped", "task.claimed", "task.completed", "task.blocked"})
+                    "subagent.stopped", "task.claimed", "task.completed", "task.blocked", "reaction.changed"})
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 #: H091 - a channel of a package is always addressed as ``ext-<extension>-<channel>``, so it can never
 #: take the name of a channel Nerva ships. The key of a conversation holds 32 characters of a channel's

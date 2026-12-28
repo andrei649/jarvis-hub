@@ -482,7 +482,8 @@ def hook_lines(task: dict) -> list[str]:
     files = [f"{row.get('path')} · {row.get('size')} bytes · sha256 {row.get('sha256')}"
              for row in view.get("files") or [] if isinstance(row, dict)]
     rows = [("what", view.get("action")), ("runs on", f"{view.get('event')}: {view.get('event_doc')}"),
-            ("for tools", view.get("matcher")), ("command", view.get("command")),
+            ({"command.before": "for commands", "message.before": "for channels"}.get(view.get("event"), "for tools"),
+             view.get("matcher")), ("command", view.get("command")),
             *(("file it runs", row) for row in files), ("time limit", f"{view.get('timeout_s')} seconds"),
             ("takes the place of", view.get("replaces")), ("effect", view.get("effect"))]
     return [line for name, value in rows if value for line in (f"{name}:", GUTTER + card_safe(value))]

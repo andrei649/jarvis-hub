@@ -73,7 +73,8 @@ def test_every_hermes_event_has_its_nerva_event_or_the_reason_there_is_none():
         assert event in store.EVENTS if event else len(note) > 20, name
     # The name that a ported script reads on stdin leads back to the same event.
     for event, spec in store.EVENTS.items():
-        assert UPSTREAM_EVENTS[spec["hermes"]][0] == event
+        # command.completed keeps the name that its scripts read before command.before existed.
+        assert UPSTREAM_EVENTS[spec["hermes"]][0] == ("command.before" if event == "command.completed" else event)
     page = (ROOT / "docs/HOOKS.md").read_text(encoding="utf-8")
     for name, (event, _note) in UPSTREAM_EVENTS.items():
         row = next(text for text in page.splitlines() if text.startswith(f"| `{name}` |"))
@@ -131,7 +132,8 @@ def test_nerva_hooks_events_prints_the_catalogue_and_the_map(hub, monkeypatch):
     assert nerva.main(["hooks", "events"], context=nerva.Context(environ={}, out=out, err=io.StringIO())) == 0
     stop, watch = out.getvalue().split("The hook is told, and its answer is not used:")
     watch, hermes = watch.split("Hermes's events:")
-    assert [event for event in store.EVENTS if f"  {event}\n" in stop] == ["tool.before", "verify.before_stop"]
+    assert [event for event in store.EVENTS if f"  {event}\n" in stop] == [
+        "tool.before", "verify.before_stop", "command.before", "message.before"]
     assert [event for event in store.EVENTS if f"  {event}\n" in watch] == [e for e in store.EVENTS if e in WATCHED]
     assert "pre_api_request: model.requested" in hermes and "on_stream_delta: none here (" in hermes
 

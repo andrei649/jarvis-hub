@@ -34,6 +34,14 @@ function CommsGrid({ children }: { children: React.ReactNode }) {
 /** The characters of the last message the hub puts in its list (channel_inbox._PREVIEW). */
 const PREVIEW_CHARS = 240;
 
+/** What the owner's hook made of a message before Nerva took it (H080). */
+const hookNote = (hook: { did: string; by: string; text: string }) => {
+  const who = hook.by ? `Your hook “${hook.by}”` : 'A hook of yours';
+  if (hook.did === 'rewritten') return `${who} changed this message. Nerva read: ${hook.text}`;
+  return hook.did === 'dropped' ? `${who} dropped this message: Nerva did not read it.`
+    : `${who} could not check this message, so Nerva did not read it.`;
+};
+
 /** One live thread: what was written to Nerva, what Nerva sent to the chat and the replies
     sent from this page, oldest first, with the newest message scrolled into view. `version`
     changes with every message stored, an answer included. */
@@ -67,6 +75,7 @@ function ThreadMessages({ threadId, version, from, preview }: { threadId: string
             <div className="cr-from">{m.direction==='out' ? 'Nerva' : m.sender || from} · {show(m.ts*1000, { dateStyle:'medium', timeStyle:'short' })}</div>
             <div className="cr-body" style={{whiteSpace:'pre-wrap', overflowWrap:'anywhere', margin:'6px 0 18px'}}>{m.text}</div>
             {m.truncated && <div className="cr-from" style={{margin:'-12px 0 18px'}}>The end of this message was not kept: it is longer than the inbox stores.</div>}
+            {m.hook && <div className="cr-from" style={{margin:'-12px 0 18px', whiteSpace:'pre-wrap', overflowWrap:'anywhere'}}>{hookNote(m.hook)}</div>}
             {m.unconfirmed && <div className="cr-from" style={{margin:'-12px 0 18px'}}>The channel did not confirm this answer: it may not have arrived, or not all of it.</div>}
           </article>
         ))}

@@ -118,6 +118,8 @@ export async function queueChannelReply(threadId: string, text: string, agent = 
 export type ChannelMessage = {
   id: string; direction: string; text: string; ts: number; sender?: string; truncated?: boolean;
   automatic?: boolean; unconfirmed?: boolean; answers_kept?: boolean;
+  /* H080: what a hook of the owner's made of a message before Nerva took it. */
+  hook?: { did: 'dropped' | 'failed' | 'rewritten'; by: string; text: string };
 };
 export async function getChannelThread(threadId: string): Promise<{ thread?: { count?: number; reply?: { chat_id?: number | string } }; messages?: ChannelMessage[] }> {
   return apiGet('/api/channels/inbox/' + encodeURIComponent(threadId) + '?limit=200');

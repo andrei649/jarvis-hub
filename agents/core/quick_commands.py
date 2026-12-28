@@ -149,9 +149,18 @@ async def dispatch_quick(registry, name, args, *, text, orch, principal, seen, a
         return await registry.dispatch(expanded, orch=orch, principal=principal, agent=agent,
                                        _quick_seen=seen | {name})
 
+    # H080: an alias is asked about where it ends, a fixed command here. Its text is the owner's setting.
+    from .command_hooks import ask
+
+    asked = await ask(name, "", orch=orch, principal=principal)
+    if asked.outcome is not None:
+        return asked.outcome
+    if asked.waited and (denied := await refusal(registry, name, orch=orch, principal=principal, quick=True)) is not None:
+        return denied
     server = getattr(orch, "tool_rpc", None)
     if not callable(getattr(server, "handle", None)):
         return CommandOutcome(name, "refused", "Governed terminal execution is unavailable.")
+    registry._started(name)
     try:
         from .approval_outcomes import owners_own_request
         from .environments.target_config import chosen_target

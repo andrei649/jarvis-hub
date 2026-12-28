@@ -70,112 +70,147 @@ MATCHER_RE = re.compile(r"^[A-Za-z0-9_.*?\[\]-]{1,100}$")
 HOOK_ID_RE = re.compile(r"^hk-[0-9a-f]{10}$")
 
 #: The two classes of event, and there is no third. ``decide``: the hub waits for the hook,
-#: whose answer may stop what the event precedes (never allow it, never change it).
-#: ``observe``: the hub does not wait, and nothing the hook answers is acted on.
+#: whose answer may stop what the event precedes, and never allow it. ``observe``: the hub
+#: does not wait, and nothing the hook answers is acted on.
 DECIDE, OBSERVE = "decide", "observe"
+
+#: What an answer to a ``decide`` event can mean. ``BLOCK`` stops what comes next, ``HANDLED``
+#: stops it and gives the answer to show, ``REWRITE`` replaces the one text that the event is about.
+BLOCK, HANDLED, REWRITE = "block", "handled", "rewrite"
 
 #: The event catalogue. ``effect`` is the event's class. ``hermes`` names the Hermes event
 #: the same scripts subscribe to there (users copy hook scripts between agents; the whole
 #: map is ``hooks.upstream``). ``fields`` is exactly what the event carries in ``extra``
-#: (besides the top-level ``tool_name`` / ``tool_input`` / ``session_id``).
+#: (besides the top-level ``tool_name`` / ``tool_input`` / ``session_id``). A ``decide`` event
+#: also has ``verbs``: each word its hooks may answer with, and what it means (any other word is
+#: recorded as ignored; ``allow`` is in none of them). ``matcher`` says which field a matcher is
+#: compared with, and ``text`` names the field that a hook may rewrite: it reads that one masked
+#: and cut, and ``<text>_exact`` says whether it reads all of it as it is.
 EVENTS: dict[str, dict[str, Any]] = {
     "tool.before": {
-        "effect": DECIDE, "hermes": "pre_tool_call", "matcher": True,
+        "effect": DECIDE, "hermes": "pre_tool_call", "matcher": "tool", "verbs": {"block": BLOCK},
         "fields": ("tool_name", "tool_input", "agent_id", "session_id"),
         "doc": "Before a tool call runs, after the model asked for it and before approval or the "
                "kernel judge it. A hook may block the call (exit 2, or {\"action\": \"block\"}); "
                "it can never allow a call the policy, the approval queue or the kernel would refuse.",
     },
     "tool.after": {
-        "effect": OBSERVE, "hermes": "post_tool_call", "matcher": True,
+        "effect": OBSERVE, "hermes": "post_tool_call", "matcher": "tool",
         "fields": ("tool_name", "status"),
         "doc": "After a tool call finished or failed: its name and status (never its arguments or result).",
     },
     "verify.before_stop": {
-        "effect": DECIDE, "hermes": "pre_verify", "matcher": False,
+        "effect": DECIDE, "hermes": "pre_verify", "matcher": None,
+        # Hermes's ``pre_verify`` scripts say "continue" for "do not end the turn yet".
+        "verbs": {"block": BLOCK, "continue": BLOCK},
         "fields": ("session_id", "root", "status", "changed_paths", "changed_count", "attempt"),
         "doc": "The model wants to end a turn, and this conversation changed code that no such hook has let pass. "
                "A hook may hold the answer (exit 2, or {\"action\": \"block\"} or \"continue\" with a message) and the "
                "model gets its message, at most twice for the same changes. It never marks the code as checked.",
     },
+    "command.before": {
+        "effect": DECIDE, "hermes": "pre_command", "matcher": "command",
+        "verbs": {"block": BLOCK, "deny": BLOCK, "handled": HANDLED, "rewrite": REWRITE}, "text": "args",
+        "fields": ("command", "args", "args_exact", "channel", "owner", "session_id"),
+        "doc": "Before a slash command runs, once its sender may run it. A hook may stop the command (exit 2, or "
+               "{\"action\": \"block\"}), answer in its place ({\"action\": \"handled\", \"message\": …}) or, for a few "
+               "commands whose words are only text, replace those words ({\"action\": \"rewrite\", \"args\": …}). The "
+               "commands that stop Nerva or decide an approval never wait for a hook.",
+    },
+    "message.before": {
+        "effect": DECIDE, "hermes": "pre_gateway_dispatch", "matcher": "channel",
+        "verbs": {"block": BLOCK, "drop": BLOCK, "skip": BLOCK, "rewrite": REWRITE}, "text": "text",
+        "fields": ("channel", "chat_kind", "sender", "text", "text_exact", "chars", "observed"),
+        "doc": "Before Nerva takes a message from a messenger or the website widget, once its sender is let in. The hook "
+               "reads the text of the message and who sent it. It may drop the message (exit 2, or {\"action\": \"drop\"}) "
+               "or replace its text ({\"action\": \"rewrite\", \"text\": …}). It can never let a sender in, and a slash "
+               "command is command.before instead.",
+    },
     "message.received": {
-        "effect": OBSERVE, "hermes": "pre_llm_call", "matcher": False,
+        "effect": OBSERVE, "hermes": "pre_llm_call", "matcher": None,
         "fields": ("channel", "session_id", "turn_id", "chars"),
         "doc": "A message arrived and a turn starts: the channel, the session and the message's length "
                "(never its text).",
     },
     "turn.completed": {
-        "effect": OBSERVE, "hermes": "post_llm_call", "matcher": False,
+        "effect": OBSERVE, "hermes": "post_llm_call", "matcher": None,
         "fields": ("channel", "session_id", "turn_id", "status", "duration_ms"),
         "doc": "A turn ended: ok, refused or error, and how long it took.",
     },
     "session.started": {
-        "effect": OBSERVE, "hermes": "on_session_start", "matcher": False,
+        "effect": OBSERVE, "hermes": "on_session_start", "matcher": None,
         "fields": ("session_id",), "doc": "A conversation session started.",
     },
     "session.ended": {
-        "effect": OBSERVE, "hermes": "on_session_end", "matcher": False,
+        "effect": OBSERVE, "hermes": "on_session_end", "matcher": None,
         "fields": ("session_id",), "doc": "A conversation session ended (another one started).",
     },
     "command.completed": {
-        "effect": OBSERVE, "hermes": "pre_command", "matcher": False,
+        # The name on stdin is what scripts approved before command.before existed read.
+        "effect": OBSERVE, "hermes": "pre_command", "matcher": None,
         "fields": ("command", "status"), "doc": "A slash command finished: its name and status.",
     },
     "approval.requested": {
-        "effect": OBSERVE, "hermes": "pre_approval_request", "matcher": False,
+        "effect": OBSERVE, "hermes": "pre_approval_request", "matcher": None,
         "fields": ("request_id", "surface", "command", "description"),
         "doc": "An approval was asked for a command (secrets in the excerpt are masked).",
     },
     "approval.decided": {
-        "effect": OBSERVE, "hermes": "post_approval_response", "matcher": False,
+        "effect": OBSERVE, "hermes": "post_approval_response", "matcher": None,
         "fields": ("request_id", "surface", "command", "description", "choice", "decided_by"),
         "doc": "That approval was decided.",
     },
     "session.reset": {
-        "effect": OBSERVE, "hermes": "on_session_reset", "matcher": False,
+        "effect": OBSERVE, "hermes": "on_session_reset", "matcher": None,
         "fields": ("session_id", "previous_session_id"),
         "doc": "A chat moved on to a new conversation (/new, a reset by time, /undo, /branch, a cleared conversation): both ids.",
     },
+    "reaction.changed": {
+        "effect": OBSERVE, "hermes": "gateway_platform_event", "matcher": None,
+        "fields": ("channel", "chat_kind", "chat_ref", "message_ref", "sender_ref", "added", "removed"),
+        "doc": "Somebody Nerva answers put an emoji on a message of a messenger, or took one away: which ones (never "
+               "the message). Nothing starts because of it.",
+    },
     "model.requested": {
-        "effect": OBSERVE, "hermes": "pre_api_request", "matcher": False,
+        "effect": OBSERVE, "hermes": "pre_api_request", "matcher": None,
         "fields": ("request_id", "turn_id", "session_id", "agent_id", "provider", "model"),
         "doc": "A request for an answer leaves for a language model: who asks which model (never the prompt). "
                "A turn can make several.",
     },
     "model.completed": {
-        "effect": OBSERVE, "hermes": "post_api_request", "matcher": False,
+        "effect": OBSERVE, "hermes": "post_api_request", "matcher": None,
         "fields": ("request_id", "turn_id", "session_id", "agent_id", "provider", "model", "http_status",
                    "duration_ms"),
         "doc": "That request was answered: how long it took (never the answer).",
     },
     "model.failed": {
-        "effect": OBSERVE, "hermes": "api_request_error", "matcher": False,
+        "effect": OBSERVE, "hermes": "api_request_error", "matcher": None,
         "fields": ("request_id", "turn_id", "session_id", "agent_id", "provider", "model", "reason", "http_status",
                    "duration_ms"),
         "doc": "That request ended without a whole answer: timeout, connection, http_error, stopped or error.",
     },
     "subagent.started": {
-        "effect": OBSERVE, "hermes": "subagent_start", "matcher": False,
+        "effect": OBSERVE, "hermes": "subagent_start", "matcher": None,
         "fields": ("subagent_id", "agent_id", "session_id", "child_session_id"),
         "doc": "A sub-agent begins its work: its id, the agent it works as and the two conversations (never its task).",
     },
     "subagent.stopped": {
-        "effect": OBSERVE, "hermes": "subagent_stop", "matcher": False,
+        "effect": OBSERVE, "hermes": "subagent_stop", "matcher": None,
         "fields": ("subagent_id", "agent_id", "session_id", "child_session_id", "status", "duration_ms"),
         "doc": "A sub-agent ended: how, and after how long (never its answer).",
     },
     "task.claimed": {
-        "effect": OBSERVE, "hermes": "kanban_task_claimed", "matcher": False,
+        "effect": OBSERVE, "hermes": "kanban_task_claimed", "matcher": None,
         "fields": ("task_id", "board", "agent_id", "run_id"),
         "doc": "A card of the board was taken for work in the hub: its id, board, agent and run (never its text).",
     },
     "task.completed": {
-        "effect": OBSERVE, "hermes": "kanban_task_completed", "matcher": False,
+        "effect": OBSERVE, "hermes": "kanban_task_completed", "matcher": None,
         "fields": ("task_id", "board", "agent_id", "run_id"),
         "doc": "A card of the board was completed in the hub.",
     },
     "task.blocked": {
-        "effect": OBSERVE, "hermes": "kanban_task_blocked", "matcher": False,
+        "effect": OBSERVE, "hermes": "kanban_task_blocked", "matcher": None,
         "fields": ("task_id", "board", "agent_id", "run_id"),
         "doc": "A card of the board was blocked in the hub (never the reason's text).",
     },
@@ -488,8 +523,8 @@ class StoreUnreadable(Exception):
 
 
 def active_for(event: str, tool: str | None = None, *, strict: bool = False) -> list[dict]:
-    """The active hooks for *event* (and, for a tool event, whose matcher takes *tool*), in
-    the order they were defined. A store that cannot be read holds no hook for an observer
+    """The active hooks for *event* whose matcher takes *tool* (or, for another event, the command
+    or the channel that its matcher is compared with), in the order they were defined. A store that cannot be read holds no hook for an observer
     (logged); with ``strict`` (a blocking event) it raises
     :class:`StoreUnreadable`, so a guard the owner set up cannot be lost to a corrupt file."""
     try:
@@ -528,7 +563,8 @@ def public(row: dict) -> dict:
 
 def catalogue() -> list[dict]:
     return [{"event": name, "effect": spec["effect"], "blocking": name in BLOCKING_EVENTS, "hermes": spec["hermes"],
-             "matcher": spec["matcher"], "fields": list(spec["fields"]), "doc": spec["doc"]}
+             "matcher": bool(spec["matcher"]), "matches": spec["matcher"], "answers": sorted(set(spec.get("verbs", {}).values())),
+             "fields": list(spec["fields"]), "doc": spec["doc"]}
             for name, spec in EVENTS.items()]
 
 
@@ -617,6 +653,24 @@ _EFFECT = ("Runs on this machine as the hub's user, with that user's permissions
            "modules, read files or run programs that are not on this card.")
 
 
+#: What the card says that an answer to these events can do, what a guard that fails does, and
+#: what happens when a hook that is no guard fails.
+_CARD_WORDS = {
+    "command.before": (
+        "It reads the words of each slash command it is asked about (secrets masked) and who may run it. It may stop the "
+        "command, answer in its place with its own text, or replace the words of the few commands whose words are only text "
+        "(docs/HOOKS.md names them). It can never run a command that its sender may not run, and it is not asked about the "
+        "commands that stop Nerva or decide an approval.",
+        "stops the command", "the command runs"),
+    "message.before": (
+        "It reads the text of the messages people send to Nerva through a messenger or the website widget (secrets "
+        "masked), and who sent them. It may drop a message, or replace its text: Nerva then answers the replaced text, which "
+        "counts as untrusted, and the inbox keeps the original. It can never let a sender in, answer an approval or turn a "
+        "message into a command.",
+        "drops the message", "the message goes on"),
+}
+
+
 def _preview(row: dict, *, operation: str) -> dict:
     spec = EVENTS[row["event"]]
     effect = _EFFECT
@@ -625,6 +679,10 @@ def _preview(row: dict, *, operation: str) -> dict:
                    "most twice for the same changes; it cannot approve anything or mark the code as checked.")
         effect += (" As a guard, a hook that fails (timeout, crash, unreadable answer) holds the answer."
                    if row["guard"] else " If it fails, the answer goes out and the failure is audited.")
+    elif row["event"] in _CARD_WORDS:
+        may, failed, passed = _CARD_WORDS[row["event"]]
+        effect += " " + may + (f" As a guard, a hook that fails (timeout, crash, unreadable answer) {failed}."
+                               if row["guard"] else f" If it fails, {passed} and the failure is audited.")
     elif row["event"] in BLOCKING_EVENTS:
         effect += (" It may block a tool call (exit 2 or {\"action\": \"block\"}); it can never allow "
                    "one that would otherwise be refused, and it cannot change a call's arguments.")
@@ -636,7 +694,7 @@ def _preview(row: dict, *, operation: str) -> dict:
                        "reapprove": "Approve an owner hook's changed files",
                        "replace": "Replace an owner hook"}[operation],
             "command": command_line(row["argv"]), "argv": list(row["argv"]),
-            "event": row["event"], "event_doc": spec["doc"], "matcher": row.get("matcher") or "(every tool)"
+            "event": row["event"], "event_doc": spec["doc"], "matcher": row.get("matcher") or f"(every {spec['matcher']})"
             if spec["matcher"] else None, "guard": row["guard"], "timeout_s": row["timeout_s"],
             "files": [shown(i) for i in row["identities"]], "replaces": row.get("replaces"),
             "effect": effect}
@@ -670,13 +728,13 @@ def validate_definition(*, event: Any, argv: Any, matcher: Any = None, guard: An
     if type(guard) is not bool:
         raise HookRefused("invalid_guard")
     if guard and event not in BLOCKING_EVENTS:
-        raise HookRefused("guard_not_blocking", "only a tool.before or verify.before_stop hook can be a guard")
+        raise HookRefused("guard_not_blocking", "only a hook that may stop something can be a guard: " + ", ".join(sorted(BLOCKING_EVENTS)))
     if matcher in ("", None):
         matcher = None
     elif not spec["matcher"]:
-        raise HookRefused("matcher_not_supported", "a matcher applies to tool events only")
+        raise HookRefused("matcher_not_supported", "a matcher applies only to an event about a tool, a command or a channel")
     elif not isinstance(matcher, str) or not MATCHER_RE.fullmatch(matcher):
-        raise HookRefused("invalid_matcher", "a tool name or glob: letters, digits, _ . - * ? [ ]")
+        raise HookRefused("invalid_matcher", f"the name of a {spec['matcher']} or a glob: letters, digits, _ . - * ? [ ]")
     if timeout_s is None:
         timeout_s = min(DEFAULT_TIMEOUT_S, max_timeout())
     if type(timeout_s) is not int or not 1 <= timeout_s <= max_timeout():
@@ -971,7 +1029,7 @@ def _audit(orch: Any, actor: str, action: str, why: str, metadata: dict) -> None
 
 
 __all__ = [
-    "APPROVAL_KIND", "BLOCKING_EVENTS", "DECIDE", "EVENTS", "OBSERVE", "HookRefused", "active_for", "all_hooks",
+    "APPROVAL_KIND", "BLOCK", "BLOCKING_EVENTS", "DECIDE", "EVENTS", "HANDLED", "OBSERVE", "REWRITE", "HookRefused", "active_for", "all_hooks",
     "apply_approved", "approval_verified", "binding_digest", "catalogue", "disable", "get", "inspect_argv",
     "is_store_path", "public", "StoreUnreadable",
     "receipt_matches", "remove", "request_define", "request_enable", "run_dir",

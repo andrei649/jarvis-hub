@@ -12,6 +12,7 @@ import contextvars
 import dataclasses
 import functools
 import hashlib
+import json
 import logging
 import math
 import re
@@ -43,8 +44,8 @@ from .catalog import SHIPPED
 from .chat_lanes import ChatLanes
 from .reconnect import FATAL_REPROBE_S, Backoff, PollingCircuit, classify_status
 from .ephemeral import EphemeralDeletes, EphemeralReply, ephemeral_ttl
-from .group_policy import ANSWER, OBSERVE, GateDecision, GroupPolicy
-from . import inbound_place, inbound_policy, inline_picker
+from .group_policy import ANSWER, DROP, OBSERVE, GateDecision, GroupPolicy
+from . import inbound_place, inbound_policy, inline_picker, reactions
 from .line import Line, over_tls
 from .model_picker import PREFIX as PICKER_PREFIX
 from .inbound_media import (
@@ -687,6 +688,9 @@ IDENTITY_AGAIN_S = 30.0
 #: H100 — how the poll loop waits out a rung of the reconnect ladder (a test seam).
 _backoff_sleep = asyncio.sleep
 _MESSAGE_KEYS = ("message", "edited_message", "channel_post", "edited_channel_post")
+#: H080: every kind of update that is read here. Telegram leaves reactions out unless they are named, and
+#: a list that is sent replaces its own, so the others are named too.
+_UPDATE_KINDS = (*_MESSAGE_KEYS, "callback_query", "inline_query", "message_reaction")
 
 
 def _update_message(up) -> Optional[dict]:
@@ -2809,6 +2813,12 @@ class TelegramChannel(ChannelAdapter):
             return False
         if isinstance(up, dict) and "inline_query" in up:
             return False        # H682: whoever typed it has stopped looking at the list
+        if isinstance(up, dict) and "message_reaction" in up:
+            sent = up["message_reaction"].get("date") if isinstance(up["message_reaction"], dict) else None
+            if before or is_backlog(sent, self._cutoff if self._cutoff is not None else self._telegram_now()):
+                return False    # H080: a watcher is told of what happens, not of what did while the hub was off
+            self._held.append(up)
+            return True
         msg = _update_message(up)
         date = msg.get("date") if isinstance(msg, dict) else None
         if not before and not is_backlog(date, self._cutoff if self._cutoff is not None else self._telegram_now()):
@@ -2854,6 +2864,26 @@ class TelegramChannel(ChannelAdapter):
         except Exception:
             logger.debug("Telegram dead-target heal skipped", exc_info=True)
 
+    def _take_reaction(self, reaction: object) -> None:
+        """H080: tell of an emoji put on a message, or taken away, by a person Nerva answers in a chat
+        it listens to. Of anybody else, a bot, or someone who reacts as a channel, nothing is told."""
+        if not isinstance(reaction, dict):
+            return
+        user, chat, message = reaction.get("user"), reaction.get("chat"), reaction.get("message_id")
+        if (not isinstance(user, dict) or user.get("is_bot") is not False or type(user.get("id")) is not int
+                or not isinstance(chat, dict) or type(chat.get("id")) is not int or type(message) is not int):
+            return
+        uid, in_room = user["id"], chat.get("type") != "private"
+        if (self.allowed_users and uid not in self.allowed_users) or self._held_sender(uid):
+            return
+        rule = self.inbound.judge("telegram", "", base=self.group_policy, chat_type=chat.get("type") or "unknown",
+                                  chat_id=chat["id"], sender=uid, addressed=True, hours=False)
+        if rule.action == DROP:
+            return
+        reactions.changed("telegram", chat=chat["id"], message=message, sender=uid, in_room=in_room,
+                          before=reactions.telegram_names(reaction.get("old_reaction")),
+                          after=reactions.telegram_names(reaction.get("new_reaction")))
+
     async def _handle_update(self, up: dict, page: Optional[_Page] = None) -> None:
         """One update: a button tap, an ignored message, a rejection's reason (H487), or a
         turn piece to batch (H117). *page* is when the update's getUpdates page came back
@@ -2862,6 +2892,9 @@ class TelegramChannel(ChannelAdapter):
         self._heal_dead_target(up)
         if "inline_query" in up:
             self._take_inline_query(up["inline_query"])
+            return
+        if "message_reaction" in up:
+            self._take_reaction(up["message_reaction"])
             return
         # Decision-inbox button taps arrive as callback_query updates.
         cb = up.get("callback_query")
@@ -4210,7 +4243,7 @@ class TelegramChannel(ChannelAdapter):
         async with self.line.poll(timeout + POLL_GRACE_S + self._connect_timeout_seconds):
             resp = await self.client.get(
                 f"{self.api_base}/getUpdates",
-                params={"offset": self._offset, "timeout": timeout},
+                params={"offset": self._offset, "timeout": timeout, "allowed_updates": json.dumps(_UPDATE_KINDS)},
                 timeout=httpx.Timeout(15.0, connect=self._connect_timeout_seconds, read=30.0),
             )
         resp.raise_for_status()

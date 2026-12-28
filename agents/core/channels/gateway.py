@@ -13,7 +13,7 @@ from ..action_origin import origin_for_channel
 from ..log_safe import log_safe
 from ..security import taint
 from ..security.quarantine import detect_injection_normalized
-from . import inbound_policy, turn_answers, turn_sign
+from . import inbound_policy, message_hooks, turn_answers, turn_sign
 from .pairing import HeldReply
 
 logger = logging.getLogger("jarvis.gateway")
@@ -209,6 +209,24 @@ class Gateway:
             turn_sign.ended(turn_sign.NOT_DONE)      # H105: this reply is not sent to a chat
             return "Rate limit exceeded. Please wait before sending another message."
 
+        # H080: the owner's own programs, last. They hear only of a message that everything above let
+        # through, and what they answer can keep it back or change its words, never let one in.
+        in_room = _written_in_a_room(kwargs.get("chat_type"))
+        taken = await message_hooks.ask(text, channel=channel, sender=sender, in_room=in_room, observed=observe_only)
+        if taken.waited and not self._still_admitted(channel, sender):
+            self._channels[channel]["held_senders"] += 1
+            return None
+        if taken.dropped:
+            self._channels[channel]["dropped_by_hook"] = self._channels[channel].get("dropped_by_hook", 0) + 1
+            logger.info("Gateway: a message on '%s' was not passed on: %s", log_safe(channel),
+                        "a hook of the owner failed" if taken.failed else "a hook of the owner dropped it")
+            self._record_inbox(channel, text, sender=sender, metadata={
+                **kwargs, **self._inbound_meta(channel, text, origin=origin_for_channel(channel)),
+                "hook": taken.note(text)})
+            turn_sign.ended(turn_sign.NOT_DONE)
+            return HeldReply(message_hooks.not_passed_on()) if taken.failed and not observe_only and not in_room else None
+        written, text = text, taken.text
+
         self._channels[channel]["message_count"] += 1
         self._channels[channel]["last_activity"] = time.time()
 
@@ -218,6 +236,10 @@ class Gateway:
 
         try:
             origin = origin_for_channel(channel)
+            if text != written:
+                # Nobody wrote these words: untrusted on every channel, and no answer to what waits.
+                origin = kwargs["origin"] = "inbound"
+                kwargs["pending_input_eligible"] = False
             kwargs.setdefault("origin", origin)
             inbound_meta = self._inbound_meta(channel, text, origin=origin)
             if inbound_meta:
@@ -226,7 +248,8 @@ class Gateway:
             # being answered. Only the successful inbox write may bind this turn.
             kwargs.pop("_inbox_message_id", None)
             metadata = {**kwargs, **inbound_meta}
-            recorded = self._record_inbox(channel, text, sender=sender, metadata=metadata)
+            metadata["hook"] = taken.note(written)
+            recorded = self._record_inbox(channel, written, sender=sender, metadata=metadata)
             from ..command_source import bind_source
 
             # Even a nested same-task route must clear a prior route's sealed source.
@@ -271,6 +294,16 @@ class Gateway:
             logger.error("Gateway: handler error on channel '%s': %s", log_safe(channel), e)
             turn_sign.ended(turn_sign.NOT_DONE)
             return None
+
+    def _still_admitted(self, channel: str, sender: Any) -> bool:
+        """Whether the sender may still write here, asked again after a hook took its time."""
+        if self.pairing is None or sender is None:
+            return True
+        try:
+            return self.pairing.is_allowed(channel, str(sender)) is True
+        except Exception:
+            logger.warning("Gateway: pairing gate error — holding sender", exc_info=True)
+            return False
 
     def _judge(self, text: str, channel: str, about: dict):
         """H111 — what the owner's rules make of a message as its adapter hands it over. An observed

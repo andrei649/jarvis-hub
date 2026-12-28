@@ -40,6 +40,7 @@ At most 16 addresses. `nerva webhook outbound` also has `test`, `off`, `on`, `lo
 | `subagent.started` | `subagent_id`, `agent_id`, `session_id`, `child_session_id` |
 | `subagent.stopped` | `subagent_id`, `agent_id`, `session_id`, `child_session_id`, `status`, `duration_ms` |
 | `task.claimed`, `task.completed`, `task.blocked` | `task_id`, `board`, `agent_id`, `run_id` |
+| `reaction.changed` | `channel`, `chat_kind`, `chat_ref`, `message_ref`, `sender_ref`, `added`, `removed` (emojis; the references change when the hub restarts) |
 | `tool.completed` | `tool`, `status` |
 | `command.started` | `command` |
 | `command.completed` | `command`, `status` |

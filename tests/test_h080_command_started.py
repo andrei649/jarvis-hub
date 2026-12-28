@@ -65,7 +65,7 @@ async def test_denied_oversized_and_unknown_commands_never_start(observed):
 
 
 @pytest.mark.asyncio
-async def test_quick_alias_enters_registered_target_once_but_quick_exec_does_not(monkeypatch, observed):
+async def test_quick_alias_enters_registered_target_once_and_quick_exec_starts_under_its_own_name(monkeypatch, observed):
     settings = {
         "shortcut": {"type": "alias", "target": "/ping"},
         "runner": {"type": "exec", "command": "echo fixed"},
@@ -87,6 +87,7 @@ async def test_quick_alias_enters_registered_target_once_but_quick_exec_does_not
         ("command.started", {"command": "ping"}),
         ("command.completed", {"command": "ping", "status": "answered"}),
         ("command.completed", {"command": "ping", "status": "answered"}),
+        ("command.started", {"command": "runner"}),
         ("command.completed", {"command": "runner", "status": "answered"}),
     ]
 

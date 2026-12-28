@@ -36,7 +36,7 @@ OWNER = {"X-User-Token": "h615-user", "X-Admin-Token": "h615-owner"}
 CONSENT = "/api/plugins/extensions/consent"
 #: The events that H567 admitted to what an extension may watch.
 NEW = ["message.received", "turn.completed", "session.reset", "model.requested", "model.completed", "model.failed",
-       "subagent.started", "subagent.stopped", "task.claimed", "task.completed", "task.blocked"]
+       "subagent.started", "subagent.stopped", "task.claimed", "task.completed", "task.blocked", "reaction.changed"]
 WATCHED = sorted(name for name, spec in store.EVENTS.items() if spec["effect"] == store.OBSERVE)
 
 
@@ -92,10 +92,15 @@ def _card(event, number=1):
 
 # ── one class for each event ─────────────────────────────────────────────────
 
-def test_every_event_is_in_exactly_one_class_and_only_two_may_stop_something():
+def test_every_event_is_in_exactly_one_class_and_only_four_may_stop_something():
     assert {spec["effect"] for spec in store.EVENTS.values()} == {"decide", "observe"}
     deciding = {name for name, spec in store.EVENTS.items() if spec["effect"] == "decide"}
-    assert deciding == {"tool.before", "verify.before_stop"} == store.BLOCKING_EVENTS
+    assert deciding == {"tool.before", "verify.before_stop", "command.before", "message.before"} == store.BLOCKING_EVENTS
+    # Every word an answer may use stops something or replaces a person's words; none of them allows anything.
+    assert {name: set(spec["verbs"].values()) for name, spec in store.EVENTS.items() if "verbs" in spec} == {
+        "tool.before": {"block"}, "verify.before_stop": {"block"}, "command.before": {"block", "handled", "rewrite"},
+        "message.before": {"block", "rewrite"}}
+    assert not {"allow", "approve"} & {word for spec in store.EVENTS.values() for word in spec.get("verbs", {})}
     shown = {row["event"]: (row["effect"], row["blocking"]) for row in store.catalogue()}
     assert shown == {name: (spec["effect"], name in deciding) for name, spec in store.EVENTS.items()}
 

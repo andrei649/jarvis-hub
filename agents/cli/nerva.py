@@ -1072,10 +1072,11 @@ def build_parser() -> argparse.ArgumentParser:
                                          "(`nerva hooks events` lists every one)")
     hooks_add.add_argument("argv", nargs="+",
                            help="the program (absolute path) and its fixed arguments; put -- before them")
-    hooks_add.add_argument("--matcher", help="tool events only: a tool name or glob (terminal_*)")
+    hooks_add.add_argument("--matcher", help="a name or glob: of the tool for a tool event (terminal_*), of the command for "
+                                              "command.before, of the channel for message.before")
     hooks_add.add_argument("--guard", action="store_true",
-                           help="tool.before and verify.before_stop only: if the hook fails, block the call or "
-                                "hold the answer (fail closed)")
+                           help="only where a hook may stop something: if it fails, stop the call, the command or the "
+                                "message, or hold the answer (fail closed)")
     hooks_add.add_argument("--timeout", type=int, help="seconds before the hook is killed")
     hooks_add.add_argument("--name", help="a label")
     hooks_add.add_argument("--replaces", help="the id of a hook this one replaces once accepted")
@@ -11793,7 +11794,8 @@ def cmd_hooks(ns: argparse.Namespace, ctx: Context) -> int:
             if hook.get("guard"):
                 flags.append("guard")
             if hook.get("matcher"):
-                flags.append(f"tools={hook['matcher']}")
+                what = str(hook.get("event") or "").split(".")[0]
+                flags.append(f"{ {'command': 'commands', 'message': 'channels'}.get(what, 'tools')}={hook['matcher']}")
             if hook.get("binding_current") is False:
                 flags.append("FILES CHANGED since approval: it will not run "
                              f"(`nerva hooks enable {hook.get('id')}` asks to re-approve)")
