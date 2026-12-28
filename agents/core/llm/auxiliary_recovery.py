@@ -67,6 +67,16 @@ def auxiliary_temperature_recovery_scope(backend: object, model: str, *, role: s
         _scope.reset(token)
 
 
+@contextmanager
+def no_parameter_repair():
+    """A call that is not the auxiliary call itself: a tool turn is never repaired, also one without tools."""
+    token = _scope.set(None)
+    try:
+        yield
+    finally:
+        _scope.reset(token)
+
+
 def may_repair_temperature(backend: object, model: object) -> bool:
     state = _scope.get()
     return bool(state is not None and state.active and state.backend is backend

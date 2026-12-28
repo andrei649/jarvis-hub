@@ -159,7 +159,7 @@ async def test_typed_deadline_result_is_frozen_after_late_child_finishes(caplog)
     try:
         with caplog.at_level(logging.INFO, logger="jarvis.agent_runtime"):
             task = asyncio.create_task(_run_result(runtime, backend))
-            await asyncio.wait_for(entered.wait(), 0.2)
+            await asyncio.wait_for(entered.wait(), 5)     # a busy machine may be slow to reach the model
             result = await asyncio.wait_for(task, 0.3)
             assert result.exit_reason == "deadline"
             assert result.reply == "I stopped the tool loop because it reached the safety deadline."

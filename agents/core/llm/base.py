@@ -19,6 +19,7 @@ from ..failure_surface import IDLE_STEPS, OVERFLOW_STEPS, steps
 from .auxiliary_recovery import (
     may_repair_output_cap,
     may_repair_temperature,
+    no_parameter_repair,
     note_output_cap_rejection,
     omit_rejected_temperature,
     rejects_temperature,
@@ -1039,7 +1040,8 @@ class LMStudioBackend(LLMBackend):
         if not is_auto_max_tokens(max_tokens):
             payload["max_tokens"] = max_tokens
         try:
-            resp = await self._post_chat(payload)
+            with no_parameter_repair():        # H277: without its tool list this looks like a plain generation
+                resp = await self._post_chat(payload)
             data = resp.json()
             choice = first_choice(data)
             message = choice.get("message", {})
