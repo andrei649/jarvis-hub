@@ -337,6 +337,7 @@ class _BoundBus:
         if event not in EVENTS or event not in FIELDS:
             raise ValueError("unknown_event")
         _owner_hooks(event, fields)
+        _outbound(event, fields)
         bus = self.bus
         if bus is None:
             return None
@@ -376,6 +377,14 @@ def _owner_hooks(event: str, fields: dict) -> None:
             observe(target, **fields)
     except Exception:  # noqa: BLE001 — observation never breaks the emitter
         logger.debug("owner hook observation failed", exc_info=True)
+
+
+def _outbound(event: str, fields: dict) -> None:
+    """H409: the same event for the webhooks the owner registered (``outbound_webhooks``).
+    With none that wants it this is one lookup; it never waits and never raises."""
+    from agents.core.outbound_webhooks import publish
+
+    publish(event, fields)
 
 
 EXTENSION_EVENTS = _BoundBus()

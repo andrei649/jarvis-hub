@@ -1048,6 +1048,8 @@ async def lifespan(application: FastAPI):
                    if getattr(orch, "room_follow", None) is not None else None)
     peer_answers = (asyncio.create_task(orch.a2a_outbound.watch(orch.a2a_tasks), name="peer-answers")      # H246
                     if getattr(orch, "a2a_outbound", None) is not None else None)
+    from agents.core.outbound_webhooks import OUTBOUND
+    await OUTBOUND.start(orch)                                          # H409
     from agents.core import hub_idle
     until_idle = asyncio.create_task(hub_idle.watch(orch), name="until-idle") if hub_idle.wanted() else None
     # H283: systemd's READY/STOPPING are not sent from here — uvicorn binds the port
@@ -1061,6 +1063,7 @@ async def lifespan(application: FastAPI):
             yield
             # Record clean shutdown before even the endpoint file cleanup can block.
             resource_pressure.monitor().stop()
+    await OUTBOUND.stop()
     for ends in (until_idle, room_copies, peer_answers):
         if ends is not None:
             ends.cancel()
@@ -1103,6 +1106,7 @@ async def lifespan(application: FastAPI):
         # sessions and the autonomy sqlite queue so a closed app context
         # (e.g. a TestClient context manager) does not leak them.
         await orch.aclose()
+    await asyncio.to_thread(OUTBOUND.close)
     secret_hub.leases.stop()
     orch = None
     gateway = None
@@ -3516,11 +3520,13 @@ from agents.core.routers.system_map import router as _system_map_router  # noqa:
 from agents.core.routers.presence import router as _presence_router  # noqa: E402
 from agents.core.routers.tools import router as _tools_router  # noqa: E402
 from agents.core.routers.webhooks import router as _webhooks_router  # noqa: E402
+from agents.core.routers.outbound_webhooks import router as _outbound_webhooks_router  # noqa: E402  (H409)
 from agents.core.routers.moa import router as _moa_router  # noqa: E402  (H032 MoA presets)
 from agents.core.routers.browser_broker import router as _browser_broker_router  # noqa: E402  (H086 broker)
 from agents.core.routers.pets import router as _pets_router  # noqa: E402  (H214/H238/H590 Petdex)
 
 app.include_router(_webhooks_router)
+app.include_router(_outbound_webhooks_router)
 app.include_router(_a2a_router)
 app.include_router(_outside_agents_router)
 app.include_router(_pairing_router)

@@ -622,6 +622,12 @@ def observe(event: str, **fields: Any) -> int:
     try:
         if event not in store.EVENTS or event in store.BLOCKING_EVENTS:
             return 0
+        if event in ("message.received", "turn.completed"):
+            # H409: the webhooks the owner registered. The other events reach them from the
+            # extension bus, which has names of its own for some.
+            from agents.core.outbound_webhooks import publish
+
+            publish(event, fields)
         _remember_loop()
         rows = store.active_for(event, fields.get("tool_name"))
         if not rows:

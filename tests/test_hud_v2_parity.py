@@ -231,6 +231,7 @@ RULES = [
     ("/api/admin/widgets", "interop"),
     ("/api/mcp", "interop"),
     ("/api/webhooks", "interop"),
+    ("/api/outbound-webhooks", "interop"),   # H409: the outbound section of the WEBHOOKS card
     ("/api/integrations/", "interop"),
     ("/api/sync/peer/mailbox", "NOT_IN_HUD"),  # H040: hub-to-hub ciphertext-only E2E manifest mailbox
     ("/api/sync", "interop"),  # E2E device sync (H12.13 + H040 DeviceSyncPanel)

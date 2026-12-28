@@ -707,6 +707,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/core/mcp/client.py",
         # Only renders the manager's safe-mode refusal code.
         "agents/core/platform_commands.py",
+        # H409: no lifecycle event is taken or sent to the owner's webhooks in safe mode.
+        "agents/core/outbound_webhooks.py",
         # H017: name the refusal ChannelManager.activate gave; neither starts a channel in safe mode.
         "agents/core/channels/setup_check.py",
         # H118: the same words for the browser and voice channels.

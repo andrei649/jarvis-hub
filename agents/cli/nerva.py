@@ -1197,7 +1197,7 @@ def build_parser() -> argparse.ArgumentParser:
                               help="the new text, without opening an editor ('-' reads it from stdin)")
     journey_edit.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
 
-    webhook = verbs.add_parser("webhook", help="inbound webhooks: subscribe an external system's events to an agent (admin, H039)")
+    webhook = verbs.add_parser("webhook", help="webhooks: subscribe an external system's events to an agent, or send Nerva's own (outbound) (admin)")
     webhook_verbs = webhook.add_subparsers(dest="action", required=True, metavar="action")
     webhook_subscribe = webhook_verbs.add_parser(
         "subscribe", help="create a hook that runs an agent or workflow on each delivery; its credential is shown once")
@@ -1235,6 +1235,8 @@ def build_parser() -> argparse.ArgumentParser:
     webhook_test.add_argument("--event", default="", help="the event the sample names (default: the hook's first subscribed event)")
     webhook_test.add_argument("--payload", default=None, help="a JSON object to send instead of the built-in sample")
     webhook_test.add_argument("--json", action="store_true")
+    from .outbound_webhooks import register_parser as configure_outbound
+    configure_outbound(webhook_verbs)
 
     jobs = verbs.add_parser("jobs", help="your scheduled jobs (admin)")
     jobs_verbs = jobs.add_subparsers(dest="action", required=True, metavar="action")
@@ -8232,6 +8234,9 @@ def cmd_webhook(ns: argparse.Namespace, ctx: Context) -> int:
     through the hook's own receive path, dry (nothing runs, nothing is pushed, no call is
     counted), and shows what a real delivery like it would do.
     """
+    if ns.action == "outbound":
+        from .outbound_webhooks import run as run_outbound
+        return run_outbound(ns, ctx)
     client = ctx.client()
     if ns.action == "list":
         reply = client.get(_WEBHOOK_PATH)

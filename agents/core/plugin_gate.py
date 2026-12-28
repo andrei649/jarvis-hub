@@ -371,6 +371,18 @@ BUILTIN_PLUGINS = {
         allowed_domains=[],
         agents_served=["all"],
     ),
+    # H409 - lifecycle events to the webhooks the owner registered. Only the hosts of those
+    # that are on are reachable; on the LAN by an address, not a name.
+    "outbound-webhooks": PluginManifest(
+        id="outbound-webhooks",
+        name="Outbound webhooks",
+        version="0.1.0",
+        description="Send signed lifecycle events (names, states and ids) to the addresses the owner registered",
+        network_access=NetworkAccess.RESTRICTED,
+        data_scope=DataScope.TRANSMITTED,
+        allowed_domains=[],
+        agents_served=["all"],
+    ),
     # H345 - the owner's other hubs and an organisation's skill mirror. Only their hosts are
     # reachable (filled from the configured list); on the LAN by an address, not a name. What
     # crosses is ciphertext, plus that hub's own user token to that hub.

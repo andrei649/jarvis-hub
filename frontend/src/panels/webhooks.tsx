@@ -46,6 +46,7 @@ import { ConfirmAction, RISK_TIER } from '../confirm';
 import { Card, Row, State, Tag, arr, asLive, codeS, inpS, mono, note as noteS, refusalReason, taS, useApi } from '../panel-kit';
 import { LABEL } from '../theme/type';
 import { showDateTime } from '../clock';
+import { OutboundWebhooks } from './outbound-webhooks';
 
 const HOOKS_PATH = '/api/webhooks';
 const RECEIVER_PATH = '/api/admin/settings/webhooks';
@@ -284,7 +285,7 @@ function Reveal({ hook, onDismiss }: { hook: any; onDismiss: () => void }) {
   );
 }
 
-export function WebhooksPanel() {
+function InboundWebhooks() {
   const list = useApi(HOOKS_PATH, true, true);
   const hooks = arr(list.d, 'webhooks');
   const receiver = useApi(RECEIVER_PATH, true, true);
@@ -636,4 +637,9 @@ export function WebhooksPanel() {
       })}
     </Card>
   );
+}
+
+/** The card of both directions: what may call the hub, and what the hub calls (H409). */
+export function WebhooksPanel() {
+  return <><InboundWebhooks /><OutboundWebhooks /></>;
 }

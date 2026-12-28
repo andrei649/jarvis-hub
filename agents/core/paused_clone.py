@@ -134,6 +134,7 @@ def _hold(root: Path, report: Report, moved: _Paths) -> None:
     _conversations(root, report)
     _agent_heartbeats(root, report)
     _hooks(root, report)
+    _outbound_webhooks(root, report)
     values = _Values()
     if report.env_outside:                       # the command has loaded that file (backup.load_hub_keys)
         for key, value in os.environ.items():
@@ -330,6 +331,20 @@ def _hooks(root: Path, report: Report) -> None:
         report.paused.append(f"hook {row.get('id')} on {row.get('event')}")
     if active:
         atomic_write_json(path, data)
+
+
+def _outbound_webhooks(root: Path, report: Report) -> None:
+    """H409: the owner's receivers hear the original. The copy keeps the addresses, switched off,
+    and gives up what still waited to be sent."""
+    from agents.core.outbound_webhooks import DB_NAME
+
+    with _database(root / DB_NAME) as conn:
+        if conn is None or not _has(conn, "subscribers"):
+            return
+        held = conn.execute("UPDATE subscribers SET enabled=0 WHERE enabled=1").rowcount
+        conn.execute("DELETE FROM deliveries WHERE state='waiting'")
+        if held:
+            report.paused.append(_count(held, "outbound webhook", "outbound webhooks"))
 
 
 # ── what reaches people ──────────────────────────────────────────────────────

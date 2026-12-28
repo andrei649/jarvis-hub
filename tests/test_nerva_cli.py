@@ -181,7 +181,8 @@ def test_the_command_tree_is_discoverable_and_complete():
     # change one learned entry and cross kg.write on the hub.
     assert tree["journey"] == tree["learning"] == tree["memory-graph"] == ["delete", "edit", "list", "show"]
     # H039: the Hermes `hermes webhook` verbs; `test` is dry (a signed sample, nothing runs).
-    assert tree["webhook"] == ["list", "remove", "subscribe", "test"]
+    # H409: `outbound` is the other direction, with verbs of its own.
+    assert tree["webhook"] == ["list", "outbound", "remove", "subscribe", "test"]
     # H658 + H657: remote room members + surviving-host room failover & fencing.
     assert tree["rooms"] == ["bundle", "call", "chats", "conversations", "demote", "follow", "hand-over", "invite", "join",
                              "leave", "log-page", "policy", "promote", "rename", "renew", "replica-state", "replicate", "retry",

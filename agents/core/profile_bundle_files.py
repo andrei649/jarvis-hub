@@ -63,7 +63,7 @@ _RUN_TIME: dict[str, tuple[str, ...]] = {
         "soul_versions.json", "learning/skill_usage.json",
         *_tables("settings.db", "settings_migrations settings_resets settings_meta provider_choice_epoch "
                                 "skill_switch_revision skill_switch_requests skill_switch_receipts skill_switch_events"),
-        *_tables("missions.db", "mission_events"),
+        *_tables("missions.db", "mission_events"), *_tables("outbound_webhooks.db", "deliveries"),
         *_tables("marketplace.db", "marketplace_acquired_skills marketplace_skill_versions"),
         *_tables("work_runs.db", "steps verdicts run_events run_procs approval_wait_epochs"),
         *_tables("autonomy.db",
@@ -95,6 +95,7 @@ _OWNER_ROWS = {
     "autonomy.db#tasks": ("task", "tasks", AGAIN),
     "autonomy.db#h487_consent_grants": ("remembered approval", "remembered approvals", bundle.NEEDS_CONSENT),
     "work_runs.db#runs": ("company run", "company runs", AGAIN),
+    "outbound_webhooks.db#subscribers": ("outbound webhook", "outbound webhooks", AGAIN),
     "feedback.db#feedback": ("feedback note", "feedback notes", RECORDS),
     "marketplace.db#marketplace_skills": ("published skill package", "published skill packages", AGAIN),
     "settings.db#settings_retired": ("setting of an older version", "settings of an older version",
