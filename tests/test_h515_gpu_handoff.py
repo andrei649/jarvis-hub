@@ -244,6 +244,20 @@ async def test_a_model_loaded_under_a_name_of_its_own_comes_back_under_it(studio
                                 ["load", CHAT, "-y", "--context-length", "8192", "--identifier", "my-helper"]]
 
 
+@pytest.mark.parametrize("other", ["my-helper", f"{CHAT}:2"])
+@pytest.mark.parametrize("first", [False, True])
+async def test_a_model_loaded_twice_comes_back_twice(studio, other, first):
+    studio.box.lm.models = {CHAT: 6 * GIB}
+    studio.box.lm.names[other] = CHAT
+    for name, tokens in ((CHAT, 4096), (other, 8192)):
+        studio.context[name] = tokens
+        studio.computer.load(name, 6 * GIB + GIB // 2)
+    studio.router.set_active_model(other if first else CHAT)        # it comes back first
+    made = await studio.picture()
+    assert made.result["handoff"]["state"] == "restored", made.result
+    assert {CHAT, other} <= set(studio.computer.held) and studio.context[other] == 8192
+
+
 @pytest.mark.parametrize("fault", ["job", "gone", "denied"])
 async def test_the_chat_model_comes_back_however_the_picture_ends(studio, monkeypatch, fault):
     from agents.core.kernel import Decision, Verdict
@@ -397,6 +411,37 @@ async def _until(done, seconds=10):
     async with asyncio.timeout(seconds):
         while not done():
             await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("ends", [True, False])
+async def test_a_picture_waits_for_a_model_that_is_being_loaded_by_hand(studio, monkeypatch, ends):
+    plain, told, go_on = studio.orch.lmstudio._exec_fn, asyncio.Event(), asyncio.Event()
+
+    async def slow(argv, timeout, detach):
+        if argv[1] == "load" and not told.is_set():
+            told.set()
+            await go_on.wait()
+        return await plain(argv, timeout, detach)
+
+    studio.orch.lmstudio._exec_fn = slow
+    if not ends:
+        monkeypatch.setattr(gpu_handoff, "BUSY_SECONDS", 0.2)
+    by_hand = asyncio.create_task(studio.orch.lmstudio.load_model(CHAT))
+    await asyncio.wait_for(told.wait(), 10)
+    number = await studio.approved(prompt="a blue boat", width=256, height=256)
+    run = asyncio.create_task(studio.worker.tick())
+    if ends:
+        await asyncio.sleep(0.4)
+        assert "prompt" not in studio.log and not run.done()
+    else:
+        await run
+        assert "prompt" not in studio.log and "still answering or being loaded" in (await studio.view(number))["note"]
+    go_on.set()
+    assert (await by_hand)["status"] == "ok"
+    await run
+    if ends:
+        assert studio.log == [f"load {CHAT}", f"unload {CHAT}", "prompt", "drawn", "free", f"load {CHAT}"]
+    assert CHAT in studio.computer.held and gpu_handoff.busy_reason() == ""
 
 
 @pytest.mark.parametrize("streamed", [False, True])

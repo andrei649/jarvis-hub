@@ -3,8 +3,9 @@
 A picture made on this computer needs memory that the loaded language model holds. Around one
 approved picture (``image_generation_runtime``):
 
-1. The picture waits until no local model is answering. An answer is never cut off, and one that
-   waits goes before the next picture. After :data:`BUSY_SECONDS` the picture is refused.
+1. The picture waits until no local model is answering, and then until one that the hub is loading
+   is loaded. An answer is never cut off, and one that waits goes before the next picture. After
+   :data:`BUSY_SECONDS` of either the picture is refused.
 2. From then on an answer from LM Studio or Ollama on this computer waits (:func:`attend`, on
    every model client). It goes ahead once half of its turn's own time has gone, or after
    :data:`LONGEST_WAIT`: the server then loads the model beside the picture, as without this.
@@ -291,7 +292,20 @@ class GpuHandoff:
                 raise NotHandedOver("gpu_busy")
             await asyncio.sleep(_STEP)
 
+    async def _until_loaded(self) -> None:
+        """A load that somebody asked for before the picture had the card goes on; let it end, so
+        that its model is seen and unloaded too. A new one is refused meanwhile (:func:`busy_reason`)."""
+        try:
+            async with asyncio.timeout(BUSY_SECONDS):
+                for controller in self._controllers.values():
+                    if (capacity := getattr(controller, "capacity", None)) is not None:
+                        async with capacity.lock:
+                            pass
+        except TimeoutError:
+            raise NotHandedOver("gpu_busy") from None
+
     async def _unload(self, why: list[str]) -> None:
+        await self._until_loaded()
         models, _servers, _why = await loaded_now()          # again: an answer may have loaded one meanwhile
         if models and self._program is not None:
             await self._program.answers()                    # before a model goes for nothing
@@ -478,7 +492,7 @@ def _program_at(address: str):
 # ── in words ─────────────────────────────────────────────────────────────────────
 
 _REFUSED = {
-    "gpu_busy": "Not started: a local model was still answering after two minutes. Propose the picture again.",
+    "gpu_busy": "Not started: a local model was still answering or being loaded after two minutes. Propose the picture again.",
     "gpu_unload_failed": "Not started: the chat model did not unload, so the picture had no room. Unload it yourself, "
                          "or switch off “Unload the chat model for a picture” in the settings, and propose it again.",
     "image_program_unavailable": "Not started: the image program does not answer. Start it and propose the picture again.",

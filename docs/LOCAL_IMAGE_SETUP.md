@@ -38,8 +38,9 @@ a generation failure, never a success placeholder.
 LM Studio or Ollama keeps the chat model in the memory of the graphics card, and a
 picture needs that memory. Around one approved picture Nerva does this:
 
-1. It waits until no local model is answering, up to two minutes. A model still
-   answering then: the picture is not started, and the page says so.
+1. It waits until no local model is answering, up to two minutes, and as long for a
+   model that Nerva is loading just then. When the time is over, the picture is not
+   started, and the page says so.
 2. It unloads what LM Studio and Ollama on this computer list as loaded, and checks
    that each is gone. Embedding models are small and stay.
 3. It sends the picture to ComfyUI. A chat question asked meanwhile waits, and the

@@ -236,8 +236,8 @@ def _enough(shortage: int, held: tuple[Held, ...], last: str) -> tuple[Held, ...
     return tuple(rows)
 
 
-def decide(seen: Look, model: str, need: int | None, need_from: str, *, in_use: str = "") -> Plan:
-    if seen.holds(model):
+def decide(seen: Look, model: str, need: int | None, need_from: str, *, in_use: str = "", listed_as: str = "") -> Plan:
+    if seen.lists(listed_as) if listed_as else seen.holds(model):
         return Plan("loaded", model, seen, seen.size_loaded(model) or need, need_from)
     room = seen.memory.room
     if seen.why_not or room is None:
@@ -307,27 +307,29 @@ class LocalCapacity:
         self.lock = asyncio.Lock()
         self._wait = wait
 
-    async def plan(self, server: str, model: str, *, in_use: str = "", again: bool = False) -> Plan:
+    async def plan(self, server: str, model: str, *, in_use: str = "", again: bool = False,
+                   listed_as: str = "") -> Plan:
         """*again*: the model was loaded a moment ago (H515). It may take what it had, also of the
-        ordinary memory that a new load leaves to the system; what is not free it cannot have."""
+        ordinary memory that a new load leaves to the system; what is not free it cannot have.
+        *listed_as*: it is there only when the server lists exactly this name; another copy is not it."""
         seen = await look(server)
         if again:
             seen = replace(seen, memory=replace(seen.memory, ram_free=seen.memory.ram_available))
         need, source = await size_of(server, model) if not seen.why_not else (None, "")
-        return decide(seen, model, need, source, in_use=in_use)
+        return decide(seen, model, need, source, in_use=in_use, listed_as=listed_as)
 
     async def before_load(self, server: str, model: str, *, unload: Unload | None = None, in_use: str = "",
-                          again: bool = False) -> Load:
+                          again: bool = False, listed_as: str = "") -> Load:
         """Measure, and with *unload* (the owner asked for it) make the room that is missing."""
         try:
-            load = Load(await self.plan(server, model, in_use=in_use, again=again))
+            load = Load(await self.plan(server, model, in_use=in_use, again=again, listed_as=listed_as))
             while unload is not None and load.plan.verdict == "no_room":
                 victim, before = load.plan.unload[0].model, load.plan.seen
                 if not await unload(victim):
                     break
                 load.unloaded.append(victim)
                 await self._gone(server, (victim,), before)
-                now = await self.plan(server, model, in_use=in_use, again=again)
+                now = await self.plan(server, model, in_use=in_use, again=again, listed_as=listed_as)
                 if now.verdict == "no_room" and any(row.model == victim for row in now.unload):
                     load.plan = replace(now, reason=f"{local_keys.LABELS[server]} still holds {victim} after it was "
                                         "told to unload it")

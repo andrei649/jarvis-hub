@@ -215,7 +215,8 @@ class LMStudioController:
                 return (await self._unload(victim, agent)).get("status") == "ok"
 
             load = await self.capacity.before_load("lm-studio", target, unload=unload if make_room else None,
-                                                   in_use=getattr(self.router, "active_model", None) or "", again=again)
+                                                   in_use=getattr(self.router, "active_model", None) or "", again=again,
+                                                   listed_as=identifier or (target if again else ""))
             if load.already:                    # a second `lms load` would load a second copy
                 await self._refresh_router()
                 return self._done("ok", "load_model", model=target, already_loaded=True,
