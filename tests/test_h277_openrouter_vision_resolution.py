@@ -106,8 +106,16 @@ def test_inherited_video_uses_guarded_openrouter_vision_destination():
     assert route.inherited is True
 
 
+def _stored(monkeypatch, row):
+    """*row(key)* answers ``(found, value)``; the six routing rows are read in one query."""
+    def read_settings(category, keys, **_):
+        return {key: value for key in keys for found, value in [row(key)] if found}
+
+    monkeypatch.setattr("agents.core.settings_db.read_settings", read_settings)
+
+
 def test_provider_block_defaults_to_data_collection_deny(monkeypatch):
-    monkeypatch.setattr("agents.core.settings_db.read_setting", lambda category, key: (False, None))
+    _stored(monkeypatch, lambda key: (False, None))
     assert vision_openrouter.current_provider_block() == {"data_collection": "deny"}
 
 
@@ -115,8 +123,7 @@ def test_provider_block_preserves_all_valid_live_settings(monkeypatch):
     values = {"openrouter_sort": "latency", "openrouter_only": ["DeepInfra"],
               "openrouter_ignore": ["bad"], "openrouter_order": ["deepinfra"],
               "openrouter_require_parameters": True, "openrouter_data_collection": "deny"}
-    monkeypatch.setattr("agents.core.settings_db.read_setting",
-                        lambda category, key: (True, values[key]))
+    _stored(monkeypatch, lambda key: (True, values[key]))
     assert vision_openrouter.current_provider_block() == {
         "sort": "latency", "only": ["deepinfra"], "ignore": ["bad"],
         "order": ["deepinfra"], "require_parameters": True,
@@ -130,17 +137,16 @@ def test_provider_block_preserves_all_valid_live_settings(monkeypatch):
     ("openrouter_require_parameters", 0),
 ])
 def test_malformed_falsey_routing_settings_fail_closed(monkeypatch, key, value):
-    monkeypatch.setattr("agents.core.settings_db.read_setting",
-                        lambda category, name: (True, value) if name == key else (False, None))
+    _stored(monkeypatch, lambda name: (True, value) if name == key else (False, None))
     with pytest.raises(ValueError, match="openrouter_routing_invalid"):
         vision_openrouter.current_provider_block()
 
 
 def test_unreadable_routing_settings_fail_closed_without_leaking_detail(monkeypatch):
-    def unreadable(category, key):
+    def unreadable(category, keys, **_):
         raise RuntimeError("secret database path /private/config")
 
-    monkeypatch.setattr("agents.core.settings_db.read_setting", unreadable)
+    monkeypatch.setattr("agents.core.settings_db.read_settings", unreadable)
     with pytest.raises(ValueError) as refused:
         vision_openrouter.current_provider_block()
     assert str(refused.value) == "openrouter_routing_unavailable"

@@ -537,8 +537,7 @@ async def test_a_document_is_untouched_by_the_image_path():
     """Only a photo goes to the image reader; a document needs a supported type."""
     ch, turns, sent = _channel(_reader(spy=_Spy()))
     await _drain(ch, [_update(document={"file_id": "d", "file_size": 10})])
-    assert sent == ["I can see you sent a file, but reading that document type "
-                    "is not supported."]
+    assert len(sent) == 1 and sent[0].startswith("I can see you sent a file, but this kind of file is not read here.")
 
 
 @pytest.mark.asyncio

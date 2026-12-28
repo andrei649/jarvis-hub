@@ -336,9 +336,11 @@ def _shown_commands(body: str) -> list[tuple[int, str]]:
 def _is_understood(said: str) -> bool:
     """Whether the program takes the command as it is written, options and all."""
     if said.startswith("/"):
+        from agents.cli.repl import LOCAL_COMMANDS  # `nerva chat -i` runs these itself
         from agents.core.commands import build_default_registry
 
-        return build_default_registry().get(said.split()[0][1:]) is not None
+        name = said.split()[0]
+        return name in LOCAL_COMMANDS or build_default_registry().get(name[1:]) is not None
     from agents.cli.nerva import build_parser
 
     try:
