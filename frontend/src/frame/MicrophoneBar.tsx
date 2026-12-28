@@ -12,12 +12,12 @@ import { apiGet, apiPost } from '../api/client';
 import type { Listening } from '../listening';
 import { micClientId, MIC_STOP } from '../mic-lease';
 import { MIC_STATUS } from '../mic-leases';
-import { pick, type Lang } from './strings';
+import { defineStrings, pick, type Lang } from './strings';
 import './frame.css';
 
 export const LOOK_MS = 15_000;
 
-const STRINGS = {
+const STRINGS = defineStrings({
   en: {
     region: 'Open microphones', stop: 'Stop', stopping: 'Stopping…',
     armed: 'Nerva’s computer is listening for the wake word', listening: 'Nerva’s computer is recording what is said',
@@ -40,7 +40,7 @@ const STRINGS = {
     hubHelp: 'Îl închide până când cineva îl pornește din nou din Setări sau Nerva repornește',
     pageHelp: 'Îl închide în cel mult 20 de secunde',
   },
-};
+});
 
 export interface OwnMicrophone { open: boolean; waiting: boolean; stop: () => void }
 
