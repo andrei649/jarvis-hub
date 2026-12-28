@@ -398,10 +398,11 @@ def _surface_hint(surface: str) -> str:
     """The text written for *surface*, else what the channel's own declaration says of it."""
     if surface in _SURFACES:
         return _SURFACES[surface]
-    from .channels.catalog import SHIPPED
+    from .channels.catalog import declared
     from .channels.descriptor import presentation
 
-    return presentation(SHIPPED[surface]) if surface in SHIPPED else ""
+    descriptor = declared(surface)
+    return presentation(descriptor) if descriptor is not None else ""
 
 
 _FLAGS = frozenset({

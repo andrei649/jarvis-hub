@@ -4,6 +4,10 @@ The one list of channels a message can leave on. ``manager`` derives from it whi
 message under which governed kind and which option names a chat, ``outbound`` derives which channels
 take a message without a conversation, and each adapter uses its entry as its own descriptor. A
 channel that is not here is refused, whatever adapter is registered under its name.
+
+H091: one more kind of channel is known, the one a package adds. :mod:`.packages` admits it while
+the owner has it turned on, under the ``ext-`` prefix that no shipped channel has, and takes it out
+again. It is not in :data:`SHIPPED`: what Nerva sends on its own goes to the shipped channels only.
 """
 
 from __future__ import annotations
@@ -42,9 +46,34 @@ SHIPPED: dict[str, ChannelDescriptor] = {
 }
 
 
+PACKAGED_PREFIX = "ext-"
+#: The channels of packages that are turned on now.
+_PACKAGED: dict[str, ChannelDescriptor] = {}
+
+
+def admit(channel: str, descriptor: ChannelDescriptor) -> None:
+    if not channel.startswith(PACKAGED_PREFIX) or not descriptor.send_kinds:
+        raise ValueError("a packaged channel has the ext- prefix and names its send kinds")
+    _PACKAGED[channel] = descriptor
+
+
+def retire(channel: str) -> None:
+    _PACKAGED.pop(channel, None)
+
+
+def packaged(channel: object) -> ChannelDescriptor | None:
+    """What a package declared for *channel*, while the owner has it on."""
+    return _PACKAGED.get(channel) if isinstance(channel, str) else None
+
+
+def declared(channel: object) -> ChannelDescriptor | None:
+    """The declaration a message on *channel* is judged by, or None for a channel nobody knows."""
+    return SHIPPED.get(channel) or packaged(channel) if isinstance(channel, str) else None
+
+
 def sending(kind: str) -> tuple[str, ...]:
     """The shipped channels that send under *kind*, in their order."""
     return tuple(name for name, descriptor in SHIPPED.items() if kind in descriptor.send_kinds)
 
 
-__all__ = ["SHIPPED", "sending"]
+__all__ = ["PACKAGED_PREFIX", "SHIPPED", "admit", "declared", "packaged", "retire", "sending"]

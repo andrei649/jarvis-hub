@@ -9,7 +9,7 @@ An author ships a directory (or an installed Python distribution that declares i
 the ``nerva.extensions`` entry point, :mod:`.distribution`) with three files::
 
     extension.json        the descriptor (manifest.parse_manifest)
-    main.py               register() plus call/command/on_event for what it declares
+    main.py               register() plus call/command/on_event/channel for what it declares
     test_extension.py     the author's unittest module (must exercise and assert)
 
 The owner submits it (``nerva extensions install DIR`` -> ``POST
@@ -59,6 +59,7 @@ from .manifest import (
     ManifestError,
     _unique_object,
     parse_manifest,
+    registration,
 )
 from .store_lock import StoreLockError, locked_store
 
@@ -70,7 +71,7 @@ SOURCE_FILE = "main.py"
 TEST_FILE = "test_extension.py"
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_REQUESTS = 256
-HANDLERS = {"tools": "call", "commands": "command", "events.observe": "on_event"}
+HANDLERS = {"tools": "call", "commands": "command", "events.observe": "on_event", "channels": "channel"}
 #: Names submitted code may not use: leaving the interpreter early would end a sandbox
 #: run with status 0 before its checks ran (review m1).
 _EXIT_NAMES = frozenset({"SystemExit", "exit", "quit"})
@@ -118,6 +119,8 @@ def canonical_descriptor(manifest: ExtensionManifest) -> dict:
     }
     if manifest.command_requires_args:
         body["command_requires_args"] = list(manifest.command_requires_args)
+    if manifest.channels:
+        body["channels"] = [channel.as_dict() for channel in manifest.channels]
     return body
 
 
@@ -334,11 +337,6 @@ def _mediation_refusal(orch) -> str | None:
     return "approval_kind_unclassified" if verdict is None else None
 
 
-def registration(manifest: ExtensionManifest) -> dict:
-    return {"tools": sorted(manifest.qualified_tools), "commands": sorted(manifest.commands),
-            "events": sorted(manifest.events)}
-
-
 def build_package(authored: AuthoredExtension, *, clock=time.time):
     """The quarantine package and its system-owned contract (no I/O)."""
     from agents.core.acquisition.generator import (
@@ -498,6 +496,7 @@ def _card(authored: AuthoredExtension, proposal, package, receipt_hash: str, rep
         "tools": ", ".join(screen["tools"]) or "none",
         "commands": ", ".join(screen["commands"]) or "none",
         "events": ", ".join(screen["events"]) or "none",
+        **({"channels": screen["channels"]} if screen["channels"] else {}),
         "source": (f"main.py sha256 {authored.source_sha256} ({len(authored.code.encode('utf-8'))} bytes); "
                    f"test_extension.py sha256 {authored.test_sha256}"),
         "provenance": "owner-asserted, not verified: " + ", ".join(

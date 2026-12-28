@@ -93,7 +93,8 @@ export function PairLink({ link }: { link: any }) {
 
 const ORDER = ['pending', 'allowed', 'paired', 'blocked'];
 
-export function ChannelSenders({ channel, bot }: { channel: string; bot?: string | null }) {
+/** *links*: whether the channel understands a pairing link; a package's messenger does not (H091). */
+export function ChannelSenders({ channel, bot, links = true }: { channel: string; bot?: string | null; links?: boolean }) {
   const { d, e, reload } = useApi(`/api/channels/pairing?channel=${encodeURIComponent(channel)}`, true, true);
   const [said, setSaid] = useState<Said>(null);
   const [link, setLink] = useState<any>(null);
@@ -123,8 +124,8 @@ export function ChannelSenders({ channel, bot }: { channel: string; bot?: string
         <span style={small}>Who may write</span>
         {body && <span style={quiet}>{count((s) => (s.status || 'pending') === 'pending')} waiting · {count((s) => senderApproved(s.status))} approved · {count((s) => s.status === 'blocked')} blocked</span>}
         <button className="tool-btn" onClick={reload}>look again</button>
-        <button className="tool-btn" title="mint a one-use pairing link" onClick={mint}>pair a phone</button>
-        {(body?.summary?.deeplinks_outstanding ?? 0) > 0
+        {links && <button className="tool-btn" title="mint a one-use pairing link" onClick={mint}>pair a phone</button>}
+        {links && (body?.summary?.deeplinks_outstanding ?? 0) > 0
           && <button className="tool-btn" title="invalidate every outstanding link" onClick={revoke}>revoke links</button>}
       </div>
       {e && <div role="alert" style={{ ...small, color: 'var(--amber)' }}>senders not loaded · {String(e)}</div>}

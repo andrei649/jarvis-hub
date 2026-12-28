@@ -1005,6 +1005,14 @@ async def lifespan(application: FastAPI):
     else:
         logger.warning("TELEGRAM_BOT_TOKEN not set — telegram channel disabled")
 
+    # H091: the messengers of extension packages that the owner turned on.
+    from agents.core.channels.packages import PackagedChannels
+    application.state.packaged_channels = packaged = PackagedChannels(orch, gateway)
+    try:
+        packaged.restore()
+    except Exception:       # a package's channel must not keep the hub from starting
+        logger.exception("The channels of extension packages could not be restored")
+
     # H222: before a channel can open the microphone, whether or not a page is ever opened.
     from agents.core.voice import cue as mic_cue
     mic_cue.CUE.start()
@@ -1109,8 +1117,10 @@ async def lifespan(application: FastAPI):
     # share these module globals and a prior teardown may have cleared them.
     application.state.channel_wiring = {}      # H017: nothing is connected to a hub that is closing
     application.state.inbound_policy = None
+    application.state.packaged_channels = None
     if orch is not None:
         await orch.stop_channels()
+    packaged.close()
     await asyncio.to_thread(mic_cue.CUE.stop)    # H222: after the microphone is closed, not before
     if orch is not None:
         # BUG-7 / NEW-1: release pooled httpx clients (LLM backends), MCP
@@ -3481,6 +3491,7 @@ from agents.core.routers.files import router as _files_router  # noqa: E402
 from agents.core.routers.room_peers import router as _room_peers_router  # noqa: E402
 from agents.core.routers.hooks import router as _hooks_router  # noqa: E402  (G17 owner hooks)
 from agents.core.routers.channel_config import router as _channel_config_router  # noqa: E402
+from agents.core.routers.channel_packages import router as _channel_packages_router  # noqa: E402
 from agents.core.routers.brain import router as _brain_router  # noqa: E402
 from agents.core.routers.browser import router as _browser_router  # noqa: E402
 from agents.core.routers.canvas import router as _canvas_router  # noqa: E402
@@ -3679,6 +3690,7 @@ app.include_router(_hooks_router)
 # G21 (H151/H160): view and edit channel settings from the HUD. Admin-only; secrets only
 # through the integration-key store and never echoed; .env and managed pins win.
 app.include_router(_channel_config_router)
+app.include_router(_channel_packages_router)
 # H175: the owner's other hubs — saved, tested, made primary and used from the desktop.
 from agents.core.routers.gateways import router as _gateways_router  # noqa: E402
 app.include_router(_gateways_router)

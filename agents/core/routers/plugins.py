@@ -14,7 +14,7 @@ import logging
 import time
 
 from core.log_safe import log_safe
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agents.core.app_state import get_orch
@@ -278,7 +278,7 @@ def _extension_menu_refresh(orch):
 
 
 @router.post("/api/plugins/extensions/consent", dependencies=[Depends(admin_guard)])
-async def extension_consent(body: ExtensionConsentBody):
+async def extension_consent(body: ExtensionConsentBody, request: Request):
     """Record or withdraw the owner's consent to exactly these declarations."""
     from agents.core.extensions.consent import ExtensionConsentStore
 
@@ -300,6 +300,12 @@ async def extension_consent(body: ExtensionConsentBody):
         # Withdrawing consent also takes the tools off the surface, if a runtime
         # is composed: a grant the owner took back must not stay callable.
         removed = store.revoke(manifest.id)
+        packaged = getattr(request.app.state, "packaged_channels", None)
+        if packaged is not None:
+            try:
+                await packaged.withdraw(manifest.id)    # H091: a messenger it added stops at once
+            except Exception:       # each of its requests asks for the consent as well, which is gone
+                logger.warning("Extension consent revoked; its channels are not confirmed as closed", exc_info=True)
         orch, acquisition, error = require_component("acquisition", "extension acquisition not available")
         status = {"state": "remove_failed"}
         if error is None and callable(getattr(acquisition, "deactivate_extension", None)):

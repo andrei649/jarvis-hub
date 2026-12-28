@@ -391,6 +391,18 @@ BUILTIN_PLUGINS = {
         allowed_domains=[],
         agents_served=["all"],
     ),
+    # H091 - the messengers of channel packages the owner turned on. Only their declared hosts are
+    # reachable, and only while they are on (``channels/packages.py`` fills the list).
+    "packaged-channels": PluginManifest(
+        id="packaged-channels",
+        name="Messengers added by packages",
+        version="0.1.0",
+        description="Fetch messages from, and send answers to, the messengers the owner added as packages",
+        network_access=NetworkAccess.RESTRICTED,
+        data_scope=DataScope.TRANSMITTED,
+        allowed_domains=[],
+        agents_served=["all"],
+    ),
     # H345 - the owner's other hubs and an organisation's skill mirror. Only their hosts are
     # reachable (filled from the configured list); on the LAN by an address, not a name. What
     # crosses is ciphertext, plus that hub's own user token to that hub.

@@ -4,18 +4,31 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
+
+from ..channels.descriptor import DIALECT_MARKDOWN, DIALECT_PLAIN, SEND_KIND, SEND_KINDS
 
 MANIFEST_VERSION = 1
 API_VERSION = 1
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_EXTENSIONS = 128
 MAX_DECLARATIONS = 64
-CAPABILITIES = frozenset({"tools", "commands", "events.observe"})
+CAPABILITIES = frozenset({"tools", "commands", "events.observe", "channels"})
 EVENTS = frozenset({"command.started", "command.completed", "session.started", "session.ended", "tool.completed",
                     "approval.smart.requested", "approval.smart.decided"})
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
+#: H091 - a channel of a package is always addressed as ``ext-<extension>-<channel>``, so it can never
+#: take the name of a channel Nerva ships. The key of a conversation holds 32 characters of a channel's
+#: id (``channels/session._slug``): two longer ids could share one conversation.
+CHANNEL_PREFIX = "ext-"
+MAX_CHANNEL_ID = 32
+MAX_CHANNELS = 1
+MAX_CHANNEL_SECRETS = 8
+_CHANNEL_FIELDS = {"id", "label", "api_host", "send_kinds", "secrets", "dialect", "max_message_length", "poll_seconds"}
+_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9 ,.()/-]{0,58}[A-Za-z0-9.)])?")
+_HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_HOME_HOSTS = (".local", ".localhost", ".internal", ".home.arpa")
 _VERSION = re.compile(r"(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})(?:[-+][A-Za-z0-9.-]{1,40})?")
 _DISTRIBUTION = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?")
 _PYTHON_VERSION = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}(?:(?:a|b|rc|\.post|\.dev)[0-9]{1,9})?")
@@ -23,6 +36,32 @@ _PYTHON_VERSION = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}(?:(?:a|b|rc|\.pos
 
 class ManifestError(ValueError):
     """Only bounded reason codes escape to CLI/HTTP; never candidate source text."""
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelSecret:
+    """A key the owner has to enter: its name for the code, and what the prompt calls it."""
+
+    name: str
+    label: str
+    required: bool
+
+
+@dataclass(frozen=True, slots=True)
+class ChannelDeclaration:
+    """H091 - one messenger a package adds. Everything the hub does for it is stated here."""
+
+    id: str
+    label: str
+    api_host: str
+    send_kinds: tuple[str, ...]
+    secrets: tuple[ChannelSecret, ...]
+    dialect: str
+    max_message_length: int
+    poll_seconds: int
+
+    def as_dict(self) -> dict:
+        return {**asdict(self), "send_kinds": list(self.send_kinds), "secrets": [asdict(item) for item in self.secrets]}
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +75,11 @@ class ExtensionManifest:
     extension_requires: tuple[tuple[str, str], ...]
     python_requires: tuple[tuple[str, str], ...]
     command_requires_args: tuple[str, ...] = ()
+    channels: tuple[ChannelDeclaration, ...] = ()
+
+    @property
+    def qualified_channels(self) -> tuple[str, ...]:
+        return tuple(f"{CHANNEL_PREFIX}{self.id}-{channel.id}" for channel in self.channels)
 
     @property
     def qualified_tools(self) -> tuple[str, ...]:
@@ -75,10 +119,81 @@ def _dependencies(value, *, python=False):
     return tuple(sorted(result.items()))
 
 
+def _whole(value, low: int, high: int) -> int:
+    if type(value) is not int or not low <= value <= high:
+        raise ManifestError("invalid_channel")
+    return value
+
+
+def _label(value) -> str:
+    if not isinstance(value, str) or _LABEL.fullmatch(value) is None:
+        raise ManifestError("invalid_channel")
+    return value
+
+
+def _channel_host(value) -> str:
+    if (not isinstance(value, str) or len(value) > 253 or _HOST.fullmatch(value) is None
+            or value.endswith(_HOME_HOSTS)):
+        raise ManifestError("invalid_channel_host")
+    return value
+
+
+def _channel_secrets(value) -> tuple[ChannelSecret, ...]:
+    if not isinstance(value, list) or len(value) > MAX_CHANNEL_SECRETS:
+        raise ManifestError("invalid_channel_secrets")
+    found = {}
+    for item in value:
+        if (not isinstance(item, dict) or set(item) != {"name", "label", "required"} or type(item["required"]) is not bool
+                or not isinstance(item["name"], str) or _NAME.fullmatch(item["name"]) is None or item["name"] in found):
+            raise ManifestError("invalid_channel_secrets")
+        found[item["name"]] = ChannelSecret(item["name"], _label(item["label"]), item["required"])
+    return tuple(found[name] for name in sorted(found))
+
+
+def _send_kinds(value) -> tuple[str, ...]:
+    """The governed kinds this channel sends under. A kind nobody declared, or one the kernel does
+    not know, refuses the manifest: nothing may leave this hub on a path it cannot name."""
+    if not isinstance(value, list) or not value:
+        raise ManifestError("channel_kind_undeclared")
+    if any(not isinstance(kind, str) or kind not in SEND_KINDS for kind in value):
+        raise ManifestError("channel_kind_unknown")
+    if len(set(value)) != len(value):
+        raise ManifestError("duplicate_declaration")
+    if SEND_KIND not in value:      # an answer to a message is one
+        raise ManifestError("channel_kind_undeclared")
+    return tuple(sorted(value))
+
+
+def _channels(value, extension: str) -> tuple[ChannelDeclaration, ...]:
+    if not isinstance(value, list):
+        raise ManifestError("invalid_channel")
+    if len(value) > MAX_CHANNELS:
+        raise ManifestError("channel_capacity")
+    channels = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise ManifestError("invalid_channel")
+        if "send_kinds" not in item:
+            raise ManifestError("channel_kind_undeclared")
+        if set(item) != _CHANNEL_FIELDS:
+            raise ManifestError("invalid_channel_fields")
+        if not isinstance(item["id"], str) or _NAME.fullmatch(item["id"]) is None:
+            raise ManifestError("invalid_channel")
+        if len(f"{CHANNEL_PREFIX}{extension}-{item['id']}") > MAX_CHANNEL_ID:
+            raise ManifestError("channel_id_too_long")
+        if item["dialect"] not in (DIALECT_PLAIN, DIALECT_MARKDOWN):
+            raise ManifestError("invalid_channel")
+        channels.append(ChannelDeclaration(
+            item["id"], _label(item["label"]), _channel_host(item["api_host"]), _send_kinds(item["send_kinds"]),
+            _channel_secrets(item["secrets"]), item["dialect"], _whole(item["max_message_length"], 16, 20_000),
+            _whole(item["poll_seconds"], 5, 300)))
+    return tuple(channels)
+
+
 def parse_manifest(value) -> ExtensionManifest:
     fields = {"manifest_version", "api_version", "id", "version", "capabilities", "tools", "commands", "events", "requires"}
     if (not isinstance(value, dict) or not fields <= set(value)
-            or set(value) - fields - {"command_requires_args"}):
+            or set(value) - fields - {"command_requires_args", "channels"}):
         raise ManifestError("invalid_manifest_fields")
     if type(value["manifest_version"]) is not int or value["manifest_version"] != MANIFEST_VERSION:
         raise ManifestError("unsupported_manifest_version")
@@ -92,7 +207,9 @@ def parse_manifest(value) -> ExtensionManifest:
     tools, commands = _names(value["tools"]), _names(value["commands"])
     command_requires_args = _names(value.get("command_requires_args", []), allowed=commands)
     events = _names(value["events"], allowed=EVENTS)
-    required = {name for name, declarations in (("tools", tools), ("commands", commands), ("events.observe", events)) if declarations}
+    channels = _channels(value.get("channels", []), value["id"])
+    required = {name for name, declarations in (("tools", tools), ("commands", commands), ("events.observe", events),
+                                                ("channels", channels)) if declarations}
     if set(capabilities) != required:
         raise ManifestError("capability_declaration_mismatch")
     if set(commands) & core_commands():
@@ -102,7 +219,7 @@ def parse_manifest(value) -> ExtensionManifest:
         raise ManifestError("invalid_dependencies")
     return ExtensionManifest(value["id"], value["version"], capabilities, tools, commands, events,
                              _dependencies(requires["extensions"]), _dependencies(requires["python"], python=True),
-                             command_requires_args)
+                             command_requires_args, channels)
 
 
 def _unique_object(pairs):
@@ -173,12 +290,21 @@ def validate_catalog(manifests, *, reserved_commands=(), reserved_tools=()) -> d
     return {"order": order, "issues": issues}
 
 
+def registration(manifest: ExtensionManifest) -> dict:
+    """What ``register()`` has to return. ``channels`` belongs to it only for a package that
+    declares one, so the code of an extension from before H091 stays right as it is."""
+    names = {"tools": manifest.qualified_tools, "commands": manifest.commands, "events": manifest.events}
+    if manifest.channels:
+        names["channels"] = manifest.qualified_channels
+    return {kind: sorted(value) for kind, value in names.items()}
+
+
 def validate_registration(manifest: ExtensionManifest, registered: dict) -> None:
     """S2 must compare an isolated registration response before exposing it.
 
     This checks declaration equality only, and never grants permission to dispatch.
     """
-    expected = {"tools": manifest.qualified_tools, "commands": manifest.commands, "events": manifest.events}
+    expected = registration(manifest)
     if not isinstance(registered, dict) or set(registered) != set(expected):
         raise ManifestError("registration_mismatch")
     for kind, names in expected.items():

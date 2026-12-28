@@ -31,11 +31,13 @@ logger = logging.getLogger("jarvis.security.secret_broker")
 # and what that pool remembers; they reach their provider only.
 # ``integration.guest.``: a guest's own keys (H496, security/guest_credentials); they are sent
 # in that guest's turns only.
+# ``integration.channel.``: the keys of a messenger a package adds (H091, channels/packages); the
+# hub puts them in a request to that messenger's one address, and the package never sees them.
 # ``mcp.secret.`` / ``mcp.oauth.``: an MCP server's own secrets and OAuth tokens (G9); they
 # reach that server only (spawn env, connect header), never through a handle.
 # ``mcp.signing.``: the key the hub signs the tokens of its own MCP clients with (H651).
 _INTERNAL_PREFIX = ("h034.", "integration.", "mcp.secret.", "mcp.oauth.", "mcp.signing.")
-_REDACT_INTERNAL = ("h034.token.", "integration.key.", "integration.pool.key.", "integration.guest.key.", "integration.skill.", "mcp.secret.", "mcp.oauth.", "mcp.signing.")
+_REDACT_INTERNAL = ("h034.token.", "integration.key.", "integration.pool.key.", "integration.guest.key.", "integration.skill.", "integration.channel.", "mcp.secret.", "mcp.oauth.", "mcp.signing.")
 
 
 class _DictStore:

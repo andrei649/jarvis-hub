@@ -20,8 +20,9 @@ from .automation_contracts import (
     predicate,
 )
 from .autonomy.dry_run import preview_task
-from .channel_inbox import SUPPORTED_INBOX_CHANNELS, ChannelInboxStore
+from .channel_inbox import ChannelInboxStore, takes_replies
 from .channels import media_delivery
+from .channels.catalog import packaged
 from .channels.ephemeral import EphemeralReply, ephemeral_ttl
 from .channels.outbound_safety import is_silence
 from .channels.session_mirror import NERVA_TEXT, mirror_delivery
@@ -44,7 +45,7 @@ def _attachment_ok(view) -> bool:
 
 def _contract_template() -> ContractTemplate:
     def supported_channel(view, now):
-        return view.get("channel") in SUPPORTED_INBOX_CHANNELS
+        return takes_replies(view.get("channel"))
 
     def reply_target_present(view, now):
         reply = view.get("reply")
@@ -55,7 +56,7 @@ def _contract_template() -> ContractTemplate:
             return "chat_id" in reply
         if channel == "web":
             return "client_id" in reply
-        return False
+        return packaged(channel) is not None and "chat_id" in reply
 
     return ContractTemplate(kind=CHANNEL_REPLY_CONTRACT_KIND, constraints=(
         one_of("kind", {CHANNEL_REPLY_TASK_KIND}),

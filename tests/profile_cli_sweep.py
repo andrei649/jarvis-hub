@@ -310,6 +310,11 @@ h setup --quick
 h setup check --json
 h channels setup telegram --token-stdin --no-proxy
 h channels trial telegram --steps media
+h channels packages --json
+h channels enable ext-acme-chat
+h channels disable ext-acme-chat
+h channels key ext-acme-chat bot_key --stdin
+h channels key ext-acme-chat bot_key --remove
 h channels trial telegram --all --topic-chat -1001234567890 --topic-id 7 --out trial.json
 h send hi --channel telegram --subject s --key k --quiet
 h send --file x --to t

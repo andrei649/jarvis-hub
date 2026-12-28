@@ -21,6 +21,7 @@ import React, { useState } from 'react';
 import { apiDelete, apiPost, apiPut } from '../api/client';
 import { Card, Tag, inpS, mono, refusalReason, useApi } from '../panel-kit';
 import { ChannelDeliveriesPanel } from './channel-deliveries';
+import { ChannelPackages } from './channel-packages';
 import { ChannelProfiles } from './channel-profiles';
 import { ChannelRules } from './channel-rules';
 import { ChannelSenders } from './channel-senders';
@@ -264,6 +265,7 @@ export function ChannelsConfigPanel() {
           </li>
         ))}
       </ul>
+      <ChannelPackages />
       <button className="tool-btn" aria-expanded={rulesOpen} aria-controls="channel-rules"
         onClick={() => setRulesOpen((value) => !value)} style={{ marginTop: 9, marginRight: 6 }}>
         {rulesOpen ? 'hide who is answered' : 'who is answered, and when'}

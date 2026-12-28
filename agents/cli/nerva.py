@@ -1895,6 +1895,7 @@ def _doctor_environ(ctx: Context, key: str) -> Mapping[str, str]:
 def _extension_descriptor(path, ctx):
     """Read the descriptor here, so the owner consents to the bytes they can see."""
     from agents.core.extensions.manifest import ManifestError, load_manifest
+    from agents.core.extensions.submission import canonical_descriptor
 
     try:
         manifest = load_manifest(path)
@@ -1904,19 +1905,12 @@ def _extension_descriptor(path, ctx):
     # Re-serialize from the parsed manifest rather than forwarding raw file bytes:
     # what the hub records consent for is exactly what was validated locally, and
     # an unknown field in the file can never ride along to the route.
-    body = {
-        "manifest_version": 1, "api_version": 1, "id": manifest.id, "version": manifest.version,
-        "capabilities": list(manifest.capabilities), "tools": list(manifest.tools),
-        "commands": list(manifest.commands), "events": list(manifest.events),
-        "requires": {"extensions": dict(manifest.extension_requires),
-                     "python": dict(manifest.python_requires)},
-    }
-    if manifest.command_requires_args:
-        body["command_requires_args"] = list(manifest.command_requires_args)
-    return body
+    return canonical_descriptor(manifest)
 
 
-_CONSENT_DIFF_ITEM = re.compile(r"(?:capability|tool|command|command_requires_args|event):[a-z][a-z0-9_.]{0,160}")
+_CONSENT_DIFF_ITEM = re.compile(r"(?:capability|tool|command|command_requires_args|event"
+                                r"|channel|channel_host|channel_sends|channel_secret|channel_terms|channel_label)"
+                                r":[a-z][a-z0-9_.-]{0,400}")
 
 
 def _extension_consent_screen(ns: argparse.Namespace, ctx: Context, body: dict, declined=()):
@@ -2192,6 +2186,8 @@ def cmd_extensions(ns: argparse.Namespace, ctx: Context) -> int:
             ctx.say(f"Activated {activation.get('id')} {activation.get('version')}; callable tools: {len(tools)}")
             for tool in tools:
                 ctx.say(f"  {tool}")
+            for channel in activation.get("channels") or []:
+                ctx.say(f"  It adds the messenger {channel}, which is off. Turn it on: nerva channels enable {channel}")
             warning = _restart_restore_warning("activate", restore_present, restore_state)
             if warning:
                 ctx.say(warning)

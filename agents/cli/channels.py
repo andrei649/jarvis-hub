@@ -9,6 +9,9 @@ the owner and says what Telegram confirmed (H018, H070); ``--all`` checks the fo
 menu, a lost connection and a group's topics as well (H083, H092). Everything goes through the hub's own admin routes
 (``agents/core/routers/channel_config.py``), the ones the HUD's Channels panel uses. A token or a
 proxy address is never an argument of the command and is never printed.
+
+``packages`` lists the messengers that activated extension packages add; ``enable`` asks for the keys one
+needs and turns it on, ``disable`` turns it off and ``key`` changes one key (H091).
 """
 
 from __future__ import annotations
@@ -43,6 +46,8 @@ _TRIAL_NOTICE = {
     "topics": "You send one command in the group's topic.",
     "voice": "You record a voice note in the chat with the bot."}
 _ID = re.compile(r"[1-9][0-9]{0,19}")
+_PACKAGED = re.compile(r"ext-[a-z][a-z0-9_]{0,26}-[a-z][a-z0-9_]{0,26}")
+_KEY = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
 _STEPS = """Connect Nerva to a Telegram bot of your own.
 
@@ -78,6 +83,22 @@ def register(verbs: Any) -> None:
         step = actions.add_parser(name, help=text)
         step.add_argument("channel", choices=("telegram", "web", "voice"))
         step.add_argument("--json", action="store_true")
+
+    packages = actions.add_parser("packages", help="the messengers that activated extensions add: keys, on or off, connection")
+    packages.add_argument("--json", action="store_true")
+    enable = actions.add_parser(
+        "enable", help="turn on a messenger that an extension adds, and enter the keys it needs",
+        description="Asks for each key that is not set, without showing it, stores it encrypted in the hub, and turns "
+                    "the messenger on, now and for later starts. In a script, set the keys first with nerva channels key.")
+    disable = actions.add_parser("disable", help="turn off a messenger that an extension adds; its keys stay")
+    key = actions.add_parser("key", help="set or remove one key of a messenger that an extension adds")
+    for step in (enable, disable, key):
+        step.add_argument("channel", metavar="CHANNEL", help="for example ext-acme-chat; see nerva channels packages")
+        step.add_argument("--json", action="store_true")
+    key.add_argument("name", metavar="NAME", help="the name of the key, as nerva channels packages shows it")
+    how = key.add_mutually_exclusive_group()
+    how.add_argument("--stdin", action="store_true", help="read the key from the first line of standard input")
+    how.add_argument("--remove", dest="take_out", action="store_true", help="remove the stored key")
 
     trial = actions.add_parser(
         "trial", help="send labelled test messages and two files to yourself, and say what Telegram confirmed",
@@ -386,6 +407,88 @@ def _trial(ns: argparse.Namespace, ctx: Any) -> int:
     return EXIT_OK if report.get("ok") is True else EXIT_FAILED
 
 
+def _packaged(ctx: Any) -> list[dict]:
+    reply = ctx.client().get(f"{BASE}/packages")
+    rows = reply.get("channels") if isinstance(reply, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get("keys"), list) for row in rows):
+        raise HubError(0, "the hub's answer lists no channels of extensions; is it an older version?")
+    return rows
+
+
+def _packages(ns: argparse.Namespace, ctx: Any) -> int:
+    from .nerva import EXIT_OK
+
+    rows = _packaged(ctx)
+    if ns.json:
+        ctx.dump({"channels": rows})
+        return EXIT_OK
+    if not rows:
+        ctx.say("No activated extension adds a messenger. See: nerva extensions activate")
+    for row in rows:
+        health = row.get("health") or {}
+        state = "off" if row.get("on") is not True else str(health.get("state") or "not running")
+        ctx.say(f"{row.get('id')}  {row.get('label')}: {state}" + (f" ({row['why']})" if row.get("why") else ""))
+        ctx.say(f"  from the extension {row.get('extension')} {row.get('version')}; talks to {row.get('host')}")
+        for item in row["keys"]:
+            what = "set" if item.get("set") else "not set" if item.get("required") else "not set, optional"
+            ctx.say(f"  {item.get('label')} [{item.get('name')}]: {what}")
+        if row.get("on") is not True:
+            ctx.say(f"  Turn it on: nerva channels enable {row.get('id')}")
+    return EXIT_OK
+
+
+def _store_key(ctx: Any, channel: str, name: str, value: str) -> None:
+    ctx.client().request("PUT", f"{BASE}/packages/{channel}/secret", {"name": name, "value": value})
+
+
+def _key(ns: argparse.Namespace, ctx: Any) -> int:
+    from .nerva import EXIT_AUTH, EXIT_OK
+
+    if not _KEY.fullmatch(ns.name):
+        return _refused(ctx, "a key has a name such as bot_key; see nerva channels packages")
+    if ns.take_out:
+        ctx.client().request("DELETE", f"{BASE}/packages/{ns.channel}/secret/{ns.name}")
+    else:
+        if not carries_secrets(hub_url(ctx.environ)):
+            ctx.err.write("a key is sent only to a hub on this computer or over https\n")
+            return EXIT_AUTH
+        if not ns.stdin and not _interactive(ctx):
+            return _refused(ctx, "the key is asked for in a terminal; in a script pipe it: --stdin")
+        value = _line(ctx) if ns.stdin else _hidden(ctx, f"{ns.name}: ")
+        if not value:
+            return _refused(ctx, "no key was entered; nothing was changed")
+        _store_key(ctx, ns.channel, ns.name, value)
+    done = "removed" if ns.take_out else "stored in the hub"
+    if ns.json:
+        ctx.dump({"ok": True, "channel": ns.channel, "name": ns.name, "status": done})
+    else:
+        ctx.say(f"{ns.name} was {done}.")
+    return EXIT_OK
+
+
+def _enable(ns: argparse.Namespace, ctx: Any) -> int:
+    from .nerva import EXIT_AUTH, EXIT_FAILED
+
+    row = next((row for row in _packaged(ctx) if row.get("id") == ns.channel), None)
+    if row is None:
+        ctx.err.write("no activated extension adds this messenger; see nerva channels packages\n")
+        return EXIT_FAILED
+    unset = [item for item in row["keys"] if not item.get("set")]
+    if unset and _interactive(ctx) and not ns.json:
+        if not carries_secrets(hub_url(ctx.environ)):
+            ctx.err.write("a key is sent only to a hub on this computer or over https\n")
+            return EXIT_AUTH
+        ctx.say(f"{row.get('label')} talks to {row.get('host')}. The keys go there and nowhere else.")
+        for item in unset:
+            needed = item.get("required") is True
+            value = _hidden(ctx, f"{item.get('label')}{'' if needed else ' (Enter for none)'}: ")
+            if value:
+                _store_key(ctx, ns.channel, str(item.get("name")), value)
+            elif needed:
+                return _refused(ctx, "this key is needed; the messenger was not turned on")
+    return _finish(ns, ctx, ctx.client().post(f"{BASE}/packages/{ns.channel}/enable", timeout=ACTIVATE_SECONDS))
+
+
 def cmd_channels(ns: argparse.Namespace, ctx: Any) -> int:
     from .nerva import EXIT_OK
 
@@ -397,6 +500,15 @@ def cmd_channels(ns: argparse.Namespace, ctx: Any) -> int:
         for row in (reply.get("channels") if isinstance(reply, dict) else None) or []:
             _say_status(ctx, row)
         return EXIT_OK
+    if ns.action == "packages":
+        return _packages(ns, ctx)
+    if ns.action in ("enable", "disable", "key"):
+        if not _PACKAGED.fullmatch(ns.channel):
+            return _refused(ctx, "this takes a messenger of an extension, such as ext-acme-chat; for the others see "
+                                 "nerva channels activate")
+        if ns.action == "disable":
+            return _finish(ns, ctx, ctx.client().post(f"{BASE}/packages/{ns.channel}/disable", timeout=ACTIVATE_SECONDS))
+        return _enable(ns, ctx) if ns.action == "enable" else _key(ns, ctx)
     if ns.action == "setup":
         return _setup(ns, ctx)
     if ns.action == "trial":

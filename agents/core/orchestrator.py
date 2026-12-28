@@ -3144,7 +3144,7 @@ class Orchestrator:
             # DRA-08: whether to reply is the router's call (empty/silent/local-only
             # turns are dropped here instead of being pushed at the transport).
             # Whether we are *allowed* to reply on that channel stays
-            # ChannelManager.send's contract gate (_SUPPORTED_SEND_CHANNELS).
+            # ChannelManager.send's contract gate.
             decision = self._delivery_router.resolve(source, text=response or "")
             if decision.send and decision.target:
                 # H065: what the owner approves by is sent exactly as it stands.

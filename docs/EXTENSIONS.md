@@ -64,6 +64,7 @@ collisions, cycles, missing dependencies or version mismatches. Dependencies are
 checked in this interpreter, not in any future sandbox image. Nothing is installed.
 
 Both version fields must be integer 1. Every field in the example is required.
+An extension that adds a messenger also has `channels`; see [Add a messenger](#add-a-messenger-h091).
 The optional `command_requires_args` list may name only commands declared in
 `commands`; absent or empty means no commands have this metadata. Other
 unknown fields, JSON duplicate keys, executable hooks, source paths and URLs are
@@ -180,8 +181,9 @@ excerpts of the command under review.
 | `tools` | the assistant may call the extension's code with arguments from the conversation; it runs sealed (no network, host files or credentials) and its output reaches the model fenced as untrusted data |
 | `commands` | the owner can run the extension's code by typing its slash commands; owner-only, never replacing a core command, replies sanitized |
 | `events.observe` | the extension is started once per delivered event with fixed summary fields; nothing it answers is read |
+| `channels` | people you let in can write to the assistant through this messenger, and the answers go to the service it names; Nerva makes the requests, the code never sees your key, and it stays off until you turn it on |
 
-Hermes' `tools.override`, `llm.*` and `gateway.platform_actions` capabilities have no
+Hermes' `tools.override` and `llm.*` capabilities have no
 Nerva counterpart because the parser refuses the surfaces they would unlock: an
 extension cannot override a core tool, a core command or a model call.
 
@@ -271,7 +273,7 @@ extension cannot forge a result by printing one.
 ## Install an author's extension (H566)
 
 An author ships a folder with three files — `extension.json` (the descriptor),
-`main.py` (`register()` plus `call`, `command` and/or `on_event` for what it declares)
+`main.py` (`register()` plus `call`, `command`, `on_event` and/or `channel` for what it declares)
 and `test_extension.py` (a unittest module that calls a handler and asserts). Or a
 Python distribution ships the same three files beside the descriptor it declares under
 `nerva.extensions`, listed in its `RECORD`.
@@ -302,7 +304,8 @@ fails:
    run), then the same contract with `register` replaced, which must fail;
 4. **proposal** — the verified receipt crosses the `skill.install` kernel gate;
 5. **the card** — an `extensions.install` card at the irreversible tier showing each
-   capability's risk sentence, the tools/commands/events, the sha256 of `main.py` and of
+   capability's risk sentence, the tools/commands/events, the service, kinds and keys of a
+   messenger, the sha256 of `main.py` and of
    the tests, the owner-asserted provenance, and everything the install removes (the
    package it replaces and any generic acquired tool of that name).
 
@@ -489,3 +492,88 @@ show it. Changing a nonempty declaration requires fresh consent; legacy and
 empty declarations retain their existing consent digest. Package code is still
 signature-checked, but this descriptor metadata is owner-consented rather than
 attested by the sandbox's `register()` response.
+
+## Add a messenger (H091)
+
+A package can add a messenger that Nerva does not have, and no file of Nerva changes for it. The package
+says what to ask and reads what came back; Nerva does everything else. Nerva itself ships no such package:
+its own messenger is Telegram.
+
+```json
+"capabilities": ["channels"],
+"channels": [{
+  "id": "main", "label": "Acme Chat", "api_host": "api.acme.example",
+  "send_kinds": ["channel.send", "channel.reply"],
+  "secrets": [{"name": "bot_key", "label": "Bot key", "required": true}],
+  "dialect": "plain", "max_message_length": 2000, "poll_seconds": 5
+}]
+```
+
+Every field is required, and an extension adds at most one messenger. For an extension `acme` its id is
+`ext-acme-main`, at most 32 characters, so it can never be taken for a channel of Nerva.
+
+- `api_host` is one exact host, reached over HTTPS on the usual port. An address, a name of your own network
+  and a wildcard are refused.
+- `send_kinds` are the governed actions its messages are. `channel.send` has to be there. `channel.reply` lets
+  you answer a message from the inbox, after an approval. A missing or unknown kind refuses the descriptor.
+- `secrets` are the keys you are asked for, with the words of the question. They are no environment variables,
+  and the package cannot name one of Nerva's.
+- `dialect` is `plain` or `markdown`. `poll_seconds` is from 5 to 300.
+
+`main.py` has one more function. It gets data and returns data:
+
+```python
+def channel(name, step, data):
+    if step == "poll":       # data: cursor, secrets
+        return {"method": "GET", "path": "/v1/updates", "query": {"after": data["cursor"] or "0"},
+                "headers": {"Authorization": "Bearer " + data["secrets"]["bot_key"]}}
+    if step == "received":   # data: cursor, status, body
+        page = json.loads(data["body"])
+        return {"cursor": page["next"], "messages": [
+            {"id": m["id"], "chat": m["chat"], "sender": m["from"], "text": m["text"], "direct": True}
+            for m in page["messages"]]}
+    if step == "send":       # data: chat, text, secrets
+        return {"method": "POST", "path": "/v1/messages", "json": {"chat": data["chat"], "text": data["text"]},
+                "headers": {"Authorization": "Bearer " + data["secrets"]["bot_key"]}}
+    if step == "sent":       # data: status, body
+        return {"ok": json.loads(data["body"])["ok"]}
+```
+
+What stands in `secrets` is not the key but a stand-in, new for every request. Nerva puts the key in its place
+when it makes the request, in the path, the query or a header; a stand-in in the body is refused. The `cursor`
+is a text of the package's own, or `None` at first, and Nerva keeps it over a restart. `sent` may answer
+`{"ok": False, "kind": "not_found"}`; the kinds are `too_long`, `bad_format`, `forbidden`, `not_found`,
+`rate_limited` (with `retry_after` in seconds) and `unauthorized`. The host judges HTTP errors itself, so the
+code only sees answers from 200 to 299. A page holds at most 50 messages and one megabyte.
+
+### Turn it on
+
+After `install`, `consent` and `activate` nothing is asked and nobody is answered yet:
+
+```console
+nerva channels packages                 # which there are, and what each one needs
+nerva channels enable ext-acme-main     # asks for the keys, turns it on, says whether the service answers
+nerva channels key ext-acme-main bot_key --stdin
+nerva channels disable ext-acme-main
+```
+
+The same is under **Connect**, **Channels**. The keys are stored encrypted for that messenger and that host:
+a descriptor that names another host finds none. The switch belongs to the consent it was given under. When you
+agree to a changed descriptor, or withdraw the consent and give it again, the messenger is off until you turn it
+on once more. Withdrawing the consent stops it at once, and each request asks for the consent again as well.
+
+### What it can and cannot do
+
+- Whoever writes there is a guest, you included. A stranger waits until you approve them (`nerva pairing list`).
+  Nobody can approve a request, run an owner's command or get your files there, and nothing that Nerva sends on
+  its own (reminders, briefs, notices) goes there. Nerva takes the package's word for who wrote a message.
+- With sender pairing switched off (`NERVA_CHANNEL_PAIRING=0`) it asks for nothing: it has no list of owners.
+- Only direct messages with a text are read. A message from a room, a picture or a voice note is left out.
+- An answer that was given but not confirmed is not sent a second time. A redirect is not followed.
+- Safe mode, the emergency stop and the plugin `packaged-channels` switched off hold every request back. Each
+  request is in the **Network monitor** under that name.
+- A look for messages costs one start of the container, and a message sent costs two, so an answer takes a
+  moment longer than on Telegram.
+
+The tests use a messenger on loopback and run the package's code in a process of its own, not in Docker.
+A real container with a real messenger was not tried.

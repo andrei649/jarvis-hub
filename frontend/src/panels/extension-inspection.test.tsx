@@ -49,6 +49,13 @@ describe('Extension inspection panel', () => {
     expect(extensions).toBe(acquisition + 1);
   });
 
+  it('names the messenger that an extension adds, and says where it is turned on', async () => {
+    hub(() => response({ ...active, extensions: [{ ...active.extensions[0], declared_channels: ['ext-boats-main'] }] }));
+    render(<ExtensionInspectionPanel />);
+    expect(await screen.findByText('ext-boats-main')).toBeTruthy();
+    expect(screen.getByLabelText('Messengers (turned on under Channels)')).toBeTruthy();
+  });
+
   it('mounts the panel through the Console component registry, as a page of Build', async () => {
     await import('../gap');   // PanelPage loads the gap chunk lazily: have it loaded, so the wait is for the panel
     hub(() => response(active));

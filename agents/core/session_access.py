@@ -545,8 +545,9 @@ async def open_session(orch: Any, sid: str, channel: str, speaker: str) -> None:
 
 def public_door(channel: str) -> bool:
     """A door anyone on the internet can knock on: ``memory.cross_channel_sessions`` (one
-    conversation for every channel) never puts such a caller on the owner's."""
-    return channel in {"widget", "webhook"}
+    conversation for every channel) never puts such a caller on the owner's. Nor somebody who writes
+    through a messenger that a package added (H091): the owner never speaks there."""
+    return channel in {"widget", "webhook"} or str(channel or "").startswith("ext-")
 
 
 def public_session(session_id: Any) -> bool:

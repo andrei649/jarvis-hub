@@ -260,8 +260,9 @@ class AcquisitionRuntime:
             self.command_bindings = ExtensionCommandBindings(self.commands)
         return self.command_bindings
 
-    def _runtime_for_restored_extension(self):
-        """Compose acquisition only after an owner has invoked a restored command."""
+    def composed_extensions(self):
+        """The extension runtime, composed now if it was not: for a restored command that the owner
+        invoked, and for a messenger that the owner has turned on (H091)."""
         if not self.is_enabled():
             return None
         if ((self.package_store is None or self.sandbox_profile is None)
@@ -291,7 +292,7 @@ class AcquisitionRuntime:
                     bindings,
                     self.extension_consent,
                     self.activation_hints,
-                    runtime_provider=self._runtime_for_restored_extension,
+                    runtime_provider=self.composed_extensions,
                     enabled=self.is_enabled,
                 )
             # Mark only after enablement and registry validation. In safe mode

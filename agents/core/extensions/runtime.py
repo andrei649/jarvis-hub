@@ -61,7 +61,12 @@ UNDECLARED_EXIT = 97
 NO_OBSERVER_EXIT = 96
 UNDECLARED_COMMAND_EXIT = 95
 NO_COMMAND_HANDLER_EXIT = 94
+UNDECLARED_CHANNEL_EXIT = 93
+NO_CHANNEL_HANDLER_EXIT = 92
 MAX_INPUT_BYTES = 64 * 1024
+#: H091 - one page of a messenger's answer, JSON-escaped, and what the code made of it.
+MAX_CHANNEL_INPUT_BYTES = 8 * 1024 * 1024
+MAX_CHANNEL_OUTPUT_BYTES = 1024 * 1024
 SOURCE_MEMBER = "main.py"
 #: H325 — what the capability registry says about an extension tool's call.
 EXTENSION_TOOL_ROLLBACK = RollbackContract(
@@ -98,12 +103,13 @@ class Activation:
 
     def as_dict(self) -> dict:
         surface = self.surface
+        channels = {"channels": list(surface.qualified_channels)} if surface.channels else {}
         return {"id": self.manifest.id, "version": self.version,
                 "package_hash": self.package_hash,
                 "callable_tools": list(surface.qualified_tools),
                 "callable_commands": list(surface.commands),
                 "command_requires_args": list(surface.command_requires_args),
-                "observed_events": list(surface.events)}
+                "observed_events": list(surface.events), **channels}
 
 
 def _register_source() -> str:
@@ -121,6 +127,8 @@ def _register_source() -> str:
         "    declared = module.register()\n"
         "    if declared.get('commands') and not callable(getattr(module, 'command', None)):\n"
         f"        raise SystemExit({NO_COMMAND_HANDLER_EXIT})\n"
+        "    if declared.get('channels') and not callable(getattr(module, 'channel', None)):\n"
+        f"        raise SystemExit({NO_CHANNEL_HANDLER_EXIT})\n"
         f"print({RESULT_PREFIX!r} + json.dumps({{'ok': True, 'registered': declared}}, separators=(',', ':')))\n"
     )
 
@@ -186,6 +194,31 @@ def _command_source() -> str:
     ).replace("module.call(", "module.command(")
 
 
+def _channel_source() -> str:
+    """H091 - one step of a messenger, and with *then* the request that follows it, in one container:
+    reading a page and asking for the next one would otherwise cost two starts each time."""
+    return (
+        "import contextlib\n"
+        "import importlib.util\n"
+        "import io\n"
+        "import json\n\n"
+        "payload = json.loads(open('/workspace/contract/input.json', encoding='utf-8').read())\n"
+        "spec = importlib.util.spec_from_file_location('nerva_extension', '/workspace/source/main.py')\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):\n"
+        "    declared = module.register()\n"
+        "    if payload['channel'] not in list(declared.get('channels') or ()):\n"
+        f"        raise SystemExit({UNDECLARED_CHANNEL_EXIT})\n"
+        "    result = module.channel(payload['channel'], payload['step'], payload['data'])\n"
+        "    if payload['then'] is not None:\n"
+        "        cursor = result.get('cursor') if isinstance(result, dict) else None\n"
+        "        following = module.channel(payload['channel'], 'poll', {**payload['then'], 'cursor': cursor})\n"
+        "        result = {'result': result, 'next': following}\n"
+        f"print({RESULT_PREFIX!r} + json.dumps({{'ok': True, 'result': result}}, separators=(',', ':')))\n"
+    )
+
+
 class ExtensionRuntime:
     """Activate and dispatch declared extension tools, in the acquisition sandbox."""
 
@@ -205,6 +238,9 @@ class ExtensionRuntime:
             timeout_seconds=profile.timeout_seconds,
             max_output_bytes=profile.max_output_bytes,
         )
+        # The same container; only how much of its answer the host reads differs.
+        self.channel_runner = runner or DockerSandboxRunner(
+            timeout_seconds=profile.timeout_seconds, max_output_bytes=MAX_CHANNEL_OUTPUT_BYTES)
         self.consent = consent if consent is not None else ExtensionConsentStore()
         consent_path = getattr(self.consent, "_path", None)
         self.catalog = (catalog if catalog is not None else ExtensionManifestCatalog(
@@ -484,7 +520,7 @@ class ExtensionRuntime:
         return content
 
     # ── the sandbox round trip ───────────────────────────────────────────────
-    async def _run(self, record, *, script: str, payload: bytes | None, envelope: bool = True):
+    async def _run(self, record, *, script: str, payload: bytes | None, envelope: bool = True, runner=None):
         source_bytes = self._signed_source(record)
         self.runtime_root.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="ext-run-", dir=self.runtime_root) as temporary:
@@ -503,7 +539,7 @@ class ExtensionRuntime:
                 source_dir=source, contract_dir=contract, container_name=container_name,
                 command=["python", "-I", "/workspace/contract/invoke.py"],
             )
-            result = await self.runner.run(command, container_name=container_name)
+            result = await (runner or self.runner).run(command, container_name=container_name)
         if result.timed_out:
             raise ExtensionRuntimeError("extension_timeout")
         if result.exit_code == UNDECLARED_EXIT:
@@ -517,6 +553,10 @@ class ExtensionRuntime:
             raise ExtensionRuntimeError("command_not_declared")
         if result.exit_code == NO_COMMAND_HANDLER_EXIT:
             raise ExtensionRuntimeError("command_handler_missing")
+        if result.exit_code == UNDECLARED_CHANNEL_EXIT:
+            raise ExtensionRuntimeError("channel_not_declared")
+        if result.exit_code == NO_CHANNEL_HANDLER_EXIT:
+            raise ExtensionRuntimeError("channel_handler_missing")
         if result.exit_code != 0:
             raise ExtensionRuntimeError("extension_failed")
         if not envelope:
@@ -647,6 +687,42 @@ class ExtensionRuntime:
         self._require_consent(activation.manifest, activation.grant_revision)
         if self._require_package(activation.manifest).package_hash != activation.package_hash:
             raise ExtensionRuntimeError("package_changed")
+        return envelope["result"]
+
+    def require_channel(self, channel: str, grant_revision: str) -> Activation:
+        """H091 - the activation that may work *channel* now, under exactly the agreement the owner
+        turned the channel on with. Asked before every request the hub makes for a package."""
+        self._require_enabled()
+        activation = next((row for row in self._active.values()
+                           if channel in row.surface.qualified_channels), None)
+        if activation is None:
+            raise ExtensionRuntimeError("channel_not_activated")
+        if activation.grant_revision != grant_revision:
+            raise ExtensionRuntimeError("consent_changed")
+        self._require_consent(activation.manifest, grant_revision)
+        if self._require_package(activation.manifest).package_hash != activation.package_hash:
+            raise ExtensionRuntimeError("package_changed")
+        return activation
+
+    async def channel_step(self, channel: str, step: str, data: dict, *, grant_revision: str,
+                           then: dict | None = None):
+        """H091 - one step of a messenger in the sealed sandbox: data in, data out. The code makes no
+        request; what it returns is a description of one, and the caller judges it."""
+        activation = self.require_channel(channel, grant_revision)
+        try:
+            payload = json.dumps({"channel": channel, "step": step, "data": data, "then": then}, ensure_ascii=False,
+                                 separators=(",", ":"), allow_nan=False).encode("utf-8")
+        except (TypeError, ValueError):
+            raise ExtensionRuntimeError("invalid_call") from None
+        if len(payload) > MAX_CHANNEL_INPUT_BYTES:
+            raise ExtensionRuntimeError("input_too_large")
+        envelope = await self._run(self._require_package(activation.manifest), script=_channel_source(),
+                                   payload=payload, runner=self.channel_runner)
+        if "result" not in envelope:
+            raise ExtensionRuntimeError("invalid_envelope")
+        # A withdrawal while the code ran: what it says is not acted on.
+        if self.require_channel(channel, grant_revision) is not activation:
+            raise ExtensionRuntimeError("channel_not_activated")
         return envelope["result"]
 
     def observers(self, event: str) -> tuple[str, ...]:

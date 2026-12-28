@@ -22,7 +22,7 @@ from ..log import log_error
 from . import delivery_ledger, redelivery, reply_stream, turn_answers, turn_key
 from . import escalation as escalation_policy
 from .base import ChannelAdapter
-from .catalog import SHIPPED, sending
+from .catalog import declared, packaged
 from .descriptor import REPLY_KIND, SEND_KIND, ChannelDescriptor
 from .send_result import SendResult, result_of
 
@@ -62,20 +62,21 @@ CREDENTIAL_CHANGE_SETTLED = frozenset(
 CHANNEL_SEND_CONTRACT_KIND = SEND_KIND
 CHANNEL_REPLY_TRANSPORT_CONTRACT_KIND = "channel.reply.transport"
 _SAFE_CONTRACT_TOKEN = re.compile(r"^[A-Za-z0-9_.:/@\-]{1,200}$")
-# A message leaves only on a shipped channel, under a kind its own declaration names
-# (``catalog.SHIPPED``); any other channel name is refused by the contract, whatever adapter
-# is registered under it and whatever that adapter declares.
-_SUPPORTED_SEND_CHANNELS = frozenset(sending(SEND_KIND))
-_SUPPORTED_REPLY_CHANNELS = frozenset(sending(REPLY_KIND))
 
 
-#: H081 — which send kwarg names the chat a reply goes to, per channel (for the ledger
-#: row and the dead-target registry). A channel with no per-chat target is "default".
-_TARGET_KEYS = {name: shipped.target_keys for name, shipped in SHIPPED.items()}
+def _sends(channel: Any, kind: str) -> bool:
+    """A message leaves only on a channel the catalog knows (a shipped one, or a package's that is
+    turned on), under a kind that declaration names; any other channel name is refused by the
+    contract, whatever adapter is registered under it and whatever that adapter declares."""
+    descriptor = declared(channel)
+    return descriptor is not None and kind in descriptor.send_kinds
 
 
 def _delivery_target(channel: str, adapter, kwargs: dict) -> str:
-    for key in _TARGET_KEYS.get(channel, ()):
+    """H081 — the chat a reply goes to, for the ledger row and the dead-target registry. A
+    channel with no per-chat target is "default"."""
+    descriptor = declared(channel)
+    for key in descriptor.target_keys if descriptor is not None else ():
         value = kwargs.get(key)
         if value not in (None, ""):
             return str(value)
@@ -101,7 +102,7 @@ def _safe_kwarg_keys(view, now) -> bool:
 def _send_shape_valid(view, now) -> bool:
     return (
         view.get("kind") == CHANNEL_SEND_CONTRACT_KIND
-        and view.get("channel") in _SUPPORTED_SEND_CHANNELS
+        and _sends(view.get("channel"), SEND_KIND)
         and _safe_contract_token(view.get("channel"))
     )
 
@@ -109,7 +110,7 @@ def _send_shape_valid(view, now) -> bool:
 def _reply_shape_valid(view, now) -> bool:
     return (
         view.get("kind") == CHANNEL_REPLY_TRANSPORT_CONTRACT_KIND
-        and view.get("channel") in _SUPPORTED_REPLY_CHANNELS
+        and _sends(view.get("channel"), REPLY_KIND)
         and _safe_contract_token(view.get("channel"))
     )
 
@@ -905,8 +906,8 @@ class ChannelManager:
         await self.send(other, text, voice=False, plain=True, **kwargs)
 
     async def send(self, channel: str, response, **kwargs) -> SendResult:
-        """Dispatch a generic response on a direct-send channel. A channel outside
-        ``_SUPPORTED_SEND_CHANNELS`` is refused, never sent."""
+        """Dispatch a generic response on a direct-send channel. A channel that does not
+        declare ``channel.send`` (:func:`_sends`) is refused, never sent."""
         ch = self.channels.get(channel)
         if not ch:
             return SendResult.refused("no_channel")
@@ -921,7 +922,7 @@ class ChannelManager:
         delivery_key = kwargs.pop("delivery_key", None)
         if self._contract_denial(channel, response, kwargs) is not None:
             return SendResult.refused("contract")
-        if channel in ("telegram", "web"):
+        if channel in ("telegram", "web") or packaged(channel) is not None:
             return await self._ledgered(channel, ch, response, kwargs, delivery_key,
                                         lambda: ch.send(response, **kwargs), reply=True)
         elif channel == "voice":
@@ -1114,8 +1115,8 @@ class ChannelManager:
         """Dispatch an already-governed `channel.reply` task.
 
         This is the transport seam consumed by ChannelReplyBroker.execute after the
-        durable approval/Ultron path. A channel outside ``_SUPPORTED_REPLY_CHANNELS``
-        is refused, never sent.
+        durable approval/Ultron path. A channel that does not declare ``channel.reply``
+        (:func:`_sends`) is refused, never sent.
         """
         ch = self.channels.get(channel)
         if not ch:
@@ -1123,7 +1124,7 @@ class ChannelManager:
         delivery_key = kwargs.pop("delivery_key", None)
         if self._reply_contract_denial(channel, response, kwargs) is not None:
             return SendResult.refused("contract")
-        if channel in _SUPPORTED_REPLY_CHANNELS:
+        if _sends(channel, REPLY_KIND):
             # H068: a long one is written in place, under this one contract and this one receipt.
             in_place = reply_stream.written_in_place(ch, response, kwargs) and self._streams_to(channel, kwargs)
             send = ((lambda: reply_stream.write(ch, response, kwargs)) if in_place

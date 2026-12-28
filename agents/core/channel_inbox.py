@@ -11,6 +11,9 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+# Absolute: the hub imports this module as ``core.channel_inbox`` too, and there is one catalog.
+from agents.core.channels.catalog import packaged
+from agents.core.channels.descriptor import REPLY_KIND
 from agents.core.paths import data_path
 
 from .persistence import JsonStore
@@ -25,6 +28,19 @@ _REPLY_KEYS = {
     "telegram": ("chat_id",),
     "web": ("client_id",),
 }
+
+
+def takes_replies(channel: str) -> bool:
+    """Whether a message of *channel* can be answered from the inbox: a shipped channel with a
+    governed reply, or a package's that declares ``channel.reply`` and is on (H091)."""
+    if channel in SUPPORTED_INBOX_CHANNELS:
+        return True
+    descriptor = packaged(channel)
+    return descriptor is not None and REPLY_KIND in descriptor.send_kinds
+
+
+def _reply_keys(channel: str) -> tuple[str, ...]:
+    return _REPLY_KEYS.get(channel) or (("chat_id",) if packaged(channel) is not None else ())
 
 
 class ChannelInboxStore(JsonStore):
@@ -68,7 +84,7 @@ class ChannelInboxStore(JsonStore):
     def record_inbound(self, channel: str, text: str, *, sender: str = "",
                        metadata: dict | None = None, now: float | None = None) -> dict | None:
         channel = (channel or "").strip().lower()
-        if channel not in SUPPORTED_INBOX_CHANNELS:
+        if not takes_replies(channel):
             return None
         return self._record(
             channel,
@@ -89,7 +105,7 @@ class ChannelInboxStore(JsonStore):
         answered in the chat by itself, so the thread still waits for a person.
         *unconfirmed*: the channel did not confirm it, so it may not have arrived."""
         channel = (channel or "").strip().lower()
-        if channel not in SUPPORTED_INBOX_CHANNELS:
+        if not takes_replies(channel):
             return None
         return self._record(
             channel,
@@ -107,7 +123,7 @@ class ChannelInboxStore(JsonStore):
 
     def _last_written(self, channel: str, target: str) -> dict | None:
         """The last message somebody wrote in the direct chat *target*."""
-        key = _REPLY_KEYS.get(channel, ("",))[0]
+        key = next(iter(_reply_keys(channel)), "")
         if not key or str(target).startswith("-"):
             return None
         with self._lock:
@@ -295,7 +311,7 @@ class ChannelInboxStore(JsonStore):
 
 def _reply_metadata(channel: str, metadata: dict[str, Any]) -> dict:
     out = {}
-    for key in _REPLY_KEYS.get(channel, ()):
+    for key in _reply_keys(channel):
         value = metadata.get(key)
         if isinstance(value, (str, int)) and str(value):
             out[key] = value
