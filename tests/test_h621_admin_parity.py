@@ -514,6 +514,8 @@ LATER = {
     "POST /api/secrets/broker": "a turn of the chat asks for a secret (chat_prompts.py)",
     "POST /api/skills/imported/update": "a newer version is shown and agreed to (skill_sources.py)",
     "PATCH /api/admin/mcp/{name}": "an option says what to change (mcp_manage.py)",
+    "POST /api/admin/nous-portal/proxy": "the text to agree to is read from the hub first (portal.py)",
+    "POST /api/admin/nous-portal/tools/{tool}": "the tool and its text are read from the hub first (portal.py)",
     "POST /api/admin/mcp/catalog/reviews": "the server of the catalogue is shown first (mcp_catalog.py)",
     "DELETE /api/dashboard/today/entries/{entry_id}": "the entry is shown first (nerva.py)",
     "PATCH /api/dashboard/today/entries/{entry_id}": "the entry is shown first (nerva.py)",
@@ -554,8 +556,8 @@ def test_each_command_asks_for_its_actions_and_tells_a_guest_that_they_are_the_o
                 silent[name] = (code, said[-300:], asked)
     assert not unlisted, f"a command asks for these, and the table says none does: {unlisted}. {HOW_TO}"
     assert not silent, f"a guest is not told which token is missing: {silent}"
-    # An editor's session, a look at the screen, and three that want a file of their own first.
-    assert not_tried == {"acp", "desktop verify", "extensions install", "rooms demote", "rooms replicate"}, not_tried
+    # An editor's session, a look at the screen, and two that want a file of their own first.
+    assert not_tried == {"acp", "desktop verify", "rooms demote", "rooms replicate"}, not_tried
     written = _terminal_calls()
     never = {route: name for name, routes in waits.items() for route in routes if not written.get(route)}
     assert set(never) - {route for route, action in actions.items() if action.get("terminal") == "acp"} == set(LATER), never

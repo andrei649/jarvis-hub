@@ -5,39 +5,39 @@ What only the owner may do, on the web pages and with `nerva` in a terminal, and
 two still lacks. Nerva's tests hold this list against the running program: they fail when an
 action is missing here, when a command named here is gone, and when a page no longer has its side.
 
-The hub takes 535 kinds of request that change something and that it takes from the owner alone.
-320 can be made in both places, 193 only on a page and 16 only in a terminal;
+The hub takes 577 kinds of request that change something and that it takes from the owner alone.
+331 can be made in both places, 224 only on a page and 16 only in a terminal;
 6 come from another program or are sent by hand. What a guest may ask for too is not listed.
 
 | Area | Actions | In both | Only on a page | Only in a terminal |
 |---|---|---|---|---|
 | Emergency stop and hard limits | 4 | 2 | 2 | 0 |
 | Approvals and what Nerva may do alone | 15 | 9 | 6 | 0 |
-| Settings | 13 | 8 | 5 | 0 |
+| Settings | 18 | 8 | 10 | 0 |
 | Keys and connected services | 21 | 14 | 7 | 0 |
 | Who may sign in | 6 | 1 | 5 | 0 |
-| Accounts you sign in to | 17 | 13 | 3 | 1 |
+| Accounts you sign in to | 19 | 15 | 3 | 1 |
 | Models and providers | 41 | 34 | 5 | 1 |
 | Conversations | 27 | 14 | 10 | 3 |
 | Logs, use, cost and the audit record | 7 | 1 | 4 | 1 |
 | Scheduled jobs | 20 | 15 | 5 | 0 |
-| Boards and projects | 35 | 25 | 8 | 2 |
+| Boards and projects | 42 | 29 | 11 | 2 |
 | Agents | 24 | 8 | 16 | 0 |
 | Skills | 53 | 33 | 18 | 2 |
 | Extensions and packages | 21 | 9 | 11 | 1 |
 | MCP servers | 26 | 24 | 2 | 0 |
 | Webhooks | 9 | 8 | 1 | 0 |
 | Hooks | 5 | 5 | 0 | 0 |
-| Channels, guests and your presence | 17 | 13 | 3 | 0 |
+| Channels, guests and your presence | 21 | 17 | 3 | 0 |
 | Memory | 22 | 8 | 14 | 0 |
 | Backup | 6 | 4 | 2 | 0 |
 | Update, restart, uninstall and support | 7 | 5 | 1 | 1 |
 | Profiles and moving in | 6 | 4 | 2 | 0 |
 | Other hubs and devices | 61 | 38 | 20 | 0 |
-| Code, files and programs | 16 | 7 | 9 | 0 |
-| Browser and desktop control | 14 | 6 | 8 | 0 |
+| Code, files and programs | 35 | 8 | 27 | 0 |
+| Browser and desktop control | 16 | 6 | 10 | 0 |
 | Editors and other agent programs | 12 | 3 | 5 | 4 |
-| Workflows, workshop and media | 16 | 0 | 16 | 0 |
+| Workflows, workshop and media | 19 | 0 | 19 | 0 |
 | Companions | 9 | 9 | 0 | 0 |
 | Payments and accounts | 5 | 0 | 5 | 0 |
 
@@ -120,7 +120,7 @@ To look, in a terminal: `nerva approvals list`, `nerva approvals mode`, `nerva a
 
 ### Settings
 
-Pages: `/v2/console/settings`, `/v2/console/onboarding`  
+Pages: `/v2/console/settings`, `/v2/console/onboarding`, `/v2/console/appearance`  
 To look, in a terminal: `nerva config list`, `nerva config get`, `nerva config effective`, `nerva config map`
 
 | Action | In a terminal | Asks | On a page |
@@ -134,7 +134,9 @@ To look, in a terminal: `nerva config list`, `nerva config get`, `nerva config e
 | Ask a resting model again | `nerva config fallbacks retry` | this computer | yes |
 | Choose how much of Nerva is on | `nerva setup features` | the hub | yes |
 
-**No command yet:** give one background job a cloud provider; read settings from a file; put every setting back at once; put one group of settings back; undo the last such reset.
+**No command yet:** give one background job a cloud provider; read settings from a file; put every setting back at once; put one group of settings back; undo the last such reset; search the VS Code Marketplace for themes; show the themes of one extension of the Marketplace; keep a theme that was just shown; remove a theme you kept.
+
+**Needs the page: a file, a picture or a code to show there:** read the themes in a file you pick.
 
 ### Keys and connected services
 
@@ -194,6 +196,8 @@ To look, in a terminal: `nerva accounts list`, `nerva portal status`, `nerva aut
 | Forget it | `nerva auth nous logout` | the hub | yes |
 | Sign in to Google or Spotify | `nerva accounts connect` | the hub | yes |
 | Sign out there | `nerva accounts disconnect` | the hub | yes |
+| Send web search or page reading through that account, or stop | `nerva portal tools` | the hub | yes |
+| Let programs on this computer ask its model, or stop | `nerva portal proxy` | the hub | yes |
 
 **No command yet:** choose a model of that plan for chat; renew a sign-in now.
 
@@ -316,7 +320,7 @@ To look, in a terminal: `nerva jobs list`, `nerva jobs runs`, `nerva jobs status
 
 ### Boards and projects
 
-Pages: `/v2/work`  
+Pages: `/v2/work`, `/v2/chat`  
 To look, in a terminal: `nerva kanban list`, `nerva kanban show`, `nerva kanban stats`, `nerva project list`
 
 | Action | In a terminal | Asks | On a page |
@@ -348,8 +352,12 @@ To look, in a terminal: `nerva kanban list`, `nerva kanban show`, `nerva kanban 
 | Put several agents on one goal | `nerva kanban swarm` | the hub | yes |
 | Start the ready cards now | `nerva kanban dispatch` | the hub | yes |
 | End one run of a card | `nerva kanban reclaim --run-id` | the hub | yes |
+| Make a project from the side of the chat page | `nerva project create` | the hub | yes |
+| Rename a project | `nerva project rename` | the hub | yes |
+| Add a folder to a project | `nerva project add-folder` | the hub | yes |
+| Take a project off the list, keeping everything | `nerva project archive` | the hub | yes |
 
-**No command yet:** press the button a warning offers; estimate one card; estimate a plan before it is saved; set how the board shares out work; see the note that a board would leave in a chat.
+**No command yet:** press the button a warning offers; estimate one card; estimate a plan before it is saved; set how the board shares out work; see the note that a board would leave in a chat; make a lane in a repository of a project; have a chat work in a lane; remove a lane.
 
 **Sent by the page itself while you use it:** keep the board on the page up to date.
 
@@ -529,6 +537,10 @@ To look, in a terminal: `nerva channels status`, `nerva pairing list`, `nerva se
 | Drop all requests that wait | `nerva pairing clear-pending` | the hub | yes |
 | Set the rules of a group chat | `nerva config set` | this computer | yes |
 | Set the personality, the skills and the verbosity of a channel, a chat or a topic | `nerva config set` | this computer | yes |
+| Store a key of a messenger that an extension adds | `nerva channels key` | the hub | yes |
+| Remove that key | `nerva channels key` | the hub | yes |
+| Turn such a messenger on | `nerva channels enable` | the hub | yes |
+| Turn it off | `nerva channels disable` | the hub | yes |
 
 **No command yet:** set the code a new person sends; withdraw all open pairing links; try a chat again that had gone.
 
@@ -650,7 +662,7 @@ To look, in a terminal: `nerva peers list`, `nerva peers inbox`, `nerva rooms st
 
 ### Code, files and programs
 
-Pages: `/v2/console/code-intel`, `/v2/console/code-review`, `/v2/console/files`, `/v2/console/processes`  
+Pages: `/v2/console/code-intel`, `/v2/console/code-review`, `/v2/console/files`, `/v2/console/processes`, `/v2/console/terminal`, `/v2/console/execution-targets`  
 To look, in a terminal: `nerva lsp status`, `nerva processes list`, `nerva processes show`
 
 | Action | In a terminal | Asks | On a page |
@@ -662,10 +674,13 @@ To look, in a terminal: `nerva lsp status`, `nerva processes list`, `nerva proce
 | Allow language servers in a folder, or no longer | `nerva lsp trust` | the hub | yes |
 | Ask to install a language server | `nerva lsp install` | the hub | yes |
 | Forget an install that failed | `nerva lsp clear` | the hub | yes |
+| Find where the name at a line and column is defined | `nerva lsp definition` | the hub | yes |
 
-**No command yet:** read the project again; start a review; comment on a line; change or settle a comment; write the draft of a pull request; make a folder; ask to rename a file; ask to delete one.
+**No command yet:** read the project again; start a review; comment on a line; change or settle a comment; write the draft of a pull request; make a folder; ask to rename a file; ask to delete one; ask to move a file to another approved folder; ask to move one to the trash; see what a step on a reviewed diff would do; take that step, from staging to a pull request; undo such a step; have a commit message written; move a chat out of its worktree; remove a worktree; choose where terminal commands run; switch one such place on or off, or set its limits; end the container that stays between its commands; ask for a test command on the chosen place; open a terminal of the hub; send a line to it; stop what runs in it; close it.
 
-**Needs the page: a file, a picture or a code to show there:** upload a file.
+**Needs the page: a file, a picture or a code to show there:** upload a file; show one in the file manager of the hub's computer.
+
+**Sent by the page itself while you use it:** connect to what it prints.
 
 ### Browser and desktop control
 
@@ -681,7 +696,7 @@ To look, in a terminal: `nerva browser list`, `nerva desktop status`
 | Give it back | `nerva browser hand-back` | the hub | yes |
 | End its approved plan | `nerva browser stop` | the hub | yes |
 
-**No command yet:** ask an agent for steps on a page; take an agent's page over, or give it back; close it; forget its last picture; delete a recording; send it one step; fill in a stored password; let it hand over one file.
+**No command yet:** ask an agent for steps on a page; take an agent's page over, or give it back; close it; forget its last picture; delete a recording; send it one step; fill in a stored password; let it hand over one file; take the desktop over from Nerva; give it back.
 
 ### Editors and other agent programs
 
@@ -704,10 +719,10 @@ To look, in a terminal: `nerva outside list`, `nerva outside show`
 
 ### Workflows, workshop and media
 
-Pages: `/v2/console/workflows`, `/v2/console/workflow-builder`, `/v2/workshop`, `/v2/console/media-director`, `/v2/console/images`, `/v2/console/ambient-watch`, `/v2/console/support-voice`  
+Pages: `/v2/console/workflows`, `/v2/console/workflow-builder`, `/v2/workshop`, `/v2/console/media-director`, `/v2/console/images`, `/v2/console/ambient-watch`, `/v2/console/support-voice`, `/v2/console/integrations`  
 To look, in a terminal: only on the page
 
-**No command yet:** make a workflow; change it; delete it; see what a project hand-over holds; add a screen or a speaker; remove it; stop a picture that waits or is being made; ask once more for a picture that did not come; watch something in the background; change that; stop it; ask for a program that speaks or listens.
+**No command yet:** make a workflow; change it; delete it; see what a project hand-over holds; add a screen or a speaker; remove it; stop a picture that waits or is being made; ask once more for a picture that did not come; watch something in the background; change that; stop it; ask for a program that speaks or listens; register a picture, video or search program of your own; choose it for web search or video, after agreeing to what it receives; remove it.
 
 **Needs the page: a file, a picture or a code to show there:** look into such a file; import it; look into a Blender file; save a model for Blender.
 

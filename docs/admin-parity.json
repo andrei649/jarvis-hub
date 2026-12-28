@@ -29,8 +29,8 @@
     {"route": "POST /api/permissions/chat-edits/{task_id}/decision", "what": "answer that request", "why": "gap"},
     {"route": "POST /api/permissions/voices", "what": "ask to speak with a voice you added yourself", "why": "gap"}
    ]},
-  {"id": "settings", "title": "Settings", "pages": ["/v2/console/settings", "/v2/console/onboarding"],
-   "routes": ["/api/admin/settings", "/api/admin/config", "/api/admin/env", "/api/admin/task-models", "/api/admin/local-fallbacks", "/api/model", "/api/onboarding/posture"],
+  {"id": "settings", "title": "Settings", "pages": ["/v2/console/settings", "/v2/console/onboarding", "/v2/console/appearance"],
+   "routes": ["/api/admin/settings", "/api/admin/config", "/api/admin/env", "/api/admin/task-models", "/api/admin/local-fallbacks", "/api/model", "/api/onboarding/posture", "/api/preferences"],
    "look": ["config list", "config get", "config effective", "config map"],
    "actions": [
     {"route": "POST /api/admin/config/reload", "what": "read `.env` and the stored keys again without a restart", "terminal": "config reload"},
@@ -45,7 +45,12 @@
     {"route": "POST /api/admin/settings/import", "what": "read settings from a file", "why": "gap"},
     {"route": "POST /api/admin/settings/reseed", "what": "put every setting back at once", "why": "gap"},
     {"route": "POST /api/admin/settings/{category}/reset", "what": "put one group of settings back", "why": "gap"},
-    {"route": "POST /api/admin/settings/undo", "what": "undo the last such reset", "why": "gap"}
+    {"route": "POST /api/admin/settings/undo", "what": "undo the last such reset", "why": "gap"},
+    {"route": "PUT /api/preferences/appearance/themes/file", "what": "read the themes in a file you pick", "why": "screen"},
+    {"route": "POST /api/preferences/appearance/themes/search", "what": "search the VS Code Marketplace for themes", "why": "gap"},
+    {"route": "POST /api/preferences/appearance/themes/fetch", "what": "show the themes of one extension of the Marketplace", "why": "gap"},
+    {"route": "POST /api/preferences/appearance/themes", "what": "keep a theme that was just shown", "why": "gap"},
+    {"route": "DELETE /api/preferences/appearance/themes", "what": "remove a theme you kept", "why": "gap"}
    ]},
   {"id": "keys", "title": "Keys and connected services", "pages": ["/v2/console/integrations", "/v2/console/secrets"],
    "routes": ["/api/admin/integrations", "/api/admin/stored-secrets", "/api/admin/secret-sources", "/api/admin/credentials", "/api/secrets", "/api/security/guest-credentials", "/api/security/credential-shares"],
@@ -104,7 +109,9 @@
     {"route": "POST /api/oauth/{service}/disconnect", "what": "sign out there", "terminal": "accounts disconnect"},
     {"route": "POST /api/admin/chatgpt-plan/connect", "what": "sign in with a ChatGPT plan", "why": "screen"},
     {"route": "POST /api/admin/chatgpt-plan/select", "what": "choose a model of that plan for chat", "why": "gap"},
-    {"route": "POST /api/oauth/refresh", "what": "renew a sign-in now", "why": "gap"}
+    {"route": "POST /api/oauth/refresh", "what": "renew a sign-in now", "why": "gap"},
+    {"route": "POST /api/admin/nous-portal/tools/{tool}", "what": "send web search or page reading through that account, or stop", "terminal": "portal tools"},
+    {"route": "POST /api/admin/nous-portal/proxy", "what": "let programs on this computer ask its model, or stop", "terminal": "portal proxy"}
    ]},
   {"id": "models", "title": "Models and providers", "pages": ["/v2/console/model-setup", "/v2/console/llm-routing", "/v2/console/custom-endpoints", "/v2/console/provider-packages", "/v2/console/moa-presets", "/v2/console/lm-studio"],
    "routes": ["/api/llm", "/api/admin/llm", "/api/models", "/api/chat/models"],
@@ -221,8 +228,8 @@
     {"route": "POST /heartbeat/{agent_id}/stop", "what": "stop it", "why": "gap"},
     {"route": "POST /api/onboarding/first-yes", "what": "answer the first suggestion after set-up", "terminal": "jobs suggestions", "how": "other"}
    ]},
-  {"id": "board", "title": "Boards and projects", "pages": ["/v2/work"],
-   "routes": ["/api/kanban"],
+  {"id": "board", "title": "Boards and projects", "pages": ["/v2/work", "/v2/chat"],
+   "routes": ["/api/kanban", "/api/projects"],
    "look": ["kanban list", "kanban show", "kanban stats", "project list"],
    "actions": [
     {"route": "POST /api/kanban/command", "what": "what `nerva kanban` asks of the hub", "terminal": "kanban list", "why": "bridge"},
@@ -259,7 +266,14 @@
     {"route": "POST /api/kanban/profiles/{profile_name}/describe-auto", "what": "have that written", "why": "off"},
     {"route": "POST /api/kanban/runs/{run_id}/terminate", "what": "end one run of a card", "terminal": "kanban reclaim --run-id", "how": "other"},
     {"route": "POST /api/kanban/board-note/preview", "what": "see the note that a board would leave in a chat", "why": "gap"},
-    {"route": "POST /api/kanban/events/ticket", "what": "keep the board on the page up to date", "why": "window"}
+    {"route": "POST /api/kanban/events/ticket", "what": "keep the board on the page up to date", "why": "window"},
+    {"route": "POST /api/projects", "what": "make a project from the side of the chat page", "terminal": "project create", "how": "other"},
+    {"route": "PATCH /api/projects/{project_id}", "what": "rename a project", "terminal": "project rename", "how": "other"},
+    {"route": "POST /api/projects/{project_id}/folders", "what": "add a folder to a project", "terminal": "project add-folder", "how": "other"},
+    {"route": "POST /api/projects/{project_id}/archive", "what": "take a project off the list, keeping everything", "terminal": "project archive", "how": "other"},
+    {"route": "POST /api/projects/{project_id}/lanes", "what": "make a lane in a repository of a project", "why": "gap"},
+    {"route": "POST /api/projects/{project_id}/lanes/{name}/attach", "what": "have a chat work in a lane", "why": "gap"},
+    {"route": "POST /api/projects/{project_id}/lanes/{name}/remove", "what": "remove a lane", "why": "gap"}
    ]},
   {"id": "agents", "title": "Agents", "pages": ["/v2/agents", "/v2/console/prompts", "/v2/console/sub-agents", "/v2/console/learning", "/v2/console/self-improvement", "/v2/console/company-room", "/v2/console/agent-autonomy"],
    "routes": ["/api/admin/agents", "/api/agents", "/api/admin/prompts", "/learning", "/api/learning", "/api/self-improvement", "/api/company", "/api/subagents"],
@@ -449,7 +463,11 @@
     {"route": "POST /api/channels/pairing/code", "what": "set the code a new person sends", "why": "gap"},
     {"route": "POST /api/channels/pairing/link/revoke", "what": "withdraw all open pairing links", "why": "gap"},
     {"route": "POST /api/channels/dead-targets/clear", "what": "try a chat again that had gone", "why": "gap"},
-    {"route": "POST /api/presence/owner", "what": "say that you are at the desk", "why": "program"}
+    {"route": "POST /api/presence/owner", "what": "say that you are at the desk", "why": "program"},
+    {"route": "PUT /api/admin/channels/packages/{channel_id}/secret", "what": "store a key of a messenger that an extension adds", "terminal": "channels key"},
+    {"route": "DELETE /api/admin/channels/packages/{channel_id}/secret/{name}", "what": "remove that key", "terminal": "channels key"},
+    {"route": "POST /api/admin/channels/packages/{channel_id}/enable", "what": "turn such a messenger on", "terminal": "channels enable"},
+    {"route": "POST /api/admin/channels/packages/{channel_id}/disable", "what": "turn it off", "terminal": "channels disable"}
    ]},
   {"id": "memory", "title": "Memory", "pages": ["/v2/console/long-term-memory", "/v2/console/memory-write", "/v2/console/memory-consolidate", "/v2/console/memory-hygiene", "/v2/console/data-spaces", "/v2/console/kg", "/v2/console/provenance"],
    "routes": ["/api/memory", "/api/kg", "/api/dashboard", "/api/admin/memory", "/api/admin/forget", "/api/admin/export", "/api/ingestion"],
@@ -578,8 +596,8 @@
     {"route": "POST /api/oracle/sync", "what": "copy to the second store now", "why": "gap"},
     {"route": "POST /api/oracle/conflicts/resolve", "what": "settle what differs there", "why": "gap"}
    ]},
-  {"id": "code", "title": "Code, files and programs", "pages": ["/v2/console/code-intel", "/v2/console/code-review", "/v2/console/files", "/v2/console/processes"],
-   "routes": ["/api/codeintel", "/api/code-review", "/api/files", "/api/processes"],
+  {"id": "code", "title": "Code, files and programs", "pages": ["/v2/console/code-intel", "/v2/console/code-review", "/v2/console/files", "/v2/console/processes", "/v2/console/terminal", "/v2/console/execution-targets"],
+   "routes": ["/api/codeintel", "/api/code-review", "/api/files", "/api/processes", "/api/git", "/api/environments", "/api/terminal"],
    "look": ["lsp status", "processes list", "processes show"],
    "actions": [
     {"route": "POST /api/processes/{process_id}/restart", "what": "end one and ask for its command again; the new start waits in Approvals", "terminal": "processes restart"},
@@ -597,10 +615,29 @@
     {"route": "PUT /api/files/upload", "what": "upload a file", "why": "screen"},
     {"route": "POST /api/files/mkdir", "what": "make a folder", "why": "gap"},
     {"route": "POST /api/files/rename", "what": "ask to rename a file", "why": "gap"},
-    {"route": "POST /api/files/delete", "what": "ask to delete one", "why": "gap"}
+    {"route": "POST /api/files/delete", "what": "ask to delete one", "why": "gap"},
+    {"route": "POST /api/codeintel/lsp/definition", "what": "find where the name at a line and column is defined", "terminal": "lsp definition"},
+    {"route": "POST /api/files/move", "what": "ask to move a file to another approved folder", "why": "gap"},
+    {"route": "POST /api/files/trash", "what": "ask to move one to the trash", "why": "gap"},
+    {"route": "POST /api/files/reveal", "what": "show one in the file manager of the hub's computer", "why": "screen"},
+    {"route": "POST /api/git/actions/preview", "what": "see what a step on a reviewed diff would do", "why": "gap"},
+    {"route": "POST /api/git/actions", "what": "take that step, from staging to a pull request", "why": "gap"},
+    {"route": "POST /api/git/actions/{ident}/rollback", "what": "undo such a step", "why": "gap"},
+    {"route": "POST /api/git/commit-message", "what": "have a commit message written", "why": "gap"},
+    {"route": "POST /api/git/worktrees/leave", "what": "move a chat out of its worktree", "why": "gap"},
+    {"route": "POST /api/git/worktrees/remove", "what": "remove a worktree", "why": "gap"},
+    {"route": "PUT /api/environments/chosen", "what": "choose where terminal commands run", "why": "gap"},
+    {"route": "PUT /api/environments/targets/{name}", "what": "switch one such place on or off, or set its limits", "why": "gap"},
+    {"route": "POST /api/environments/targets/{name}/session/end", "what": "end the container that stays between its commands", "why": "gap"},
+    {"route": "POST /api/environments/try", "what": "ask for a test command on the chosen place", "why": "gap"},
+    {"route": "POST /api/terminal/sessions", "what": "open a terminal of the hub", "why": "gap"},
+    {"route": "POST /api/terminal/sessions/{session_id}/lines", "what": "send a line to it", "why": "gap"},
+    {"route": "POST /api/terminal/sessions/{session_id}/stop", "what": "stop what runs in it", "why": "gap"},
+    {"route": "DELETE /api/terminal/sessions/{session_id}", "what": "close it", "why": "gap"},
+    {"route": "POST /api/terminal/ticket", "what": "connect to what it prints", "why": "window"}
    ]},
   {"id": "screen", "title": "Browser and desktop control", "pages": ["/v2/console/browser-broker", "/v2/console/operator", "/v2/console/desktop-allowlist"],
-   "routes": ["/api/browser", "/api/host"],
+   "routes": ["/api/browser", "/api/host", "/api/desktop"],
    "look": ["browser list", "desktop status"],
    "actions": [
     {"route": "POST /api/browser/broker/sessions", "what": "lend a browser to approved plans", "terminal": "browser attach"},
@@ -616,7 +653,9 @@
     {"route": "POST /api/browser/broker/sessions/{session_id}/plan/stop", "what": "end its approved plan", "terminal": "browser stop"},
     {"route": "POST /api/browser/broker/sessions/{session_id}/steps", "what": "send it one step", "why": "gap"},
     {"route": "POST /api/browser/broker/sessions/{session_id}/vault-fill", "what": "fill in a stored password", "why": "gap"},
-    {"route": "POST /api/browser/broker/sessions/{session_id}/artifacts/upload-ticket", "what": "let it hand over one file", "why": "gap"}
+    {"route": "POST /api/browser/broker/sessions/{session_id}/artifacts/upload-ticket", "what": "let it hand over one file", "why": "gap"},
+    {"route": "POST /api/desktop/takeover", "what": "take the desktop over from Nerva", "why": "gap"},
+    {"route": "POST /api/desktop/handback", "what": "give it back", "why": "gap"}
    ]},
   {"id": "outside", "title": "Editors and other agent programs", "pages": ["/v2/console/outside-agents", "/v2/console/host-readiness"],
    "routes": ["/api/acp", "/api/outside-agents", "/api/hermes"],
@@ -635,8 +674,8 @@
     {"route": "POST /api/hermes/rpc", "what": "what its page asks of it", "why": "window"},
     {"route": "POST /api/hermes/ws/ticket", "what": "keep its page up to date", "why": "window"}
    ]},
-  {"id": "build", "title": "Workflows, workshop and media", "pages": ["/v2/console/workflows", "/v2/console/workflow-builder", "/v2/workshop", "/v2/console/media-director", "/v2/console/images", "/v2/console/ambient-watch", "/v2/console/support-voice"],
-   "routes": ["/api/workflows", "/api/workshop", "/api/media", "/api/canvas", "/api/ambient", "/api/admin/voice"],
+  {"id": "build", "title": "Workflows, workshop and media", "pages": ["/v2/console/workflows", "/v2/console/workflow-builder", "/v2/workshop", "/v2/console/media-director", "/v2/console/images", "/v2/console/ambient-watch", "/v2/console/support-voice", "/v2/console/integrations"],
+   "routes": ["/api/workflows", "/api/workshop", "/api/media", "/api/canvas", "/api/ambient", "/api/admin/voice", "/api/admin/media/backends"],
    "look": [],
    "actions": [
     {"route": "POST /api/workflows", "what": "make a workflow", "why": "gap"},
@@ -654,7 +693,10 @@
     {"route": "POST /api/ambient/monitors", "what": "watch something in the background", "why": "gap"},
     {"route": "PUT /api/ambient/monitors/{monitor_id}", "what": "change that", "why": "gap"},
     {"route": "DELETE /api/ambient/monitors/{monitor_id}", "what": "stop it", "why": "gap"},
-    {"route": "POST /api/admin/voice/commands", "what": "ask for a program that speaks or listens", "why": "gap"}
+    {"route": "POST /api/admin/voice/commands", "what": "ask for a program that speaks or listens", "why": "gap"},
+    {"route": "POST /api/admin/media/backends", "what": "register a picture, video or search program of your own", "why": "gap"},
+    {"route": "POST /api/admin/media/backends/{kind}/{name}/use", "what": "choose it for web search or video, after agreeing to what it receives", "why": "gap"},
+    {"route": "DELETE /api/admin/media/backends/{kind}/{name}", "what": "remove it", "why": "gap"}
    ]},
   {"id": "pets", "title": "Companions", "pages": ["/v2/console/pets"],
    "routes": ["/api/pets"],
