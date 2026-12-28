@@ -229,8 +229,9 @@ To bring the chat back:
 
 The moved text keeps the agent it was written to. If your message box is empty, **To** changes to
 that agent. If it already holds something for another agent, the page asks who gets it all, and
-**Send** waits for your answer. When that agent is not available, or a window of an older Nerva
-does not say whom the text was for, nothing is sent until you choose.
+**Send** waits for your answer. When that agent is not available, when your own words have no agent
+yet, or when a window of an older Nerva does not say whom the text was for, nothing is sent until
+you choose.
 
 Reloading the other window is not closing it. It takes the chat back, together
 with the text typed there. The text stays here if you edited it in the

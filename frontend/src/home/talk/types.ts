@@ -293,7 +293,8 @@ export interface RecipientSwitchDropped {
  *    conversation  another conversation was selected: a choice belongs to its conversation
  *    unverified    the saved choice could not be checked (no digest on this connection, or the
  *                  tab was reloaded before the check was stored)
- *    window        unsent text came from another window that did not say whom it was written to
+ *    window        unsent text came from another window that did not say whom it was written to, or
+ *                  (with `agent`) was written to `agent` and stands below words that have no agent
  *  Whatever the reason, nothing is sent until the owner chooses again: the message never goes to a
  *  substitute. `name` is the last display name the hub's roster gave `agent` (an agent that left the
  *  roster is named as the owner knew it, not by its id), when one is known. */

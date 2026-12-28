@@ -89,7 +89,8 @@ export function recipientRefusalText(refusal: RecipientRefusal | null | undefine
     case 'signin': return s.recipientSignIn;
     case 'conversation': return s.recipientConversation;
     case 'unverified': return s.recipientUnverified;
-    case 'window': return s.recipientWindow;
+    case 'window': return refusal.agent
+      ? fmt(s.switchMoved, { agent: agentDisplayName(refusal.agent, agents, refusal.name) }) : s.recipientWindow;
     default: return null;
   }
 }

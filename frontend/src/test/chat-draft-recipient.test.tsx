@@ -143,6 +143,20 @@ it('text that does not say whom it was written to is sent to nobody until the ow
   await waitFor(() => expect([to(), canSend()]).toEqual(['frigga', true]));
 });
 
+it('words here that are for nobody yet: the line says whom the text brought here was written to', async () => {
+  await peer({ draft: 'Private words', recipient: 'frigga' });
+  fireEvent.change(picker(), { target: { value: 'athena' } });
+  await waitFor(() => expect(to()).toBe('athena'));
+  roster.agents = ALL.filter(row => row.id !== 'athena');
+  await act(async () => { await roster.refresh(); });
+  expect(to()).toBe('');
+  type('mine');
+  bringBack();
+  await waitFor(() => expect(composerField().value).toBe('mine\nPrivate words'));
+  await screen.findByText('The text brought here from the other window was written to Frigga. Choose who gets everything in the message box.');
+  expect([to(), canSend(), question(), screen.queryByText(/does not say who/)]).toEqual(['', false, null, null]);
+});
+
 it('text for the agent already chosen here changes nothing and asks nothing', async () => {
   await peer({ draft: 'More', recipient: 'jarvis' });
   type('mine');
@@ -163,6 +177,18 @@ it.each([['', 'jarvis'], ['mine', 'jarvis']])('a separate window that was only r
   other({ hadIt: true, recipient: 'frigga', heard: (...said) => back.push(said) });
   await waitFor(() => expect(back).toEqual([['Private words', 'frigga']]));
   await waitFor(() => expect([composerField().value, to(), question()]).toEqual([mine, before, null]));
+});
+
+it('a separate window with no agent chosen that was only reloaded gives this one its own agent back', async () => {
+  const popped = await peer({ draft: 'Private words', recipient: '' });
+  type('mine');
+  window.dispatchEvent(new Event('pagehide'));
+  popped.stop();
+  await screen.findByText(/does not say who it was written to/);
+  other({ hadIt: true, recipient: '' });
+  await waitFor(() => expect(composerField().value).toBe('mine'));
+  await waitFor(() => expect(to()).toBe('jarvis'));
+  expect(screen.queryByText(/does not say who/)).toBeNull();
 });
 
 it('this window says whom its own text is written to when another one takes it', async () => {

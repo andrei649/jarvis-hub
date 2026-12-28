@@ -1649,7 +1649,8 @@ function App({ floating = false }: {
   }, [activeId, demo]);
   // Text another window hands over keeps the agent it was written to. An empty message box takes that
   // agent too, checked as any choice is. A box that already holds something asks who gets it all, and
-  // Send waits for the answer. Text that comes with no agent waits until the owner chooses one.
+  // Send waits for the answer. Text that comes with no agent, or to words here that have none, waits
+  // until the owner chooses one.
   const arrived = useRef<{ text: string; before: string; generation: number } | null>(null);
   draftRecipient.current = () => liveSwitch ? '' : initialRecipient.current?.agent ?? activeId;
   draftArrived.current = (text, recipient) => {
@@ -1664,7 +1665,10 @@ function App({ floating = false }: {
     } else if (recipient && activeId) {
       const name = knownNames.current.get(recipient);
       setRecipientSwitch({ id: recipient, from: activeId, demo, at: Date.now(), moved: true, ...(name ? { name } : {}) });
-    } else clearRecipient({ reason: 'window' });
+    } else {
+      clearRecipient({ reason: 'window', ...(recipient ? { agent: recipient, name: knownNames.current.get(recipient) } : {}) });
+      arrived.current = { text, before: here, generation: recipientGeneration.current };
+    }
   };
   // The window it came from was only reloaded and takes it back: the message box is as it was before.
   draftLeft.current = text => {
