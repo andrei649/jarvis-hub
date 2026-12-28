@@ -291,8 +291,9 @@ def test_a_package_adds_a_channel_with_no_core_edit_and_only_after_the_owner_tur
 def test_after_a_restart_it_goes_on_where_it_stopped_and_off_means_off(world):
     chat = world.chat
     with world.hub():
+        before = len(chat.received)
         chat.write("ada", "/whoami")
-        until(lambda: chat.received)
+        until(lambda: len(chat.received) > before)
         until(lambda: all(row[2] == "/v1/updates" for row in chat.requests[-3:]))    # answered, and reading on
     answered = len(chat.received)
     chat.write("ada", "/whoami")                    # while Nerva was away
