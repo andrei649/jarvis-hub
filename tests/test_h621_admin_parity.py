@@ -185,7 +185,7 @@ def test_every_line_says_which_side_it_lacks_and_why():
             assert "how" not in action, route
         else:
             assert why is None or why in admin_parity.ONLY_TERMINAL, route
-            assert action.get("how") in (None, "other", "here", "script"), route
+            assert action.get("how") in (None, "other", "here", "script", "chat"), route
 
 
 def test_the_page_is_what_the_file_says():
@@ -198,7 +198,8 @@ def test_every_command_the_table_names_exists():
     from agents.cli import nerva
 
     parser = nerva.build_parser()
-    named = {action["terminal"] for action in _actions().values() if action.get("terminal") and action.get("how") != "script"}
+    named = {action["terminal"] for action in _actions().values()
+             if action.get("terminal") and action.get("how") not in ("script", "chat")}
     named |= {look for area in _areas() for look in area["look"]}
     wrong = [command for command in sorted(named) if _parser_of(parser, command) is None]
     assert not wrong, wrong
@@ -206,6 +207,46 @@ def test_every_command_the_table_names_exists():
         if action.get("how") == "script":
             _python, script, *_verb = action["terminal"].split()
             assert (ROOT / script).is_file(), action
+
+
+def test_a_line_typed_in_the_chat_is_the_owners_and_a_guest_is_told_so():
+    from agents.core.commands import Principal, build_default_registry
+
+    lines = {action["terminal"] for action in _actions().values() if action.get("how") == "chat"}
+    assert {"/heartbeat", "/bg", "/undo", "/delegations collect", "/delegations resume", "/suggestions", "/deny"} <= lines
+    registry = build_default_registry()
+    known = {command.name for command in registry.visible(Principal(channel="web", admin=True))}
+    for line in sorted(lines):
+        assert line.split()[0].lstrip("/") in known, line
+        told = asyncio.run(registry.dispatch(line, orch=None, principal=Principal(channel="web", admin=False)))
+        assert told.status == "refused" and "is an owner command" in told.reply, line
+
+
+def test_what_a_setting_or_a_command_already_does_is_not_called_a_gap(tmp_path, monkeypatch):
+    """Each of these was listed as "no command yet" while the command beside it did it."""
+    from agents.cli import nerva
+    from agents.core import settings_db
+
+    monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
+    actions, said = _actions(), io.StringIO()
+    context = nerva.Context(environ={"HOME": str(tmp_path), "JARVIS_HOME": str(tmp_path)}, out=said, err=said)
+    for route, name, value in [
+        ("POST /autonomy/policy", "autonomy.agent_modes", {"jarvis": "ask"}),
+        ("POST /api/rooms/{room_id}/approval-mode", "autonomy.room_modes", {"a-room": "ask"}),
+        ("PUT /api/admin/channels/rules", "channels.inbound_rules", {"telegram": {"mention": True}}),
+        ("PUT /plugins/{plugin_id}/toggle", "plugins.weather", False),
+    ]:
+        assert actions[route].get("terminal") == "config set", route
+        assert nerva.main(["config", "set", name, json.dumps(value)], context=context) == 0, said.getvalue()
+        assert settings_db.get_value(*name.split(".")) == value, route
+    for route, command in {
+        "POST /api/admin/integrations/{entry_id}/use": "config set",
+        "DELETE /api/admin/integrations/search-choice": "config unset",
+        "DELETE /api/admin/integrations/video-choice": "config unset",
+        "POST /api/onboarding/first-yes": "jobs suggestions",
+        "POST /api/kanban/runs/{run_id}/terminate": "kanban reclaim --run-id",
+    }.items():
+        assert actions[route].get("terminal") == command, route
 
 
 def _parser_of(parser, command: str):

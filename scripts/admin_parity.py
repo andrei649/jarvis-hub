@@ -9,10 +9,11 @@ The file lists every request that only the owner may make and that changes somet
     {"route": "POST /api/jobs", "what": "make a job", "terminal": "jobs create"}
 
 ``terminal`` is the command, without ``nerva``. ``how`` says when it does not send this very
-request: ``other`` (it sends another one), ``here`` (it works on the files of this computer) or
-``script`` (the whole command line of a script). ``why`` says what one side lacks: a key of
-``ONLY_PAGE``, ``ONLY_TERMINAL`` or ``PROGRAM`` below. ``tests/test_h621_admin_parity.py`` holds
-the file against the running program and names what is missing or wrong.
+request: ``other`` (it sends another one), ``here`` (it works on the files of this computer), ``chat``
+(``terminal`` is a line typed in ``nerva chat``) or ``script`` (the whole command line of a
+script). ``why`` says what one side lacks: a key of ``ONLY_PAGE``, ``ONLY_TERMINAL`` or
+``PROGRAM`` below. ``tests/test_h621_admin_parity.py`` holds the file against the running program
+and names what is missing or wrong.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ ONLY_PAGE = {
     "gap": "No command yet",
     "screen": "Needs the page: a file, a picture or a code to show there",
     "window": "Sent by the page itself while you use it",
+    "off": "A page has the button, but the hub does not do it yet",
 }
 #: Why an action has no button.
 ONLY_TERMINAL = {
@@ -64,6 +66,8 @@ The hub takes {total} kinds of request that change something and that it takes f
 - **A command that asks the hub** sends the same tokens to the same hub as a page does, so it can do
   no more than the page. With the user token alone it stops and says that the action needs the
   owner token.
+- **A line that begins with `/`** is a message you type in `nerva chat`, or in the chat on the page.
+  The hub answers a guest there that it is an owner command.
 - **A command marked "this computer"** does not ask the hub: it works on Nerva's own files, for the
   person who may open them. No token protects those files from another person with your
   account on this computer. The command says when a running hub takes the change up.
@@ -116,6 +120,8 @@ def side(action: dict) -> str:
 
 
 def command(action: dict) -> str:
+    if action.get("how") == "chat":
+        return f"`{action['terminal']}` in `nerva chat`"
     return f"`{action['terminal']}`" if action.get("how") == "script" else f"`nerva {action['terminal']}`"
 
 

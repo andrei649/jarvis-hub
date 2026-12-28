@@ -6,34 +6,34 @@ two still lacks. Nerva's tests hold this list against the running program: they 
 action is missing here, when a command named here is gone, and when a page no longer has its side.
 
 The hub takes 517 kinds of request that change something and that it takes from the owner alone.
-291 can be made in both places, 203 only on a page and 17 only in a terminal;
+308 can be made in both places, 186 only on a page and 17 only in a terminal;
 6 come from another program or are sent by hand. What a guest may ask for too is not listed.
 
 | Area | Actions | In both | Only on a page | Only in a terminal |
 |---|---|---|---|---|
 | Emergency stop and hard limits | 4 | 2 | 2 | 0 |
-| Approvals and what Nerva may do alone | 15 | 6 | 9 | 0 |
+| Approvals and what Nerva may do alone | 15 | 9 | 6 | 0 |
 | Settings | 12 | 7 | 5 | 0 |
-| Keys and connected services | 21 | 11 | 10 | 0 |
+| Keys and connected services | 21 | 14 | 7 | 0 |
 | Who may sign in | 6 | 1 | 5 | 0 |
 | Accounts you sign in to | 17 | 13 | 3 | 1 |
 | Models and providers | 41 | 34 | 5 | 1 |
-| Conversations | 26 | 11 | 13 | 2 |
+| Conversations | 26 | 14 | 10 | 2 |
 | Logs, use, cost and the audit record | 7 | 1 | 4 | 1 |
-| Scheduled jobs | 20 | 13 | 7 | 0 |
-| Boards and projects | 35 | 24 | 9 | 2 |
-| Agents | 24 | 6 | 18 | 0 |
+| Scheduled jobs | 20 | 15 | 5 | 0 |
+| Boards and projects | 35 | 25 | 8 | 2 |
+| Agents | 24 | 8 | 16 | 0 |
 | Skills | 52 | 32 | 18 | 2 |
-| Extensions and packages | 10 | 0 | 7 | 3 |
+| Extensions and packages | 10 | 1 | 6 | 3 |
 | MCP servers | 26 | 24 | 2 | 0 |
 | Webhooks | 9 | 8 | 1 | 0 |
 | Hooks | 5 | 5 | 0 | 0 |
-| Channels, guests and your presence | 16 | 11 | 4 | 0 |
+| Channels, guests and your presence | 16 | 12 | 3 | 0 |
 | Memory | 22 | 8 | 14 | 0 |
 | Backup | 6 | 4 | 2 | 0 |
 | Update, restart, uninstall and support | 7 | 5 | 1 | 1 |
 | Profiles and moving in | 6 | 4 | 2 | 0 |
-| Other hubs and devices | 60 | 36 | 21 | 0 |
+| Other hubs and devices | 60 | 37 | 20 | 0 |
 | Code, files and programs | 16 | 7 | 9 | 0 |
 | Browser and desktop control | 14 | 6 | 8 | 0 |
 | Editors and other agent programs | 12 | 3 | 5 | 4 |
@@ -50,6 +50,8 @@ The hub takes 517 kinds of request that change something and that it takes from 
 - **A command that asks the hub** sends the same tokens to the same hub as a page does, so it can do
   no more than the page. With the user token alone it stops and says that the action needs the
   owner token.
+- **A line that begins with `/`** is a message you type in `nerva chat`, or in the chat on the page.
+  The hub answers a guest there that it is an owner command.
 - **A command marked "this computer"** does not ask the hub: it works on Nerva's own files, for the
   person who may open them. No token protects those files from another person with your
   account on this computer. The command says when a running hub takes the change up.
@@ -109,9 +111,12 @@ To look, in a terminal: `nerva approvals list`, `nerva approvals mode`, `nerva a
 | Allow the same command again, for a time | `nerva approvals consent` | the hub | yes |
 | Ask for a rule about one terminal command | `nerva approvals allow` | the hub | yes |
 | Set how much runs without asking | `nerva approvals mode` | the hub | yes |
+| Refuse a whole group of cards at once | `/deny` in `nerva chat` | the hub | yes |
+| Refuse a whole group of tasks at once | `/deny` in `nerva chat` | the hub | yes |
+| Set how freely one agent acts | `nerva config set` | this computer | yes |
 | Let the worker take ready cards from a board | `nerva kanban dispatch` | the hub | yes |
 
-**No command yet:** refuse a whole group of cards at once; refuse a whole group of tasks at once; set how freely one agent acts; hand the background worker a task by hand; take one observer sample now; send an escalation now; ask for file edits in one chat without a card each time; answer that request; ask to speak with a voice you added yourself.
+**No command yet:** hand the background worker a task by hand; take one observer sample now; send an escalation now; ask for file edits in one chat without a card each time; answer that request; ask to speak with a voice you added yourself.
 
 ### Settings
 
@@ -147,9 +152,12 @@ To look, in a terminal: `nerva secrets list`, `nerva config env --credentials`
 | Set the address of a local model server | `nerva config set` | this computer | yes |
 | Test the key of a provider | `nerva model --pick` | the hub | yes |
 | List the models a provider has now | `nerva model --pick` | the hub | yes |
+| Choose the service that searches the web or makes videos | `nerva config set` | this computer | yes |
+| Let Nerva choose the web search again | `nerva config unset` | this computer | yes |
+| Turn video making off | `nerva config unset` | this computer | yes |
 | Store a named secret for tools | `nerva chat` | the hub | yes |
 
-**No command yet:** have the running hub ask the password manager again; choose the service that searches the web or makes pictures; let Nerva choose the web search again; turn video making off; make one real, billed call to prove the chosen model; delete such a secret; mask the stored secrets in a text; share a service with guests, or stop sharing it; give one guest a key of their own; take that key away.
+**No command yet:** have the running hub ask the password manager again; make one real, billed call to prove the chosen model; delete such a secret; mask the stored secrets in a text; share a service with guests, or stop sharing it; give one guest a key of their own; take that key away.
 
 ### Who may sign in
 
@@ -233,7 +241,7 @@ To look, in a terminal: `nerva model`, `nerva provider custom list`, `nerva prov
 | Choose the local model that answers | `nerva model --pick` | the hub | yes |
 | Check that each provider accepts its key | `nerva doctor --providers` | the hub | yes |
 
-**No command yet:** send the chosen model a short test; load a model into memory; unload it; start the local model server; see which way a question would be routed.
+**No command yet:** ask whether the local model servers answer; load a model into memory; unload it; start the local model server; see which way a question would be routed.
 
 **Neither a page nor a command; another program sends it, or you by hand:** see how a typed /model line would be read.
 
@@ -257,8 +265,11 @@ To look, in a terminal: `nerva sessions history`, `nerva sessions list`, `nerva 
 | Go on from an earlier turn in a new conversation | `nerva sessions branch` | the hub | yes |
 | Move a conversation to a project | `nerva sessions move` | the hub | yes |
 | Delete one conversation, with a backup first | `nerva sessions delete` | the hub | yes |
+| Let a conversation go on in the background | `/bg` in `nerva chat` | the hub | yes |
+| Let a conversation wake up on its own | `/heartbeat` in `nerva chat` | the hub | yes |
+| Go back to one question | `/undo` in `nerva chat` | the hub | yes |
 
-**No command yet:** mark a reply as read; let a conversation go on in the background; let a conversation wake up on its own; go back to one question; see which older messages a cloud model would get.
+**No command yet:** mark a reply as read; see which older messages a cloud model would get.
 
 **Sent by the page itself while you use it:** attach a file; attach a picture that a message names; drop the attached files; drop one of them; ready a picture for a cloud model; ask about it; drop the pictures of a chat; drop one of them.
 
@@ -296,8 +307,10 @@ To look, in a terminal: `nerva jobs list`, `nerva jobs runs`, `nerva jobs status
 | Replace a job's note | `nerva jobs notepad` | the hub | yes |
 | Write a named note of a job | `nerva jobs notepad` | the hub | yes |
 | Delete one | `nerva jobs notepad` | the hub | yes |
+| Answer a job that an agent proposed | `/suggestions` in `nerva chat` | the hub | yes |
+| Answer the first suggestion after set-up | `nerva jobs suggestions` | the hub | yes |
 
-**No command yet:** go on from the result of a job in a chat; mark a result as read; answer a job that an agent proposed; run an agent's heartbeat now; start its heartbeat; stop it; answer the first suggestion after set-up.
+**No command yet:** go on from the result of a job in a chat; mark a result as read; run an agent's heartbeat now; start its heartbeat; stop it.
 
 ### Boards and projects
 
@@ -332,10 +345,13 @@ To look, in a terminal: `nerva kanban list`, `nerva kanban show`, `nerva kanban 
 | Stop that | `nerva kanban notify-unsubscribe` | the hub | yes |
 | Put several agents on one goal | `nerva kanban swarm` | the hub | yes |
 | Start the ready cards now | `nerva kanban dispatch` | the hub | yes |
+| End one run of a card | `nerva kanban reclaim --run-id` | the hub | yes |
 
-**No command yet:** press the button a warning offers; estimate one card; estimate a plan before it is saved; set how the board shares out work; describe what an agent is good at; have that written; end one run of a card; see the note that a board would leave in a chat.
+**No command yet:** press the button a warning offers; estimate one card; estimate a plan before it is saved; set how the board shares out work; see the note that a board would leave in a chat.
 
 **Sent by the page itself while you use it:** keep the board on the page up to date.
+
+**A page has the button, but the hub does not do it yet:** describe what an agent is good at; have that written.
 
 ### Agents
 
@@ -350,8 +366,10 @@ To look, in a terminal: `nerva agents list`, `nerva company list`
 | Take an agent out of the hub; nothing is deleted and restore brings it back | `nerva agents retire` | the hub | yes |
 | Send a goal to the decision inbox; nothing runs until you approve it | `nerva goal propose` | the hub | yes |
 | Set an agent's model and tools | `nerva agents config` | the hub | yes |
+| Run a helper again that a restart cut off | `/delegations resume` in `nerva chat` | the hub | yes |
+| Take the results of helpers that wait | `/delegations collect` in `nerva chat` | the hub | yes |
 
-**No command yet:** write an agent's character; have a description drafted; ask two agents the same question; see what a new prompt would change; save a prompt as a new version; go back to an earlier version; try two versions against each other; make a waiting agent active; look for promotions now; propose better prompts now; mark a notice as read; turn on the self-improvement settings together; let no new helper start; let helpers start again; run a helper again that a restart cut off; take the results that wait.
+**No command yet:** write an agent's character; have a description drafted; ask two agents the same question; see what a new prompt would change; save a prompt as a new version; go back to an earlier version; try two versions against each other; make a waiting agent active; look for promotions now; propose better prompts now; mark a notice as read; turn on the self-improvement settings together; let no new helper start; let helpers start again.
 
 **Needs the page: a file, a picture or a code to show there:** give an agent a picture; take it away.
 
@@ -411,8 +429,9 @@ To look, in a terminal: `nerva extensions list`
 | Prove a consented descriptor in the sandbox and expose its tools and commands | `nerva extensions activate` | the hub | no: it works on a file, an editor or an installation on the computer where you type it |
 | Agree to exactly what a descriptor declares, or withdraw it | `nerva extensions consent` | the hub | no: it works on a file, an editor or an installation on the computer where you type it |
 | Verify an author's extension in the sandbox and queue its install card | `nerva extensions install` | the hub | no: it works on a file, an editor or an installation on the computer where you type it |
+| Switch a built-in connection on or off | `nerva config set` | this computer | yes |
 
-**No command yet:** switch a built-in connection on or off; look for a package that fills a gap; approve or refuse a package; make the key that signs packages; withdraw a package; go back to its earlier version; clear old entries of the package record.
+**No command yet:** look for a package that fills a gap; approve or refuse a package; make the key that signs packages; withdraw a package; go back to its earlier version; clear old entries of the package record.
 
 ### MCP servers
 
@@ -497,8 +516,9 @@ To look, in a terminal: `nerva channels status`, `nerva pairing list`, `nerva se
 | Let a person in, or shut them out | `nerva pairing approve` | the hub | yes |
 | Make a link that lets one person in | `nerva channels setup` | the hub | yes |
 | Drop all requests that wait | `nerva pairing clear-pending` | the hub | yes |
+| Set the rules of a group chat | `nerva config set` | this computer | yes |
 
-**No command yet:** set the rules of a group chat; set the code a new person sends; withdraw all open pairing links; try a chat again that had gone.
+**No command yet:** set the code a new person sends; withdraw all open pairing links; try a chat again that had gone.
 
 **Neither a page nor a command; another program sends it, or you by hand:** say that you are at the desk.
 
@@ -607,8 +627,9 @@ To look, in a terminal: `nerva peers list`, `nerva peers inbox`, `nerva rooms st
 | Share one skill with the organisation, or stop | `nerva sync skill --org` | the hub | yes |
 | Send one skill to your other hubs, or stop | `nerva sync skill` | the hub | yes |
 | Name this computer | `nerva sync label` | the hub | yes |
+| Set how much one room asks | `nerva config set` | this computer | yes |
 
-**No command yet:** stop sending to another hub; save another hub you own; change it; forget it; test it; open it first; start its hub over SSH; choose which hub a new window opens; ask every saved hub to update; ask one hub to update; see what an update would change there; follow that update again; suspend another hub, or limit it; set how much one room asks; copy to the second store now; settle what differs there.
+**No command yet:** stop sending to another hub; save another hub you own; change it; forget it; test it; open it first; start its hub over SSH; choose which hub a new window opens; ask every saved hub to update; ask one hub to update; see what an update would change there; follow that update again; suspend another hub, or limit it; copy to the second store now; settle what differs there.
 
 **Sent by the page itself while you use it:** open a window on it; what such a window asks of its hub; the same, for a replacement; the same, for a change; the same, for a removal.
 
