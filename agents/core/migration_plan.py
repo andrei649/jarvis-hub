@@ -85,6 +85,7 @@ _SKILL_WORDS = {
     "skill_linked": "it is a link, and a link is not followed",
     "skill_too_large": "its SKILL.md is too large to read",
     "skill_unreadable": "it cannot be read",
+    "skill_md_unreadable": "its SKILL.md cannot be read as text",
     "skill_too_many": "it holds more skills than are read from one folder; the rest stays there",
 }
 

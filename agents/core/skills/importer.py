@@ -1432,6 +1432,19 @@ def _why_not_plain(path: Path, max_bytes: int = _MAX_SKILL_MD_BYTES) -> str:
         return "unreadable"
 
 
+def _why_not_walked(path: Path) -> str:
+    """Why :func:`_is_plain_dir` refuses what may be a folder, or "" when it is a file."""
+    try:
+        if not path.is_symlink():
+            return ""
+    except OSError:
+        return "unreadable"
+    try:
+        return "" if path.is_file() else "linked"          # also a link that leads nowhere, as in a copy
+    except OSError:
+        return "linked"
+
+
 def _is_plain_dir(path: Path) -> bool:
     try:
         return path.is_dir() and not path.is_symlink()
@@ -1454,8 +1467,8 @@ def _scan_skill_dirs(skills_root: Path, left: Optional[list[tuple[Path, str]]] =
     each folder that is not read, with the reason."""
     left = [] if left is None else left
     if not _is_plain_dir(skills_root):
-        if skills_root.is_symlink():
-            left.append((skills_root, "linked"))
+        if why := _why_not_walked(skills_root):
+            left.append((skills_root, why))
         return ()
     found: list[Path] = []
     stack: list[tuple[Path, int]] = [(skills_root, 0)]
@@ -1471,8 +1484,10 @@ def _scan_skill_dirs(skills_root: Path, left: Optional[list[tuple[Path, str]]] =
             if child.name.startswith("."):
                 continue
             if not _is_plain_dir(child):
-                if child.is_symlink() and child.is_dir():
-                    left.append((child, "linked"))
+                why = _why_not_walked(child)
+                entry = (current if why == "unreadable" else child, why)     # then none of its names can be looked at
+                if why and entry not in left:
+                    left.append(entry)
                 continue
             if _is_plain_file(child / "SKILL.md"):
                 found.append(child)

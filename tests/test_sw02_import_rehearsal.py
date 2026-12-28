@@ -444,3 +444,34 @@ def test_a_skill_or_a_memory_file_behind_a_link_is_named_and_not_read(leaving, m
     said = leaving.say("plan")
     assert "  ! whole: not imported (it is a link, and a link is not followed) [skills/whole]\n" in said
     assert f"  memory file {leaving.memory}: not imported (it is a link, and a link is not followed)\n" in said
+
+
+def test_a_skill_folder_that_this_account_may_not_look_into_is_named_and_stops_nothing(leaving, monkeypatch):
+    skills = leaving.copy.root / "skills"
+    away, gone, closed = skills / "away", skills / "gone", skills / "closed"
+    for folder in (away, gone, closed / "inside"):
+        folder.mkdir(parents=True)
+    is_symlink, is_dir = Path.is_symlink, Path.is_dir
+
+    def link(path):                            # away and gone are links; the names in closed can be read and no more
+        if path.parent == closed:
+            raise PermissionError(13, "Permission denied", str(path))
+        return path in (away, gone) or is_symlink(path)
+
+    def directory(path):                       # away leads into a folder of someone else, gone leads nowhere
+        if path == away or path.parent == closed:
+            raise PermissionError(13, "Permission denied", str(path))
+        return path != gone and is_dir(path)
+
+    monkeypatch.setattr(Path, "is_symlink", link)
+    monkeypatch.setattr(Path, "is_dir", directory)
+    said = leaving.say("plan")
+    for name in ("away", "gone"):
+        assert f"  ! {name}: not imported (it is a link, and a link is not followed) [skills/{name}]\n" in said
+    assert said.count("closed") == 2 and "  ! closed: not imported (it cannot be read) [skills/closed]\n" in said
+    assert "2 would_import" in said, "the rest is read as before"
+
+
+def test_a_skill_that_is_not_text_says_so(leaving):
+    (leaving.copy.root / "skills" / "whole" / "SKILL.md").write_bytes(b"\xff\xfe\x00")
+    assert "  ! whole: not imported (its SKILL.md cannot be read as text) [skills/whole]\n" in leaving.say("plan")
