@@ -80,7 +80,7 @@ SILENT = {
         /api/agents/{agent_id}/soul /api/agents/{agent_id}/picture /api/agent-templates /api/ambient/monitors /api/autonomy/escalation/targets
         /api/browser/status /api/capabilities /api/context-refs /api/desktop/allowlist /api/integrations/social
         /api/integrations/writeback /api/llm/roles /api/local-docs /api/mcp/server /api/media /api/media/devices
-        /api/media/session /api/nodes /api/satellites /api/oauth/status /api/oauth/start /api/oauth/callback
+        /api/nodes /api/satellites /api/oauth/status /api/oauth/start /api/oauth/callback
         /api/oauth/mcp/callback /api/onboarding/command-center /api/onboarding/model-plan /api/onboarding/wizard
         /api/packs /api/packs/{key}/verify /api/permissions /api/pets /api/pets/doctor /api/pets/gallery
         /api/pets/{pet_id}/cells /api/pets/{pet_id}/export /api/pets/{pet_id}/meta /api/pets/{pet_id}/thumb
@@ -89,6 +89,7 @@ SILENT = {
         /api/sync/peer/mailbox /api/toolrpc/tools /api/vlm/composer/status /api/vlm/status /api/voice/capabilities
         /api/voice/config /api/voice/listening /api/voice/listening/stream /api/voice/mic /api/voice/wyoming /plugins
         /sandbox/kernels /sandbox/status /skills /skills/hermes/catalog /skills/imported""",
+    "what plays on a device, without what the owner marked private (tests/test_small_plugins_2.py)": "/api/media/session",
     "source code and the coding sessions of the repository": """/api/codeintel/search /api/oracle/conflicts
         /api/oracle/status""",
     "the state of the guards, and a receipt of blanked fields": """/api/ops/estop /api/trust/status

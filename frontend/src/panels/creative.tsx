@@ -306,7 +306,7 @@ export function CreativePanel() {
     const chosen = cut.trim();
     const stop = !chosen ? 'choose an approved cut first'
       : !packTargets.length ? 'pick at least one target'
-      : packTargets.length > 20 ? 'targets cap is max_length=20 (ExportBody, creative.py)' : '';
+      : packTargets.length > 20 ? 'at most 20 targets' : '';
     if (stop) { setPacksErr(`not sent · ${stop}`); return; }
     setPacks([]); setPacksRan(false); setPacksErr('');
     setPacksSent([...packTargets]);
@@ -325,7 +325,7 @@ export function CreativePanel() {
     const rawLines = subLines.split('\n').map((s) => s.trim()).filter(Boolean);
     if (rawLines.length > 2000) {
       setSubOut(null);
-      setSubErr('not sent · cues cap is max_length=2000 (SubtitleExportBody, creative.py)');
+      setSubErr('not sent · at most 2000 subtitle lines');
       return;
     }
     const cues: { start: number; end: number; text: string }[] = [];

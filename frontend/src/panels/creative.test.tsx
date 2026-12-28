@@ -252,6 +252,30 @@ describe('CreativePanel — the planner never claims to have generated anything'
   });
 });
 
+describe('CreativePanel — what is too long is refused in words, before it is sent', () => {
+  const many = (n) => Array.from({ length: n }, (_, i) => `one${i}`);
+  const type = (placeholder) => (value) => fireEvent.change(screen.getByPlaceholderText(placeholder), { target: { value } });
+  const press = (name) => fireEvent.click(screen.getByText(name));
+  const add = (placeholder, button) => () => many(21).forEach((one) => { type(placeholder)(one); press(button); });
+  const cut = () => { type('approved cut (catalog id, md-…)')('md-1'); };
+
+  it.each([
+    ['inputs', () => type(/^source inputs — one per line/)(many(201).join('\n')), 'plan', 'not sent · at most 200 inputs'],
+    ['platforms', add('other platform (sent verbatim)', '+ platform'), 'plan', 'not sent · at most 20 platforms'],
+    ['targets', add('other target (sent verbatim)', '+ target'), 'specs', 'not sent · at most 20 targets'],
+    ['targets of a cut', () => { add('other target (sent verbatim)', '+ target')(); cut(); }, 'render files', 'not sent · at most 20 targets'],
+    ['subtitle lines', () => type(/timed cues — one per line/)(many(2001).join('\n')), 'subtitles', 'not sent · at most 2000 subtitle lines'],
+  ])('%s: the limit, and no name of a file or a field of the program', (_what, fill, button, said) => {
+    const fn = routes({ '/api/': { body: {} } });
+    const { container } = render(<CreativePanel />);
+    fill();
+    press(button);
+    expect(screen.getByText(said)).toBeTruthy();
+    expect(container.textContent).not.toMatch(/not sent[^·]*·[^·]*(\.py|max_length|Body)/);
+    expect(fn.mock.calls.filter(([, init]) => init?.method === 'POST')).toEqual([]);
+  });
+});
+
 describe('CreativePanel — the market brief reads the body, not the status', () => {
   const briefBody = (over) => ({
     headline: 'no market data', alerts: [], breached: 0, disclaimer: DISCLAIMER,

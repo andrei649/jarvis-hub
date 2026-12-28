@@ -5773,7 +5773,8 @@ export function MediaDirectorPanel() {
           <Row key={session.device_id || i}>
             <span style={{ ...mono, color: 'var(--ink-2)' }}>{session.device_id}</span>
             <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-              {session.state || 'unknown'} · {session.content?.type || 'content'}:{String(session.content?.value || '').slice(0, 80)}
+              {session.state || 'unknown'} · {session.privacy === 'private' && !session.content?.value
+                ? 'private content' : <>{session.content?.type || 'content'}:{String(session.content?.value || '').slice(0, 80)}</>}
             </span>
             <button className="tool-btn" aria-label={`restore ${session.device_id}`} onClick={() => restore(session.device_id)}>restore</button>
           </Row>

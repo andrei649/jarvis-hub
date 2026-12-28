@@ -79,6 +79,8 @@ _TRUSTED_TOOL_RPC_KINDS = frozenset({
 })
 #: Seen on the owner's screen, heard in the house or sent to a speech service: only a person's accept runs these.
 _PERSON_ACCEPTED_KINDS = frozenset({"toolrpc.desktop_run", "toolrpc.speak", "toolrpc.text_to_speech"})
+#: One card, a bounded list of steps the owner read: the loop breaker counts each plan, not each of its steps.
+_PLAN_KINDS = frozenset({"toolrpc.desktop_run", "toolrpc.browser_run"})
 
 logger = logging.getLogger("jarvis.orchestrator")
 # Hermes absorption 5a — rows one research task hands back from the web search plugin.
@@ -2466,16 +2468,19 @@ class AutonomyCoordinator:
             # Publish the durable row for the length of this turn so a gated tool can
             # prove a human accepted *this* task without the id passing through the
             # model-facing schema. Reset in `finally` so nothing leaks to the next turn.
+            from .kernel.budget import one_request
+
             token = _APPROVED_TASK.set(task)
             try:
-                if isinstance(task.payload, dict) and 'kanban_child' in task.payload:
-                    from .kanban.child_tools import ChildToolAdapter
+                with one_request() if task.kind in _PLAN_KINDS else contextlib.nullcontext():
+                    if isinstance(task.payload, dict) and 'kanban_child' in task.payload:
+                        from .kanban.child_tools import ChildToolAdapter
 
-                    async def invoke(child):
-                        return await server.execute(child, execution_context=execution_token)
+                        async def invoke(child):
+                            return await server.execute(child, execution_context=execution_token)
 
-                    return await ChildToolAdapter(self.kanban_dispatcher()).execute(task, invoke)
-                return await server.execute(task, execution_context=execution_token)
+                        return await ChildToolAdapter(self.kanban_dispatcher()).execute(task, invoke)
+                    return await server.execute(task, execution_context=execution_token)
             finally:
                 _APPROVED_TASK.reset(token)
 

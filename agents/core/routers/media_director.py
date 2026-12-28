@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from agents.core.routers._deps import admin_guard, user_guard
 from agents.core.security.store_seal import MaskedEdit, restore_edit
+from agents.core.session_access import kept_apart
 from agents.core.web_helpers import MaskedRoute, error_json, nocache_json
 
 router = APIRouter(tags=["media"], route_class=MaskedRoute)      # H495
@@ -259,11 +260,24 @@ async def media_remove_device(device_id: str):
     return nocache_json({"enabled": True, "removed": device_id})
 
 
+def _shown_to_the_caller(session: dict) -> dict:
+    """*session* whole for the owner. A guest reads that the device is in use, and neither what plays
+    nor what it cut into where that was marked ``private``."""
+    if not kept_apart():
+        return session
+    if session["privacy"] == "private":
+        return {**session, "content": {"type": session["content"]["type"], "value": ""}, "previous": None}
+    before = session["previous"]
+    return session if before is None or before.get("privacy") in ("ambient", "household") else {
+        **session, "previous": None}
+
+
 @router.get("/api/media/session", dependencies=[Depends(user_guard)])
 async def media_sessions():
     if not _enabled():
         return nocache_json(_disabled_body())
-    return nocache_json({"enabled": True, "sessions": _get_director().sessions.list()})
+    return nocache_json({"enabled": True, "sessions": [
+        _shown_to_the_caller(session) for session in _get_director().sessions.list()]})
 
 
 @router.post("/api/media/present", dependencies=[Depends(user_guard)])

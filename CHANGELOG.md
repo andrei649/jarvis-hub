@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- A desktop or browser plan that you approved runs to its last step. Before, the loop breaker took a longer plan (from about ten steps) for a runaway, stopped it part way and then refused every new task until you reset it.
+- A stored password that waits for a paired browser is handed over only after the browser has answered the steps before it, and only when the page it then names is still on the site you approved. A page that did not open or led elsewhere does not get it, nor does one that you used yourself meanwhile without saying where it is now.
+- A guest no longer reads what plays on a device when you marked it private. They read only that the device is in use.
+- The Creative page says in plain words how many targets and subtitle lines it takes, instead of naming a file of the program.
 - When Nerva finishes an answer after another page took its microphone and gave it back, the sign for an open microphone keeps saying what the microphone does now.
 - A card whose worker Nerva's rules refuse no longer leaves one more record on the board every minute.
 - A browser plan can be approved with `/approve` in a chat, also one for a browser that you lent. Before, the hub's own checksums on the request looked like a secret, so the chat sent you to the Decision Inbox.

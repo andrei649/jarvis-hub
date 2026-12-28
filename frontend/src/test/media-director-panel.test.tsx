@@ -53,6 +53,17 @@ describe('MediaDirectorPanel (H29)', () => {
     expect(fetchMock.mock.calls.some((call) => String(call[0]).includes('/api/media/session'))).toBe(true);
   });
 
+  it('says "private content" where the hub does not tell this reader what plays', async () => {
+    const row = (device_id, privacy, value) => ({ device_id, privacy, mode: 'play', state: 'playing', content: { type: 'local', value } });
+    mockRoutes({
+      '/api/media/devices': { enabled: true, devices: [] },
+      '/api/media/session': { enabled: true, sessions: [row('attic', 'private', ''), row('desk', 'private', '/films/mine.mp4')] },
+    });
+    render(<MediaDirectorPanel />);
+    await waitFor(() => expect(screen.getByText('playing · private content')).toBeTruthy());
+    expect(screen.getByText('playing · local:/films/mine.mp4')).toBeTruthy();      // the owner reads it
+  });
+
   it('shows the default-off state and exposes no actuation control while disabled', async () => {
     mockRoutes({
       '/api/media/devices': { enabled: false, hint: 'set JARVIS_MEDIA_DIRECTOR=1' },

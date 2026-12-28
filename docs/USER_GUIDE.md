@@ -387,7 +387,8 @@ client. Each kept conversation also records who spoke in it, and that decides wh
 - **Shared pages.** Everybody who can open the hub reads every room, the notes, the Workshop projects,
   the research reports, the saved facts, the knowledge graph, the file vault and the Obsidian vault you
   connected. Whatever you put there, they can read. Names you give to things, such as a companion, a
-  profile or a device, are not hidden either. In a room the
+  profile or a device, are not hidden either. What plays on a device is shown too, unless you marked it
+  private: then they read only that the device is in use. In a room the
   assistant answers you as it does in chat, so its answer can repeat something from your own
   conversation, and everybody who opens that room reads it. You can make one room ask you more
   than the rest: open it in Rooms and set "asks at least" to Ask or Off. What is asked in that

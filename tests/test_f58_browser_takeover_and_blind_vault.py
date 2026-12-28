@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from agents.core import browser_broker
 from agents.core.browser_broker import (
     BrowserBrokerError,
     BrowserControlBroker,
@@ -335,9 +336,15 @@ class _LoginBrowser:
         assert reply.status_code == 200, reply.text
         return reply.json()
 
+    def pick_up(self):
+        return self._post("poll", {})["commands"]
+
+    def answer(self, command, ok=True, **output):
+        self._post(f"commands/{command['command_id']}/result", {"ok": ok, "output": output})
+
     def work(self):
         """Pick up what is queued, do it on the page and report it."""
-        commands = self._post("poll", {})["commands"]
+        commands = self.pick_up()
         for command in commands:
             action, args = command["step"]["action"], command["step"]["args"]
             self.did.append(action)
@@ -410,19 +417,96 @@ def test_d10_a_rotated_value_is_the_one_filled_and_a_deleted_one_is_never_filled
     vault.assert_never_shown(OLD, NEW, NEWEST)
 
 
+ELSEWHERE = "https://portal.example.net/login"
+
+
+def _error(vault, filled):
+    settled = vault.command(filled.json()["command_id"])
+    return settled["status"], settled["error"]
+
+
 def test_a_value_that_waited_is_not_handed_to_a_page_the_browser_went_to_meanwhile(vault):
     browser = _LoginBrowser(vault)
     vault.store(OLD)
+    vault.step(browser, "click", selector="#help")
+    [click] = browser.pick_up()
     waiting = vault.fill(browser)
     assert waiting.status_code == 200, waiting.text
-    vault.broker._sessions[browser.sid].current_url = "https://portal.example.net/login"      # the owner clicked a link
+    assert browser.work() == []                     # the click is not over: where it leads is not known
+    browser.answer(click, url=ELSEWHERE)
     assert browser.work() == [] and browser.field == ""
-    withheld = vault.command(waiting.json()["command_id"])
-    assert (withheld["status"], withheld["error"]) == ("failed", "vault_fill_origin_mismatch")
-    vault.broker._sessions[browser.sid].current_url = LOGIN
+    assert _error(vault, waiting) == ("failed", "vault_fill_origin_mismatch")
+    assert vault.fill(browser).status_code == 403
+    # Back on the site, the owner asks again.
+    vault.step(browser, "navigate", url=LOGIN)
+    assert vault.fill(browser).status_code == 200
+    assert [command["step"]["action"] for command in browser.work()] == ["navigate"]
+    assert [command["step"]["action"] for command in browser.work()] == ["type"] and browser.field == OLD
+    vault.assert_never_shown(OLD)
+
+
+@pytest.mark.parametrize("lands", [{"ok": False}, {"url": LOGIN}, {"ok": False, "url": LOGIN}],
+                         ids=["it did not open", "it was led back", "it did not open and says where it is"])
+def test_a_value_for_a_site_that_a_waiting_step_was_to_open_is_kept_when_it_did_not_open(vault, lands):
+    browser = _LoginBrowser(vault)
+    vault.store(OLD)
+    vault.step(browser, "navigate", url=ELSEWHERE)
+    asked = vault.fill(browser, origin="https://portal.example.net")
+    assert asked.status_code == 200, asked.text          # that is where the browser is going
+    [navigate] = browser.pick_up()
+    browser.answer(navigate, **lands)
+    assert browser.pick_up() == []
+    assert _error(vault, asked) == ("failed", "vault_fill_origin_mismatch")
+    # The hub knows again where the browser is, and the site it is on can be filled.
+    assert vault.fill(browser, origin="https://portal.example.net").json()["error"] == "origin_mismatch"
     assert vault.fill(browser).status_code == 200
     browser.work()
     assert browser.field == OLD
+
+
+def test_a_step_that_opens_another_site_after_the_fill_does_not_take_the_fill_away(vault):
+    browser = _LoginBrowser(vault)
+    vault.store(OLD)
+    assert vault.fill(browser).status_code == 200
+    vault.step(browser, "navigate", url=ELSEWHERE)
+    assert [command["step"]["action"] for command in browser.work()] == ["type", "navigate"]
+    assert browser.field == OLD
+
+
+@pytest.mark.parametrize("names, ends", [
+    ({}, ("failed", "vault_fill_page_unknown")),
+    ({"current_url": ELSEWHERE}, ("failed", "vault_fill_origin_mismatch")),
+    ({"current_url": LOGIN}, ("completed", "")),
+], ids=["no address", "another site", "the same site"])
+def test_a_value_that_waited_while_the_owner_had_the_browser_goes_only_where_they_say_it_is(vault, names, ends):
+    browser = _LoginBrowser(vault)
+    vault.store(OLD)
+    vault.step(browser, "snapshot")
+    [snapshot] = browser.pick_up()
+    waiting = vault.fill(browser)
+    path = f"/api/browser/broker/sessions/{browser.sid}"
+    assert vault.call("POST", f"{path}/takeover", {}).status_code == 200
+    browser.answer(snapshot, url=LOGIN)                 # from before the owner took it
+    assert vault.call("POST", f"{path}/handback", names).status_code == 200
+    browser.work()
+    assert _error(vault, waiting) == ends and browser.field == (OLD if ends[0] == "completed" else "")
+    if not names:                   # asked for again after the hand-back, it is the owner's own word for the page
+        assert vault.fill(browser).status_code == 200
+        browser.work()
+        assert browser.field == OLD
+
+
+def test_a_step_that_is_never_answered_ends_the_fill_behind_it_and_lets_the_rest_go_on(vault, monkeypatch):
+    browser = _LoginBrowser(vault)
+    vault.store(OLD)
+    vault.step(browser, "click", selector="#sign-in")
+    assert len(browser.pick_up()) == 1
+    waiting = vault.fill(browser)
+    vault.step(browser, "snapshot")
+    assert browser.pick_up() == [] and _error(vault, waiting) == ("queued", "")
+    monkeypatch.setattr(browser_broker, "_STEP_ANSWER_S", 0.0)
+    assert [command["step"]["action"] for command in browser.pick_up()] == ["snapshot"]
+    assert _error(vault, waiting) == ("failed", "vault_fill_page_unknown")
     vault.assert_never_shown(OLD)
 
 
