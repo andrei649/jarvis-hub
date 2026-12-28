@@ -584,6 +584,10 @@ class DailyReflector:
             self._last_run = None
         self._last_result = latest
 
+    def forget(self) -> None:
+        """The owner forgets everything: the lessons of the last run. That it ran today stays."""
+        self._last_result = None
+
     def status(self) -> dict:
         return {
             "enabled": True,

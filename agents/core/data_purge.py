@@ -896,6 +896,21 @@ async def _clear_live_stores(orch, mem, cleared: list[str], _note_failure) -> No
             cleared.append("todo_plans")
     except Exception as exc:
         _note_failure("todo_plans", exc)
+    # What the hub shows of its last work: the runs of workflows, the last reflection, the sub-agents
+    # and what the advisors of a committee said. Their files go with the sweep.
+    from agents.core.llm import moa
+
+    moa.clear_recent_runs()
+    for attr, empty in (("workflow_engine", lambda engine: engine.recent_runs.clear()),
+                        ("reflector", lambda reflector: reflector.forget()),
+                        ("subagents", lambda children: children.forget())):
+        if (holder := getattr(orch, attr, None)) is None:
+            continue
+        try:
+            if running := empty(holder):
+                raise RuntimeError(f"{running} still running; let them end or stop them, and run the forget again")
+        except Exception as exc:
+            _note_failure(attr, exc)
     # H20: drop the frozen core-block prompt snapshot — a purge is exactly the
     # case where snapshot staleness is unacceptable (forgotten facts must not
     # keep being injected until the session/day cache key rolls).
@@ -939,6 +954,8 @@ def _forget_in_flight(orch, mem, *, erasing: bool) -> None:
         from .observability.trace_export import forget as drop_waiting_traces
 
         drop_waiting_traces(orch)
+        if (tracer := getattr(orch, "tracer", None)) is not None:
+            tracer.clear()                  # the first words of each question and answer
     if hasattr(orch, "_recall_purged"):
         orch._recall_purged(erasing=erasing)
 

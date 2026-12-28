@@ -444,6 +444,7 @@ def recent_runs() -> list[dict[str, Any]]:
 def clear_recent_runs() -> None:
     _RECENT_RUNS.clear()
     _LAST_RUNS.clear()
+    _ADVISED.clear()
 
 
 def forget_run(session: str) -> None:

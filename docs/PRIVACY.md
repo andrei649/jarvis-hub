@@ -191,7 +191,8 @@ hop. Local-first is enforced, not just promised.
   memory, transcripts, notes, run history, channel threads, vectors and the knowledge graph.
   A running hub also empties what it holds in memory, so nothing of it is written back.
   The audit chain holds the first 100 characters of each reply, with keys and passwords masked;
-  they stay with it.
+  they stay with it. So does what the logs beside it say of your decisions: the reason you typed,
+  and whom a payment was for.
   It reports what it could **not** erase rather than claiming success over surviving data, and
   a store we don't reach (an unreachable Qdrant or Neo4j) is named in `not_erased`.
   A detected legacy Howard root is likewise named in `not_erased`, sets `ok: false`, and remains

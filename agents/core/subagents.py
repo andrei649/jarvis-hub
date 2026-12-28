@@ -2434,6 +2434,15 @@ class SubAgentManager:
                               "spent_usd": _spent_by(row), "after": _why_cut(row),
                               "round": int(kept.get("round") or 0), "depth": kept.get("depth")})
 
+    def forget(self) -> int:
+        """The owner forgets everything: what this process holds of the children that have ended.
+        Returns how many still run; the ended ones stay with them then, for they may be their parents."""
+        running = sum(rec.get("finished_at") is None for rec in self._spawns.values())
+        if not running:
+            for held in (self._spawns, self._files, self._meters):
+                held.clear()
+        return running
+
     def _prune_state(self, keep: int = STATE_FILES_KEPT) -> None:
         """Keep the newest *keep* transcripts and dumps; older files are removed (they
         are observability, not the record: the durable row and the audit log are)."""

@@ -40,7 +40,7 @@ its row in `BACKLOG.md`. Severity is mine; the one of the audit stands beside it
 
 ### ADV-011: Does anything *else* trust `hash_algo` from the row?
 - **Verdict:** **CONFIRMED** · severity: MAJOR (audit: asked whether there is a second site)
-- **Run and seen:** There are two. The first is `prune_before`. An edited row made the chain fail, `(False, 3)`. A retention run then hashed the rows that stay again, with the key, and the chain verified, `(True, None)`, with the edited text in it. Retention is off by default. **Fixed:** a chain that does not verify is not pruned, and the log says at which entry.A second one: `newest` and `holds` read a single row and took a plain sha256 row that anybody can compute for as good as a signed one. **Fixed** too: with a key, a plain row counts only when it is older than every signed one. `scripts/partner_settings.py` asks for the signed kind by name.
+- **Run and seen:** There are two. The first is `prune_before`. An edited row made the chain fail, `(False, 3)`. A retention run then hashed the rows that stay again, with the key, and the chain verified, `(True, None)`, with the edited text in it. Retention is off by default. **Fixed:** a chain that does not verify is not pruned, and the log says at which entry. A second one: `newest` and `holds` read a single row and took a plain sha256 row that anybody can compute for as good as a signed one. **Fixed** too: with a key, a plain row counts only when it is older than every signed one. `scripts/partner_settings.py` asks for the signed kind by name.
 - **CROSS:** `test_retention_does_not_sign_an_edited_row` drives `purge_old_audit`, the call that the sweep makes, and `test_one_row_added_without_the_key_does_not_read_as_written` the second place; both red before.
 
 ### ADV-012: The root cause, not the instance: unkeyed hash presented as a signature
@@ -63,7 +63,7 @@ its row in `BACKLOG.md`. Severity is mine; the one of the audit stands beside it
 
 ### ADV-016: `run_history.json` survives, and it holds input/output previews
 - **Verdict:** **PARTIAL** · severity: BLOCKER (audit: High)
-- **Run and seen:** `run_history.json` was emptied. The hub kept the previews (160 characters of each question and answer) in memory, still counted the runs (`local: 6`), and wrote the whole file back with the next message. **Fixed with this record:** the stores of the running hub are emptied before their files, and `python -m agents.core.data_purge` refuses while a hub runs on the folder.
+- **Run and seen:** `run_history.json` was emptied. The hub kept the previews (160 characters of each question and answer) in memory, still counted the runs (`local: 6`), and wrote the whole file back with the next message. **Fixed with this record:** the stores of the running hub are emptied before their files, and `python -m agents.core.data_purge` refuses while a hub runs on the folder. The review of this change asked every page after a forget and found four that still showed text from memory: `/api/traces`, `/api/workflows/traces`, `/api/subagents` and `/api/reflection/status`. They are emptied too.
 - **CROSS:** `tests/test_forget_empties_the_running_stores.py`, red before; and the same hub scene again after the change: no seeded text on the disk after more use, a stop and a restart.
 
 ### ADV-017: `channel_inbox.json` survives, and it holds full message bodies
@@ -108,8 +108,8 @@ its row in `BACKLOG.md`. Severity is mine; the one of the audit stands beside it
 
 ### ADV-028: `docs/PRIVACY.md` overstates what forget does
 - **Verdict:** **PARTIAL** · severity: MAJOR
-- **Run and seen:** Memory, transcripts, vectors and the graph: erased at rest, and since ADV-016 also in the running hub. One thing was not said: the audit log stays, and it holds the first 100 characters of each reply. `docs/PRIVACY.md` now says so, and names the pressed stop and the Workspace among what stays.
-- **CROSS:** `security/audit.db` was the only file with seeded text after the forget.
+- **Run and seen:** Memory, transcripts, vectors and the graph: erased at rest, and since ADV-016 also in the running hub. One thing was not said: the audit log stays, and it holds the first 100 characters of each reply. The logs beside it keep the reason the owner typed for a decision and the payee of a payment. `docs/PRIVACY.md` now says so, and names the pressed stop and the Workspace among what stays.
+- **CROSS:** With text seeded through every route that takes some, only `security/audit.db`, `security/intent_log.json` and `security/payments_intent.json` held it after the forget.
 
 ### ADV-029: `BACKLOG.md` records purge completeness as done
 - **Verdict:** **CONFIRMED** · severity: MINOR
@@ -402,7 +402,7 @@ its row in `BACKLOG.md`. Severity is mine; the one of the audit stands beside it
 
 ### ADV-111: `docs/PRIVACY.md` on forget
 - **Verdict:** **CONFIRMED** · severity: MAJOR
-- **Run and seen:** Old: "erases everything under the data root except your settings/credentials, the installed-skill catalogue and the append-only audit chain". New, in the same change: it also empties what the running hub holds, a pressed stop and the Workspace stay, and the audit log keeps the first 100 characters of each reply.
+- **Run and seen:** Old: "erases everything under the data root except your settings/credentials, the installed-skill catalogue and the append-only audit chain". New, in the same change: it also empties what the running hub holds, a pressed stop and the Workspace stay, and the audit logs keep the first 100 characters of each reply, the reasons for decisions and the payees.
 - **CROSS:** ADV-016, ADV-020 and ADV-028.
 
 ### ADV-112: `docs/THREAT_MODEL.md` calls the kernel "the single front door"

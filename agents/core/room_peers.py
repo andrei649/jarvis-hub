@@ -497,6 +497,16 @@ class _KeyStore(JsonStore):
         self.data = {"identity": raw.get("identity") or "", "grant_key": raw.get("grant_key") or "",
                      "link_grants": dict(raw.get("link_grants") or {})}
 
+    def empty_in_memory(self, timeout: float = -1) -> bool:
+        """A forget drops the grants. The hub goes on signing with its two keys until it stops, so
+        they stay for the next save: without them a room joined after the forget is lost at the
+        next start, which would make new ones."""
+        keys = {name: self.data[name] for name in ("identity", "grant_key")}
+        if not super().empty_in_memory(timeout):
+            return False
+        self.data.update(keys)
+        return True
+
     def save(self) -> None:
         with self._lock:
             self._save()
