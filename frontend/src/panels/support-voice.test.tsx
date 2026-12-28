@@ -13,9 +13,8 @@
       appears on screen, someone invented it.
    3. audit.chain_ok is set inside contextlib.suppress → ABSENT means "not verified", and
       chain_ok:true over window 0 is a trivially-verified empty chain, not evidence.
-   4. Wyoming: `note` renders verbatim, enabled/listening/reachable stay three separate
-      truths, and there is NO enable/start/toggle control (no shipped route writes
-      voice.wyoming_enabled and nothing in the product starts a Wyoming server).
+   4. Room satellites: the hub's `note` renders verbatim, and the setting is not the port
+      (their own card: room-satellites.test.tsx).
    5. A copy that could not happen is never reported as a copy that did. */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
@@ -56,7 +55,7 @@ const bundle = (over: any = {}) => ({
 });
 const wyoming = (over: any = {}) => ({
   protocol: 'wyoming', version: '1.0.0', enabled: false, listening: false, reachable: false,
-  note: 'no Wyoming server is listening on this host — the protocol implementation ships but nothing in the product starts it',
+  note: 'Room satellites are off.',
   port: 10700, role: 'handle',
   ...over,
 });
@@ -270,29 +269,12 @@ describe('SUPPORT BUNDLE · H164 log tail, component health, file download', () 
   });
 });
 
-describe('WYOMING VOICE SATELLITE', () => {
-  it('renders the backend note verbatim, keeps the three truths apart, and offers no toggle', async () => {
-    serve(bundle(), wyoming({ enabled: true }));
+describe('ROOM SATELLITES', () => {
+  it('is on this page and never calls a switched-on setting an open port', async () => {
+    serve(bundle(), wyoming({ enabled: true, state: 'port_in_use', note: 'Another program already listens on this address and port.' }));
     render(<SupportVoicePanel />);
-
-    await screen.findByText('no Wyoming server is listening on this host — the protocol implementation ships but nothing in the product starts it');
-
-    const row = (label: string) => screen.getByText(label).parentElement as HTMLElement;
-    expect(row('enabled (setting voice.wyoming_enabled)').textContent).toContain('true');
-    expect(row('listening (measured · loopback connect)').textContent).toContain('false');
-    expect(row('reachable (enabled AND listening)').textContent).toContain('false');
-
-    // no shipped route writes voice.wyoming_enabled and nothing starts a server
-    expect(screen.queryByRole('button', { name: /enable|start|toggle|launch/i })).toBeNull();
-  });
-
-  it('renders nothing in place of an empty note when the probe found a listener', async () => {
-    serve(bundle(), wyoming({ enabled: true, listening: true, reachable: true, note: '' }));
-    render(<SupportVoicePanel />);
-    await screen.findByText('port 10700 · v1.0.0');
-    expect(screen.queryByText(/no Wyoming server is listening/)).toBeNull();
-    // and nothing is invented in the empty note's place
-    expect(screen.queryByText(/all good|nothing to report|healthy/i)).toBeNull();
+    await screen.findByText('Another program already listens on this address and port.');
+    expect(screen.queryByText('The port for room satellites is open.')).toBeNull();
   });
 });
 

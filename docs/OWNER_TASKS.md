@@ -1529,8 +1529,20 @@ Unblocks: FB1, and the macOS part of packets P4 and P7.
   3. Ask again and talk over the answer in your normal voice. The reading must stop within about a second.
   4. Do 2 and 3 again on the TV or the soundbar.
   5. After each answer open **Voice settings…** and write down the two lines under BARGE-IN (how soon it was heard; how loud
-     and how late its own voice came back), with the device and whether 2 and 3 held. Include a Wyoming satellite if you
-     set one up.
+     and how late its own voice came back), with the device and whether 2 and 3 held. Room satellites have
+     [a step of their own](#step-room-satellite).
+- [ ] <a id="step-room-satellite"></a>**A real room satellite (H534)** — tested with the shipped program on one computer, not in two rooms.
+  You need a second computer with a microphone and a loudspeaker (a Raspberry Pi with `alsa-utils` will do) and the
+  [speech engines](#step-speech) on Nerva's computer.
+  1. In Nerva open **Settings → Voice support → Room satellites**. Pair `kitchen` with the address of the second computer and keep
+     **say the answers aloud in this room** ticked. Copy the key.
+  2. Write the address of Nerva's computer into **this computer's address**, press **use this address**, then **switch on**. The card must say that Nerva
+     listens on that address. If your firewall asks, allow port 10700 in your own network only.
+  3. Copy `scripts/room_satellite.py` there and run `python3 room_satellite.py --hub <address of Nerva's computer> --name kitchen`. Give it the key,
+     press Enter, ask "What time is it?" and press Enter. You must hear the answer there, and nothing in the room where Nerva runs.
+  4. Press **unpair** and ask again: the satellite must say that the hub knows no satellite of this name.
+
+  Write down both devices and whether 2, 3 and 4 held.
 - [ ] **Wall-screen room validation (briefing wall)** — the `brain` cinema stage was built from
   reference video and verified only in a headless browser. On the real wall screen, check:
   (a) legibility of the hairline chrome and region chips at your actual viewing distance;
@@ -1607,8 +1619,8 @@ bundle" button, or `POST /api/self-improvement/enable`:
   `JARVIS_MEDIA_PRESENCE_ROOM=<your desk room>` in `.env` (plus the desk-presence
   daemon posting `POST /api/presence/owner` — H34.2 install above). Unset, the
   target refuses `presence_unknown`; it only ever fires on a fresh `present`
-  signal, so a dead daemon can never trigger media at a guessed location. **Corrected 2026-12-23:** a media
-  request does not reach the decision list today, so nothing plays yet. See
+  signal, so a dead daemon can never trigger media at a guessed location. A room somebody spoke in through a [paired satellite](#step-room-satellite) during the last ten
+  minutes comes before this one and needs no presence signal. See
   [the desktop and media step](#step-desktop).
 - [ ] **`ambient.enabled`** — optional H33 monitors for digital signals. The house and camera inputs retired on 2026-11-25.
 - [x] **House presence setup retired 2026-11-25.** The owner removed the house integration and its presence settings in [#1390](https://github.com/andrei649/jarvis-hub/pull/1390).

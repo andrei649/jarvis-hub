@@ -352,7 +352,8 @@ match**; (b) `registry.resolve_room_default(room, mode)`, used by the room-aware
 resolves the owner's configured room's default device, but ONLY on a **fresh `present` signal**
 from the H34.2 owner-presence store (the desk daemon posting `POST /api/presence/owner`). The
 temporal gate is presence; the spatial half is `JARVIS_MEDIA_PRESENCE_ROOM` — the store
-deliberately carries no room, and there is no other source of a room. Idle/away/unknown/stale presence, a missing
+deliberately carries no room. A room somebody spoke in through a paired satellite during the last ten
+minutes comes first and is its own signal (H534). Idle/away/unknown/stale presence, a missing
 store, or an unset room all refuse `presence_unknown`; room-level refusals
 (`room_media_target_missing`/`ambiguous_room_media_target`) pass through unchanged, and a
 registered device id can never shadow the sentinel. Prove "presence-aware" as: *daemon reports

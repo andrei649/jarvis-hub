@@ -83,7 +83,7 @@ STORED = {
     "oracle.watch_enabled": (True, None), "plugins.stark_ga4_enabled": (True, 0),
     "security.sandbox_max_tool_calls": (10, 0), "system.ingestion_watcher_enabled": (False, 0),
     "system.log_scan_enabled": (False, 0), "system.reflection_enabled": (False, 0),
-    "voice.wyoming_enabled": (True, "x"), "voice.wyoming_port": (10_800, 70_000),
+    "voice.wyoming_enabled": (True, "x"), "voice.wyoming_host": ("192.168.1.20", "0.0.0.0"), "voice.wyoming_port": (10_800, 70_000),
 }
 
 

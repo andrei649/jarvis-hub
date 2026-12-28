@@ -1,9 +1,9 @@
-/* SUPPORT & VOICE — the diagnostic issue bundle (admin) and the Wyoming satellite probe.
+/* SUPPORT & VOICE — the diagnostic issue bundle (admin) and the room satellites.
 
    Two shipped, user-reachable reads that no client called:
      · GET /api/support/bundle  (admin_guard — agents/core/routers/support.py:21 →
        agents/core/support_bundle.py:build_bundle)
-     · GET /api/voice/wyoming   (no guard — agents/core/routers/wyoming.py:29)
+     · GET /api/voice/wyoming   (no guard — agents/core/routers/wyoming.py), with /api/voice/rooms
 
    Why this is not a fourth re-chart of panels that already exist. Three of the bundle's
    six sections overlap shipped surfaces (capabilities → CapabilityLadderPanel,
@@ -49,24 +49,11 @@
    6. meta.version is added under suppress(Exception) and CAN BE ABSENT → "version not
       reported". Never a made-up version.
 
-   7. WYOMING: `enabled` (the setting) and `listening` (a real loopback connect) were
-      once conflated — the owner saw enabled:true with nothing listening. They are three
-      separate rows here (enabled / listening / reachable) and are never merged. The
-      backend's `note` is the honest headline and is rendered VERBATIM; when listening is
-      true the note is "" and this panel renders NOTHING in its place.
+   7. ROOM SATELLITES (room-satellites.tsx): `enabled` (the setting) and `listening` (an open port)
+      were once conflated. The card says what the hub says of its own port, and never calls a
+      switched-on setting an open one.
 
-   8. NO WYOMING TOGGLE, ON PURPOSE. Verified by grep: nothing in product code constructs
-      WyomingServer (the only construction is the hermetic reality probe in
-      agents/core/observability/house_reality.py), and voice.wyoming_enabled /
-      voice.wyoming_port are read only by this one handler and are not registered settings
-      keys — so no shipped route can turn it on. A toggle would produce enabled:true with
-      nothing listening: exactly the conflation the backend comment exists to kill. The
-      panel states the truth instead.
-
-   9. The probe is 127.0.0.1-only with a 0.2s timeout, so listening:false means "nothing
-      answered on loopback", not "nothing is running anywhere".
-
-  10. The copy control never claims success it did not get: a rejected writeText renders
+   8. The copy control never claims success it did not get: a rejected writeText renders
       the rejection, and a browser without navigator.clipboard is said to be without it.
 
    Both routes are GETs; there is nothing to hand-type, so the degenerate-form test does
@@ -78,6 +65,7 @@ import { LABEL, MONO } from '../theme/type';
 import { showStamp } from '../clock';
 import { HeardRecordingCard } from './heard-recording';
 import { WakeSetup } from './wake-setup';
+import { RoomSatellites } from './room-satellites';
 import { VoiceConsent } from './voice-consent';
 
 /* The single error literal every bundle section degrades to. Returned verbatim so the
@@ -395,65 +383,6 @@ export function SupportBundleCard() {
   );
 }
 
-function WyomingCard() {
-  const { d, e, loading, reload } = useApi('/api/voice/wyoming');   // open read: the route declares no guard
-  const flag = (v: any, onTrue: string, onFalse: string, falseColor: string) => (
-    <Tag c={v === true ? 'var(--green)' : falseColor}>{v === true ? onTrue : onFalse}</Tag>
-  );
-  return (
-    <Card
-      title="WYOMING VOICE SATELLITE"
-      live={asLive(d, d && d.reachable === true)}
-      sub={d ? `port ${num(d.port)} · v${d.version || '—'}` : null}
-      onReload={reload}
-    >
-      <State e={e} loading={loading} n={d ? 1 : 0} />
-      {d && (
-        <>
-          {/* Three separate truths. They are never merged: `enabled` is a setting,
-              `listening` is a measurement, `reachable` is both. Their keys are phrases, one
-              naming a setting id the label voice would uppercase in Classic, so this card's
-              keys (protocol too) take the note voice. */}
-          <Row>
-            <span style={note}>enabled (setting voice.wyoming_enabled)</span>
-            <span style={RIGHT}>{flag(d.enabled, 'true', 'false', 'var(--ink-2)')}</span>
-          </Row>
-          <Row>
-            <span style={note}>listening (measured · loopback connect)</span>
-            <span style={RIGHT}>{flag(d.listening, 'true', 'false', 'var(--amber)')}</span>
-          </Row>
-          <Row>
-            <span style={note}>reachable (enabled AND listening)</span>
-            <span style={RIGHT}>{flag(d.reachable, 'true', 'false', 'var(--red)')}</span>
-          </Row>
-          <Row>
-            <span style={note}>protocol</span>
-            <span style={RIGHT}>
-              <Tag>{d.protocol || '—'}</Tag>
-              <Tag>v{d.version || '—'}</Tag>
-              <Tag>role {d.role || '—'}</Tag>
-              <Tag>port {num(d.port)}</Tag>
-            </span>
-          </Row>
-          {/* The backend's own headline, verbatim. When listening is true it is "" and
-              nothing is rendered here — no invented "all good". */}
-          {typeof d.note === 'string' && d.note
-            ? <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 6, lineHeight: 1.5 }}>{d.note}</div>
-            : null}
-        </>
-      )}
-      <div style={FOOT}>
-        GET /api/voice/wyoming · open read (the router is included with no guard). No enable/start control here
-        on purpose: nothing in the product constructs or starts WyomingServer — the only construction is the
-        hermetic reality probe — and <code style={MONO}>voice.wyoming_enabled</code> is not a registered settings key, so no
-        shipped route can turn it on; a toggle would just re-create the enabled-true/nothing-listening
-        conflation. The probe connects to 127.0.0.1:&lt;port&gt; with a 0.2s timeout, so a listener bound to
-        another interface would also read listening:false.
-      </div>
-    </Card>
-  );
-}
-
 function VoicePersonaCard() {
   const { d, e, loading, reload } = useApi('/api/voice/capabilities');
   const [saving, setSaving] = useState(false);
@@ -566,7 +495,7 @@ export function SupportVoicePanel() {
       <WakeSetup />
       <HeardRecordingCard />
       <SupportBundleCard />
-      <WyomingCard />
+      <RoomSatellites />
     </>
   );
 }

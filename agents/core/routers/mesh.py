@@ -13,7 +13,7 @@ Orchestrator-only: every handler reads its subsystem off the live orchestrator
 import asyncio
 import sqlite3
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, StrictBool
 
 from agents.core.routers._deps import user_guard, admin_guard
@@ -361,6 +361,17 @@ class SatelliteRegisterBody(BaseModel):
     meta: dict = Field(default_factory=dict)
 
 
+def _paired_room(request: Request, satellite_id: str) -> bool:
+    """H534: whether the owner paired this one with a key; only the owner's own page changes it."""
+    rooms = getattr(request.app.state, "room_voice", None)
+    return rooms is not None and rooms.is_paired(satellite_id)
+
+
+def _owner_paired():
+    return nocache_json({"ok": False, "error": "This is a paired room satellite. The owner changes it on the "
+                                               "Support Voice page, under Room satellites."}, status_code=409)
+
+
 @router.get("/api/satellites", dependencies=[Depends(user_guard)])
 async def satellites_list():
     """H12.8 — registered mic satellites + shared-inference stats."""
@@ -372,20 +383,24 @@ async def satellites_list():
 
 
 @router.post("/api/satellites/register", dependencies=[Depends(user_guard)])
-async def satellites_register(body: SatelliteRegisterBody):
+async def satellites_register(body: SatelliteRegisterBody, request: Request):
     """H12.8 — register a mic satellite with the shared-GPU hub."""
     _, h, err = require_component("satellite_hub", "satellite hub unavailable")
     if err is not None:
         return err
+    if _paired_room(request, body.satellite_id):
+        return _owner_paired()
     return shown_json({"ok": True, "satellite": h.register(body.satellite_id, body.meta)})
 
 
 @router.delete("/api/satellites/{satellite_id}", dependencies=[Depends(user_guard)])
-async def satellites_unregister(satellite_id: str):
+async def satellites_unregister(satellite_id: str, request: Request):
     """H12.8 — remove a satellite from the hub."""
     _, h, err = require_component("satellite_hub", "satellite hub unavailable")
     if err is not None:
         return err
+    if _paired_room(request, satellite_id):
+        return _owner_paired()
     return nocache_json({"ok": h.unregister(satellite_id)})
 
 

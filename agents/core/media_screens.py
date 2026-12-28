@@ -235,9 +235,9 @@ class ScreenHub:
         finally:
             with self._changed:
                 screen.asking -= 1
-                self._sleepers[device_id].remove(sleeper)
-                if not self._sleepers[device_id]:
-                    del self._sleepers[device_id]
+                left_over = [one for one in self._sleepers.pop(device_id) if one is not sleeper]
+                if left_over:
+                    self._sleepers[device_id] = left_over
 
     def hear(self, device_id: str, page: str, report: Mapping[str, Any]) -> int:
         """Take the page's report; answers the number of the command it should hold."""

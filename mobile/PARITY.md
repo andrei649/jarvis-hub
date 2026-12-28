@@ -1277,3 +1277,4 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-28 (H056, H542):** `nerva acp` works in Neovim and Emacs, closes a conversation (`session/close`) and offers it the tools of `llm.editor_tools`; `GET /api/acp/sessions` names each conversation (admin). mobile: frozen, 2026-11-25.
 **2026-12-28 (H357):** the desktop Integrations page lists who does each kind of work, who else could and what is missing (`GET /api/admin/backends`, admin). mobile: frozen, 2026-11-25.
 **2026-12-28 (H535):** a TV or a tablet that has `/screen` open is an output device; the desktop's Media director page adds, pairs and unpairs it and says what it does now (`GET|POST|DELETE /api/media/screens`). mobile: frozen, 2026-11-25.
+**2026-12-28 (H534):** the desktop's Voice support page pairs room satellites, switches the hub's port for them on and off and says why it is closed (`GET|POST|DELETE /api/voice/rooms`, `GET /api/voice/wyoming`). mobile: frozen, 2026-11-25.

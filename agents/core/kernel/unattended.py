@@ -38,7 +38,7 @@ started, and the plain origin cannot tell those apart (the owner's own Telegram 
 ``inbound`` too). The entry point binds its name with :func:`through_door`
 (:data:`TURN_DOORS`):
 
-* *Outside callers*: ``webhook``, ``api-guest``, ``widget``, ``room-peer``, ``a2a``, ``mcp-guest``.
+* *Outside callers*: ``webhook``, ``api-guest``, ``widget``, ``room-peer``, ``a2a``, ``mcp-guest``, ``satellite``.
   Like the scheduler's labels they are held: the risk policy, the autonomy mode, a worker
   tick and the level the producer asked for never approve such a request. At most
   :data:`MAX_WAITING` cards of one of these doors wait at once; past that a request is
@@ -132,6 +132,7 @@ TURN_DOORS: dict[str, UnattendedDoor] = {door.name: door for door in (
     UnattendedDoor("widget", "a website visitor", QUEUE),
     UnattendedDoor("room-peer", "a remote room member", QUEUE),
     UnattendedDoor("a2a", "another agent (A2A)", QUEUE),
+    UnattendedDoor("satellite", "somebody in a room with a paired satellite", QUEUE),
     UnattendedDoor("mcp-guest", "an MCP client that is not yours", QUEUE),
     UnattendedDoor("mcp-owner", "an MCP client with your credential", QUEUE, own_work=True),
     UnattendedDoor("api-owner", "an API client with your key", QUEUE, own_work=True),
@@ -144,7 +145,7 @@ TURN_DOORS: dict[str, UnattendedDoor] = {door.name: door for door in (
 
 #: The door a turn's channel names, for an entry point that only passes its channel on.
 CHANNEL_DOORS = {"webhook": "webhook", "widget": "widget", "openai_api": "api-guest", "mcp": "mcp-guest",
-                 "room_peer": "room-peer", "a2a": "a2a", "job": "job-turn"}
+                 "room_peer": "room-peer", "a2a": "a2a", "job": "job-turn", "satellite": "satellite"}
 
 _UNKNOWN_SCHEDULER_LABEL = UnattendedDoor(
     "unknown", "a scheduler label that names no scheduler door", DENY,

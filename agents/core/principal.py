@@ -22,6 +22,7 @@ surface (channel)   the owner is                           who reads the answer
 ``mcp``, ``a2a``,   nobody                                 the speaker
 ``widget``,
 ``webhook``
+``satellite``       nobody (whoever is in the room)        the room: the answer is said aloud there
 any other channel   nobody                                 the speaker in a chat it reports as
                                                            direct, else the room
 ==================  =====================================  ==================================

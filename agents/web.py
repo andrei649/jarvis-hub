@@ -1014,6 +1014,15 @@ async def lifespan(application: FastAPI):
     except Exception:       # a package's channel must not keep the hub from starting
         logger.exception("The channels of extension packages could not be restored")
 
+    # H534: the port for the satellites the owner paired; it opens by itself when the owner says so.
+    from agents.core.voice.room_voice import RoomVoice
+    application.state.room_voice = None
+    try:
+        application.state.room_voice = rooms = RoomVoice(orch.satellite_hub, gateway.route)
+        rooms.start()
+    except Exception:       # a file of theirs must not keep the hub from starting
+        logger.exception("Room satellites could not be started")
+
     # H222: before a channel can open the microphone, whether or not a page is ever opened.
     from agents.core.voice import cue as mic_cue
     mic_cue.CUE.start()
@@ -1123,6 +1132,9 @@ async def lifespan(application: FastAPI):
     application.state.channel_wiring = {}      # H017: nothing is connected to a hub that is closing
     application.state.inbound_policy = None
     application.state.packaged_channels = None
+    if application.state.room_voice is not None:
+        await application.state.room_voice.stop()
+        application.state.room_voice = None
     if orch is not None:
         await orch.stop_channels()
     packaged.close()

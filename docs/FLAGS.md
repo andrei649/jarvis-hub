@@ -2982,17 +2982,18 @@ There is no third value: nothing here can approve a request.
 | `mcp-guest` | an MCP client without your own credential |
 | `room-peer` | a member of one of your rooms on another hub, and its request to join |
 | `a2a` | another agent (A2A): its task, and what an agent of yours asks for while it answers one |
+| `satellite` | whoever speaks in a room with a paired satellite |
 | `job-task`, `job-script`, `job-url-monitor` | a scheduled job's `task` action, script or watched address |
 | `api-owner`, `mcp-owner` | an API or MCP client that holds your own key |
 | `job-turn`, `heartbeat`, `loop`, `board`, `discussion` | your own scheduled prompts, heartbeats, `/loop`, board tasks and the discussions of agents in a room |
 
-For the first seven rows the approval mode alone never approves a request, whatever it is set to.
+For the first eight rows the approval mode alone never approves a request, whatever it is set to.
 The last two rows are your own work: what your approval mode lets through without asking still runs,
 and `deny` refuses only what would have waited for you, also when a standing permission (a command
 rule or a timed permission for file edits) would have covered it.
 
 At most 50 undecided cards of one door wait at a time for `webhook`, `widget`, `api-guest`,
-`mcp-guest`, `room-peer` and `a2a`; the next request is refused until you answer some. Requests that
+`mcp-guest`, `room-peer`, `a2a` and `satellite`; the next request is refused until you answer some. Requests that
 arrive at the same moment can go slightly over. A2A has [limits of its own](A2A_PEERS.md) as well.
 
 A card you approved still runs after you set its door to `deny`. A stored value that cannot be read

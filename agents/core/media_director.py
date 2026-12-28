@@ -813,6 +813,7 @@ class MediaDirector:
         clock=None,
         presence=None,
         presence_room: str = "",
+        spoken_room: Callable[[], str] | None = None,
     ) -> None:
         self.registry = (
             registry
@@ -837,6 +838,8 @@ class MediaDirector:
         self._device_locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         self._presence_room = str(presence_room or "").strip()
+        # H534: the room somebody asked Nerva something in a moment ago (voice/room_voice.py).
+        self._spoken_room = spoken_room
 
     @property
     def local_roots(self) -> tuple[Path, ...]:
@@ -850,8 +853,19 @@ class MediaDirector:
 
     @property
     def presence_room(self) -> str:
-        """The owner-configured room ``presence:auto`` resolves to; blank = unconfigured."""
-        return self._presence_room
+        """The room ``presence:auto`` resolves to: the one somebody spoke in a moment ago, else the
+        one the owner configured; blank = neither."""
+        return self._room_spoken_in() or self._presence_room
+
+    def _room_spoken_in(self) -> str:
+        """H534 — that room, as the device registry writes its name."""
+        try:
+            spoken = str(self._spoken_room() if callable(self._spoken_room) else "").strip()
+        except Exception:
+            logger.warning("the room somebody spoke in could not be read")
+            return ""
+        return next((row["room"] for row in self.registry.list() if row["room"].casefold() == spoken.casefold()),
+                    spoken) if spoken else ""
 
     def driver_for(self, device: MediaDevice) -> MediaDriver:
         return self._drivers.get(device.kind, self._null)
@@ -865,7 +879,13 @@ class MediaDirector:
         (a guess about where the owner is would be a lie). Room-level refusals
         (``room_media_target_missing``/``ambiguous_room_media_target``) pass
         through from resolve_room_default unchanged.
+
+        A room somebody spoke in through a paired satellite a moment ago (H534) needs no such
+        signal: the voice was there. It comes before the configured room.
         """
+        spoken = self._room_spoken_in()
+        if spoken:
+            return self.registry.resolve_room_default(spoken, mode=mode)
         room = self._presence_room
         try:
             store = self._presence() if callable(self._presence) else self._presence

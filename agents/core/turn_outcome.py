@@ -140,6 +140,11 @@ class TurnOutcomeCollector:
                 self._pending_results.pop(agent_id, None)
             return True
 
+    def agents(self) -> frozenset[str]:
+        """Who has worked on this turn's answer so far."""
+        with self._lock:
+            return frozenset(self._agent_results)
+
     def settle_agents(self, synthesis: str = 'none') -> bool:
         with self._lock:
             if synthesis not in {'none', 'returned', 'failed'} or not self._agent_results:

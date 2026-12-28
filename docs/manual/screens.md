@@ -16,7 +16,7 @@ Any device with a browser can be a screen of Nerva: a TV, a tablet on the kitche
 - **Tells you whether it really happened.** The page on the device reports what its own player does. "Verified" stands there only when the page said that it plays your file.
 - **Does not cut into a film.** A request waits its turn. Only one marked **urgency: high** may interrupt, and it uses one of the day's interruptions.
 - **Goes back.** **restore** brings the earlier film or song back at the place where it was cut. When nothing played before, the screen becomes empty.
-- **Speaks in a room.** An agent that has the tool `speak` can ask to say a sentence there. That needs a [voice](voice.md).
+- **Speaks in a room.** An agent that has the tool `speak` can ask to say a sentence there. That needs a [voice](voice.md). "The room I am in" is the one where somebody last spoke to a room satellite, for ten minutes.
 
 ## Example
 

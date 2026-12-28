@@ -109,6 +109,7 @@ def _get_director():
         from agents.core.browser_agent import BrowserPolicy, GovernedBrowser
         from agents.core.media_catalog import default_catalog_if_enabled
         from agents.core.media_director import MediaDirector
+        from agents.core.voice.room_voice import spoken_room
 
         _director = MediaDirector(
             local_roots=_configured_media_roots(),
@@ -120,6 +121,7 @@ def _get_director():
             # Lazy: the singleton is often built before the orchestrator exists.
             presence=lambda: getattr(get_orch(), "owner_presence", None),
             presence_room=_configured_presence_room(),
+            spoken_room=spoken_room,
         )
     return _director
 
@@ -254,12 +256,11 @@ async def media_register_device(body: DeviceBody):
 async def media_remove_device(device_id: str):
     if not _enabled():
         return nocache_json(_disabled_body())
-    director = _get_director()
-    if not director.registry.remove(device_id):
+    if not _get_director().registry.remove(device_id):
         return nocache_json({"enabled": True, "error": "unknown device"}, status_code=404)
     from agents.core import media_screens
 
-    director.sessions.clear(device_id)        # a device that gets this name later starts without a past
+    _get_director().sessions.clear(device_id)        # a device that gets this name later starts without a past
     media_screens.hub().forget(device_id)
     return nocache_json({"enabled": True, "removed": device_id})
 

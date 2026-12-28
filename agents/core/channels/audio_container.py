@@ -342,6 +342,15 @@ def _samples(data: bytes, ffmpeg: str) -> bytes | None:
     return out[:len(out) // 2 * 2] if out else None
 
 
+def speech_samples(data: bytes, rate: int) -> bytes | None:
+    """A spoken clip as mono 16-bit samples at *rate*, by ffmpeg; None without it or for another
+    container than :data:`JOINABLE` (H534)."""
+    binary, demuxer = ffmpeg_path(), JOINABLE.get(sniff(data))
+    out = None if binary is None or demuxer is None else _run(
+        binary, demuxer, ["-ac", "1", "-ar", str(rate), "-f", "s16le"], data, MAX_CLIP_SECONDS * rate * 2)
+    return out[:len(out) // 2 * 2] if out else None
+
+
 def _encoded(sounds: list[bytes], ffmpeg: str, room: int) -> list[bytes] | None:
     """*sounds* as Ogg/Opus files of at most *room* bytes, in order: one when it fits, else split
     between two sounds, else inside one. None when it cannot be done."""

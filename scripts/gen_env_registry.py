@@ -224,7 +224,8 @@ PURPOSES = {
                        "network included.",
     "RESTORE_RUNTIME_WAIT_SECONDS": "Seconds a restore waits for the runtime coordinator to let go of the data.",
     "RESTORE_STAGE_TTL_HOURS": "Hours after which a prepared restore that was never applied is no longer accepted.",
-    "ROOM_AWARE_VOICE": "Answer in the room whose satellite heard you, instead of the default speaker.",
+    "ROOM_AWARE_VOICE": "Let a program of your own build the room voice server. Nerva's own port for room satellites is the "
+                        "setting voice.wyoming_enabled.",
     "ROOM_FENCING_SECRET": "Key with which the machines of a shared room prove which of them owns it now.",  # nosec B105 - what it is, not a value
     "ROOM_PEERS": "Let chat rooms have members who live on another machine's hub.",
     "ROOM_PEERS_ALLOW_HTTP": "Reach the hubs of shared rooms over plain HTTP on your own network (otherwise https is required).",

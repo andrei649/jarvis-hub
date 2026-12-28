@@ -1,10 +1,10 @@
 ---
-summary: Say what you want instead of typing it, and hear the answer.
+summary: Say what you want instead of typing it, and hear the answer, also in another room.
 pages: /v2/chat, /v2/console/channels-config, /v2/console/support-voice
 commands: nerva channels test, nerva channels activate, nerva config set
-settings: voice.talk_over, voice.stop_phrases, voice.cues, voice.talk_key, voice.silence_ms, voice.stt_model_size, voice.stt_engine, voice.stt_server_url, voice.stt_language, voice.tts_voice, voice.local_only, voice.dictation_cleanup, voice.mic_surfaces, voice.mic_cue, general.wake_words, voice.persona_voice_consent, llm.tool_loop_enabled
+settings: voice.talk_over, voice.stop_phrases, voice.cues, voice.talk_key, voice.silence_ms, voice.stt_model_size, voice.stt_engine, voice.stt_server_url, voice.stt_language, voice.tts_voice, voice.local_only, voice.dictation_cleanup, voice.mic_surfaces, voice.mic_cue, general.wake_words, voice.persona_voice_consent, voice.wyoming_enabled, voice.wyoming_host, llm.tool_loop_enabled
 variables: XTTS_SERVER_URL, NERVA_VOICE_COMMANDS, NERVA_DESKTOP_QUICK_ENTRY
-tests: tests/test_h602_wake_setup.py, tests/test_h533_wake_words.py, frontend/src/panels/wake-setup.test.tsx, frontend/src/frame/MicrophoneBar.test.tsx, frontend/src/test/voice.test.tsx, frontend/src/test/voice-stream-speak.test.tsx, frontend/src/test/voice-early-speech.test.tsx, frontend/src/test/voice-talk-over.test.tsx, frontend/src/test/voice-controls.test.tsx, frontend/src/test/talk-key.test.tsx, tests/test_h532_voice_control.py, frontend/src/test/voice-barge-cancel.test.tsx, tests/test_h527_host_voice.py, tests/test_local_speech_packages.py, tests/test_voice_stt.py, tests/test_h613_piper_command_voice.py, tests/test_h247_mic_lease.py, tests/test_h222_cue_window.py, tests/test_h109_voice_round_trip.py, tests/test_learning_state_and_phone_mic.py, tests/test_h316_questions_as_shipped.py, tests/test_h529_transcripts.py, frontend/src/panels/heard-recording.test.tsx
+tests: tests/test_h534_room_satellite.py, frontend/src/panels/room-satellites.test.tsx, tests/test_h602_wake_setup.py, tests/test_h533_wake_words.py, frontend/src/panels/wake-setup.test.tsx, frontend/src/frame/MicrophoneBar.test.tsx, frontend/src/test/voice.test.tsx, frontend/src/test/voice-stream-speak.test.tsx, frontend/src/test/voice-early-speech.test.tsx, frontend/src/test/voice-talk-over.test.tsx, frontend/src/test/voice-controls.test.tsx, frontend/src/test/talk-key.test.tsx, tests/test_h532_voice_control.py, frontend/src/test/voice-barge-cancel.test.tsx, tests/test_h527_host_voice.py, tests/test_local_speech_packages.py, tests/test_voice_stt.py, tests/test_h613_piper_command_voice.py, tests/test_h247_mic_lease.py, tests/test_h222_cue_window.py, tests/test_h109_voice_round_trip.py, tests/test_learning_state_and_phone_mic.py, tests/test_h316_questions_as_shipped.py, tests/test_h529_transcripts.py, frontend/src/panels/heard-recording.test.tsx
 ---
 # Voice
 
@@ -26,6 +26,7 @@ The **Voice** button under a chat turns what you say into a message and reads th
 - **Tells you by tones where you are**: two rising notes, speak now; one note, you were heard; a soft one now and then, Nerva is still working; two falling notes, it is over. Who speaks at once is not talked into.
 - **Wakes when it is called.** "Hey Jarvis" works at once. For any other word, such as "Nerva", you set up one model with a button, and your wake words are the ones you type. A name of an agent calls that agent.
 - **Listens without a page**, if you allow it: the microphone of the computer that Nerva runs on, always waiting for its wake word. With **WAKE WORD** on, an open page waits for it too and has its hub listen.
+- **Answers in the room you ask in.** A small computer with a microphone and a loudspeaker becomes a room satellite: you ask in the kitchen and hear the answer in the kitchen. You pair each one under **Settings → Voice support → Room satellites**.
 - **Asks back aloud** when you spoke to that microphone and an agent that may use tools (`llm.tool_loop_enabled`) needs to know more. Your next words are the answer, without a wake word: say the choice, its number ("the second one" when the choices are numbers themselves), or something else. "Cancel" ends the question, unless it is one of the choices, and so do two silences or two minutes. "Stop" said to a question ends the conversation, unless it is one of the choices. No tone comes between the question and your answer.
 - **Shows who has the microphone.** Only one page or program uses a microphone at a time. **Voice settings…** names it, with **pause** and **stop**.
 - **Has a Stop wherever you are.** While a microphone is open, a bar on every page says whose it is, with **Stop**. The microphone of Nerva's computer then stays closed until you start it again or Nerva starts again. Another page closes its own within 20 seconds. A phone's closes when the phone lets go of it, and the microphone of a room satellite is not shown there.
@@ -80,8 +81,18 @@ To let only programs on this computer speak for Nerva, and no service:
 nerva config set voice.local_only true
 ```
 
+To ask from another room, pair a satellite on **Settings → Voice support** with the address of the computer that stands there. Tell Nerva which address of its own to use, and switch it on:
+
+```bash
+nerva config set voice.wyoming_host 192.168.1.20
+nerva config set voice.wyoming_enabled true
+```
+
+Copy `scripts/room_satellite.py` to the other computer and run `python3 room_satellite.py --hub 192.168.1.20 --name kitchen` there. [Room satellites](../VOICE.md#room-satellites-h534) has every step.
+
 ## Limits
 
+- A room satellite answers like to a guest: it knows nothing private of yours, and what needs your approval waits. You press Enter to speak; it has no wake word. What is said crosses your network unencrypted.
 - Nerva installs no speech program by itself. Without `faster-whisper` the button says so and records nothing. Without a voice of its own, Nerva uses the one of the browser.
 - The first recording downloads the speech model from Hugging Face, about 1.5 GB for the size `medium`. The setting `voice.stt_model_size` takes a smaller one, which makes more mistakes. It runs on the processor; an NVIDIA card is used only when `torch` is installed too.
 - The voices of `edge-tts`, ElevenLabs and Fish Audio are services: the text of the answer goes to them. Kokoro and Piper speak on this computer; Kokoro speaks only English. A voice that can sound like a real person (ElevenLabs, Fish Audio, XTTS) is replaced by an ordinary one until you switch `voice.persona_voice_consent` on and approve a card for exactly that voice, under **Settings → Voice support**.

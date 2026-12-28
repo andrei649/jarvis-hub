@@ -392,6 +392,7 @@ _SURFACES = {
         "are left out, an address is read as \"link\" and a table cell by cell, so say what matters in words."
     ),
 }
+_SURFACES["satellite"] = _SURFACES["voice"]         # H534: said aloud in the room it was asked in
 
 
 def _surface_hint(surface: str) -> str:

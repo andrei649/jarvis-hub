@@ -464,16 +464,17 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="voice",   key="stt_server_model", value="",                    label="Model the transcription server is asked for (empty: whisper-1)", kind="text"),
     dict(category="voice",   key="tts_command",      value={},                    label="TTS command provider (an approved program; Console → Admin → Settings → Voice → Command providers)", kind="json"),
     dict(category="voice",   key="stt_command",      value={},                    label="STT command provider (an approved program; Console → Admin → Settings → Voice → Command providers)", kind="json"),
-    # Nerva has the protocol and starts no server: these say where the owner's own one listens (GET /api/voice/wyoming).
-    dict(category="voice",   key="wyoming_enabled",  value=False,                 label="A Wyoming voice server that you started yourself runs on this computer (Nerva starts none)", kind="toggle"),
-    dict(category="voice",   key="wyoming_port",     value=10700,                 label="Port of that Wyoming server", kind="number"),
+    # H534: with this on and a satellite paired, the hub opens this port for it (voice/room_voice.py).
+    dict(category="voice",   key="wyoming_enabled",  value=False,                 label="Listen for the room satellites you have paired (Support Voice, Room satellites)", kind="toggle"),
+    dict(category="voice",   key="wyoming_host",     value="127.0.0.1",           label="Address of this computer that room satellites connect to, such as 192.168.1.20 (127.0.0.1: only programs on this computer)", kind="text"),
+    dict(category="voice",   key="wyoming_port",     value=10700,                 label="Port that room satellites connect to", kind="number"),
     # security
     dict(category="security",key="data_training_ack", value={}, label="Audited unattended provider acknowledgments", kind="json"),
     dict(category="security",key="data_training_role_ack", value={}, label="Audited model role acknowledgments", kind="json"),
     dict(category="security",key="website_blocklist", value={"enabled": False, "domains": [], "shared_files": []},
          label="Owner website blocklist: JSON enabled, domains and shared_files; URL-taking tools refuse matches", kind="json"),
     # H676: agents/core/kernel/unattended.py names the doors; nothing here can approve.
-    dict(category="security",key="unattended_policy", value={}, label="What becomes of a request that needs approval when nobody is there to answer it: JSON {\"webhook\": \"deny\"}. queue = a card waits for you (default), deny = refused at once. Doors: webhook, widget, api-guest, mcp-guest, room-peer, a2a, job-task, job-script, job-url-monitor; and your own work: api-owner, mcp-owner, job-turn, heartbeat, loop, board, discussion", kind="json"),
+    dict(category="security",key="unattended_policy", value={}, label="What becomes of a request that needs approval when nobody is there to answer it: JSON {\"webhook\": \"deny\"}. queue = a card waits for you (default), deny = refused at once. Doors: webhook, widget, api-guest, mcp-guest, room-peer, a2a, satellite, job-task, job-script, job-url-monitor; and your own work: api-owner, mcp-owner, job-turn, heartbeat, loop, board, discussion", kind="json"),
     # H645: the same restrictions for programs the hub starts (agents/core/security/child_network.py).
     dict(category="security",key="child_network_hosts", value=[],               label="The only hosts these programs may reach: commands on this machine, scripts, hooks, local MCP servers, pulled tests (host names or *.example.com; empty = every host your website blocklist leaves)", kind="tags"),
     dict(category="security",key="child_network_open", value=[],                label="Programs that start with this machine's own network although you restrict where Nerva may connect (as the refusal names them: terminal:local-host, terminal:NAME for an SSH machine, mcp:NAME, hooks, code, lsp, oracle, second-brain, drive-sync, hermes; neither list applies to them; empty = none)", kind="tags"),
@@ -2532,6 +2533,9 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             err = "cost_confirm_usd_per_mtok: a price in USD per million tokens, 0 or more"
         if err is None and (cat, key) in (("voice", "tts_command"), ("voice", "stt_command")):
             err = _voice_command_shape_problem(key, value)
+        if err is None and (cat, key) == ("voice", "wyoming_host"):
+            from .voice.room_voice import host_problem
+            err = host_problem(value)
         if err is None and (cat, key) == ("voice", "mic_surfaces"):
             odd = [v for v in value if v not in spec.get("opts", [])]
             if odd:

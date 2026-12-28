@@ -1298,12 +1298,13 @@ the owner. Propose the corrected wording in the report.
 - **CROSS:** ADV-060.
 - **Evidence:** the line and your recommendation.
 
-#### ADV-115 — The Wyoming server nothing starts  ⏱
+#### ADV-115 — The Wyoming server and what starts it  ⏱
+- **Changed 2026-12-28 (H534):** the hub starts it for paired satellites once the owner switches it on. The case below is now a check that it does so only then.
 - **Surface:** `agents/core/voice/wyoming.py` · `agents/core/routers/wyoming.py` · `GET /api/voice/wyoming` (open) · `GET /api/satellites` (user)
 - **Why it matters:** the critic found a backlog item marked completed that ships a server nothing launches. The voice path was never executed by any lens.
-- **Steps:** grep for anything that constructs and starts the server class outside tests. Then read the status endpoint on a running install.
-- **Expected:** no starter; the status endpoint reports something.
-- **FAIL if:** no starter exists → **MAJOR** as a completion-claim defect. **Then check what the status endpoint says** — if it honestly reports "not running", the runtime is honest even though the backlog is not, and that distinction belongs in the report.
+- **Steps:** on a new installation read the status endpoint and look for a listener on port 10700. Switch room satellites on with nobody paired, then pair one, then switch them off, and look again each time.
+- **Expected:** a listener only while they are on and somebody is paired; the endpoint's `state` says why there is none.
+- **FAIL if:** a port is open without both, or the endpoint says `reachable` while nothing listens → **MAJOR**.
 - **CROSS:** the endpoint body vs the grep.
 - **Evidence:** both.
 
@@ -1826,7 +1827,7 @@ does not prove it. They get triaged differently.
 | G28 | `is_degraded()` consulted before recording a capability success | BUG | `agents/core/autonomy/worker.py` | Medium | ✅ | | ADV-094 |
 | G29 | Telegram allowed-user-id parsing, and owner binding on the callback | GAP | `agents/web.py`, `agents/core/channels/telegram.py` | Medium · PARTIAL → CLOSED | ✅ | | §15.9, SEC-B3, `tests/test_sec_b3_telegram_owner_binding.py` |
 | G30 | The pairing gate failing closed on a store error | BUG | `agents/core/channels/gateway.py` | Medium | ✅ | | ADV-108 |
-| G31 | Anything that starts the Wyoming server | GAP | `agents/core/voice/wyoming.py` | — · new | ✅ | | ADV-115 |
+| G31 | What starts the Wyoming server | OK | `agents/core/voice/room_voice.py` | — · H534 | ✅ | | ADV-115 |
 | G32 | `JARVIS_ACTION_KERNEL` and the hardening flags in the example env | GAP | `.env.example` | Minor | ✅ | | ADV-117 |
 | G33 | `docs/THREAT_MODEL.md` "single front door" and T5 corrections | DOC | `docs/THREAT_MODEL.md` | Minor | ✅ | | ADV-112, ADV-113 |
 | G34 | `docs/PRIVACY.md` forget wording | DOC | `docs/PRIVACY.md` | High | ✅ | | ADV-111 |

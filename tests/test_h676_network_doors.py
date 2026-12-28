@@ -183,8 +183,28 @@ def mcp_owner(hub):
     return hub.rpc(ADMIN)
 
 
+def room_satellite(hub):
+    """H534: somebody in a room with a paired satellite asks, over the hub's own port for them."""
+    import tempfile
+    from types import SimpleNamespace
+
+    from tests.support import room_satellites as rooms
+
+    service, port = hub.client.app.state.room_voice, rooms.free_port()
+    key = rooms.pair(hub.client, ADMIN, "kitchen", "Kitchen", speaks=False)
+    rooms.open_port(hub.client, ADMIN, port)
+    try:
+        rooms.until(lambda: service.state == "listening" and service._address[1] == port)
+        with tempfile.TemporaryDirectory() as folder:
+            done = rooms.satellite(Path(folder), port, "kitchen", key, "--ask", "hi")
+    finally:
+        service.unpair("kitchen")
+        hub.client.put("/api/admin/settings/voice", json={"values": {"wyoming_enabled": False}}, headers=ADMIN)
+    return SimpleNamespace(status_code=200 if done == 0 else 500, text="")
+
+
 ENTRANCES = [(webhook_agent, "webhook"), (webhook_workflow, "webhook"), (widget, "widget"),
-             (api_guest, "api-guest"), (api_guest_stream, "api-guest"), (api_owner, "api-owner"),
+             (room_satellite, "satellite"), (api_guest, "api-guest"), (api_guest_stream, "api-guest"), (api_owner, "api-owner"),
              (mcp_guest, "mcp-guest"), (mcp_owner, "mcp-owner")]
 each_entrance = pytest.mark.parametrize(("enter", "door"), ENTRANCES, ids=[enter.__name__ for enter, _ in ENTRANCES])
 

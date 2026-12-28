@@ -267,7 +267,7 @@ _MACHINE = frozenset().union(
                   "project_dir tool_result_context_window"),
     _names("local_docs", "folders"),
     _names("observability", "trace_export_endpoint trace_export_environment trace_export_key_name"),
-    _names("voice", "piper_model_dir stt_command_provider wyoming_enabled wyoming_port"),
+    _names("voice", "piper_model_dir stt_command_provider wyoming_enabled wyoming_host wyoming_port"),
     _names("security", "sandbox_temp_dir"),
     _names("memory", "vector_backend provider_consent"),
     _names("channels", "config inbound_rules"),

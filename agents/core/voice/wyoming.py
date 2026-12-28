@@ -21,9 +21,31 @@ ROOM_AWARE_VOICE_ENV = "JARVIS_ROOM_AWARE_VOICE"
 _MAX_HEADER_BYTES = 16_384
 _MAX_PAYLOAD_BYTES = 1_000_000
 _MAX_EVENT_TYPE = 64
+#: An unpaired peer has this long to say who it is; a paired one that is silent this long is gone
+#: (a client says ``ping`` in between); one that does not take what it is sent is dropped.
+AUTH_SECONDS, IDLE_SECONDS, WRITE_SECONDS = 15.0, 300.0, 30.0
+#: One question: about a minute of 16 kHz mono 16-bit sound.
+MAX_HEARD_BYTES = 2_000_000
+_CHUNK_BYTES = 4096
 
 TextHandler = Callable[[str], Awaitable[str]]
 RoomTextHandler = Callable[[str, "VoiceRequestContext"], Awaitable[str]]
+
+
+@dataclass(frozen=True)
+class Sound:
+    """Plain samples: what the ``audio-start``, ``audio-chunk`` and ``audio-stop`` events carry."""
+
+    pcm: bytes
+    rate: int
+    width: int = 2
+    channels: int = 1
+
+
+#: What a satellite recorded, as text; :class:`NotHeard` when there is none.
+RoomListener = Callable[[Sound], Awaitable[str]]
+#: A reply as sound, in parts; or the reason why it stays text.
+RoomSpeaker = Callable[[str, "VoiceRequestContext"], Awaitable["list[Sound] | str"]]
 
 
 #: H222 — Wyoming events a satellite sends while it captures, and the state they mean.
@@ -51,6 +73,14 @@ class VoiceRequestContext:
 class RoomContextError(Exception):
     def __init__(self, reason: str) -> None:
         self.reason = str(reason)[:128]
+        super().__init__(self.reason)
+
+
+class NotHeard(Exception):
+    """A recording that gave no words; ``reason`` is told to the satellite."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = str(reason)[:64]
         super().__init__(self.reason)
 
 
@@ -102,7 +132,10 @@ def encode_event(event: WyomingEvent) -> bytes:
 
 async def read_event(reader: asyncio.StreamReader) -> Optional[WyomingEvent]:
     """Read one event from a stream reader; None at EOF."""
-    line = await reader.readline()
+    try:
+        line = await reader.readline()
+    except ValueError as exc:                    # longer than the stream reader's own limit
+        raise WyomingProtocolError("header_too_large") from exc
     if not line:
         return None
     if len(line) > _MAX_HEADER_BYTES:
@@ -153,6 +186,36 @@ def _info_payload() -> dict:
     }
 
 
+_RECORDING_EVENTS = frozenset({"audio-start", "audio-chunk", "audio-stop"})
+
+
+class _Recording:
+    """What a satellite says between ``audio-start`` and ``audio-stop``, up to :data:`MAX_HEARD_BYTES`."""
+
+    def __init__(self, rate: int, width: int, channels: int, refused: str = "") -> None:
+        self.rate, self.width, self.channels, self.refused = rate, width, channels, refused
+        self._pcm = bytearray()
+
+    @classmethod
+    def begin(cls, data: dict) -> _Recording:
+        rate, width, channels = (data.get(name) for name in ("rate", "width", "channels"))
+        known = (type(rate) is int and 8000 <= rate <= 48000 and width == 2 and channels in (1, 2))
+        return cls(rate, 2, channels) if known else cls(16000, 2, 1, refused="unsupported_audio")
+
+    def add(self, payload: bytes | None) -> None:
+        if self.refused or not payload:
+            return
+        if len(self._pcm) + len(payload) > MAX_HEARD_BYTES:
+            self.refused = "recording_too_long"
+            self._pcm.clear()
+        else:
+            self._pcm += payload
+
+    def sound(self) -> Sound | None:
+        whole = len(self._pcm) - len(self._pcm) % (self.width * self.channels)
+        return Sound(bytes(self._pcm[:whole]), self.rate, self.width, self.channels) if whole else None
+
+
 def _peer_host(writer: asyncio.StreamWriter) -> str:
     try:
         peer = writer.get_extra_info("peername")
@@ -174,8 +237,14 @@ class WyomingServer:
         context_resolver: RoomVoiceContextResolver | None = None,
         room_handler: RoomTextHandler | None = None,
         require_authenticated_satellite: bool = False,
+        listener: RoomListener | None = None,
+        speaker: RoomSpeaker | None = None,
+        max_connections: int = 0,
     ) -> None:
         self.handler = handler
+        self._listener, self._speaker = listener, speaker
+        self._max_connections = max_connections              # 0: as many as come
+        self._open: dict[asyncio.StreamWriter, SatellitePrincipal | None] = {}
         self._satellite_hub = satellite_hub
         self._context_resolver = context_resolver
         self._room_handler = room_handler
@@ -191,6 +260,9 @@ class WyomingServer:
         context_resolver: RoomVoiceContextResolver,
         handler: RoomTextHandler,
         enabled: bool | None = None,
+        listener: RoomListener | None = None,
+        speaker: RoomSpeaker | None = None,
+        max_connections: int = 0,
     ) -> WyomingServer:
         """Build the paired rail only after owner opt-in or explicit test enablement."""
         active = room_aware_voice_enabled() if enabled is None else enabled
@@ -202,6 +274,9 @@ class WyomingServer:
             context_resolver=context_resolver,
             room_handler=handler,
             require_authenticated_satellite=True,
+            listener=listener,
+            speaker=speaker,
+            max_connections=max_connections,
         )
 
     async def dispatch(
@@ -249,7 +324,71 @@ class WyomingServer:
     @staticmethod
     async def _write(writer, event: WyomingEvent) -> None:
         writer.write(encode_event(event))
-        await writer.drain()
+        await asyncio.wait_for(writer.drain(), WRITE_SECONDS)
+
+    def drop(self, satellite_id: str | None = None) -> None:
+        """End the open connections of one satellite, or all of them."""
+        for writer, principal in list(self._open.items()):
+            if satellite_id is None or (principal is not None and principal.satellite_id == satellite_id):
+                with suppress(Exception):
+                    writer.close()
+
+    async def _next_event(self, reader, principal: SatellitePrincipal | None) -> Optional[WyomingEvent]:
+        if not self._require_auth:
+            return await read_event(reader)
+        return await asyncio.wait_for(read_event(reader), AUTH_SECONDS if principal is None else IDLE_SECONDS)
+
+    async def _context_for(self, principal: SatellitePrincipal | None, writer) -> VoiceRequestContext | None:
+        """The room of a satellite that is still paired; None once it has been told why not."""
+        if principal is None:
+            reason = "authentication_required"
+        else:
+            validity = self._satellite_hub.validate_principal(principal)
+            if validity.get("ok"):
+                try:
+                    return self._context_resolver.resolve(principal)
+                except RoomContextError as exc:
+                    reason = exc.reason
+            else:
+                reason = validity.get("reason", "satellite_identity_refused")
+        await self._write(writer, WyomingEvent("voice-context-refused", {"reason": reason}))
+        return None
+
+    async def _heard(self, recording: _Recording, writer) -> str:
+        """What a paired satellite recorded, as text, told back to it; "" when there is nothing to answer."""
+        text, why = "", recording.refused or "no_sound"
+        try:
+            sound = recording.sound()
+            if sound is not None:
+                text = (await self._listener(sound)).strip()
+        except NotHeard as exc:
+            why = exc.reason
+        except Exception as exc:
+            logger.warning("a satellite's recording could not be read (%s)", type(exc).__name__)
+            why = "transcription_failed"
+        await self._write(writer, WyomingEvent("transcript", {"text": text, **({} if text else {"reason": why})}))
+        return text
+
+    async def _say(self, text: str, context: VoiceRequestContext, writer) -> None:
+        """The reply as sound, on the connection the question came in on: the room it was asked in."""
+        try:
+            spoken = await self._speaker(text, context)
+        except Exception as exc:
+            logger.warning("a reply for a satellite could not be spoken (%s)", type(exc).__name__)
+            spoken = "speech_failed"
+        # Making the sound takes a while, and the owner may have unpaired the room meanwhile.
+        if not self._satellite_hub.validate_principal(context.principal).get("ok"):
+            return
+        if isinstance(spoken, str):
+            await self._write(writer, WyomingEvent("reply-not-spoken", {"reason": spoken}))
+            return
+        for number, sound in enumerate(spoken, 1):
+            shape = {"rate": sound.rate, "width": sound.width, "channels": sound.channels}
+            await self._write(writer, WyomingEvent("audio-start", shape))
+            for at in range(0, len(sound.pcm), _CHUNK_BYTES):
+                await self._write(writer, WyomingEvent("audio-chunk", shape, sound.pcm[at:at + _CHUNK_BYTES]))
+            # A long reply comes in parts: "more" tells the satellite to keep listening for the next.
+            await self._write(writer, WyomingEvent("audio-stop", {"more": number < len(spoken)}))
 
     def _listening_source(self, principal: SatellitePrincipal | None) -> str | None:
         """H222: whose listening state an event may set — an authenticated satellite,
@@ -262,11 +401,17 @@ class WyomingServer:
     async def handle_connection(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
+        if self._max_connections and len(self._open) >= self._max_connections:
+            with suppress(Exception):
+                writer.close()
+            return
         principal: SatellitePrincipal | None = None
         heard: str | None = None                      # H222: the source this connection lit up
+        recording: _Recording | None = None
+        self._open[writer] = None
         try:
             while True:
-                event = await read_event(reader)
+                event = await self._next_event(reader, principal)
                 if event is None:
                     break
                 if event.type in LISTEN_EVENTS:
@@ -288,7 +433,7 @@ class WyomingServer:
                             ),
                         )
                         continue
-                    principal = result["principal"]
+                    principal = self._open[writer] = result["principal"]
                     await self._write(
                         writer,
                         WyomingEvent("satellite-auth-ok", {"satellite_id": principal.satellite_id}),
@@ -296,33 +441,24 @@ class WyomingServer:
                     continue
 
                 context = None
-                if self._require_auth and event.type == "transcript":
-                    if principal is None:
-                        await self._write(
-                            writer,
-                            WyomingEvent(
-                                "voice-context-refused",
-                                {"reason": "authentication_required"},
-                            ),
-                        )
+                if self._require_auth and self._listener is not None and event.type in _RECORDING_EVENTS:
+                    if event.type == "audio-start":
+                        recording = _Recording.begin(event.data) if principal is not None else None
+                        if principal is None:
+                            await self._context_for(None, writer)
+                    elif recording is not None and event.type == "audio-chunk":
+                        recording.add(event.payload)
+                    elif recording is not None:
+                        ended, recording = recording, None
+                        context = await self._context_for(principal, writer)
+                        text = await self._heard(ended, writer) if context is not None else ""
+                        if text:
+                            event = WyomingEvent("transcript", {"text": text})
+                    if event.type != "transcript":
                         continue
-                    validity = self._satellite_hub.validate_principal(principal)
-                    if not validity.get("ok"):
-                        await self._write(
-                            writer,
-                            WyomingEvent(
-                                "voice-context-refused",
-                                {"reason": validity.get("reason", "satellite_identity_refused")},
-                            ),
-                        )
-                        continue
-                    try:
-                        context = self._context_resolver.resolve(principal)
-                    except RoomContextError as exc:
-                        await self._write(
-                            writer,
-                            WyomingEvent("voice-context-refused", {"reason": exc.reason}),
-                        )
+                elif self._require_auth and event.type == "transcript":
+                    context = await self._context_for(principal, writer)
+                    if context is None:
                         continue
 
                 source = self._listening_source(principal) if event.type == "transcript" else None
@@ -332,12 +468,16 @@ class WyomingServer:
                     response = await self.dispatch(event, context=context)
                     if response is not None:
                         await self._write(writer, response)
+                        said = response.data.get("text") if response.type == "synthesize" else ""
+                        if said and context is not None and self._speaker is not None:
+                            await self._say(said, context, writer)
                 finally:
                     if source is not None:
                         listening.set_state(source, "off")
-        except (asyncio.IncompleteReadError, ConnectionError, WyomingProtocolError):
+        except (asyncio.IncompleteReadError, ConnectionError, TimeoutError, WyomingProtocolError):
             pass
         finally:
+            self._open.pop(writer, None)
             if heard is not None:
                 listening.set_state(heard, "off")
             with suppress(Exception):

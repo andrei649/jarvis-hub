@@ -228,7 +228,7 @@ question. `voice.talk_over` set to `quiet` stops only the voice, `off` nothing. 
 | `agents/core/voice/openai_speech.py` | one speech server that speaks the OpenAI API (the voice `openai`), and the size limit on what any speech service answers | — |
 | `agents/core/voice/clip_tool.py` | the model's tool `text_to_speech`: a sound clip as a file | — |
 | `agents/core/channels/voice.py` (`VoiceChannel`) | wraps the pipeline as an orchestrator channel | — |
-| `agents/core/voice/wyoming.py` (`WyomingServer`) | Wyoming protocol (Home Assistant satellites); **not auto-started**, gated by setting `voice.wyoming_enabled` (port 10700) | — |
+| `agents/core/voice/wyoming.py` (`WyomingServer`), `room_voice.py` (`RoomVoice`) | [room satellites](#room-satellites-h534) over the Wyoming protocol, off as shipped | `faster-whisper` for spoken questions; `ffmpeg` (or PyAV) unless the voice writes wav |
 
 ### The wake word (H602, H533)
 
@@ -286,6 +286,38 @@ TTS env: `XTTS_SERVER_URL` (default `http://localhost:8020/api/tts`), `XTTS_SPEA
 … — the full set is `tts.py:EMOTION_TAGS`). Fish Audio S-series models render them as delivery;
 every other backend gets the text through `strip_emotion_tags()` so tags are never read aloud.
 Fish voices count as cloned voices and need the consent below, as XTTS and ElevenLabs do.
+
+### Room satellites (H534)
+
+A satellite is a small computer with a microphone and a loudspeaker in another room. `scripts/room_satellite.py` runs
+there: one file for Python 3.9 or newer, with `arecord` and `aplay` on Linux or `pyaudio` elsewhere. You press Enter,
+speak, press Enter, and the answer is heard in that room and in no other.
+
+1. **Settings → Voice support → Room satellites**: type a name, the room and the address of that computer, and press
+   **pair a satellite**. The key is shown once.
+2. Under **this computer's address** write the address of Nerva's computer in your network, such as `192.168.1.20`
+   (`voice.wyoming_host`), and press **switch on** (`voice.wyoming_enabled`). The card says when the port 10700 is open.
+3. On the satellite: `python3 room_satellite.py --hub 192.168.1.20 --name kitchen`. It asks for the key and keeps it.
+   `--ask "what time is it" --save answer.wav` tries it without a microphone or a loudspeaker.
+
+- **When the port is open.** Only while the setting is on, at least one satellite is paired and its pairing is not over, and
+  neither the emergency stop nor safe mode is on. The hub looks every two seconds. A port that another program has is named and does not
+  keep the hub from starting. Only private addresses are taken: this computer, a home network, a Tailscale address.
+- **What a satellite is.** Its key works from the one address it was paired with, until the date it was paired for. A key is
+  used with a new random number and the time, so a recorded sign-in does not work again. **unpair** ends its connection at once.
+- **What it may do.** Whoever stands in the room can ask and everybody there hears the answer. So a question has a guest's
+  rights, a conversation of its own for each satellite, and none of your private context. What asks for approval waits in the
+  Decision Inbox (the door `satellite` of [`security.unattended_policy`](FLAGS.md#securityunattended_policy-default---h676)).
+- **When the answer comes in writing only**: you did not tick **say the answers aloud in this room**; the hub has no voice; the
+  voice writes a format that needs `ffmpeg`; or Frigga, Ultron or Howard answered and `voice.local_only` is off, since their words
+  may not go to a speech service. The satellite prints the reason.
+- **What is not protected.** Words and sound cross your network unencrypted, and so does the key. On a network you share
+  with others, use the address of a private overlay such as Tailscale on both computers.
+- **`presence:auto`** of the [Media Director](manual/screens.md) means the room somebody spoke in during the last ten minutes, and
+  after that the room in `JARVIS_MEDIA_PRESENCE_ROOM`. The two need the same room name.
+
+A stock `wyoming-satellite` does not work: it waits for a server to call it and knows no key. The protocol is Wyoming's
+events with one of Nerva's own in front, `satellite-auth`; a program of yours can speak it (the script shows how).
 
 ### Which voice speaks (H524)
 
@@ -389,6 +421,8 @@ the fully-local `speechSynthesis` fallback — same honest degradation as the vo
 | The bundled wake word model on recorded sound, held to TensorFlow Lite's own answers | ✅ | `tests/test_h533_wake_words.py`: the real model and the real hub, from the clip to the turn. |
 | Real sound card and room | ❌ | Needs hardware. |
 | Wyoming protocol framing | ✅ | `tests/test_h12_4_wyoming.py` (offline). |
+| Room satellites: pairing, the port, a recorded question answered aloud in its room only | ✅ | `tests/test_h534_room_satellite.py`: the real hub and the program that ships, over the real port, with stand-ins for the speech engines and the microphone. |
+| A real satellite in another room | ❌ | Needs a second computer: [the steps](OWNER_TASKS.md#step-room-satellite). |
 
 Speech recognition and how a real room sounds must be confirmed on a real device.
 
@@ -509,7 +543,7 @@ never touched.
 - **Browser wake word.** `hud.voice.wake === 'on'` (default `'off'`) has the hub listen (H533). `'browser'` runs
   the browser's own `SpeechRecognition` for the same words (H5.16); browsers without it surface
   `wakeSupported: false` in the voice popover, and Chromium/WebKit may send the sound to the browser's vendor.
-- **Satellites.** A Wyoming satellite detects its own wake word; no Wyoming server is started by the hub (H534).
+- **Satellites.** The program that ships has no wake word: you press Enter to speak (H534).
 - **Sentence-level TTS streaming** — **server side landed** (H5.16): `POST /tts/stream` +
   `core/voice/sentence_stream.py` split a reply into sentences and synthesize/emit each as it's
   ready (opt-in via `voice.sentence_streaming`, default off). **Browser wiring landed too**:

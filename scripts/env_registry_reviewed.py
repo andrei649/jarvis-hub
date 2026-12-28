@@ -620,7 +620,7 @@ AREAS: tuple[Area, ...] = (
     Area("Voice", "you speak to Nerva", "NERVA_STT_BEAM_SIZE NERVA_STT_COMPUTE_TYPE NERVA_MIC_MUTED"),
     Area("Voice", "always", "NERVA_VOICE_COMMANDS"),
     Area("Voice", "voice commands are on (NERVA_VOICE_COMMANDS)", "NERVA_VOICE_COMMAND_TIMEOUT_S"),
-    Area("Voice", "a Wyoming satellite is connected", "NERVA_ROOM_AWARE_VOICE"),
+    Area("Voice", "a program of yours builds the room voice server", "NERVA_ROOM_AWARE_VOICE"),
     Area("Voice", "an agent's voice is set to ElevenLabs, or in the standalone Jarvis OS app", "ELEVENLABS_API_KEY"),
     Area("Standalone Jarvis OS app", "you run apps/jarvis-os/server.py", "ELEVENLABS_VOICE_ID", effect="command", set_in="process"),
     Area("Voice", "an agent's voice is set to Fish Audio",
