@@ -2,9 +2,9 @@
 summary: Say what you want instead of typing it, and hear the answer.
 pages: /v2/chat, /v2/console/channels-config, /v2/console/support-voice
 commands: nerva channels test, nerva channels activate, nerva config set
-settings: voice.talk_over, voice.stt_model_size, voice.stt_language, voice.tts_voice, voice.local_only, voice.dictation_cleanup, voice.mic_surfaces, voice.mic_cue, general.wake_words, voice.persona_voice_consent, llm.tool_loop_enabled
+settings: voice.talk_over, voice.stop_phrases, voice.cues, voice.talk_key, voice.silence_ms, voice.stt_model_size, voice.stt_language, voice.tts_voice, voice.local_only, voice.dictation_cleanup, voice.mic_surfaces, voice.mic_cue, general.wake_words, voice.persona_voice_consent, llm.tool_loop_enabled
 variables: XTTS_SERVER_URL, NERVA_VOICE_COMMANDS
-tests: frontend/src/test/voice.test.tsx, frontend/src/test/voice-stream-speak.test.tsx, frontend/src/test/voice-early-speech.test.tsx, frontend/src/test/voice-talk-over.test.tsx, frontend/src/test/voice-barge-cancel.test.tsx, tests/test_h527_host_voice.py, tests/test_local_speech_packages.py, tests/test_voice_stt.py, tests/test_h613_piper_command_voice.py, tests/test_h247_mic_lease.py, tests/test_h222_cue_window.py, tests/test_h109_voice_round_trip.py, tests/test_learning_state_and_phone_mic.py, tests/test_h316_questions_as_shipped.py
+tests: frontend/src/test/voice.test.tsx, frontend/src/test/voice-stream-speak.test.tsx, frontend/src/test/voice-early-speech.test.tsx, frontend/src/test/voice-talk-over.test.tsx, frontend/src/test/voice-controls.test.tsx, frontend/src/test/talk-key.test.tsx, tests/test_h532_voice_control.py, frontend/src/test/voice-barge-cancel.test.tsx, tests/test_h527_host_voice.py, tests/test_local_speech_packages.py, tests/test_voice_stt.py, tests/test_h613_piper_command_voice.py, tests/test_h247_mic_lease.py, tests/test_h222_cue_window.py, tests/test_h109_voice_round_trip.py, tests/test_learning_state_and_phone_mic.py, tests/test_h316_questions_as_shipped.py
 ---
 # Voice
 
@@ -20,6 +20,9 @@ The **Voice** button under a chat turns what you say into a message and reads th
   - **STOP**, as shipped: the answer is not written any further, and what you say is your next question.
   - **QUIET**: the answer is written to its end in the chat; what you say is sent after it.
   - **OFF**: nothing stops it but the **Voice** button.
+- **Has one key for every page.** Hold **Ctrl+Shift+Space** (**⌘⇧Space** on a Mac), speak and let go: what you said is sent once and answered, on the wall screen too. A short press starts listening, another ends it. **Esc**, or another window in front, throws away what you are saying.
+- **Ends when you say so.** Say only "stop", "gata", "oprește-te" or "stop listening". The conversation is over, with the answer that is being written, and nothing is sent. "Stop the backup" is still a question.
+- **Tells you by tones where you are**: two rising notes, speak now; one note, you were heard; a soft one now and then, Nerva is still working; two falling notes, it is over. Who speaks at once is not talked into.
 - **Wakes when it is called.** With **WAKE WORD** on, an open page starts to listen when you say "hey Nerva" or "hey Jarvis".
 - **Listens without a page**, if you allow it: the microphone of the computer that Nerva runs on, always waiting for its wake word.
 - **Asks back aloud** when you spoke to that microphone and an agent that may use tools (`llm.tool_loop_enabled`) needs to know more. Your next words are the answer, without a wake word: say the choice, its number ("the second one" when the choices are numbers themselves), or something else. "Cancel" ends the question, unless it is one of the choices, and so do two silences or two minutes.
@@ -43,6 +46,15 @@ On a fresh installation it answers "Nothing here turns speech into text: install
 
 On Windows the first word is `.venv\Scripts\python`. In a chat, open **Options**, **Voice settings…**, and set MODE to **PUSH-TO-TALK** and LANG to **EN**. Press **Voice**, allow the microphone and say "What is planned for today?". Your words appear as a message, and the answer is written and read aloud.
 
+To choose the words that end a conversation, or the key:
+
+```bash
+nerva config set voice.stop_phrases "stop, that is all"
+nerva config set voice.talk_key alt+t
+```
+
+`voice.cues` switches the tones off, and `voice.silence_ms` is the pause that ends what you say. An open page takes a new key when it is loaded again. In one browser, **TONES** in **Voice settings…** and the list of keys (**Ctrl+/**) have their own choice.
+
 To let only programs on this computer speak for Nerva, and no service:
 
 ```bash
@@ -55,8 +67,9 @@ nerva config set voice.local_only true
 - The first recording downloads the speech model from Hugging Face, about 1.5 GB for the size `medium`. The setting `voice.stt_model_size` takes a smaller one, which makes more mistakes. It runs on the processor; an NVIDIA card is used only when `torch` is installed too.
 - The voices of `edge-tts`, ElevenLabs and Fish Audio are services: the text of the answer goes to them. Kokoro and Piper speak on this computer; Kokoro speaks only English. A voice that can sound like a real person (ElevenLabs, Fish Audio, XTTS) is replaced by an ordinary one until you switch `voice.persona_voice_consent` on and approve a card for exactly that voice, under **Settings → Voice support**.
 - A page on another device gets the microphone only over `https`. On a page, LANG set to **AUTO** follows the language of the page. Voice notes are taken for Romanian until you change `voice.stt_language`.
+- The key works while a page of Nerva is in front and the cursor is in no text field. A key that works in other programs does not exist. On the wall screen it needs what the button there needs: a current status that says the microphone is on.
 - **WAKE WORD** uses the speech recognition of the browser, which may send the sound to the maker of the browser. Not every browser has it.
-- The computer's own microphone stays closed until you add `host` to `voice.mic_surfaces`. It needs `openwakeword` with its models, `pyaudio`, and `pygame` to play the answer. It can be talked over too; `voice.talk_over` says what that does (`stop`, `quiet` or `off`). These models know "hey Jarvis" and not "Nerva", and what follows is always taken for Romanian.
+- The computer's own microphone stays closed until you add `host` to `voice.mic_surfaces`. It needs `openwakeword` with its models, `pyaudio`, and `pygame` to play the answer. It can be talked over too; `voice.talk_over` says what that does (`stop`, `quiet` or `off`). When this computer cannot record, `nerva channels test voice` says what is missing and how to add it. These models know "hey Jarvis" and not "Nerva", and what follows is always taken for Romanian.
 - The sign needs a desktop. Where Nerva runs without one, or the sign cannot be drawn, **Voice settings…** says so and why. With several monitors it is on the main one. The microphone button of the Galaxy page has no sign: it listens to one sentence, and only the browser marks its tab. A microphone of another computer or a phone has no such sign there: a browser marks the tab, and on Windows the desktop app only says it when you point at its icon next to the clock.
 - Stopping an answer does not undo a step that has already begun. An action that waits for your approval keeps waiting.
 - To interrupt a loud loudspeaker you have to be louder than it is at the microphone. In the first second of the first answer Nerva still learns how the room sounds. With SPEAK set to **LOCAL** the browser speaks and Nerva cannot tell how loud, so you have to raise your voice.

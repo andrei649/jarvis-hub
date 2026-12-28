@@ -249,6 +249,7 @@ def test_the_voice_card_says_what_is_missing_and_opens_the_microphone_the_owner_
     assert "pip install openwakeword" in cards.ask("POST", f"{CARDS}/voice/test")["test"]["detail"]
     monkeypatch.setattr(local_check, "HAS_OWW", True)
     monkeypatch.setattr(local_check, "HAS_PYAUDIO", True)
+    monkeypatch.setattr(local_check.mic_environment, "check", lambda: local_check.mic_environment.Environment("ok", ""))
     waiting = cards.ask("POST", f"{CARDS}/voice/test")["test"]
     assert waiting["ok"] is False and "Press connect now" in waiting["detail"]
     on = cards.ask("POST", f"{CARDS}/voice/activate")

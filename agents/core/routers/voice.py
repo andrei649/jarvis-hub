@@ -5,6 +5,7 @@ Covers the browser-facing voice loop's server side:
 - `POST /tts/stream` — H5.16 sentence-level streaming (opt-in `voice.sentence_streaming`,
   default off → 409); frames one sentence's audio at a time so playback starts after #1.
 - `POST /api/voice/stt` — transcribe a raw browser MediaRecorder blob via local Whisper.
+- `GET /api/voice/config` — H532: the stop phrases, tones, talk key and thresholds that every voice client uses.
 - `GET /api/voice/capabilities` — honest report of what the host's voice engines can do.
 - `GET /api/voice/listening` + `/stream` — H222: whether a mic path is open, read-only.
 - `GET|POST /api/admin/voice/commands` — H613: the TTS/STT command providers (admin-only;
@@ -254,7 +255,8 @@ async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
 
     Raw body (not multipart) keeps this dependency-free — no python-multipart needed.
     Language falls back to the /admin `voice.stt_language` setting when the caller
-    doesn't pass ?lang=.
+    doesn't pass ?lang=. ``"stop": true`` says that a stop phrase was all that was said (H532): the
+    client ends the conversation and sends no message.
     """
     import tempfile
 
@@ -296,9 +298,9 @@ async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
         if get_value("voice", "dictation_cleanup", False) and text and not local_providers.is_stt_sentinel(text):
             from core.voice.dictation import clean_dictation
             cleaned = clean_dictation(text, lang=lang)
-            return nocache_json({"text": cleaned["text"], "lang": lang,
+            return nocache_json({"text": cleaned["text"], "lang": lang, **_stop_flag(text, cleaned["text"]),
                                  "dictation": {"cleaned": True, "removed": cleaned["removed"]}})
-        return nocache_json({"text": text, "lang": lang})
+        return nocache_json({"text": text, "lang": lang, **_stop_flag(text)})
     except Exception:
         logger.exception("STT error")
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
@@ -306,6 +308,22 @@ async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
         if tmp:
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
+
+
+def _stop_flag(*heard: str) -> dict:
+    """``{"stop": True}`` when one form of what was heard is a stop phrase and nothing else."""
+    from agents.core.voice.client_config import is_stop_phrase
+
+    return {"stop": True} if any(is_stop_phrase(text) for text in heard) else {}
+
+
+@router.get("/api/voice/config", dependencies=[Depends(user_guard)])
+async def voice_client_config():
+    """H532 — how a voice client behaves: the phrases that end a conversation, whether tones are played, the
+    talk key and the thresholds, from the owner's ``voice`` settings, checked and in one spelling."""
+    from agents.core.voice import client_config
+
+    return nocache_json(await asyncio.to_thread(client_config.read))
 
 
 def _no_stt(failed: Optional[str]) -> JSONResponse:

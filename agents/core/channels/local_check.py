@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..voice import mic
+from ..voice import mic, mic_environment
 from ..voice.wake_word import HAS_OWW, HAS_PYAUDIO
 
 NAMES = {"web": "browser", "voice": "voice"}
@@ -54,16 +54,20 @@ def _microphone(adapter: Any) -> tuple[bool, str]:
     if "host" not in mic.allowed_kinds():
         return True, ("The microphone of this computer stays closed: host is not in the list of who may open one. "
                       "A browser and a phone use their own.")
-    missing = [name for name, there in (("openwakeword", HAS_OWW), ("pyaudio", HAS_PYAUDIO)) if not there]
-    if missing:
-        return False, ("This computer may listen for the wake word, but it cannot: install "
-                       f"{' and '.join(missing)} (pip install {' '.join(missing)}), then restart Nerva.")
+    if not (HAS_OWW and HAS_PYAUDIO):
+        steps = [] if HAS_OWW else ["Install openwakeword (pip install openwakeword)."]
+        if not HAS_PYAUDIO:              # H532: which part of recording is missing, and what helps on this system
+            steps.append(mic_environment.check().message)
+        return False, " ".join(["This computer may listen for the wake word, but it cannot.", *filter(None, steps), "Restart Nerva afterwards."])
     detector = getattr(getattr(adapter, "pipeline", None), "detector", None)
     if getattr(detector, "running", False):
         return _listens(adapter.wake_words, detector.models())
     holder = mic.ARBITER.holder(mic.HOST_DEVICE)
     if holder and holder["surface"] != adapter.SURFACE:
         return False, f"The microphone of this computer is held by {holder['surface']}. Stop it there first."
+    environment = mic_environment.check()
+    if not environment.ok:
+        return False, f"This computer may listen for the wake word, but it cannot. {environment.message}"
     return False, ("This computer may listen for the wake word, but does not yet. Press connect now; if it stays so, "
                    "check that a microphone is plugged in.")
 

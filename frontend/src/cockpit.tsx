@@ -1429,6 +1429,8 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
                 {cfg.talkOver==='quiet' && <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>the answer is still written to its end; what you said is sent after it</div>}
                 {voice && voice.measured && voice.measured.firstSoundMs!==null && <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>{`last reply: heard ${(voice.measured.firstSoundMs/1000).toFixed(1)} s after its first words`}</div>}
                 {voice && voice.measured && voice.measured.echo!==null && <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>{`its own voice in the microphone: ${Math.round(voice.measured.echo*100)} %`}{voice.measured.delayMs!==null && `, ${voice.measured.delayMs} ms later`}</div>}
+                {row('TONES', <Seg cur={cfg.cues||(voice && voice.config && !voice.config.cues ? 'off' : 'on')} opts={[{v:'on',l:'ON'},{v:'off',l:'OFF'}]} on={(v)=>onCfg({cues:v})} />)}
+                {voice && voice.config && !!voice.config.stop_phrases.length && <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>{`say only ${voice.config.stop_phrases.map(p=>`“${p}”`).join(', ')} to end the conversation`}</div>}
                 {row('WAKE WORD', <Seg cur={cfg.wake||'off'} opts={[{v:'off',l:'OFF'},{v:'on',l:'ON'}]} on={(v)=>onCfg({wake:v})} />)}
                 {cfg.wake==='on' && (voice && voice.wakeSupported===false
                   ? <div style={{marginTop:4,color:'var(--amber)',fontSize:'var(--n-fs-meta)'}}>browser SpeechRecognition not available in this browser</div>

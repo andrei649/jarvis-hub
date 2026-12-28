@@ -20,6 +20,9 @@ import { appUrl } from './base-path';
    being written too (`onInterrupt`, H611) unless the owner wants only silence. A transcript that is
    what Nerva was just saying is no question.
 
+   A stop phrase that is all somebody says ends the conversation and asks nothing, and short tones say
+   when to speak, that it was heard, that Nerva still works and that it is over (H532, voice-controls.ts).
+
    Covered by jsdom tests with mocked audio and, in a real browser whose microphone
    hears its own playback, by e2e/voice-barge.spec.ts; your own room is yours to try. */
 import { useEffect, useRef, useState, useCallback } from 'react';
@@ -31,11 +34,15 @@ import { streamTts } from './api/ttsStream';
 import { talkStrings } from './home/talk/strings';
 import { micNeedsHttps } from './mic-secure';
 import { BargeDetector, STEP_MS } from './barge-detector';
+import { isStopPhrase, loadVoiceConfig, SHIPPED, type VoiceConfig } from './voice-controls';
+import { VoiceCues, type Cue } from './voice-cues';
 
-const SILENCE_MS = 1100;     // trailing silence (after speech) that ends an utterance
-const SPEECH_RMS = 0.025;    // mic RMS treated as "speaking"
-const MAX_UTTER_MS = 15000;  // hard cap per utterance
-const WAIT_SPEECH_MS = 7000; // give up a turn if no speech after listening starts
+// The pause that ends a sentence, how loud speech is and how long it may take: voice-controls.ts.
+const CUE_AFTER_MS = 300;    // who says nothing this long is told by a tone to speak; nobody is talked into
+const CUE_RINGS_MS = 150;    // the recorder waits for the tone, and this long for the room after it
+const THINK_AFTER_MS = 1500; // when Nerva is first heard to be working
+const THINK_EVERY_MS = 2500;
+const STOPPED = Symbol('a stop phrase');
 const TURN_ENDS_MS = 50;     // the page draws the end of an answer before it takes the next question
 const HOLD_MAX_MS = 60000;   // hard cap while a talk button is held: the hold, not a pause, ends it
 const HOLD_SILENT_RMS = 0.008; // a held recording that never got this loud holds no speech (quiet speech does)
@@ -124,7 +131,7 @@ function browserSpeak(text, lang, cancelled) {
   });
 }
 
-export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server', micMuted = false, barge = false, wakeWord = false, onTurn, onInterrupt }: { lang?: string; mode?: string; ttsSource?: string; micMuted?: boolean; barge?: boolean; wakeWord?: boolean; onTurn?: (...args: any[]) => any; onInterrupt?: () => void } = {}) {
+export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server', micMuted = false, barge = false, wakeWord = false, cues, onTurn, onInterrupt, onStop }: { lang?: string; mode?: string; ttsSource?: string; micMuted?: boolean; barge?: boolean; wakeWord?: boolean; cues?: boolean; onTurn?: (...args: any[]) => any; onInterrupt?: () => void; onStop?: () => void } = {}) {
   const supported = typeof navigator !== 'undefined'
     && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)
     && typeof window !== 'undefined' && 'MediaRecorder' in window;
@@ -168,6 +175,16 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   // voice, a clip that does not decode), undefined while that is being worked out.
   const playsRef = useRef<null | Playing>(null);
   const onInterruptRef = useRef(onInterrupt); onInterruptRef.current = onInterrupt;   // somebody talks over the reply
+  const onStopRef = useRef(onStop); onStopRef.current = onStop;   // a stop phrase, while an answer is still being written
+  const configRef = useRef<VoiceConfig>(SHIPPED);
+  const [config, setConfig] = useState<VoiceConfig>(SHIPPED);
+  const [ended, setEnded] = useState(false);               // a stop phrase ended the last conversation
+  const [finished, setFinished] = useState(0);             // how many conversations came to their end by themselves
+  const cuesRef = useRef(cues); cuesRef.current = cues;     // this browser's own choice; undefined: the owner's setting
+  const tonesRef = useRef<VoiceCues | null>(null);
+  const thinkRef = useRef<any>(null);
+  const ringsRef = useRef(0);                              // until when a tone may still be in the microphone
+  const tellRef = useRef(false);                           // the next recording may begin with the tone that says "speak"
   const leaveTurnRef = useRef<null | (() => void)>(null);  // stops waiting for the answer that is still being written
   const overRef = useRef<Recording | null>(null);          // what is, or may be, somebody talking over the reply
   const spokenRef = useRef<Array<{ words: string; until: number }>>([]);   // what Nerva said last; until = 0: it says it now
@@ -209,6 +226,26 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     fetch(appUrl('/api/voice/capabilities')).then((r) => (r.ok ? r.json() : null)).then((c) => { if (alive && c) setCaps(c); }).catch(() => {});
     return () => { alive = false; };
   }, []);
+
+  const mountedRef = useRef(true);
+  const refreshConfig = () => { void loadVoiceConfig().then((read) => { if (read && mountedRef.current) { configRef.current = read; setConfig(read); } }); };
+  useEffect(() => { mountedRef.current = true; refreshConfig(); return () => { mountedRef.current = false; }; }, []);
+
+  /** Play a tone, unless they are off. How long it is heard, in milliseconds. */
+  function cue(name: Cue): Promise<number> {
+    if (!(cuesRef.current ?? configRef.current.cues)) return Promise.resolve(0);
+    tonesRef.current ??= new VoiceCues();
+    return tonesRef.current.play(name).then((lasts) => {
+      if (lasts) ringsRef.current = Date.now() + lasts + CUE_RINGS_MS;
+      return lasts;
+    });
+  }
+  function endThinking() { if (thinkRef.current) { clearTimeout(thinkRef.current); thinkRef.current = null; } }
+  function startThinking() {
+    endThinking();
+    const again = () => { void cue('thinking'); thinkRef.current = setTimeout(again, THINK_EVERY_MS); };
+    thinkRef.current = setTimeout(again, THINK_AFTER_MS);
+  }
 
   const tok = (extra?: any) => { const h = extra || {}; const t = getToken(); if (t) h['X-User-Token'] = t; return h; };
 
@@ -260,6 +297,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   }
 
   function soundStarts() {
+    endThinking();
     setSounding(true); setReading(true);
     if (!wordsAtRef.current) return;
     const firstSoundMs = Date.now() - wordsAtRef.current;
@@ -383,16 +421,22 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     try { over.rec.ondataavailable = null; if (over.rec.state !== 'inactive') over.rec.stop(); } catch { /* */ }
   }
 
-  // record ONE utterance → Blob | null. Its end is a pause (VAD), or finish() for a held button;
+  // record ONE utterance → { blob: Blob | null, spoke: whether somebody was heard }. Its end is a pause (VAD), or finish() for a held button;
   // a recording ended by hand in which the meter never heard speech is dropped.
   // *over*: what somebody began to say over the reply, with the recorder that already has it.
   function recordUtterance(live, over: Recording | null = null) {
     return new Promise((resolve) => {
-      const opened = over ?? openRecorder(); if (!opened) return resolve(null);
+      const opened = over ?? openRecorder(); if (!opened) return resolve({ blob: null, spoke: false });
       const { rec, chunks } = opened;
       recRef.current = rec;
       const hold = holdRef.current;
       let byHand = hold; let metered = false; let peak = 0;
+      // The tone that says "speak now" is not recorded and not taken for somebody.
+      let tell = !over && tellRef.current && typeof rec.pause === 'function' && typeof rec.resume === 'function';
+      let deafUntil = over ? 0 : ringsRef.current;
+      tellRef.current = false;
+      const deaf = () => Date.now() < deafUntil;
+      if (deaf() && typeof rec.pause === 'function') { try { rec.pause(); } catch { /* it is in the recording then */ } }
       const sample = () => {
         const lv = rms();
         // A suspended audio context reads as silence: then only the hub can tell.
@@ -404,10 +448,11 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
         if (levelIvRef.current === iv) levelIvRef.current = null;
         if (endRecRef.current === end) endRecRef.current = null;
         const silent = byHand && metered && peak < HOLD_SILENT_RMS;
-        resolve(chunks.length && !silent ? new Blob(chunks, { type: chunks[0].type || 'audio/webm' }) : null);
+        const blob = chunks.length && !silent ? new Blob(chunks, { type: chunks[0].type || 'audio/webm' }) : null;
+        resolve({ blob, spoke: !!blob && (hold || !metered || !!speechAt) });
       };
       const end = () => {
-        byHand = true; sample();
+        byHand = true; if (!deaf()) sample();
         try { if (rec.state !== 'inactive') rec.stop(); } catch { /* */ }
         setTimeout(settle, RECORDER_STOP_MS);    // a recorder that never fires `stop` still sends
       };
@@ -415,11 +460,20 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       rec.onstop = settle;
       const t0 = opened.from; let speechAt = over ? t0 : 0; let lastVoice = over ? Date.now() : 0;
       const iv = setInterval(() => {
+        if (deaf() && live()) return;
+        if (rec.state === 'paused') { try { rec.resume(); } catch { /* it ends below */ } }
         const lv = sample(); setLevel(lv);
         const now = Date.now();
-        if (lv >= SPEECH_RMS) { if (!speechAt) speechAt = now; lastVoice = now; }
+        if (tell && metered && !speechAt && lv < configRef.current.speech_level && now - t0 >= CUE_AFTER_MS) {
+          tell = false; deafUntil = Infinity;
+          try { rec.pause(); } catch { deafUntil = 0; return; }
+          void cue('start').then((lasts) => { deafUntil = lasts ? ringsRef.current : 0; });
+          return;
+        }
+        if (lv >= configRef.current.speech_level) { if (!speechAt) speechAt = now; lastVoice = now; }
         const dur = now - t0;
-        const ended = hold ? dur > HOLD_MAX_MS : (speechAt && now - lastVoice > SILENCE_MS) || dur > MAX_UTTER_MS || (!speechAt && dur > WAIT_SPEECH_MS);
+        const ended = hold ? dur > HOLD_MAX_MS : (speechAt && now - lastVoice > configRef.current.silence_ms)
+          || dur > configRef.current.max_utterance_ms || (!speechAt && dur > configRef.current.wait_speech_ms);
         if (ended || !live()) { try { if (rec.state !== 'inactive') rec.stop(); } catch { /* */ } }
       }, 60);
       levelIvRef.current = iv;
@@ -427,7 +481,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   }
 
   async function transcribe(blob) {
-    if (!blob || blob.size < 1400) return '';   // too short to be real speech
+    if (!blob || blob.size < 1400) return { text: '', stop: false };   // too short to be real speech
     const res = await fetch(appUrl(`/api/voice/stt?lang=${encodeURIComponent(langRef.current)}`), { method: 'POST', headers: tok({ 'Content-Type': blob.type || 'audio/webm' }), body: blob });
     if (res.status === 503) {
       const why = await res.json().then((b) => b && b.stt_error, () => null);     // installed, and its model did not load
@@ -437,29 +491,32 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     if (!res.ok) throw new Error('stt ' + res.status);
     const d = await res.json();
     const t = (d && d.text || '').trim();
-    if (!t || isSttSentinel(t)) return '';    // [silence] / [STT unavailable] / [STT error…] → nothing said
-    return t;
+    if (!t || isSttSentinel(t)) return { text: '', stop: !!(d && d.stop === true) };    // [silence] / [STT unavailable] / [STT error…] → nothing said
+    return { text: t, stop: d.stop === true };
   }
 
   async function listenOnce(live) {
     const over = overRef.current; overRef.current = null;
     const from = over ? over.from : Date.now();
     setError(null); setStat('listening'); setTranscript('');
-    let blob = null;
-    try { blob = await recordUtterance(live, over); } catch { /* */ }
+    let blob = null, spoke = false;
+    try { ({ blob, spoke } = await recordUtterance(live, over) as any); } catch { /* */ }
     if (!live()) return '';
     setLevel(0);
     // A held recording is over (let go, or the cap): the microphone has no more to hear.
     if (holdRef.current || endingRef.current) { endingRef.current = true; releaseStream(); }
     setStat('transcribing'); setBusy(true);
+    if (spoke) { void cue('stop'); startThinking(); }
     try {
-      const text = await transcribe(blob);
+      const { text, stop: stopped } = await transcribe(blob);
       const lately = spokenRef.current.filter((said) => !said.until || said.until > from - OWN_WORDS_MS).map((said) => said.words);
       const own = isOwnSpeech(text, lately);
       setHeardItself(own);
-      return own ? '' : text;
+      if (own || stopped || !text) endThinking();
+      if (own) tellRef.current = true;
+      return own ? '' : stopped ? STOPPED : text;
     }
-    catch (e) { if (!live()) return ''; setBusy(false); setError(String((e && e.message) || e)); setStat('error'); activeRef.current = false; setActive(false); releaseStream(); return ''; }
+    catch (e) { if (!live()) return ''; endThinking(); void cue('end'); setBusy(false); setError(String((e && e.message) || e)); setStat('error'); activeRef.current = false; setActive(false); releaseStream(); return ''; }
   }
 
   const speak = useCallback(async (reply) => {
@@ -621,12 +678,22 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     const live = () => activeRef.current && gen === startGenRef.current;
     let seeded = typeof initialTranscript === 'string' ? initialTranscript.trim() : '';
     let earlier: Promise<unknown> | null = null;   // an answer that was talked over and has not ended yet
+    tellRef.current = true;
     while (live()) {
       handedRef.current = false;
-      const text = seeded ? seeded : await listenOnce(live);
+      // "Hey Nerva, stop" is a stop phrase too: what was said after the wake word is not asked.
+      const text = !seeded ? await listenOnce(live) : isStopPhrase(seeded, configRef.current.stop_phrases) ? STOPPED : seeded;
       seeded = '';
       if (!live()) break;
-      if (!text) setBusy(false);
+      if (text === STOPPED) {      // it ends, with the answer that is still being written; nothing is asked
+        setBusy(false); setEnded(true); void cue('end');
+        if (earlier && onStopRef.current) onStopRef.current();
+        break;
+      }
+      if (!text) {
+        setBusy(false);
+        if (modeRef.current === 'ptt' || endingRef.current) void cue('end');    // nothing was heard, and nobody listens any more
+      }
       else {
         setTranscript(text);
         if (earlier) {      // it is being stopped, or written to its end; one conversation takes one question at a time
@@ -648,6 +715,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
         leaveTurnRef.current = leaveNow;
         const answer = await Promise.race([turn, left]);
         if (leaveTurnRef.current === leaveNow) leaveTurnRef.current = null;
+        if (ttsRef.current === 'off' || answer === null || !answer) endThinking();   // otherwise its first sound does
         if (!live()) break;
         setBusy(false);
         if (answer === null) {      // talked over while it was being written: hear them now, it ends by itself
@@ -667,14 +735,16 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
           const remainder = unspokenRemainder(reply, streamed.spokenSentences);
           if (remainder) { setStat('speaking'); await speak(remainder); }
         }
+        endThinking();
         if (live()) setReading(false);
+        tellRef.current = true;                  // your turn again
       }                                          // (silence → just listen again in hands-free)
       if (modeRef.current === 'ptt' || endingRef.current) break;   // push-to-talk, a held button: one turn per activation
     }
     if (gen !== startGenRef.current) return;     // stop() already cleaned up, and a newer start may own the mic
     // natural loop exit (PTT one-shot, a finished hold, an error) → free the mic and go idle
     setBusy(false);
-    activeRef.current = false; setActive(false); releaseStream();
+    activeRef.current = false; setActive(false); setFinished((n) => n + 1); releaseStream();
     if (statusRef.current !== 'error') setStat('off');
     setLevel(0);
   }
@@ -703,8 +773,9 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     if (activeRef.current && !restart) return;
     if (micMutedRef.current) { setError('Mic is muted — unmute Nerva to use voice'); setStat('error'); return; }
     if (caps && caps.stt === false) { setError(caps.stt_error || 'Local speech-to-text not installed on the server (pip install faster-whisper)'); setStat('error'); return; }
-    if (restart) stopRef.current();
-    setError(null); setMicHolder(null);
+    if (restart) stopRef.current(true);
+    setError(null); setMicHolder(null); setEnded(false);
+    refreshConfig();
     const gen = ++startGenRef.current;
     holdRef.current = hold; endingRef.current = false; handedRef.current = false;
     startsRef.current++;
@@ -745,7 +816,9 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     loop(gen, initialTranscript);
   }, [supported, caps]);
 
-  const stop = useCallback(() => {
+  const stop = useCallback((again?: unknown) => {
+    endThinking();
+    if ((activeRef.current || startsRef.current) && again !== true) void cue('end');    // `again`: a held button goes on from here
     startGenRef.current++;               // invalidate any start still awaiting permission
     activeRef.current = false; setActive(false); setBargeInterrupted(false); setBusy(false); setWaiting(false);
     if (cancelSpeakRef.current) cancelSpeakRef.current();
@@ -900,7 +973,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     };
   }, [wakeWord, active, micMuted, lang]);
 
-  useEffect(() => () => { startGenRef.current++; activeRef.current = false; if (cancelSpeakRef.current) cancelSpeakRef.current(); releaseStream(); }, []);
+  useEffect(() => () => { endThinking(); tonesRef.current?.close(); startGenRef.current++; activeRef.current = false; if (cancelSpeakRef.current) cancelSpeakRef.current(); releaseStream(); }, []);
 
-  return { supported, wakeSupported, caps, status, error, transcript, level, active, micLive, standby, busy, sounding, reading, bargeInterrupted, heardItself, waiting, measured, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak, pushSpeakDelta, micHolder, takeOver };
+  return { supported, wakeSupported, caps, status, error, transcript, level, active, micLive, standby, busy, sounding, reading, bargeInterrupted, heardItself, waiting, measured, config, ended, finished, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak, pushSpeakDelta, micHolder, takeOver };
 }

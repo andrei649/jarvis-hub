@@ -22,7 +22,8 @@ import { setClockLanguage } from './clock';
 import { CinemaMesh } from './shell';
 import { approvalIds, mergeToolEvent } from './turn-tools';
 import { fileNotes, replyFiles } from './home/talk/ReplyFiles';
-import { bindings as shortcutBindings, firesInInputs, matchAction, useShortcutOverrides } from './shortcuts';
+import { bindings as shortcutBindings, firesInInputs, matchAction, publishDefault, useShortcutOverrides } from './shortcuts';
+import { TALK, TalkNote, useTalkKey } from './talk-key';
 import { ShortcutsPanel } from './shortcuts-panel';
 import { ScreenAskBox, useScreenAsk } from './screen-ask';
 import { PointerOverlay } from './pointer';
@@ -254,7 +255,7 @@ function App({ floating = false }: {
   // backend data + honest empty states; ON → fills the seeded demo corpus.
   const [demo, setDemo] = useDemoMode();
   // Voice preferences (persisted): mode = hands-free | ptt; tts = server | browser | off;
-  // lang = auto | ro | en; talkOver = stop | quiet | off (what talking over a reply does; a new key, because every page saved barge: off without being asked); wake = off | on
+  // lang = auto | ro | en; talkOver = stop | quiet | off (what talking over a reply does; a new key, because every page saved barge: off without being asked); wake = off | on; cues = on | off, or left out: the owner's setting (H532)
   const [voiceCfg, setVoiceCfg] = useState(() => { const d = { mode: 'hands-free', tts: 'server', lang: 'auto', talkOver: 'stop', wake: 'off' }; try { return { ...d, ...JSON.parse(localStorage.getItem('hud.voice') || '{}') }; } catch { return d; } });
   const setVoice = (patch) => setVoiceCfg((c) => ({ ...c, ...patch }));
 
@@ -759,7 +760,7 @@ function App({ floating = false }: {
     function onKey(e) {
       if (floating || shortcutsOpen) return;   // the panel owns the keyboard while it is open
       const action = matchAction(e, list, 'global');
-      if (!action) return;
+      if (!action || action.id === TALK) return;   // held and let go: talk-key.tsx
       // A field owns its keys: only the inInputs actions answer there, on a chord held
       // with Ctrl/⌘ or Alt, so no letter typed into it (a password included) is eaten.
       // A <select> types to jump to an option (the composer's To), and an editable region takes
@@ -1785,10 +1786,13 @@ function App({ floating = false }: {
       session: list.session, instance: list.instance, samePrincipal: () => recipientPrincipal() === principal, originTurn: -1 }) === true;
   }, [activeId, thinking, reconnectingTurns, submit]);
   // Hands-free voice loop: mic → local Whisper → runTurn → speak the reply, repeat.
-  const voice = useVoice({ lang: voiceCfg.lang === 'auto' ? lang : voiceCfg.lang, mode: voiceCfg.mode, ttsSource: voiceCfg.tts, micMuted: trust.mic === 'off', barge: voiceCfg.talkOver !== 'off', wakeWord: voiceCfg.wake === 'on', onTurn: (text:string)=>runTurn(text,'voice'),
+  const voice = useVoice({ lang: voiceCfg.lang === 'auto' ? lang : voiceCfg.lang, mode: voiceCfg.mode, ttsSource: voiceCfg.tts, micMuted: trust.mic === 'off', barge: voiceCfg.talkOver !== 'off', wakeWord: voiceCfg.wake === 'on',
+    cues: voiceCfg.cues ? voiceCfg.cues === 'on' : undefined, onStop: () => { if (voiceTurn.current !== null) stopTextTurn(voiceTurn.current, true); }, onTurn: (text:string)=>runTurn(text,'voice'),
     onInterrupt: voiceCfg.talkOver === 'quiet' ? undefined : () => { if (voiceTurn.current !== null) stopTextTurn(voiceTurn.current, true); } });
   useListeningIndicator(demo, voice.active && voice.micLive !== false, voice.standby);   // H222: the tray and the title say so
   voiceRef.current = voice;
+  if (voice.config) publishDefault(TALK, voice.config.talk_key);
+  const talkNote = useTalkKey({ voice, overrides: shortcutOverrides, mic: trust.mic, trusted: sources?.trust === true, room: cinema, disabled: shortcutsOpen, lang: langOf(lang) });
 
   // Leaving DEMO is a provenance boundary, not just a URL toggle. Clear every
   // demo-owned surface in the same event before the banner disappears; the
@@ -2384,6 +2388,7 @@ function App({ floating = false }: {
         entities={{ open: openFound, demo }} />
       {shortcutsOpen && <ShortcutsPanel overrides={shortcutOverrides} onChange={changeShortcuts} onClose={() => setShortcutsOpen(false)} />}
       {cinema && <CinemaWithClock agents={agents} tasks={tasks} llm={llm} trust={trust} sources={sources} demo={demo} localPct={localPct} voice={voice} decisions={decisions} calendar={calendar} heartbeat={heartbeat} serverUp={serverUp} motion={motion} localPctSource={localPctSource} shortcutOverrides={shortcutOverrides} onExit={() => setCinema(false)} t={t} />}
+      <TalkNote text={talkNote} />
       <ScreenAskBox screen={screenAsk} lang={frameLang} onPanel={(path) => { setCinema(false); navigatePage(path); }} />
     </div>
     </AppearanceProvider>

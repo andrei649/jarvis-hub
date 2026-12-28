@@ -436,6 +436,11 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="voice",   key="mic_cue",          value=True,                 label="Show a small sign on this computer's screen, in front of every window, while a microphone is open", kind="toggle"),
     # H611 — the hub's own microphone and loudspeaker. A page has its own switch (Voice settings, BARGE-IN).
     dict(category="voice",   key="talk_over",        value="stop",               label="What talking over an answer does on the hub's own loudspeaker (stop: ends the answer; quiet: only the voice stops and the answer is written to its end; off: nothing)", kind="select", opts=["stop", "quiet", "off"]),
+    # H532 — how every voice client is steered (agents/core/voice/client_config.py).
+    dict(category="voice",   key="stop_phrases",     value=["stop", "gata", "oprește-te", "stop listening"], label="Phrases that end a voice conversation when you say nothing else (empty: none does)", kind="tags"),
+    dict(category="voice",   key="cues",             value=True,                 label="Play short tones in a voice conversation: speak now, heard, still working, over", kind="toggle"),
+    dict(category="voice",   key="talk_key",         value="mod+shift+space",    label="Key to talk on every page: hold it and speak (mod is Ctrl, on a Mac also Cmd; empty: none)", kind="text"),
+    dict(category="voice",   key="silence_ms",       value=0,                    label="Pause that ends what you say, in milliseconds (500 to 5000; 0: 1100 on a page, 1500 at the hub's own microphone)", kind="number"),
     dict(category="voice",   key="sentence_streaming", value=False,               label="Sentence-level TTS streaming (H5.16) — speak the reply sentence-by-sentence so audio starts sooner", kind="toggle"),
     dict(category="voice",   key="dictation_cleanup", value=False,                label="Dictation cleanup (0.24) — strip fillers/stutters + spoken punctuation from STT transcripts", kind="toggle"),
     dict(category="voice",   key="stt_echo_transcripts", value=False,             label="Echo voice-note transcripts on chat channels (H071) — say back what was heard before answering it", kind="toggle"),
@@ -2371,6 +2376,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             from .voice.openai_speech import setting_problem
 
             err = setting_problem(key, value)
+        if err is None and cat == "voice":
+            from .voice.client_config import setting_problem as steering_problem
+
+            err = steering_problem(key, value)
         if err is None and (cat, key) == ("channels", "max_inbound_media_bytes"):
             from .channels.media_limits import configuration_problem
 

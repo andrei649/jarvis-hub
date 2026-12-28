@@ -1,0 +1,11 @@
+{"what": "Stop words, talk key and thresholds of a voice conversation, as every client has to read them (H532). tests/test_h532_voice_control.py holds the hub to it and voice-controls.test.tsx the pages.",
+ "defaults": {"talk_key": "mod+shift+space", "cues": true, "stop_phrases": ["stop", "gata", "oprește-te", "stop listening"],
+  "silence_ms": 1100, "speech_level": 0.025, "max_utterance_ms": 15000, "wait_speech_ms": 7000},
+ "stop": [["stop", true], ["Stop.", true], ["  STOP! ", true], ["Gata!", true], ["Oprește-te.", true], ["opreste-te", true],
+  ["Opreşte-te", true], ["oprește te", true], ["\"Stop listening\"", true], ["Stop, listening…", true],
+  ["stop the backup job", false], ["don't stop", false], ["gata de plecare?", false], ["stopped", false], ["non-stop", false],
+  ["stop stop", false], ["", false], ["...", false], ["[silence]", false], ["ști cum mă opresc", false]],
+ "chords": [["mod+shift+space", "mod+shift+space"], ["Ctrl+Shift+Space", "mod+shift+space"], ["shift+cmd+ ", "mod+shift+space"],
+  ["F8", "f8"], ["alt+T", "alt+t"], ["Ctrl++", "mod++"], ["shift+F9", "shift+f9"], ["ArrowUp", "arrowup"], ["ț", "ț"]],
+ "refused_chords": ["mod", "ctrl+shift", "mod+", "win+x", "ctrl+spacebar", "escape", "ctrl+esc", "shift+1", "mod+shift+?", "a+b", "banana"],
+ "tones": {"start": [[660, 70], [880, 90]], "stop": [[520, 90]], "thinking": [[440, 50]], "end": [[660, 80], [440, 130]]}}

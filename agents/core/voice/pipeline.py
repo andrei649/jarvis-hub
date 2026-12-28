@@ -6,6 +6,9 @@ The hub has one microphone and one listener on it at a time. While a sentence is
 recorder has it; while Nerva speaks an :class:`~.echo_guard.EchoGuard` has it, so that a person who
 talks over the reply stops it and Nerva's own voice does not (H527); only otherwise is the wake
 word looked for, so Nerva saying its own name wakes nobody (H611).
+
+A stop phrase that is all somebody said ends the conversation and the answer that is on its way, and asks
+nothing. Short tones say when to speak, that it was heard, that Nerva still works and that it is over (H532).
 """
 
 import asyncio
@@ -18,7 +21,7 @@ from typing import Awaitable, Callable, Optional
 
 from agents.core.paths import data_path
 
-from . import listening
+from . import client_config, listening, tones
 from .echo_guard import STEP_MS, EchoGuard, is_own_speech
 from .stt import STTEngine
 from .tts import TTSEngine, discard_clip
@@ -27,9 +30,8 @@ from .wake_word import WakeWordDetector
 logger = logging.getLogger("jarvis.voice")
 
 RATE = 16_000
-#: Mean loudness (of 32768) that is somebody speaking, and the pause that ends what they say.
+#: Mean loudness (of 32768) that is somebody speaking. The pause that ends it is ``voice.silence_ms``.
 LOUD = 200
-SILENCE_SECS = 1.5
 MAX_SECS = 15.0
 #: Kept from before it is clear that somebody talks, so the first words are in the recording.
 BEFORE_S = 1.2
@@ -39,6 +41,15 @@ RINGS_S = 0.6
 LEVEL_MS = 20
 #: How often a playing clip is looked at.
 LOOK_S = 0.05
+#: Who says nothing for this long after the wake word is told by a tone to speak; who speaks at once is not
+#: talked into. The microphone is deaf for the tone and this long after it.
+CUE_AFTER_S = 0.4
+CUE_RINGS_S = 0.25
+#: A sound card that takes longer than this to begin a tone is not waited for.
+CUE_GIVE_UP_S = 1.0
+#: When Nerva is first heard to be working, and how often after that.
+THINK_AFTER_S = 1.5
+THINK_EVERY_S = 2.5
 #: The clock of the ear (a test puts the time of its room here).
 now = time.monotonic
 
@@ -59,11 +70,15 @@ class Utterance:
         self.frames = [before] if before else []
         self.started = started
         self.done = asyncio.Event()
+        self.deaf_until = 0.0                    # a tone sounds: what comes in is not somebody
         self._seconds = self._quiet = 0.0
+        self._pause = client_config.silence_ms(client_config.HUB_SILENCE_MS) / 1000
 
     def add(self, pcm: bytes) -> None:
         import numpy as np
 
+        if now() < self.deaf_until:
+            return
         self.frames.append(pcm)
         seconds = len(pcm) / 2 / RATE
         self._seconds += seconds
@@ -71,7 +86,7 @@ class Utterance:
             self.started, self._quiet = True, 0.0
         elif self.started:
             self._quiet += seconds
-        if self._seconds >= MAX_SECS or (self.started and self._quiet >= SILENCE_SECS):
+        if self._seconds >= MAX_SECS or (self.started and self._quiet >= self._pause):
             self.done.set()
 
 
@@ -80,8 +95,11 @@ class VoicePipeline:
     on_interrupt: Callable[[bool], None] | None = None
     #: Waited for before a question is asked: what the turn wrote before it is said first.
     before_question: Callable[[], Awaitable[None]] | None = None
+    #: Called when somebody said only a stop phrase: whatever is being answered is to end.
+    on_stop: Callable[[], None] | None = None
     _recording: Utterance | None = None      # what somebody says right now
     _interruption: Utterance | None = None   # ... when it began over Nerva's voice; the next thing to answer
+    _understood: str | None = None           # the words of _interruption, when they were understood beside the answer
     _speaking = 0
     _exchanges = 0
     _rings_until = 0.0
@@ -92,6 +110,7 @@ class VoicePipeline:
     _voice: asyncio.Lock | None = None       # one sound at a time
     _said: tuple[tuple[str, float], ...] = ()    # what Nerva said last, and until when
     _heard_from = float("inf")
+    _tone: asyncio.Task | None = None
     _playing: tuple[list[float] | None, Callable[[], float]] | None = None
 
     def __init__(self, on_transcription: Callable = None):
@@ -141,12 +160,18 @@ class VoicePipeline:
         try:
             while True:
                 listening.set_state(listening.HUB, "listening")
-                await self._answer_one(await self._what_was_said())
+                if self._understood is not None:
+                    self._interruption, text, self._understood = None, self._understood, None
+                    await self._answer_one(text)
+                else:
+                    recording = await self._what_was_said()
+                    self._cue_beside("stop" if recording else "end")
+                    await self._answer_one(recording=recording)
                 if self._interruption is None:
                     return
         finally:
             self._exchanges -= 1
-            self._interruption = None
+            self._interruption = self._understood = None
             listening.set_state(listening.HUB, "armed" if self.detector.running else "off")
 
     async def _what_was_said(self) -> Optional[str]:
@@ -155,26 +180,108 @@ class VoicePipeline:
             return await self._record_audio()
         return await self._recorded(interruption)
 
-    async def _answer_one(self, audio_path: Optional[str]) -> None:
-        """Answer one recording, if somebody said something in it."""
-        if not audio_path:
+    async def _answer_one(self, text: str = "", recording: Optional[str] = None) -> None:
+        """Answer what somebody said: *text*, or what is in *recording*, if anything is."""
+        if not text and not recording:
             return
-        async with listening.holding(listening.HUB, "thinking"):
-            try:
-                text = await self.stt.transcribe_async(audio_path)
-            finally:
-                discard_clip(audio_path)    # what the microphone heard is kept as text or not at all
-            if not text or text == "[silence]":
+        async with listening.holding(listening.HUB, "thinking"), self._heard_to_work():
+            text = text or await self._understand(recording)
+            if not text:
                 return
-
-            if is_own_speech(text, [words for words, until in self._said if until > self._heard_from - RINGS_S]):
-                logger.info("The microphone heard only what Nerva was saying")
-                return
-            logger.info(f"STT: {text}")
-            response = await self.on_transcription(text) if self.on_transcription else None
+            response = await self._ask(text) if self.on_transcription else None
             audio_out = await self.tts.speak(response) if response else None
         if audio_out:
             await self.say(audio_out, response)
+
+    async def _understand(self, recording: str) -> str:
+        """The words in *recording* that are a question; "" when there are none. A stop phrase ends everything."""
+        try:
+            text = await self.stt.transcribe_async(recording)
+        finally:
+            discard_clip(recording)    # what the microphone heard is kept as text or not at all
+        if not text or text == "[silence]":
+            return ""
+        if is_own_speech(text, [words for words, until in self._said if until > self._heard_from - RINGS_S]):
+            logger.info("The microphone heard only what Nerva was saying")
+            return ""
+        logger.info(f"STT: {text}")
+        if not client_config.is_stop_phrase(text):
+            return text
+        if self.on_stop is not None:
+            self.on_stop()
+        await self._cue("end")
+        return ""
+
+    async def _ask(self, text: str) -> Optional[str]:
+        """Hand on a question and wait for its answer. An answer that is written to its end although somebody
+        talks over it can still be ended by a stop phrase, so what they say is understood meanwhile."""
+        beside = asyncio.create_task(self._understand_beside(), name="voice-beside-the-answer")
+        try:
+            return await self.on_transcription(text)
+        finally:
+            if self._interruption is None or self._talk_over != "quiet":
+                beside.cancel()
+            else:
+                await beside
+
+    async def _understand_beside(self) -> None:
+        while self._interruption is None or self._talk_over != "quiet":
+            await asyncio.sleep(LOOK_S)
+        recording = await self._recorded(self._interruption)
+        self._cue_beside("stop")
+        words = await self._understand(recording) if recording else ""
+        if words:
+            self._understood = words
+        else:
+            self._interruption = None
+
+    # ── tones ────────────────────────────────────────────────────────────────────
+
+    async def _cue(self, name: str) -> float:
+        """Play a tone. How long it is heard, 0 when it is not."""
+        if not self._running or not client_config.cues():
+            return 0.0
+        if self._tone is not None and self._tone is not asyncio.current_task():
+            await asyncio.wait({self._tone})     # in the order they were asked for
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(tones.play, name), CUE_GIVE_UP_S)
+        except Exception as exc:                 # no loudspeaker, or no pygame: a conversation works without tones
+            logger.debug("a tone was not played (%s)", type(exc).__name__)
+            return 0.0
+
+    def _cue_beside(self, name: str) -> None:
+        """Play a tone while the work goes on."""
+        self._tone = asyncio.create_task(self._cue(name), name="voice-tone")
+
+    async def _tell_to_speak(self, said: Utterance) -> None:
+        """The tone that says "speak now", unless somebody does already."""
+        while now() < said.began + CUE_AFTER_S:
+            await asyncio.sleep(LOOK_S)
+        if said.started or said.done.is_set() or not client_config.cues():
+            return
+        said.deaf_until = float("inf")
+        try:
+            lasts = await self._cue("start")
+        finally:
+            said.deaf_until = 0.0
+        if lasts:
+            said.deaf_until = now() + lasts + CUE_RINGS_S
+
+    @contextlib.asynccontextmanager
+    async def _heard_to_work(self):
+        """A soft tone now and then until Nerva speaks, or the block ends."""
+        async def tick() -> None:
+            await asyncio.sleep(THINK_AFTER_S)
+            while not self._speaking:
+                if self._recording is None:
+                    await self._cue("thinking")
+                await asyncio.sleep(THINK_EVERY_S)
+
+        task = asyncio.create_task(tick(), name="voice-thinking-tone")
+        try:
+            yield
+        finally:
+            task.cancel()
 
     # ── one microphone ───────────────────────────────────────────────────────────
 
@@ -352,9 +459,15 @@ class VoicePipeline:
     async def _record_audio(self) -> Optional[str]:
         """Record from mic until silence. Returns temp path."""
         if self.detector.running and getattr(self.detector, "taken", None) is not None:
-            early = b"".join(self._before) if self._asking and self._perhaps else b""
-            self._recording = said = Utterance(early)
-            return await self._recorded(said)
+            if self._asking:                      # the question says whose turn it is: no tone, which would cost its answer a word
+                self._recording = said = Utterance(b"".join(self._before) if self._perhaps else b"")
+                return await self._recorded(said)
+            self._recording = said = Utterance()
+            tone = asyncio.create_task(self._tell_to_speak(said), name="voice-start-tone")
+            try:
+                return await self._recorded(said)
+            finally:
+                tone.cancel()
         return await asyncio.to_thread(self._record_and_say_so)     # off the event loop
 
     def _record_and_say_so(self) -> Optional[str]:
@@ -407,7 +520,7 @@ class VoicePipeline:
 
             frames = []
             silent_chunks = 0
-            silence_threshold = int(RATE / CHUNK * SILENCE_SECS)
+            silence_threshold = int(RATE / CHUNK * client_config.silence_ms(client_config.HUB_SILENCE_MS) / 1000)
             max_chunks = int(RATE / CHUNK * MAX_SECS)
             started = False
 

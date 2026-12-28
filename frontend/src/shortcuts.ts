@@ -62,6 +62,8 @@ const SHARED_ACTIONS: ShortcutAction[] = [
   { id: 'cinema.orb', category: 'View', label: 'Cinema: the voice orb', chord: 'o', scope: 'cinema' },
   { id: 'cinema.mesh', category: 'View', label: 'Cinema: the neural mesh', chord: 'n', scope: 'cinema' },
   { id: 'cinema.brain', category: 'View', label: 'Cinema: the briefing wall', chord: 'b', scope: 'cinema' },
+  // A key pressed in a field stays the field's, so this one is not `inInputs` (talk-key.tsx).
+  { id: 'voice.talk', category: 'Session', label: 'Talk: hold and speak', chord: 'mod+shift+space', scope: 'global' },
   { id: 'composer.focus', category: 'Composer', label: 'Focus the message box', chord: '/', scope: 'global' },
   { id: 'session.palette', category: 'Session', label: 'Command palette', chord: 'mod+k', scope: 'global', inInputs: true },
   { id: 'session.shortcuts', category: 'Session', label: 'Keyboard shortcuts', chord: 'mod+/', scope: 'global', inInputs: true },
@@ -80,6 +82,15 @@ export const ACTIONS: ShortcutAction[] = defineActions([
 
 // O(1) lookup index for shortcut actions to avoid O(N) array scans during hotkey handling and UI rendering
 export const ACTIONS_MAP: Map<string, ShortcutAction> = new Map(ACTIONS.map((a) => [a.id, a]));
+
+/** The defaults the owner set for every client on the hub (`voice.talk_key`, H532); '' is no key. A rebinding of
+    this browser still wins. */
+const published = new Map<string, string>();
+export function publishDefault(id: string, chord: string): void {
+  if (ACTIONS_MAP.has(id) && (chord === '' || acceptsChord(id, chord))) published.set(id, normalizeChord(chord));
+  else published.delete(id);
+}
+const defaultChord = (action: ShortcutAction): string => published.get(action.id) ?? action.chord;
 
 const MODIFIER_KEYS = new Set(['control', 'meta', 'alt', 'shift', 'os', 'altgraph', 'capslock', 'fn']);
 const MODIFIER_NAMES = new Set([...MODIFIER_KEYS, 'mod', 'ctrl', 'cmd']);
@@ -172,8 +183,8 @@ export function bindings(overrides: Overrides = {}): Binding[] {
   const res: Binding[] = new Array(ACTIONS.length);
   for (let i = 0; i < ACTIONS.length; i++) {
     const a = ACTIONS[i];
-    const current = overrides[a.id] ?? a.chord;
-    res[i] = { ...a, current, custom: current !== a.chord };
+    const usual = defaultChord(a), current = overrides[a.id] ?? usual;
+    res[i] = { ...a, current, custom: current !== usual };
   }
   return res;
 }
@@ -191,7 +202,8 @@ export function conflictsFor(id: string, chord: string, list: Binding[]): Bindin
 
 /** The chord action *id* answers now, for a hint next to it. */
 export function chordOf(overrides: Overrides, id: string): string {
-  return overrides[id] ?? ACTIONS_MAP.get(id)?.chord ?? '';
+  const action = ACTIONS_MAP.get(id);
+  return overrides[id] ?? (action ? defaultChord(action) : '');
 }
 
 /** The action a key event triggers in *scope*: the first one bound to its chord. Shift+letter
@@ -220,7 +232,7 @@ export function rebind(overrides: Overrides, id: string, chord: string): Overrid
   if (!action || !acceptsChord(id, chord)) return overrides;
   const next = { ...overrides };
   const normal = normalizeChord(chord);
-  if (normal === action.chord) delete next[id];
+  if (normal === defaultChord(action)) delete next[id];
   else next[id] = normal;
   return next;
 }

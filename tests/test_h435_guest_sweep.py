@@ -86,7 +86,7 @@ SILENT = {
         /api/plugins/extensions /api/preferences/appearance /api/presence/owner /api/profile-scope
         /api/skills/taps /api/skills/taps/search /api/sync
         /api/sync/peer/mailbox /api/toolrpc/tools /api/vlm/composer/status /api/vlm/status /api/voice/capabilities
-        /api/voice/listening /api/voice/listening/stream /api/voice/mic /api/voice/wyoming /plugins
+        /api/voice/config /api/voice/listening /api/voice/listening/stream /api/voice/mic /api/voice/wyoming /plugins
         /sandbox/kernels /sandbox/status /skills /skills/hermes/catalog /skills/imported""",
     "source code and the coding sessions of the repository": """/api/codeintel/search /api/oracle/conflicts
         /api/oracle/status""",

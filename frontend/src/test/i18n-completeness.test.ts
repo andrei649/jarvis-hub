@@ -31,7 +31,7 @@ const SIDE_BY_SIDE: Record<string, string[]> = {
   'nav/areas.ts': ['OVERVIEW'],
 };
 /** Not copy: how a Romanian message begins (for the colour of a refusal), and what each language calls itself. */
-const NOT_COPY: Record<string, string[]> = { 'romanian/words.ts': ['OPENINGS'], 'data.ts': ['LANGUAGES'] };
+const NOT_COPY: Record<string, string[]> = { 'romanian/words.ts': ['OPENINGS'], 'data.ts': ['LANGUAGES'], 'voice-controls.ts': ['SHIPPED'] };
 /** Sentences that are rightly the same in both languages. */
 const SAME: string[] = [];
 

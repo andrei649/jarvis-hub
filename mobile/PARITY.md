@@ -1159,3 +1159,4 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-28 (H115):** a job set in a chat of the desktop can deliver its result into that conversation, and the brief goes to the places in `autonomy.brief_channels`. The phone app has no screen for either choice. mobile: frozen, 2026-11-25.
 **2026-12-28 (H474):** a chat can work in a git worktree of the project, from a fetched commit, and go on in it later (`/worktree new|use|remove`, `nerva chat -w`, `POST /sessions/worktree`). mobile: frozen, 2026-11-25.
 **2026-12-28 (H442):** the owner's checkpoint list also holds folders of SSH machines (`root` is `ssh://NAME/folder`), and a restore puts their files back after an approval. mobile: frozen, 2026-11-25
+**2026-12-28 (H532):** one talk key on every desktop page, stop phrases that end a voice conversation and short tones, from the owner's `voice` settings (`GET /api/voice/config`, `stop` in `POST /api/voice/stt`). mobile: frozen, 2026-11-25.

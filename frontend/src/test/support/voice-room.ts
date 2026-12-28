@@ -22,6 +22,8 @@ export class Room {
   clips: Clip[] = [];
   recorders: Recorder[] = [];
   clipMs = 8000;
+  /** The notes the page played by itself: pitch, and from when to when (epoch ms). */
+  notes: Array<{ hz: number; from: number; to: number }> = [];
   /** The browser's own voice: when each utterance started and ended. */
   utterances: Array<{ text: string; from: number; to: number; end: () => void }> = [];
 
@@ -34,7 +36,8 @@ export class Room {
   heard(): number {
     const now = Date.now();
     const person = this.personFrom !== null && now >= this.personFrom ? Math.max(0.09, 1.8 * speechLevel(now - this.personFrom, 7)) * this.personLevel / 0.25 : 0;
-    return Math.min(1, Math.hypot(this.echo * this.playedAt(now - this.delayMs), person, 0.003));
+    const note = this.notes.some(({ from, to }) => now - this.delayMs >= from && now - this.delayMs < to) ? 0.08 : 0;
+    return Math.min(1, Math.hypot(this.echo * this.playedAt(now - this.delayMs), person, note, 0.003));
   }
 
   get playing(): Clip | undefined { return this.clips.find((clip) => clip.from !== null && Date.now() < clip.to); }
@@ -50,6 +53,14 @@ export class Room {
     put('AudioContext', class {
       state = 'running'; sampleRate = 48000;
       resume = async () => {}; close = async () => {};
+      destination = {};
+      get currentTime() { return Date.now() / 1000; }
+      createGain = () => ({ gain: { setValueAtTime() {}, linearRampToValueAtTime() {} }, connect() {} });
+      createOscillator = () => {
+        const note = { hz: 0, from: 0, to: 0 };
+        return { frequency: { set value(hz: number) { note.hz = hz; } }, connect() {},
+          start: (at: number) => { note.from = Math.round(at * 1000); }, stop: (at: number) => { note.to = Math.round(at * 1000); room.notes.push(note); } };
+      };
       createMediaStreamSource = () => ({ connect: () => {} });
       createAnalyser = () => ({ fftSize: 2048, getByteTimeDomainData: (out: Uint8Array) => {
         const level = room.heard() * 127;
@@ -93,6 +104,10 @@ export class Clip {
 export class Recorder {
   state = 'inactive'; ondataavailable: any = null; onstop: any = null; onerror: any = null;
   from = 0; to = 0;
+  /** When it recorded nothing in between: [from, to] of each pause. */
+  pauses: Array<[number, number]> = [];
+  pause(): void { this.state = 'paused'; this.pauses.push([Date.now(), Infinity]); }
+  resume(): void { this.state = 'recording'; this.pauses[this.pauses.length - 1][1] = Date.now(); }
   start(): void { this.state = 'recording'; this.from = Date.now(); }
   stop(): void {
     if (this.state === 'inactive') return;

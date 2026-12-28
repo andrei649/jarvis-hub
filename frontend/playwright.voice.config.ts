@@ -1,6 +1,7 @@
 /* Talking with Nerva in a real browser whose microphone hears what the page plays (H527, H611): the
    answer is heard while it is still being written, Nerva's own voice does not interrupt it, and a person
-   who talks over it stops it. The hub is the real one with a model that writes slowly
+   who talks over it stops it. With one key a person talks from any page and from the wall screen, and a stop
+   phrase ends the conversation (H532). The hub is the real one with a model that writes slowly
    (support/voice_hub.py); it serves the BUILT page (agents/web/v2): run `npm run build` first to check a
    change in src/. No sound card is needed: the room between the loudspeaker and the microphone is made in
    the page (support/voice-room.ts), without an echo canceller.
@@ -20,10 +21,10 @@ export default defineConfig({
   ...smoke,
   grep: undefined,
   repeatEach: 1,
-  testMatch: ['voice-barge.spec.ts'],
+  testMatch: ['voice-barge.spec.ts', 'voice-controls.spec.ts'],
   outputDir: './e2e/.results/voice',
   use: { ...smoke.use, baseURL: BASE, permissions: ['microphone'],
-    launchOptions: {
+    launchOptions: { executablePath: process.env.NERVA_TEST_BROWSER,
       args: ['--autoplay-policy=no-user-gesture-required', ...(PULSE ? ['--use-fake-ui-for-media-stream'] : [])],
       ...(PULSE ? { ignoreDefaultArgs: ['--mute-audio'] } : {}),
     } },

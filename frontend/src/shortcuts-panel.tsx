@@ -65,7 +65,7 @@ export function ShortcutsPanel({ overrides, onChange, onClose }: {
                     </span>
                     <button type="button" aria-label={`Rebind ${b.label}`} onClick={() => setRecording(b.id)}
                       style={{ fontFamily: 'var(--font-mono)', minWidth: 90 }}>
-                      {recording === b.id ? (b.inInputs ? 'Press Ctrl/⌘ or Alt + a key…' : 'Press a key…') : displayChord(b.current)}
+                      {recording === b.id ? (b.inInputs ? 'Press Ctrl/⌘ or Alt + a key…' : 'Press a key…') : displayChord(b.current) || 'none'}
                     </button>
                     <button type="button" aria-label={`Reset ${b.label}`} disabled={!b.custom}
                       onClick={() => onChange(resetBinding(overrides, b.id))}><span aria-hidden="true">↺</span></button>

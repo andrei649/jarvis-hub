@@ -12,7 +12,7 @@ from typing import Awaitable, Callable, Optional
 from agents.core.env_config import env_flag
 from agents.core.media_director import MediaError
 from agents.core.satellite_hub import SatelliteHub, SatellitePrincipal
-from agents.core.voice import listening
+from agents.core.voice import client_config, listening
 
 logger = logging.getLogger("jarvis.voice.wyoming")
 
@@ -218,6 +218,8 @@ class WyomingServer:
                 return None
             if self._require_auth and context is None:
                 return WyomingEvent("voice-context-refused", {"reason": "authentication_required"})
+            if client_config.is_stop_phrase(text):
+                return WyomingEvent(type="synthesize", data={"text": ""})     # H532: it ends, and asks nothing
             try:
                 if context is not None and self._room_handler is not None:
                     reply = await self._room_handler(text, context)

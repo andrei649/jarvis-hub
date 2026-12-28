@@ -32,7 +32,8 @@ logger = logging.getLogger("jarvis.channels.voice")
 
 #: How long a stop waits for the listener to let go of the device.
 LISTENER_STOP_S = 0.5
-#: Whether the turn of what was just heard has said its answer: ``{"said": bool}``.
+#: Whether the turn of what was just heard has said its answer, and whether a stop phrase ended it since:
+#: ``{"said": bool, "over": bool}``.
 _TURN: contextvars.ContextVar[dict | None] = contextvars.ContextVar("nerva-spoken-turn", default=None)
 
 
@@ -51,6 +52,7 @@ class VoiceChannel(ChannelAdapter):
         self.wake_words = wake_words or ["jarvis", "hub"]
         self.pipeline: Optional[VoicePipeline] = None
         self._listening: Optional[asyncio.Task] = None
+        self._turns: list[dict] = []             # of what was heard and is being answered
 
     #: Ends the turn whose answer is being said (H611); ``Orchestrator.stop_spoken_turn``.
     stop_turn: Optional[Callable] = None
@@ -94,6 +96,7 @@ class VoiceChannel(ChannelAdapter):
         pipeline = self.pipeline = VoicePipeline(on_transcription=self.handle_transcription)
         pipeline.on_interrupt = self._talked_over
         pipeline.before_question = self._say_what_is_written
+        pipeline.on_stop = self._told_to_stop
         detector = getattr(pipeline, "detector", None)
         if detector is not None:
             detector.on_state = functools.partial(self._microphone, pipeline, first_word)
@@ -167,6 +170,9 @@ class VoiceChannel(ChannelAdapter):
         if not self.pipeline or not self.pipeline.tts:
             logger.warning("TTS not available")
             return SendResult.refused("no_speech_output")
+        turn = _TURN.get()
+        if turn is not None and turn["over"]:
+            return SendResult.sent()             # H532: silence is what was asked for; the tone said that it ended
         _said()
         try:
             audio_path = await self.pipeline.tts.speak(
@@ -207,6 +213,15 @@ class VoiceChannel(ChannelAdapter):
         if self._draft is not None:
             await self._draft.catch_up()
 
+    def _told_to_stop(self) -> None:
+        """A stop phrase (H532): nothing more is said, and an answer that is being worked on ends, heard or not."""
+        for turn in self._turns:
+            turn["over"] = True
+        if self._draft is not None:
+            self._draft.cut = True
+        if callable(self.stop_turn):
+            self._stopping = asyncio.create_task(self.stop_turn(), name="stop-spoken-turn")
+
     def session_key(self, options: dict):
         # One microphone, one conversation.
         return "default"
@@ -216,7 +231,8 @@ class VoiceChannel(ChannelAdapter):
         # the default level keeps it out of the default-INFO sink (stderr and the
         # opt-in rotating file log, H23.11) unless an operator explicitly enables DEBUG.
         logger.debug(f"Voice transcription: {text[:60]}")
-        turn = {"said": False}
+        turn = {"said": False, "over": False}
+        self._turns.append(turn)
         token = _TURN.set(turn)
         try:
             # H316: a question of this turn is asked and answered at the microphone it came from.
@@ -224,7 +240,8 @@ class VoiceChannel(ChannelAdapter):
                 answer = await self.receive(text)
         finally:
             _TURN.reset(token)
-        return None if turn["said"] else answer
+            self._turns = [other for other in self._turns if other is not turn]
+        return None if turn["said"] or turn["over"] else answer
 
     async def set_wake_words(self, words: list[str]):
         self.wake_words = words

@@ -36,7 +36,7 @@ mic (getUserMedia)
   → speak(reply): POST /tts (cloned voice)        [voice.ts: speak → web.py /tts]
         ↳ fallback: browser speechSynthesis (fully local, no network)
   → playback
-  → loop back to listen (hands-free) until toggled off
+  → loop back to listen (hands-free) until toggled off or a stop phrase is all that was said
 ```
 
 Push-to-talk mode runs one pass of the same flow per mic tap.
@@ -61,11 +61,42 @@ What a press does during a reply:
 - **The microphone is muted or the trust status is missing:** once a reply has started to be read aloud, the button
   says "press to silence" until its end, and only stops the reading.
 
+### Stop phrases, tones and the talk key (H532)
+
+What steers a conversation is set once, in Settings → voice, and every client follows it: a page in a browser or in
+the desktop window, the wall screen, and the hub's own microphone. `agents/core/voice/client_config.py` checks the
+settings and spells them one way; a page reads them from `GET /api/voice/config` when it loads and at each start.
+A changed key works in an open page after a reload. A page that gets no answer uses the shipped values. The two halves are held to one list of
+cases, `frontend/src/test/voice-control-cases.json`.
+
+| Setting | Shipped | Meaning |
+|---------|---------|---------|
+| `voice.stop_phrases` | `stop`, `gata`, `oprește-te`, `stop listening` | Said alone, one ends the conversation. Case, accents and punctuation do not count; one more word makes it a question. Empty: none does. |
+| `voice.cues` | on | The tones. **TONES** in the ⚙ popover overrides it for one browser. |
+| `voice.talk_key` | `mod+shift+space` | `mod` is Ctrl, on a Mac also Cmd. Empty: no key. The Keyboard shortcuts panel (`mod+/`) overrides it for one browser. |
+| `voice.silence_ms` | 0 | The pause that ends a sentence. 0 is 1100 ms on a page and 1500 ms at the hub's microphone. |
+
+- **A stop phrase only ends things.** `POST /api/voice/stt` adds `"stop": true` to such a transcript and the client sends
+  no message, so it is no second way to start a turn. Said over an answer it also ends the turn that is still being
+  written, with `talkOver: "quiet"` too. The hub's microphone does the same, also when the answer is not heard yet
+  ("Jarvis", then "stop"). A Wyoming satellite's stop phrase is answered with silence.
+- **Tones:** `start` (speak now), `stop` (heard), `thinking` (after 1.5 s, then every 2.5 s, until the answer is heard) and
+  `end`. `start` comes only when nobody has spoken for 0.3 s (0.4 s at the hub), and the recorder is paused for it, so it
+  is not in what is transcribed. A silent round of hands-free listening repeats no tone. A browser that may not play sound yet
+  stays silent. (`voice-cues.ts`; on the hub `tones.py`, which needs `pygame`.)
+- **The talk key** (`talk-key.tsx`, the action `voice.talk`): held, it records like the wall's button and sends once when any
+  key of the chord is let go. Pressed for less than 0.35 s it switches listening on or off. Escape and a window that
+  loses the focus throw the recording away. It does nothing in a text field, while the shortcuts panel is open, or while
+  Nerva is muted, and says so in that last case. In Cinema it also needs a current trust status with the microphone on.
+  While a question waits for its answer it records nothing; if the answer is being read, the reading stops.
+  It is a key of the page: no other program's window passes it on.
+
 ### Backend endpoints (`agents/web.py`)
 
 | Endpoint | Purpose | Honest degradation |
 |----------|---------|--------------------|
-| `POST /api/voice/stt?lang=ro` | Raw audio body (browser `MediaRecorder` blob) → local Whisper transcript `{text, lang}`. Engine cached via `_stt_engine()`. | `503 {stt:false, error:"…pip install faster-whisper"}` when Whisper absent, `503 {stt:false, stt_error:"… did not load (<the error's name>)…"}` when it is installed and its model did not load — **never a fabricated transcript**. |
+| `POST /api/voice/stt?lang=ro` | Raw audio body (browser `MediaRecorder` blob) → local Whisper transcript `{text, lang}`, with `stop: true` when a stop phrase was all that was said. Engine cached via `_stt_engine()`. | `503 {stt:false, error:"…pip install faster-whisper"}` when Whisper absent, `503 {stt:false, stt_error:"… did not load (<the error's name>)…"}` when it is installed and its model did not load — **never a fabricated transcript**. |
+| `GET /api/voice/config` | The stop phrases, tones, talk key and thresholds for every client: `{talk_key, cues, stop_phrases, silence_ms, speech_level, max_utterance_ms, wait_speech_ms}`. | A setting that cannot be read or used gives its shipped value. |
 | `GET /api/voice/capabilities` | What this host can actually do: `{stt, stt_error, tts, tts_local, providers}`; `providers.kokoro_status` says why an installed Kokoro cannot speak. Drives the HUD's honest state. | Always returns real booleans; browser knows it always has a local `speechSynthesis` fallback. |
 | `POST /tts` | Text → audio (cloned voice). `TTSEngine.speak` fallback chain. | `503` when no engine is installed or set up, and when the only engine here does not speak the reply's language (`reason: "language_not_supported"`). |
 | `POST /tts/stream` | **Sentence-level streaming (H5.16, opt-in).** Splits the reply into sentences (`core/voice/sentence_stream.py:split_sentences`) and streams each sentence's audio as soon as it's synthesized, so playback can start after sentence #1 instead of the whole reply. | `409 {enabled:false}` when the `voice.sentence_streaming` setting is off (**default**); `503` when `edge-tts` absent. |
@@ -87,12 +118,12 @@ What a press does during a reply:
 
 ### Frontend hook (`frontend/src/voice.ts`)
 
-`useVoice({ lang, mode, ttsSource, micMuted, barge, wakeWord, onTurn, onInterrupt })` →
-`{ supported, wakeSupported, caps, status, error, transcript, level, active, micLive, busy, sounding, reading, waiting, heardItself, measured, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak }`.
+`useVoice({ lang, mode, ttsSource, micMuted, barge, wakeWord, cues, onTurn, onInterrupt, onStop })` →
+`{ supported, wakeSupported, caps, config, ended, finished, status, error, transcript, level, active, micLive, busy, sounding, reading, waiting, heardItself, measured, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak }`.
 
 - **Capture + VAD:** `getUserMedia({audio:{echoCancellation,noiseSuppression,autoGainControl}})`,
   an `AnalyserNode` computes mic RMS. `recordUtterance()` stops on trailing silence
-  (`SILENCE_MS`), a hard cap (`MAX_UTTER_MS`), or no-speech timeout (`WAIT_SPEECH_MS`).
+  (`silence_ms`), a hard cap (`max_utterance_ms`), or no-speech timeout (`wait_speech_ms`), as the hub says (`config`).
 - **Three ways to end:** `stop()` throws the recording away and cuts the reply; `finish()` closes the
   microphone, sends the recording and ends the loop after its answer; `discard()` drops a finished
   recording that has not reached `onTurn` yet. (`refuse(why)` is how `onTurn` says it did not take the words.) `start({ hold: true })` records until `finish()` or
@@ -136,6 +167,7 @@ Edited via the ⚙ popover next to the mic (`cockpit.tsx: InputBar`):
 | `tts` | `server` \| `browser` \| `off` | `server` | `server` = the `/tts` chain (your **cloned** voice *only if XTTS is configured*, else edge); `browser` = local `speechSynthesis`. |
 | `lang` | `auto` \| `ro` \| `en` | `auto` | `auto` follows the HUD language. |
 | `talkOver` | `stop` \| `quiet` \| `off` | `stop` | What talking over a reply does (**BARGE-IN**). |
+| `cues` | `on` \| `off`, or absent | absent | The tones in this browser; absent follows `voice.cues` (**TONES**). |
 | `wake` | `off` \| `on` | `off` | Opt-in browser `SpeechRecognition` standby for `"hey jarvis"` / `"hey nerva"`. |
 
 The mic respects `JARVIS_MIC_MUTED` (surfaced via `/api/trust/status` → `trust.mic`): when the
@@ -183,6 +215,8 @@ question. `voice.talk_over` set to `quiet` stops only the voice, `off` nothing. 
 | `agents/core/voice/pipeline.py` (`VoicePipeline`) | wake → record → STT → orchestrator → TTS → play (`pygame`) | `pyaudio`, `pygame` |
 | `agents/core/voice/early_speech.py` (`SpokenDraft`), `echo_guard.py` (`EchoGuard`) | says a reply while it is written; tells a person from Nerva's own voice | `numpy` |
 | `agents/core/voice/wake_word.py` (`WakeWordDetector`) | always-on "jarvis"/"hub" detection | `openwakeword`, `pyaudio` |
+| `agents/core/voice/client_config.py`, `tones.py` | the stop phrases, talk key and pause of every client; the tones of the hub's loudspeaker (H532) | `numpy`, `pygame` |
+| `agents/core/voice/mic_environment.py` | what keeps this computer from recording and what helps on its system, for `nerva channels test voice` and the Channels page | — |
 | `agents/core/voice/cue.py`, `cue_window.py` | the small sign in front of every window while a microphone is open (`voice.mic_cue`) | `tkinter`; on Linux the X library is enough |
 | `agents/core/voice/stt.py` (`STTEngine`) | faster-whisper (CUDA/CPU), RO default | `faster-whisper` (`torch` only to use an NVIDIA card) |
 | `agents/core/voice/voice_capability.py`, `voice_consent.py` | what each voice is, and the owner's consent to the ones that can sound like a person | — |

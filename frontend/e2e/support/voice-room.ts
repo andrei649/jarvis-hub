@@ -65,7 +65,22 @@ export async function furnish(page: Page, { echo = 0.5, delay = 0.12 } = {}): Pr
       void started.then(() => ac.createMediaStreamSource(this.captureStream()).connect(air), () => {});
       return started;
     };
-    navigator.mediaDevices.getUserMedia = async () => new MediaStream(build().microphone.stream.getAudioTracks());
+    // The page's own tones come out of the same loudspeaker, so the microphone hears them as well.
+    w.__tones = [];
+    const begin = OscillatorNode.prototype.start, end = OscillatorNode.prototype.stop;
+    OscillatorNode.prototype.start = function (this: any, at = 0) { this.__at = at; return begin.call(this, at); };
+    OscillatorNode.prototype.stop = function (this: any, at = 0) {
+      const { ac, air } = build(), hz = this.frequency.value;
+      if (this.context !== ac) {
+        const from = ac.currentTime + Math.max(0, this.__at - this.context.currentTime), copy = ac.createOscillator(), loud = ac.createGain();
+        w.__tones.push({ hz, at: Date.now(), ms: Math.round(1000 * (at - this.__at)) });
+        copy.frequency.value = hz; loud.gain.value = 0.12;
+        copy.connect(loud); loud.connect(air);
+        copy.start(from); copy.stop(from + at - this.__at);
+      }
+      return end.call(this, at);
+    };
+    navigator.mediaDevices.getUserMedia = async () => new MediaStream(build().microphone.stream.getAudioTracks().map((track: MediaStreamTrack) => track.clone()));
     w.__person = async (bytes: number[]) => {
       const { ac, microphone } = build();
       const voice = ac.createBufferSource();

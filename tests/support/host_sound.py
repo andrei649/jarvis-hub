@@ -34,6 +34,7 @@ class Room:
         self.echo, self.delay_s, self.pace_s = echo, delay_s, pace_s
         self.now = 100.0
         self.played: list[dict] = []         # {"path", "from", "to", "sound"}
+        self.tones: list[dict] = []          # short sounds beside the clips: {"from", "sound"}
         self.people: list[tuple[float, np.ndarray]] = []
         self.wakes: list[float] = []         # when the wake word model fires
         self.listened: list[np.ndarray] = []     # the frames it was given
@@ -46,13 +47,14 @@ class Room:
                                 get_pos=lambda: int(1000 * (self.now - self.played[-1]["from"])), unload=lambda: None)
         self.loudspeaker = SimpleNamespace(mixer=SimpleNamespace(
             init=lambda: None, get_init=lambda: (RATE, -16, 1), music=music,
-            Sound=lambda path: SimpleNamespace(get_raw=lambda: self._bytes(self._sound(path)))))
+            Sound=lambda path: SimpleNamespace(get_raw=lambda: self._bytes(self._sound(path)),
+                                               play=lambda: self._tone(self._sound(path)))))
         self.wake_model = SimpleNamespace(Model=lambda: SimpleNamespace(predict=self._predict, reset=lambda: None))
 
     # ── the loudspeaker ──
 
     @staticmethod
-    def _sound(path: str) -> np.ndarray:
+    def _sound(path) -> np.ndarray:
         with wave.open(path, "rb") as clip:
             return np.frombuffer(clip.readframes(clip.getnframes()), dtype=np.int16) / 32768
 
@@ -63,6 +65,10 @@ class Room:
         path, sound = self._loaded
         with self._lock:
             self.played.append({"path": path, "from": self.now, "to": self.now + len(sound) / RATE, "sound": sound})
+
+    def _tone(self, sound: np.ndarray) -> None:
+        with self._lock:
+            self.tones.append({"from": self.now, "sound": sound})
 
     def busy(self) -> bool:
         return bool(self.played) and self.now < self.played[-1]["to"]
@@ -96,6 +102,8 @@ class Room:
             for clip in self.played:
                 sound = clip["sound"][:max(0, int((clip["to"] - clip["from"]) * RATE))]
                 self._add(heard, clip["from"] + self.delay_s - began, sound, self.echo)
+            for tone in self.tones:
+                self._add(heard, tone["from"] + self.delay_s - began, tone["sound"], self.echo)
             for start, sound in self.people:
                 self._add(heard, start - began, sound, 1.0)
             self.now += frames / RATE
