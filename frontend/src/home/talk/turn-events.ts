@@ -80,6 +80,7 @@ export const TURN_EVENT_STRINGS = defineStrings({
     stDone: 'Approved and done',
     stFailed: 'Approved, but it failed',
     stRejected: 'Rejected; it did not run',
+    stCancelled: 'Cancelled by you; no picture was kept',
     stQuarantined: 'Set aside after failing; it will not run again',
     stExpired: 'Expired; it did not run',
     edit: 'Edit and send again', regenerate: 'Answer again',
@@ -115,6 +116,7 @@ export const TURN_EVENT_STRINGS = defineStrings({
     stDone: 'Aprobată și făcută',
     stFailed: 'Aprobată, dar a eșuat',
     stRejected: 'Respinsă; nu a rulat',
+    stCancelled: 'Anulată de tine; nu s-a păstrat nicio imagine',
     stQuarantined: 'Pusă deoparte după eșecuri; nu mai rulează',
     stExpired: 'Expirată; nu a rulat',
     edit: 'Editează și trimite din nou', regenerate: 'Răspunde din nou',
@@ -132,8 +134,8 @@ export const TURN_EVENT_STRINGS = defineStrings({
 /** What became of a request, by the hub's own word for its state. */
 export const STATUS_WORDS: Readonly<Record<string, keyof typeof TURN_EVENT_STRINGS.en>> = {
   proposed: 'stProposed', blocked: 'stBlocked', deferred: 'stDeferred', approved: 'stApproved', running: 'stRunning', done: 'stDone',
-  failed: 'stFailed', rejected: 'stRejected', quarantined: 'stQuarantined', expired: 'stExpired',
+  failed: 'stFailed', rejected: 'stRejected', cancelled: 'stCancelled', quarantined: 'stQuarantined', expired: 'stExpired',
 };
 /** Nothing more happens to a request in one of these. */
-export const SETTLED: ReadonlySet<string> = new Set(['done', 'failed', 'rejected', 'quarantined', 'expired', 'unknown']);
+export const SETTLED: ReadonlySet<string> = new Set(['done', 'failed', 'rejected', 'cancelled', 'quarantined', 'expired', 'unknown']);
 export const turnEventWords = (lang: unknown) => pick(TURN_EVENT_STRINGS, lang);

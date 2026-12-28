@@ -214,8 +214,11 @@ def _shown_status(get: Callable[[str], Any]) -> str:
     if status not in _ACCEPTED:
         return status
     from agents.core.autonomy.worker import AutonomyWorker
+    from agents.core.image_cancel import stopped
 
     result = get("result")
+    if stopped(result) is not None:
+        return NOT_COUNTED
     if AutonomyWorker.task_succeeded(SimpleNamespace(kind=get("kind"), status=status, result=result)):
         return status
     return "failed" if isinstance(result, Mapping) and result.get("status") == "failed" else NOT_COUNTED

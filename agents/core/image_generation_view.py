@@ -112,19 +112,6 @@ def cancelled_words(task, where: str, *, sent: bool, stopped: bool | None = None
             "Nerva does not keep its picture.")
 
 
-def _cancelled_result(task) -> dict | None:
-    """``sent`` and ``stopped`` of a task that ended because the owner stopped it, or None."""
-    execution = task.result
-    if type(execution) is not dict:
-        return None
-    inner = execution["result"] if type(execution.get("result")) is dict else execution
-    if execution.get("reason") == image_cancel.CANCELLED:
-        return {"sent": False, **inner}
-    if inner.get("detail") == image_cancel.CANCELLED:           # it was made meanwhile, and not kept
-        return {"sent": True, "stopped": True, "handoff": inner.get("handoff")}
-    return None
-
-
 def with_stop(view: ImageTaskView, task, *, where: str, marker, attempted: bool) -> ImageTaskView:
     """*view*, told of a stop that the task's own row does not know yet: one under way, one after
     which the hub was ended, or one of a picture that another process was making."""
@@ -173,7 +160,7 @@ def project_image_task(task) -> ImageTaskView:
               "deferred": "deferred", "quarantined": "refused", "expired": "refused"}
     result = ImageTaskView(task_id=task.id, state=states.get(task.status, "uncertain"),
                            note=_SAID["expired"] if task.status == "expired" else None)
-    if (stopped := _cancelled_result(task)) is not None:
+    if (stopped := image_cancel.stopped(task.result)) is not None:
         said = [cancelled_words(task, "cloud" if task.kind == "plugin.egress" else "local",
                                 sent=stopped.get("sent") is not False, stopped=stopped.get("stopped") is True)]
         if model := words("", stopped.get("handoff")):

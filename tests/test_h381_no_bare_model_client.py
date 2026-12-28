@@ -360,11 +360,11 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "llm_router)): catalog/residency GETs of its configured LM Studio/Ollama servers; no prompt",
         frozenset({"_model_snapshot"})),
     "agents/core/image_generation_runtime.py": (
-        "hands the local image backend classes to the provider, which builds them from the "
-        "registry config it re-checks (provider.config(args) == config); both backends refuse a "
+        "hands the provider the ComfyUI backend it built from the approved config and the class of "
+        "the images API one, and re-checks that config (provider.config(args) == config); both refuse a "
         "non-loopback base_url before any send (ComfyUIBackend.generate, "
         "LocalOpenAIImageBackend.generate), so the image prompt stays on the machine",
-        frozenset({"LocalImageRuntime.execute.comfyui"})),
+        frozenset({"LocalImageRuntime._make.comfyui"})),
     "agents/core/memory/graph.py": (
         "Neo4j HTTP transaction endpoint (graph database)",
         frozenset({"Neo4jGraph._check_connection", "Neo4jGraph._call_neo4j", "Neo4jGraph.clear"})),
@@ -4053,6 +4053,9 @@ def test_the_comfyui_backend_refuses_a_non_loopback_config(tmp_path):
             asyncio.run(backend.answers())
         asyncio.run(backend.settled(1))
         asyncio.run(backend.release())
+        # H598: nor does the stop of a job, which it says did not work.
+        backend._prompt_id = "job-1"
+        assert asyncio.run(backend.stop(1)) is False
     assert sent == []
 
 

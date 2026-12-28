@@ -288,6 +288,8 @@ def _card(task) -> dict:
 
 def _as_shown(body: str, queue) -> dict:
     """``events`` and ``events_left_out`` of one turn, each approval as it stands now."""
+    from .image_cancel import stopped
+
     kept = json.loads(body)
     shown = []
     for row in kept["rows"]:
@@ -296,7 +298,7 @@ def _as_shown(body: str, queue) -> dict:
         if row["kind"] == "approval":
             task = _task(queue, row["task_id"])
             same = task is not None and born is not None and str(task.created_at) == born
-            row["status"] = str(task.status) if same else "unknown"
+            row["status"] = "unknown" if not same else "cancelled" if stopped(task.result) else str(task.status)
         shown.append(row)
     return {"events": shown, **({"events_left_out": kept["left_out"]} if kept.get("left_out") else {})}
 

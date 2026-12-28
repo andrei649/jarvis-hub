@@ -3769,6 +3769,8 @@ class TaskQueue:
         return {'decision': 'deny', 'consecutive_denials': count, 'breaker': breaker}
 
     def _chat_observation_locked(self, association: sqlite3.Row) -> dict:
+        from ..image_cancel import stopped
+
         digest = association['intent_sha256']
         if (not isinstance(digest, str) or len(digest) != 64
                 or any(ch not in '0123456789abcdef' for ch in digest)
@@ -3799,7 +3801,7 @@ class TaskQueue:
                 # write whose reply was lost as something that did not happen.
                 lost = str(task.result.get('error')).startswith('MCPBridgeError: mcp_write_outcome_unknown')
                 item['outcome'] = 'outcome_unknown' if lost else 'execution_failed'
-            if isinstance(task.result, dict) and task.result.get('reason') == 'cancelled_by_owner':
+            if stopped(task.result) is not None:
                 item['outcome'] = 'cancelled_by_owner'       # H598: not a "no" to the request, and not a failure
             deadline = normalize_approval_deadline(task.approval_deadline_at)
             expired_at = normalize_approval_deadline(task.expired_at)

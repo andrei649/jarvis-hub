@@ -116,6 +116,19 @@ def marked(marker: Path) -> dict | None:
         return {}
 
 
+def stopped(result: object) -> dict | None:
+    """What a task's *result* says of a picture that the owner stopped, such as ``sent`` and
+    ``stopped``; None for any other result."""
+    if type(result) is not dict:
+        return None
+    inner = result["result"] if type(result.get("result")) is dict else result
+    if result.get("reason") == CANCELLED:
+        return {"sent": False, **inner}
+    if inner.get("detail") == CANCELLED:            # it was made meanwhile, and not kept
+        return {"sent": True, "stopped": True, "handoff": inner.get("handoff")}
+    return None
+
+
 async def stop(marker: Path, *, by: str, write: Callable[[Path, dict], None], wait: float = STOP_SECONDS) -> bool:
     """Stop the picture of *marker*, whether it is made here, in another process or nowhere any more.
     True when it was being made in this process. Raises AlreadyMade. *write* creates the marker durably and raises FileExistsError on a second."""
@@ -143,4 +156,4 @@ async def stop(marker: Path, *, by: str, write: Callable[[Path, dict], None], wa
 
 
 __all__ = ["AlreadyMade", "CANCELLED", "STOP_SECONDS", "marked", "publishing", "stop",
-           "stoppable", "stopping"]
+           "stoppable", "stopped", "stopping"]

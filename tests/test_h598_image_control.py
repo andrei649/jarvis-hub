@@ -687,3 +687,38 @@ async def test_a_chat_learns_that_its_picture_was_cancelled_and_that_is_not_coun
     assert _tally(here.queue) == [1]
     assert {row["task_id"]: row["outcome"] for row in _observed(here.queue)} == {
         waiting: "cancelled_by_owner", running: "cancelled_by_owner", refused: "rejected"}
+
+
+async def test_a_sub_agent_todays_receipt_and_the_chat_say_that_the_picture_was_cancelled(here, monkeypatch):
+    """Waiting, being made here, and being made by a hub in another process: never "refused", "failed" or "done"."""
+    from agents.core import subagent_approvals, turn_events
+    from agents.core.day_report import build_day_report
+
+    waiting, running, elsewhere = [await here.propose(prompt=f"boat {number}") for number in range(3)]
+    await here.press(waiting, "cancel")
+    for number in (running, elsewhere):
+        here.comfy.finish.clear()
+        await here.approve(number)
+        working = asyncio.create_task(here.worker.tick())
+        await until(lambda: here.comfy.running, "the job in ComfyUI")
+        with monkeypatch.context() as process:
+            if number == elsewhere:
+                process.setattr(image_cancel, "_running", {})
+            assert (await here.press(number, "cancel")).json()["state"] == "cancelled"
+        here.comfy.finish.set()
+        await asyncio.wait_for(working, 5)
+    numbers = (waiting, running, elsewhere)
+
+    settled = subagent_approvals.decisions(here.queue, [{"task_id": number} for number in numbers])
+    assert [said["outcome"] for said, _result in settled] == ["cancelled"] * 3
+    told = subagent_approvals.continuation(settled)
+    assert told.count("The owner cancelled it, and no picture was kept.") == 3
+    assert "refused" not in told and "failed" not in told
+
+    receipt = build_day_report(None, here.queue)
+    assert {row["status"] for row in receipt["actions"]} == {"not_counted"}
+    assert (receipt["counts"]["rejected"], receipt["counts"]["failed"], receipt["counts"]["accepted"]) == (0, 0, 0)
+
+    kept = json.dumps({"rows": [{"kind": "approval", "task_id": number, "born": here.queue.get(number).created_at}
+                                for number in numbers]})
+    assert [row["status"] for row in turn_events._as_shown(kept, here.queue)["events"]] == ["cancelled"] * 3

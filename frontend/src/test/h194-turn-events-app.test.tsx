@@ -6,6 +6,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../app';
 import { mergeTurnEvent, savedTurnEvents, type TurnEvent } from '../home/talk/turn-events';
+import { TurnEvents } from '../home/talk/TurnEvents';
 import { composerSend, openComposerMenu } from '../home/talk/test-support';
 import { DOCKET_FEED_PATH } from '../docket/types';
 import { refreshPolled, resetPolling } from '../signals/poll';
@@ -175,6 +176,15 @@ it('draws a request that a reply asks for after the docket was last read, withou
   fireEvent.click(within(card).getByRole('button', { name: 'Open: Write the note' }));
   fireEvent.click(await within(card).findByRole('button', { name: /^Reject/ }));
   await waitFor(() => expect(rows(turnOf('answer three'))[0].textContent).toContain('Rejected; it did not run'));
+});
+
+it('says of a picture that was cancelled that it was cancelled, not that it was rejected or done', () => {
+  const view = render(<TurnEvents events={savedTurnEvents(steps('cancelled'))} place={{ session: 'first', exchange: TWO }} lang="en" live={false} />);
+  const list = view.container.querySelector('details')!;
+  list.open = true;
+  fireEvent(list, new Event('toggle'));
+  expect(view.container.querySelector('[data-approval-state="cancelled"]')?.textContent).toBe('Cancelled by you; no picture was kept');
+  expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();        // that is final
 });
 
 it('sends an edited message in a copy that ends before it, and says where the first version is', async () => {

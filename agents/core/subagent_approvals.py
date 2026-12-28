@@ -45,6 +45,7 @@ _SAID = {
     "failed": "The owner approved it, but it failed when it ran.",
     "refused": "The owner refused it. It did not run. Do not ask for the same thing again.",
     "withdrawn": "The hub withdrew the request before the owner decided. It did not run.",
+    "cancelled": "The owner cancelled it, and no picture was kept. Do not ask for the same thing again.",
     "expired": "Nobody answered in time, so it did not run.",
     "gone": "The request no longer exists; whether it ran is not known.",
 }
@@ -123,6 +124,7 @@ def requests(store: Any, task_ids: Iterable[int]) -> list[dict[str, Any]]:
 
 def _decision(task: Any) -> dict[str, Any]:
     from .autonomy.worker import MACHINE_DECIDERS
+    from .image_cancel import stopped
     from .subagents import card_safe
 
     status = _status(task)
@@ -133,6 +135,8 @@ def _decision(task: Any) -> dict[str, Any]:
     if outcome == "ran" and result is not None and (
             result.get("status") in ("failed", "refused") or result.get("ok") is False):
         outcome = "failed"                       # the handler answered, and says it did nothing
+    if stopped(result) is not None:
+        outcome = "cancelled"                    # H598: taken back or stopped, not refused and not failed
     out = {"task_id": task.id, "title": card_safe(task.title)[:_TITLE_CHARS], "outcome": outcome}
     said = task.human_decision.get("reason") if isinstance(task.human_decision, Mapping) else None
     if outcome in ("refused", "ran", "failed") and isinstance(said, str) and card_safe(said):

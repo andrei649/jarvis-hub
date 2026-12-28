@@ -32,7 +32,7 @@ const TOOL_MARK: Record<ToolEvent['state'], MarkKind> = {
 };
 const STATUS_MARK: Record<string, MarkKind> = {
   blocked: 'seal-open', deferred: 'held', approved: 'seal', running: 'work', done: 'done', failed: 'problem',
-  rejected: 'blocked', quarantined: 'held', expired: 'held',
+  rejected: 'blocked', cancelled: 'held', quarantined: 'held', expired: 'held',
 };
 const PREVIEW = 90;
 
