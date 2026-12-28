@@ -2,7 +2,8 @@
 
 No outbound telemetry at run time is proved by tests/test_no_telemetry_proof.py. Here: the series of
 /metrics cannot be multiplied by a client, no credential is kept in a trace or in the review queue, the
-installation's id is in neither, and nothing sends either away (that needs an owner's decision first)."""
+installation's id is in neither, and nothing sends either away (that needs an owner's decision first). The
+one exception is H282: traces of turns go to a collector that the owner names and switches on."""
 
 import re
 from pathlib import Path
@@ -82,17 +83,27 @@ def test_the_installations_id_is_in_no_metric_and_no_trace(tmp_path, monkeypatch
     metrics.record("GET", "/api/agents", 200, 0.01)
     trace = tracer.get(tracer.record({"text_preview": "hello"}))
     assert str(mine) not in metrics.render() and str(mine) not in str(trace)
-    for module in ("http_metrics", "tracer", "review_queue"):
+    for module in ("http_metrics", "tracer", "review_queue", "trace_history", "trace_export"):
         source = (ROOT / "agents/core/observability" / f"{module}.py").read_text(encoding="utf-8")
         assert "install_id" not in source and "install_identity" not in source, module
 
 
-def test_no_setting_and_no_dependency_offers_to_send_them_away():
-    """Building one starts with the owner's decision and docs/PRIVACY.md, not with a setting."""
+#: H282, whose own acceptance asks for this opt-in. Nothing may join them without the same.
+TRACE_EXPORT = {f"observability.trace_export_{name}" for name in (
+    "enabled", "endpoint", "sample_rate", "content", "max_chars", "environment", "key_name")}
+
+
+def test_no_setting_but_the_traces_of_h282_and_no_dependency_offers_to_send_them_away():
+    """Building one starts with the owner's decision and docs/PRIVACY.md, not with a setting. The traces
+    that H282 asks for are off, wordless and without an address as shipped, and disclosed there."""
     from agents.core.settings_db import DEFAULTS
 
     words = re.compile(r"otlp|opentelemetry|telemetry|statsd|datadog|honeycomb|langfuse|langsmith|(?:trace|metrics)_(?:export|endpoint|upload)", re.I)
-    assert [f"{row['category']}.{row['key']}" for row in DEFAULTS if words.search(f"{row['category']}.{row['key']}")] == []
+    shipped = {f"{row['category']}.{row['key']}": row["value"] for row in DEFAULTS}
+    assert {name for name in shipped if words.search(name)} == TRACE_EXPORT
+    assert [shipped[f"observability.trace_export_{name}"] for name in ("enabled", "endpoint", "content")] == [False, "", "none"]
+    told = (ROOT / "docs/PRIVACY.md").read_text(encoding="utf-8")
+    assert "observability.trace_export_enabled" in told and "off as shipped" in told
     names = re.findall(r"^\s*#?\s*((?:NERVA|JARVIS|OTEL)_[A-Z0-9_]+)=", (ROOT / ".env.example").read_text(encoding="utf-8"), re.M)
     assert names and [name for name in names if words.search(name) or name.startswith("OTEL")] == []
     for listed in ("requirements.txt", "requirements-beta.txt"):

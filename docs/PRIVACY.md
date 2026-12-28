@@ -27,6 +27,28 @@ receive it. Two things people sometimes mistake for telemetry:
 If outbound telemetry is ever added, it will be **opt-in and disclosed here** — never on
 by default.
 
+**Traces to a collector of yours (off as shipped).** You can have Nerva send traces of finished turns
+to an OpenTelemetry collector that you name, for example one on this computer. Nothing is sent until
+`observability.trace_export_enabled` is on and an address is set. What then leaves:
+
+- for the share of the turns that you set (one in ten as shipped, at most 60 a minute): the time and
+  length of the turn, the channel (web, telegram), the agents, the names of the lookups, the models
+  and providers, the tokens, and the cost that the ledger took for each model call;
+- the question and the answer **only** with `observability.trace_export_content` set to `text`. Stored
+  secrets, keys, e-mail addresses, card, phone and personal numbers are masked first, then each text is
+  cut to 500 characters. Names of people and places are not masked;
+- never: the conversation before it, error texts, files, tool arguments and results, or the id of the chat.
+
+A turn in which Frigga, Ultron or Howard took part, one under `NERVA_STRICT_LOCAL`, and one that could
+read history held for this computer goes only to a collector on this computer, and without its words.
+Turns with bank figures or private notes leave no trace at all. A collector on this computer may pass on
+what it gets; that is its own setting. The address must be https unless it is this computer. Each request
+passes the Action Kernel, so the stop switch holds it, and is listed as `trace-export` in the network
+monitor. Safe mode switches the export off.
+
+Without a collector the same facts, never the words, are kept in the data folder (`trace_history/`) for
+fourteen days. `POST /api/traces/clear` and "forget everything" erase them.
+
 **This promise is tested, and here is exactly what the test measures** (0.22):
 `tests/test_no_telemetry_proof.py` boots the real app through its real lifespan, holds a
 real `/chat` turn, and shuts it down, while *counting* every non-loopback socket egress

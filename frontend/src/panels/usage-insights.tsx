@@ -6,6 +6,7 @@
 import React, { useState } from 'react';
 import { counted as inWords, say } from '../romanian/words';
 import { asLive, Card, Row, State, inpS, note, useApi } from '../panel-kit';
+import { apiDownload } from '../api/client';
 import { showDateTime } from '../clock';
 import { MONO } from '../theme/type';
 import { SortTable } from './sort-table';
@@ -20,7 +21,7 @@ const PARTS: Record<string, string> = {
 
 const RECORDS: Record<string, string> = {
   cost_ledger: 'Cost ledger', tool_outcomes: 'How tool calls ended', size_comparison: 'Token estimates against providers’ counts', run_history: 'Agents’ runs', network_ledger: 'Network connections',
-  tool_trail: 'Tool events', traces: 'Traces of turns', computer_watch: 'Watch on memory and disks', hub_parts: 'The hub’s parts',
+  tool_trail: 'Tool events', traces: 'Traces of turns', trace_history: 'History of turns', trace_export: 'Traces sent to a collector', computer_watch: 'Watch on memory and disks', hub_parts: 'The hub’s parts',
 };
 
 const n = (value: number) => value.toLocaleString('en-US');
@@ -149,7 +150,7 @@ function ToolOutcomes({ found }: { found: Outcomes }) {
 }
 
 /** Whether each record these figures are read from is being kept. */
-function Monitoring({ found }: { found: { status: string; records: Kept[] } }) {
+function Monitoring({ found }: { found: { status: string; exported_to?: string; records: Kept[] } }) {
   const bad = found.records.filter((row) => row.status === 'degraded');
   return <section aria-label="Monitoring">
     <h3>Monitoring</h3>
@@ -158,8 +159,27 @@ function Monitoring({ found }: { found: { status: string; records: Kept[] } }) {
     {found.records.map((row) => <Row key={row.name}><span>{RECORDS[row.name] || row.name}: {row.status === 'ok' ? 'working' : say(row.status)}
       {row.detail && <span style={QUIET}> · {row.detail}</span>}</span>
       <span style={{ marginLeft: 'auto' }}>{row.last ? `last ${showDateTime(row.last)}` : row.since ? `since ${showDateTime(row.since)}` : ''}</span></Row>)}
-    <p style={QUIET}>These records stay on this computer. Nerva sends its measurements to no collector.</p>
+    {found.exported_to
+      ? <p style={QUIET}>{`These records stay on this computer, except the traces of turns. They go to ${found.exported_to}, as set under observability in Settings.`}</p>
+      : <p style={QUIET}>These records stay on this computer. Nerva sends its measurements to no collector.</p>}
+    <TraceFile />
   </section>;
+}
+
+/** H282 — the turns of the last fourteen days as an OpenTelemetry file, without what was said. */
+function TraceFile() {
+  const [said, setSaid] = useState('');
+  const failed = (error: any) => { if (error?.name !== 'AbortError') setSaid(`${say('Not downloaded:')} ${error?.body?.error || error?.message || error}`); };
+  const download = () => {
+    setSaid('');
+    apiDownload('/api/admin/traces/export?days=14', 'nerva-traces.jsonl', { admin: true, onRefused: failed })
+      .then(() => setSaid(say('The browser saves the file. Nothing was sent anywhere else.'))).catch(failed);
+  };
+  return <div>
+    <button className="tool-btn" onClick={download}>download the traces of 14 days</button>
+    <p style={QUIET}>What each turn did and cost, as OpenTelemetry JSON lines, without your words or the answers.</p>
+    {said && <p role="status">{said}</p>}
+  </div>;
 }
 
 /** One name, its bar beside the others of its list, and the figure in words. */

@@ -313,7 +313,7 @@ def test_the_state_of_every_record_is_told_and_what_is_wrong_with_it(hub):
     found = hub.monitoring()
     rows = {row["name"]: row for row in found["records"]}
     assert set(rows) == {"cost_ledger", "tool_outcomes", "size_comparison", "run_history", "network_ledger", "tool_trail", "traces",
-                         "computer_watch", "hub_parts"}
+                         "trace_history", "trace_export", "computer_watch", "hub_parts"}
     kept = {name: row["status"] for name, row in rows.items() if name != "hub_parts"}
     assert set(kept.values()) == {"ok"}, rows
     assert found["exported"] is False and rows["tool_outcomes"]["since"][:10] == day()

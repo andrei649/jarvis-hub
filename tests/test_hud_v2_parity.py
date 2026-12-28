@@ -225,6 +225,7 @@ RULES = [
     ("/api/system-map", "observe"),  # H34.7 subsystem-health feed driving the map
     ("/api/health/components", "observe"),
     ("/api/admin/tool-events", "observe"),  # Observe → Logs lazy ToolEventsDisclosure
+    ("/api/admin/traces", "observe"),       # Usage and cost → Insights → Monitoring (H282)
     ("/api/admin/logs", "observe"),         # Observe → Logs (LogsPanel)
     # interop (a2a / mcp client mgmt / webhooks / external write-back + social)
     ("/api/a2a/", "interop"),
@@ -579,6 +580,7 @@ MACHINE_FACING: dict[str, str] = {
         "H031: `nerva model` (agents/cli/model_picker.py) lists and picks a built-in cloud provider's "
         "model; the desktop does the same in the settings rows and the Model Panel",
     "/api/analytics/monitoring": "H047: `nerva monitoring status`; the Usage page reads the same answer inside /api/analytics/insights",
+    "/api/admin/traces/kept": "H282: `nerva traces list` (agents/cli/traces_cmd.py); the Usage page downloads the same turns as a file",
     "/api/curator/list-unmanaged": "H027: owner `nerva curator list-unmanaged`; the panel reads the same from usage",
     "/api/security/dependencies/audit": (
         "H022: admin-guarded OSV lookup for `nerva security [audit]`; the host CLI "

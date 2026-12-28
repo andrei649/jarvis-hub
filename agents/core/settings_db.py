@@ -701,6 +701,15 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="acquisition", key="enabled", value=False, label="Governed capability acquisition", kind="toggle"),
     # The folders of Memory, Local documents, and of the knowledge packs in them.
     dict(category="local_docs", key="folders", value={}, label="Folders of documents that Nerva may read into its search - JSON {\"papers\": \"/full/path\"}; nothing is read before you press index", kind="json"),
+    # H282 - the traces of finished turns, sent to a collector (observability/trace_export.py). Off, and without
+    # a word of the conversation until the owner chooses both. The address and the key's name are checked on write.
+    dict(category="observability", key="trace_export_enabled", value=False, label="Send traces of finished turns to a collector you name (OpenTelemetry): times, agents, models, tokens and cost", kind="toggle"),
+    dict(category="observability", key="trace_export_endpoint", value="", label="Address of the trace collector (https, or http on this computer), such as http://127.0.0.1:4318", kind="text"),
+    dict(category="observability", key="trace_export_sample_rate", value=0.1, label="Share of the turns that is sent (0 = none, 1 = every turn; at most 60 a minute)", kind="number"),
+    dict(category="observability", key="trace_export_content", value="none", label="Words in a sent trace (none = none; text = your question and the answer, with keys and personal numbers masked)", kind="select", opts=["none", "text"]),
+    dict(category="observability", key="trace_export_max_chars", value=500, label="Most characters of a question and of an answer in a sent trace (0-4000)", kind="number"),
+    dict(category="observability", key="trace_export_environment", value="", label="Name of this installation in sent traces, such as home (empty = none)", kind="text"),
+    dict(category="observability", key="trace_export_key_name", value="", label="Name of the stored secret that the trace collector asks for (empty = none)", kind="text"),
     # system
     dict(category="system",  key="log_level",        value="INFO",                label="Log level",          kind="select", opts=["DEBUG","INFO","WARNING","ERROR"]),
     dict(category="system",  key="poll_interval",    value=10,                    label="Poll interval (s)",  kind="number"),
@@ -2384,6 +2393,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             from .quick_commands import configuration_problem
 
             err = configuration_problem(value)
+        if err is None and cat == "observability":
+            from .observability.trace_export import setting_problem as trace_export_problem
+
+            err = trace_export_problem(key, value)
         if err is None and (cat, key) == ("local_docs", "folders"):
             from .local_docs import folders_problem
 

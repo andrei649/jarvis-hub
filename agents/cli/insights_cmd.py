@@ -5,7 +5,8 @@ in, and beside them how agents' runs went, the skills used and how much was lear
 answer as **Usage and cost → Insights** (``GET /api/analytics/insights``).
 
 `nerva monitoring status` (H047): whether the records those figures are read from are being
-kept. Hermes's command of that name shows an export of health data; Nerva exports none.
+kept. Hermes's command of that name shows an export of health data; Nerva exports none,
+and says so when the owner has turns' traces sent to a collector (H282).
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ _PARTS = {"usage": "the cost ledger", "cloud_requests": "the ledger of cloud req
 _RECORDS = {"cost_ledger": "cost ledger", "tool_outcomes": "how tool calls ended",
             "size_comparison": "token estimates against providers' counts", "run_history": "agents' runs",
             "network_ledger": "network connections", "tool_trail": "tool events", "traces": "traces of turns",
+            "trace_history": "history of turns", "trace_export": "traces sent to a collector",
             "computer_watch": "watch on memory and disks", "hub_parts": "the hub's parts"}
 #: The most days and tools printed; --json has all of them.
 SHOWN_DAYS = 31
@@ -204,5 +206,7 @@ def run_monitoring(ns: argparse.Namespace, ctx) -> int:
         ctx.say(f"  {_line(row['status']):<9} {name}" + (f" ({when})" if when else ""))
         if row["detail"]:
             ctx.say(f"            {_line(row['detail'])}")
-    ctx.say("These records stay on this computer: Nerva sends its measurements to no collector.")
+    to = found.get("exported_to")
+    ctx.say(f"These records stay on this computer, except the traces of turns, which go to {_line(to)}." if to
+            else "These records stay on this computer: Nerva sends its measurements to no collector.")
     return 0 if found["status"] == "ok" else 1

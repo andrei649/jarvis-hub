@@ -258,6 +258,8 @@ h skills learn --edit x
 h insights --days 7
 h limits
 h monitoring status
+h traces list --day 2026-12-22 --by-cost
+h traces export --day 2026-12-22 --out traces.jsonl
 h skills publish-target add owner/repo --base main --path skills --key-name github_token
 ! update rollback --offline --yes
 r update repair --check --files --json

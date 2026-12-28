@@ -142,6 +142,7 @@ FORCED_SETTINGS: dict[str, object] = {
     "autonomy.max_subagent_depth": _MORE_LOOSENS,
     "oracle.watch_enabled": _ON_LOOSENS,                   # requests nobody asked for
     "plugins.stark_ga4_enabled": _ON_LOOSENS,
+    "observability.trace_export_enabled": _ON_LOOSENS,      # H282: traces sent to a collector
     "llm.model_catalog_refresh": _ON_LOOSENS,               # H369: a request nobody asked for
     # H378: a higher line, or 0 (never ask), asks before fewer expensive models.
     "llm.cost_confirm_usd_per_mtok": _UNCAPPED_AT_0,

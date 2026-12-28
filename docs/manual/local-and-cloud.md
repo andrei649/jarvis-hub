@@ -12,7 +12,7 @@ Without a key for a provider, every answer is written on this computer. With a k
 
 ## What it does
 
-- **Stays here until you save a key.** Nerva has no servers of its own and reports nothing to anybody. Conversations, memory and settings are files on this computer.
+- **Stays here until you save a key.** Nerva has no servers of its own and reports nothing to anybody, unless you name a [collector for traces](../PRIVACY.md#no-telemetry-no-phone-home) yourself. Conversations, memory and settings are files on this computer.
 - **Asks the model on this computer first**, for most agents. With a provider set up, it answers instead when no local model is running, or when a message is longer than 131,072 tokens, about 100,000 words. Nerva looks for local models when it starts and then every five minutes, and does not ask you when it changes over. It says so once in the conversation, with the setting that stops it.
 - **Shows the rule before you send.** In the list under **To**, beside the name of each agent, stands **Local**, **Auto**, **Claude preferred** or **Cloud only**. Jarvis says **Orchestrated**, and works like **Auto**. Vision and Steve prefer Claude, and take another provider when you have no key for it. Athena uses only a provider.
 - **Keeps some agents here always.** Frigga (family), Ultron (security) and Howard (your archive) never use a provider, whatever the settings say. Without a local model they do not answer.

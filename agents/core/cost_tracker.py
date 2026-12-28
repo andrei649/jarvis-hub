@@ -929,7 +929,7 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         _save_unlocked()
         _remember_unlocked()
         return {"model": model, "locality": locality, "input_tokens": input_tokens,
-                "output_tokens": output_tokens, "cost_usd": call_cost, "priced": priced}
+                "output_tokens": output_tokens, "cost_usd": call_cost, "priced": priced, "day": day}
 
 
 def record(agent_name: str, input_tokens: int, output_tokens: int,

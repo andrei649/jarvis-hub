@@ -1093,6 +1093,7 @@ NOT_MEMORY = {
     "agents/core/extensions/submission.py: broker.quarantine",
     "agents/core/hooks/store.py: audit",
     "agents/core/hub_gateway_updates.py: log",
+    "agents/core/observability/trace_export.py: TRACE_HISTORY",
     "agents/core/hub_update_apply.py: audit",
     "agents/core/kanban/dashboard_api.py: router",
     "agents/core/kernel/__init__.py: KERNEL_METRICS",

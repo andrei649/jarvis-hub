@@ -440,7 +440,42 @@ tool's name, the day, how the calls ended and the short reason are kept, for 400
 
 **Monitoring**, at the end of the page and with `nerva monitoring status`, says whether each of these records is
 being kept, since when, when it was last written, and what to do when it is not. The command exits with 1 when
-something needs a look. Nerva sends its measurements to no collector.
+something needs a look. As shipped, Nerva sends its measurements to no collector.
+
+**What one turn did and cost.** Nerva keeps a line for each turn for fourteen days, also over a restart: the
+agents, models, tokens, times and the amount the cost ledger took for each model call, without your words or the
+answer. To see why last Tuesday was dear, ask for the dearest turns of that UTC day:
+
+```bash
+nerva traces list --day 2026-12-22 --by-cost
+nerva traces export --out turns.jsonl
+```
+
+The second line writes all of them as OpenTelemetry JSON lines; the button under **Monitoring** saves the same
+file. Work outside a turn, such as titles and reviews after a reply, is in `nerva usage` and not here.
+
+**To a tool of your own.** Programs that take OpenTelemetry over HTTP as JSON, such as the OpenTelemetry collector, can
+show these turns as they happen. Nerva's tests use a stand-in for one. This is off until you switch it on and name the address:
+
+```bash
+nerva config set observability.trace_export_endpoint http://127.0.0.1:4318
+nerva config set observability.trace_export_enabled true
+nerva monitoring status
+```
+
+| Setting under `observability` | As shipped | What it does |
+|---|---|---|
+| `trace_export_enabled` | off | sends traces to the address below |
+| `trace_export_endpoint` | empty | the collector; `/v1/traces` is added. https, or http on this computer |
+| `trace_export_sample_rate` | 0.1 | the share of the turns that is sent, 0 to 1; never more than 60 a minute |
+| `trace_export_content` | none | `text` adds your question and the answer, with keys and personal numbers masked |
+| `trace_export_max_chars` | 500 | where each of the two is cut, 0 to 4000 |
+| `trace_export_environment` | empty | a name for this installation, such as `home` |
+| `trace_export_key_name` | empty | the name of a stored secret, sent as `Authorization`. Write the secret as `Basic …`, or the bare key for `Bearer` |
+
+`nerva monitoring status` says how many were sent and left out, and why the last request was not taken. A request
+that fails is tried once more and then given up; the turns stay in the history. What leaves, and what never does, is
+in [Privacy](PRIVACY.md).
 
 ### What cloud models cost, and the daily limit
 

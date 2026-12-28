@@ -1,7 +1,8 @@
 """monitoring.py — is the measuring itself working? (H047)
 
-Hermes has ``hermes monitoring status`` for its export of health data. Nerva exports none: what
-it measures stays on this computer. This says, for each record the insights and the monitor
+Hermes has ``hermes monitoring status`` for its export of health data. Nerva exports none. What it
+measures stays on this computer, except the traces of turns that the owner sends to a collector
+(``trace_export``, off as shipped); ``exported`` and ``exported_to`` say so. This says, for each record the insights and the monitor
 pages are read from, whether it is being kept, since when, when it was last written, and why
 not when it is not. It reads and counts; it repairs nothing and calls nobody.
 
@@ -108,6 +109,31 @@ def _traces(orch) -> dict[str, Any]:
                 detail=f"{kept} turns, at most {limit}; empty after a restart")
 
 
+def _trace_history(orch) -> dict[str, Any]:
+    from agents.core.observability.trace_history import KEEP_DAYS, TRACE_HISTORY
+
+    found = TRACE_HISTORY.health()
+    return _row("trace_history", kept="disk", since=found["since"], last=_iso(found["last"]), problem=found["error"],
+                detail=f"What each turn did and cost, without its words, for {KEEP_DAYS} days")
+
+
+def _trace_export(orch) -> dict[str, Any]:
+    from agents.core.observability.trace_export import status
+
+    found = status(orch)
+    if not found["enabled"]:
+        return _row("trace_export", kept="nowhere", detail="Off. No trace is sent to a collector")
+    told = [f"{found['sent']} sent since the hub started"]
+    told += [f"{found[name]} {words}" for name, words in (
+        ("waiting", "waiting"), ("not_in_the_share", f"left out by the share of {found['rate']:g}"),
+        ("over_the_limit", "over the limit of 60 a minute"), ("kept_here", "kept on this computer"),
+        ("dropped", "not sent")) if found[name]]
+    words = "with the question and the answer" if found["content"] == "text" else "without words"
+    detail = f"To {found['to'] or 'no address'}, {words}. {', '.join(told)}"
+    return _row("trace_export", kept="nowhere", last=_iso(found["last_sent"]), detail=detail,
+                problem=found["problem"] and f"{found['problem'][0].upper()}{found['problem'][1:]}. {detail}")
+
+
 def _computer_watch(orch) -> dict[str, Any]:
     from agents.core import resource_pressure
     from agents.core.observability.tool_events import TOOL_EVENTS
@@ -129,7 +155,8 @@ def _parts(orch) -> dict[str, Any]:
 
 
 _SOURCES = {"cost_ledger": _cost_ledger, "tool_outcomes": _tool_outcomes, "size_comparison": _size_comparison, "run_history": _run_history,
-            "network_ledger": _egress_ledger, "tool_trail": _tool_trail, "traces": _traces,
+            "network_ledger": _egress_ledger, "tool_trail": _tool_trail, "traces": _traces, "trace_history": _trace_history,
+            "trace_export": _trace_export,
             "computer_watch": _computer_watch, "hub_parts": _parts}
 
 
@@ -142,8 +169,11 @@ def monitoring(orch) -> dict[str, Any]:
         except Exception as exc:
             logger.warning("monitoring: %s could not be checked", name, exc_info=True)
             rows.append(_row(name, kept="", problem=f"It could not be checked ({type(exc).__name__}); the hub's log says why"))
+    from agents.core.observability.trace_export import status
+
+    sent = status(orch)
     return {"status": "degraded" if any(row["status"] == "degraded" for row in rows) else "ok",
-            "exported": False, "records": rows}
+            "exported": sent["enabled"] and bool(sent["to"]), "exported_to": sent["to"], "records": rows}
 
 
 __all__ = ["monitoring"]

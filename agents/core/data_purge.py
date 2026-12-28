@@ -901,6 +901,10 @@ def _forget_in_flight(orch, mem, *, erasing: bool) -> None:
         queue = getattr(orch, "__dict__", {}).get("_after_turn")
         if queue is not None:
             queue.discard()
+    if orch is not None:
+        from .observability.trace_export import forget as drop_waiting_traces
+
+        drop_waiting_traces(orch)
     if hasattr(orch, "_recall_purged"):
         orch._recall_purged(erasing=erasing)
 
@@ -962,12 +966,13 @@ def purge_data(source_root: Optional[str] = None, *, backup_first: bool = True,
     from .artifact_store import BinaryArtifactStore
     from .observability.egress_monitor import EGRESS_MONITOR
     from .observability.tool_stats import TOOL_STATS
+    from .observability.trace_history import TRACE_HISTORY
     from .token_calibration import CALIBRATION
     # The egress ledger's write-behind queue must not put back what this erases: events
     # recorded before the forget are dropped and the writer stays off the file until done.
     # The counts of tool calls (H047) and of tokens (H048) are written behind too.
     with (BinaryArtifactStore(root).forget(), EGRESS_MONITOR.forgetting(root), TOOL_STATS.forgetting(root),
-          CALIBRATION.forgetting(root)):
+          CALIBRATION.forgetting(root), TRACE_HISTORY.forgetting(root)):
 
         if backup_first:
             # AUDIT-2c. Three deliberate changes from the old call, each closing a way the

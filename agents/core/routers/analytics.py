@@ -8,6 +8,8 @@ Covers the observability read surface across four address spaces:
 * `/api/cost` — estimated $ cost per agent + per day off the tracer (H10.24).
 * `/api/traces/*` — the H9.2 Trace Explorer (list / get / clear) over the
   in-memory trace ring buffer.
+* `/api/admin/traces/*` — the turns of the last fourteen days, without their words, as
+  rows and as an OpenTelemetry file (H282).
 * `/api/reflection/*` — nightly reflection status + manual trigger (H5.15).
 
 Orchestrator-only: every handler reads its subsystem off the live orchestrator
@@ -20,8 +22,10 @@ import asyncio
 import contextlib
 import json as _json
 import sqlite3
+from datetime import date
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from agents.core.app_state import get_orch
@@ -156,7 +160,8 @@ async def get_turn_limits():
 async def get_monitoring():
     """H047 — is the measuring itself working? For each record the figures are read from: kept
     or not, since when, when last written, and what is wrong with it
-    (``observability/monitoring.py``). Read-only; nothing of it leaves this computer."""
+    (``observability/monitoring.py``). Read-only; asking sends nothing anywhere. ``exported_to``
+    names the collector that turns' traces are sent to, "" for none (H282)."""
     from agents.core.observability.monitoring import monitoring
 
     orch = get_orch()
@@ -500,7 +505,10 @@ async def get_trace(trace_id: str):
 
 @router.post("/api/traces/clear", dependencies=[Depends(admin_guard)])
 async def clear_traces():
-    """Flush all traces from the in-memory ring buffer."""
+    """Erase the traces: the ring buffer, the kept history and what waits for a collector."""
+    from agents.core.observability import trace_export
+    from agents.core.observability.trace_history import TRACE_HISTORY
+
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
@@ -508,4 +516,56 @@ async def clear_traces():
     if tracer is None:
         return nocache_json({"error": "tracer not available"}, status_code=503)
     tracer.clear()
+    trace_export.forget(orch)
+    try:
+        await asyncio.to_thread(TRACE_HISTORY.clear)
+    except OSError as exc:
+        return error_json(exc, 500, "the kept traces could not be erased", extra={"ok": False})
     return nocache_json({"ok": True})
+
+
+def _asked_day(day: str) -> str:
+    """*day* as an ISO date, "" for none; 422 for anything else."""
+    try:
+        if day and date.fromisoformat(day).isoformat() != day:
+            raise ValueError(day)
+    except ValueError:
+        raise HTTPException(422, "day: expected a date such as 2026-12-31") from None
+    return day
+
+
+@router.get("/api/admin/traces/kept", dependencies=[Depends(admin_guard)])
+async def kept_traces(days: int = Query(14, ge=1, le=14), day: str = Query("", max_length=10),
+                      limit: int = Query(50, ge=1, le=500), by_cost: bool = False):
+    """H282 — what each turn of one UTC ``day``, or of the last ``days``, did and cost, newest or
+    dearest first: agents, models, tokens, times and the cost ledger's amount for each call. They
+    are kept fourteen days, over a restart, without the question or the answer. ``turns`` and
+    ``cost_usd`` are of all of them, not only of those shown."""
+    from agents.core.observability.trace_history import TRACE_HISTORY
+
+    asked = _asked_day(day)
+
+    def read() -> dict:
+        rows = list(TRACE_HISTORY.rows(days, asked))
+        shown = sorted(rows, key=lambda row: -row["cost_usd"]) if by_cost else rows
+        return {"turns": len(rows), "cost_usd": round(sum(row["cost_usd"] for row in rows), 6),
+                "unpriced_calls": sum(int(row.get("unpriced_calls", 0)) for row in rows), "traces": shown[:limit]}
+
+    try:
+        return nocache_json(await asyncio.to_thread(read))
+    except OSError as exc:
+        return error_json(exc, 500, "the kept traces could not be read")
+
+
+@router.get("/api/admin/traces/export", dependencies=[Depends(admin_guard)])
+async def export_traces(days: int = Query(14, ge=1, le=14), day: str = Query("", max_length=10)):
+    """H282 — the same turns as a file of OpenTelemetry JSON lines, one trace a line, which a
+    collector's file receiver reads. No words of a conversation, and nothing leaves this computer
+    but the answer to this request."""
+    from agents.core.observability import trace_export
+    from agents.core.observability.trace_history import TRACE_HISTORY
+
+    rows = await asyncio.to_thread(lambda: list(TRACE_HISTORY.rows(days, _asked_day(day))))
+    name = f"nerva-traces-{day or f'{days}-days'}.jsonl"
+    return StreamingResponse(trace_export.lines(rows), media_type="application/x-ndjson", headers={
+        "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="{name}"', "X-Nerva-Traces": str(len(rows))})

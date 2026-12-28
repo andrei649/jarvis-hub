@@ -250,6 +250,7 @@ _CONSENT = frozenset().union(
     _names("acquisition", "enabled"), _names("ambient", "enabled"), _names("system", "log_to_file"),
     _names("autonomy", "allow_agent_scheduling earned_autonomy_enabled night_shift subagent_worktrees "
                        "worktree_auto_reclaim tech_scout_enabled company_tick_seconds"),
+    _names("observability", "trace_export_enabled trace_export_sample_rate trace_export_content trace_export_max_chars"),
     _names("retention", "artifact_ttl_days enabled conversation_ttl_days audit_ttl_days ingestion_ttl_days "
                         "min_interval_hours vacuum_after_prune min_vacuum_interval_days"),
     _names("pets", "image_backend"),
@@ -264,6 +265,7 @@ _MACHINE = frozenset().union(
                   "execute_code_image execute_code_mode execute_code_project_root execute_code_env_passthrough "
                   "project_dir tool_result_context_window"),
     _names("local_docs", "folders"),
+    _names("observability", "trace_export_endpoint trace_export_environment trace_export_key_name"),
     _names("voice", "piper_model_dir stt_command_provider wyoming_enabled wyoming_port"),
     _names("security", "sandbox_temp_dir"),
     _names("memory", "vector_backend provider_consent"),

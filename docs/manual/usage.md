@@ -1,10 +1,10 @@
 ---
 summary: How many tokens Nerva used, what it cost, how much was answered on this computer, and a daily limit for paid models.
 pages: /v2/console/usage, /v2/console/provider-quota, /v2/console/context-meter, /v2/console/sessions, /v2/chat
-commands: nerva usage, nerva insights, nerva sessions stats, nerva config set
-settings: llm.daily_cost_cap_usd, llm.cost_confirm_usd_per_mtok
+commands: nerva usage, nerva insights, nerva traces list, nerva traces export, nerva sessions stats, nerva config set
+settings: llm.daily_cost_cap_usd, llm.cost_confirm_usd_per_mtok, observability.trace_export_enabled
 variables: NERVA_BUDGET_MAX_TOKENS, NERVA_BUDGET_MAX_WALL_SECONDS
-tests: tests/test_h220_usage.py, tests/test_h417_learning_insights.py, tests/test_daily_spend.py, tests/test_daily_spend_routing.py, tests/test_cost_measurement_and_cap.py, tests/test_h002_turn_usage.py, frontend/src/test/daily-spend.test.tsx, frontend/src/panels/usage.test.tsx
+tests: tests/test_h220_usage.py, tests/test_h417_learning_insights.py, tests/test_daily_spend.py, tests/test_daily_spend_routing.py, tests/test_cost_measurement_and_cap.py, tests/test_h002_turn_usage.py, tests/test_h282_trace_export.py, frontend/src/test/daily-spend.test.tsx, frontend/src/panels/usage.test.tsx
 ---
 # What it used, and what it cost
 
@@ -16,6 +16,7 @@ Nerva writes down each request to a model: which one, how many tokens went in an
 - **Shows one conversation.** `/usage` in a chat adds it up.
 - **Shows a day, in dollars.** `nerva usage` has a line for each model at a provider. In the app it is **Settings → Models → Provider quota → Daily spend**, with **Requests to cloud providers**.
 - **Shows a longer time.** **Home → Usage and cost** begins with **Insights** for up to a year: tokens and cost by model, the tools, the hours when you write, and for each agent how often it finished without an error and how long it took.
+- **Shows what each turn cost.** `nerva traces list --by-cost` names the dearest turns of the last 14 days, with their agents and models, without what was said. You can also have them sent to an OpenTelemetry tool of your own; that is off as shipped.
 - **Shows how much stayed here.** On the same page, **Where it ran** compares this computer and the providers, by tokens and by cost.
 - **Keeps a daily limit.** Before a request leaves, Nerva sets aside the most that it can cost. If that does not fit any more, the request is not sent. An agent that may use a local model answers with that instead, and the app says so.
 - **Asks before a dear model.** One whose answers cost 40 dollars or more for a million tokens has to be confirmed when you choose it.
@@ -63,5 +64,6 @@ nerva chat -c "/usage"
 
 - [What cloud models cost, and the daily limit](../USER_GUIDE.md#what-cloud-models-cost-and-the-daily-limit)
 - [What you use Nerva for, in figures](../USER_GUIDE.md#what-you-use-nerva-for-in-figures)
+- [What one turn did and cost, and traces for a tool of your own](../USER_GUIDE.md#what-you-use-nerva-for-in-figures)
 - [What leaves this computer](local-and-cloud.md)
 - [What fills the model's window](../SESSION_COMMANDS.md#context--what-fills-the-models-window)

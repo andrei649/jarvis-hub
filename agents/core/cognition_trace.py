@@ -85,6 +85,9 @@ def _turn_cost(orch, agent_id, text, synthesized) -> dict:
 
 def update_cognition(orch, text, intent, plugin_data, synthesized,
                      t_classify, t_route, t_plugin, t_synthesize):
+    """Stamp ``orch.last_cognition`` and record the turn's trace; the trace with its id, or None
+    when none was kept."""
+    kept = None
     from core.router import INTENT_RULES
     scoring = []
     for kw in intent.context.get("keywords_found", []):
@@ -194,6 +197,7 @@ def update_cognition(orch, text, intent, plugin_data, synthesized,
                 try:
                     trace_id = orch.tracer.record(trace_dict)
                     trace_dict["id"] = trace_id
+                    kept = trace_dict
                     q = orch.quality.record(trace_dict)
                     trace_dict["quality"] = q
                     # H21.1: anti-sycophancy axis (gated; master OFF = no-op).
@@ -226,6 +230,8 @@ def update_cognition(orch, text, intent, plugin_data, synthesized,
                 except Exception:
                     logger.debug("quality scoring skipped", exc_info=True)
             else:
-                orch.tracer.record(trace_dict)
+                trace_dict["id"] = orch.tracer.record(trace_dict)
+                kept = trace_dict
     except Exception as _te:
         logger.debug(f"tracer.record skipped: {_te}")
+    return kept

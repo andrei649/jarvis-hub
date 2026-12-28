@@ -635,7 +635,8 @@ def _joined_metered(earlier: dict | None, last: dict) -> dict:
         return last
     return {**last, **{key: earlier[key] + last[key] for key in ("input_tokens", "output_tokens")},
             "cost_usd": round(earlier["cost_usd"] + last["cost_usd"], 6),
-            "priced": earlier["priced"] and last["priced"]}
+            "priced": earlier["priced"] and last["priced"],
+            "rows": [*earlier.get("rows", ()), *last.get("rows", ())]}
 
 
 def _owner_hook_turn_started(text, channel, session_id) -> dict:
@@ -4740,10 +4741,13 @@ class Orchestrator:
         from agents.core import cost_tracker
 
         metered = nothing = None
+        taken_rows = []                         # H282: what each call cost, for the turn's trace
         for row in rows:
             given = dict(row)
             if "unanswered" in given:           # H370: made in ``_answer_rows``
                 nothing = Orchestrator._write_unanswered(given)
+                if not given["held"]:
+                    taken_rows += [{**nothing, "agent": given["agent_name"]}] * given["unanswered"]
                 continue
             agent, inputs, outputs = (given.pop(key) for key in ("agent_name", "input_tokens", "output_tokens"))
             try:
@@ -4753,7 +4757,13 @@ class Orchestrator:
                 logger.debug("cost record skipped", exc_info=True)
                 taken = None
             metered = _joined_metered(metered, taken or _unmetered_call(inputs, outputs))
-        return metered or nothing
+            endpoint = given.get("endpoint")
+            taken_rows.append({
+                **(taken or _unmetered_call(inputs, outputs) | {"model": given.get("model")}),
+                "agent": agent, "route": given.get("route"), "provider_usage": given.get("provider_usage"),
+                "provider": endpoint if isinstance(endpoint, str) else endpoint[0] if endpoint else ""})
+        whole = metered or nothing
+        return whole and {**whole, "rows": taken_rows}
 
     @staticmethod
     def _write_unanswered(row: dict) -> dict:
@@ -5795,7 +5805,7 @@ class Orchestrator:
 
     def _update_cognition(self, text, intent, plugin_data, synthesized, t_classify, t_route, t_plugin, t_synthesize):
         """Build + persist the per-turn cognition trace (delegates to cognition_trace, CLN-2)."""
-        cognition_trace.update_cognition(
+        return cognition_trace.update_cognition(
             self, text, intent, plugin_data, synthesized,
             t_classify, t_route, t_plugin, t_synthesize)
 
@@ -7901,6 +7911,7 @@ class Orchestrator:
 
         sid, plan = self.session_id, take_plan_turn()
         meters = None if turn_meter() is None else dict(turn_meter())
+        ended = time.time()
 
         def hand_over():
             _active_session.set(sid)
@@ -7929,6 +7940,21 @@ class Orchestrator:
                 await asyncio.wait({bill})
             await asyncio.to_thread(self._record_interactions, text, responses, synthesized, route_name, channel)
 
+        billed = (meters or {}).get("_turn_bill")   # each part of the bill as the ledger took it, once it did
+
+        async def trace():
+            from .observability import trace_export
+
+            kept = self._update_cognition(text, intent, plugin_data, synthesized, *timings)
+            if not isinstance(kept, dict):
+                return
+            parts = self._last_metered_calls if billed is None else billed
+            await trace_export.after_turn(              # H282
+                self, kept, [row for part in list(parts.values()) for row in (part or {}).get("rows", ())],
+                question=text, answer=synthesized, contributors=contributors, ended=ended, channel=channel,
+                agents=[name for name in responses if name] if isinstance(responses, dict) else [responder_id or ""],
+                lookups=plugin_data or (), failed=failed, latencies=dict(self._last_latencies))
+
         return [
             ("turn", hand_over),
             ("title", lambda: Orchestrator._open_turn_title(self, contributors)),
@@ -7940,7 +7966,7 @@ class Orchestrator:
             ("persona", lambda: self._nudge_persona_after_turn(responder_id, synthesized)),
             ("living memory", lambda: self._record_living_memory_after_turn(
                 user_text=text, assistant_text=synthesized, responder_id=responder_id, channel=channel)),
-            ("trace", lambda: self._update_cognition(text, intent, plugin_data, synthesized, *timings)),
+            ("trace", trace),
         ]
 
     async def complete_selected_image_turn(
@@ -9787,6 +9813,9 @@ class Orchestrator:
         cache_close = getattr(cache, "close", None)
         if cache_close is not None:
             await bounded(cache_close(), CLOSE_STEP_BUDGET, "context cache close")
+        from .observability import trace_export
+
+        await bounded(trace_export.aclose(self), CLOSE_STEP_BUDGET, "trace export close")   # H282
         # AUD-18: drain the pooled per-plugin HTTP clients (PluginHTTPClient registry).
         from . import http_client as _http_client
 
