@@ -757,7 +757,8 @@
           },
           "patch": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "V4A text for the file in path alone: another file, an added, deleted or moved one is refused."
           },
           "patches": {
             "type": "array",
