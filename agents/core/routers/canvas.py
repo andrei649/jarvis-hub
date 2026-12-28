@@ -334,7 +334,7 @@ def _preview_of(reading: chat_files.Reading, asked: tuple[int, int | None] | Non
             start, end = units.bytes_of(number, number)
             text = raw[start:end].decode("utf-8")
             heading = text.partition("\n")[0] if units.unit in ("sheet", "slide") else ""
-            label = heading.removeprefix("## ").removeprefix("Sheet: ") or f"{units.unit.capitalize()} {number}"
+            label = " ".join(heading.removeprefix("## ").removeprefix("Sheet: ").split())[:200].strip() or f"{units.unit.capitalize()} {number}"
             parts.append((number, label, text))
     if offset and offset >= len(parts[0][2]):
         raise ValueError("the text ends before that place")

@@ -1591,7 +1591,7 @@ class FileTools:
                     page = {"ok": True, "path": str(target),
                             **_line_page(handle, *window, budget=limit, **line_format),
                             "size": size}
-                if not raw and "\x00" in page["content"]:
+                if not raw and _no_text(target, page["content"]):
                     page["not_text"] = _NOT_TEXT
                 if self._is_spill(target):
                     page["tainted"] = True
@@ -1607,7 +1607,7 @@ class FileTools:
                     data = handle.read(limit)
             page = {"ok": True, "path": str(target), **_page(data, offset=offset, total=size),
                     "size": size}
-            if not raw and b"\x00" in data:
+            if not raw and _no_text(target, page["content"]):
                 page["not_text"] = _NOT_TEXT
             if self._is_spill(target):
                 page["tainted"] = True
@@ -2562,8 +2562,12 @@ class FileTools:
 
 
 #: Said beside a page of a file that is no text and no document Nerva knows.
-_NOT_TEXT = ("this file is not UTF-8 text: the content is its bytes read as letters, not words it holds. A text "
-             "file in another encoding has to be saved as UTF-8 first")
+_NOT_TEXT = ("this file is not UTF-8 text: the content is its bytes read as letters, so letters in it are wrong or "
+             "missing. A text file in another encoding has to be saved as UTF-8 first")
+
+
+def _no_text(target: Path, content: str) -> bool:
+    return "\x00" in content or "\ufffd" in content and document_reading.not_utf8(target)
 
 
 def _unsupported(why: document_reading.Unsupported) -> dict:

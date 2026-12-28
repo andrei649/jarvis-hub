@@ -84,6 +84,7 @@ REFUSED = {
     "show.ppt": (docs.old_office("PowerPoint Document"),
                  f"this is a PowerPoint file of the old format, which Nerva does not read: {OLD} .pptx"),
     "locked.docx": (docs.locked_office(), "this file is protected with a password"),
+    "locked.xls": (docs.locked_office(), "save it as .xlsx without a password"),
     "locked.pdf": (samples.build_encrypted_pdf(), "protected with a password"),
     "show.pptm": (docs.pptx(docs.slide("A")), "this is a PowerPoint file with macros"),
     "deck.numbers": (docs.zipped({"Index/Document.iwa": b"\x00"}),
@@ -296,6 +297,59 @@ async def test_nothing_of_a_sheet_a_notebook_or_a_text_is_dropped_without_a_word
                       "</office:master-styles></office:s>"}))
     assert odt["content"] == "1 Start\nBody" and odt["visual_content"]["images"] == 1
     assert odt["coverage_warning"]["headers_footers"] == 1
+
+
+async def test_the_cells_of_a_workbook_say_what_they_hold_as_other_programs_write_them(tmp_path):
+    """Formulas saved without a result (as openpyxl writes them), long numbers, and hours that go past a day."""
+    read = tool(tmp_path)
+    styles = (f'<styleSheet xmlns="{samples.S_NS}"><numFmts><numFmt numFmtId="164" formatCode="[h]:mm;@"/></numFmts><cellXfs>'
+              '<xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="46"/><xf numFmtId="20"/></cellXfs></styleSheet>')
+    cells = ('<c r="A1"><f>B1*2</f><v></v></c><c r="B1"><v>1234567890123456</v></c><c r="C1" s="1"><v>1.25</v></c>'
+             '<c r="D1" s="2"><v>2.0001157407407407</v></c><c r="E1" s="3"><v>0.25</v></c><c r="F1" t="str"><f>""</f><v></v></c>'
+             '<c r="G1"><v>7</v></c>')
+    book = docs.changed(samples.build_xlsx({"S": [["a"]]}), {
+        "xl/styles.xml": styles, "xl/drawings/drawing1.xml": "<d><sp><txBody/></sp></d>",
+        "xl/worksheets/sheet1.xml": f'<worksheet xmlns="{samples.S_NS}"><sheetData><row r="1">{cells}</row></sheetData></worksheet>'})
+    (tmp_path / "hours.xlsx").write_bytes(book)
+    out = await read("hours.xlsx")
+    assert "| =B1*2 | 1234567890123456 | 30:00 | 48:00:10 | 06:00 |  | 7 |" in out["content"], out["content"]
+    assert out["coverage_warning"]["detail"] == "Not in the content: 1 result of a formula and 1 text box."
+
+
+async def test_a_damaged_part_beside_the_text_does_not_take_the_text_away(tmp_path):
+    read = tool(tmp_path)
+    broken = docs.changed(samples.build_xlsx({"S": [["kept"]]}), {"xl/styles.xml": "<broken", "xl/comments1.xml": "<broken"})
+    deck = docs.changed(docs.pptx(docs.slide("Kept")), {"ppt/comments/comment1.xml": "<broken"})
+    text = docs.zipped({"content.xml": '<d xmlns:text="urn:x"><text:text><text:p>kept</text:p></text:text></d>', "styles.xml": "<broken"})
+    for name, data in (("a.xlsx", broken), ("a.pptx", deck), ("a.odt", text)):
+        (tmp_path / name).write_bytes(data)
+        out = await read(name)
+        assert out["ok"] is True and "kept" in out["content"].lower()
+        assert name == "a.odt" or out["coverage_warning"]["comments"] == 1
+
+
+async def test_the_comments_of_an_opendocument_file_are_told_apart_from_its_text(tmp_path):
+    read = tool(tmp_path)
+    names = 'xmlns:office="urn:o" xmlns:table="urn:t" xmlns:text="urn:x" xmlns:dc="urn:c"'
+    said = "<office:annotation><dc:creator>A. Reader</dc:creator><text:p>too long?</text:p></office:annotation>"
+    (tmp_path / "a.odt").write_bytes(docs.zipped({
+        "content.xml": f"<d {names}><office:text><text:p>Thirty{said} days</text:p></office:text></d>"}))
+    assert (await read("a.odt"))["content"] == "Thirty [comment: too long?] days"
+    (tmp_path / "a.ods").write_bytes(docs.zipped({"content.xml": (
+        f'<d {names}><table:table table:name="S"><table:table-row><table:table-cell>{said}<text:p>30</text:p>'
+        "</table:table-cell></table:table-row></table:table></d>")}))
+    assert (await read("a.ods"))["coverage_warning"]["comments"] == 1
+
+
+async def test_a_text_in_another_encoding_says_that_its_letters_are_wrong(hub):  # noqa: F811
+    (hub.mine / "old.txt").write_bytes("Preț: 12 lei\n".encode("cp1250", "replace") + "caf\xe9\n".encode("latin-1"))
+    (hub.mine / "marked.txt").write_text("a \ufffd that the file holds\n", encoding="utf-8")
+    read = tool(hub.mine)
+    for more in ({}, {"line_limit": 5}):
+        assert "not UTF-8 text" in (await read("old.txt", **more))["not_text"]
+        assert "not_text" not in await read("marked.txt", **more)
+    assert say(hub, new_chat(hub, "h444-letters"), f"Read @file:{hub.mine / 'old.txt'}").status_code == 200
+    assert "old.txt — not UTF-8 text" in told(hub)
 
 
 async def test_files_that_nerva_makes_come_back_whole_and_without_a_warning(tmp_path):

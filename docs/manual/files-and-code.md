@@ -12,7 +12,7 @@ Nerva can work in folders of yours: look for something, change a file, run the t
 
 ## What it does
 
-- **Reads and searches** in the folders you name, the text of PDF, Office and other documents too ([Documents](documents.md)). Files that look like they hold a password or a key are left out.
+- **Reads and searches** in the folders you name. It reads the text of PDF, Office and other documents too ([Documents](documents.md)); a search looks into text files only. Files that look like they hold a password or a key are left out.
 - **Changes files**: writes one, replaces a passage or deletes one, each after your yes. A passage that stands in more than one place, or that is only similar to what the model remembers, is not replaced: the model hears where it stands and looks again. The text from before is kept, and you can [take a change back](tasks-and-approvals.md).
 - **Runs a command** in a folder you name, after your yes. The request says in words what the command would do, such as "High risk: recursive delete". A few commands, such as erasing a whole disk, are refused whoever approves them.
 - **Runs commands where you choose**: on this computer, in a container without your files and without the internet, or on a machine you reach over SSH. You choose it under **Build → Execution targets**, and each request names the place. **limits…** there says how long a command may take, and how much memory and disk it may use. **Keep a session** gives the container a folder that stays from one command to the next.

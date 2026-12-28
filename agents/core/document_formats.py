@@ -202,25 +202,45 @@ def _append_sheet_stream(
 
 
 def _count_elements(archive: ZipMemberReader, folder: str, tag: str) -> int:
-    """How many *tag* elements the XML parts directly in *folder* hold (comments, mostly)."""
-    return sum(1 for name in archive.names()
-               if name.startswith(folder) and name.endswith(".xml") and "/" not in name[len(folder):]
-               for node in _safe_xml(archive.read(name)).iter() if _local_name(node.tag) == tag)
+    """How many *tag* elements the XML parts directly in *folder* hold (comments, mostly). A damaged part that
+    is named for them counts as one, and does not keep the rest of the document from being read."""
+    count = 0
+    for name in archive.names():
+        if name.startswith(folder) and name.endswith(".xml") and "/" not in name[len(folder):]:
+            try:
+                count += sum(1 for node in _safe_xml(archive.read(name)).iter() if _local_name(node.tag) == tag)
+            except Exception:  # noqa: BLE001 - whatever is wrong with it, the text stands elsewhere
+                count += "comment" in name
+    return count
+
+
+#: Hours, minutes or seconds that go on past a day, a clock or an hour: the totals of a timesheet.
+_ELAPSED = re.compile(r"\[(?:h+|m+|s+)\]", re.IGNORECASE)
+
+
+def _elapsed_text(raw: str) -> str:
+    try:
+        seconds = round(float(raw) * 86_400)
+    except (ValueError, OverflowError):
+        return raw
+    minutes, rest = divmod(abs(seconds), 60)
+    return f"{'-' if seconds < 0 else ''}{minutes // 60:02d}:{minutes % 60:02d}" + (f":{rest:02d}" if rest else "")
 
 
 def _xlsx_formats(archive: ZipMemberReader) -> list[str]:
-    """How each cell style shows a number: as a date, a time, a percentage, or as it is."""
+    """How each cell style shows a number: as a date, a time, elapsed hours, a percentage, or as it is."""
     from .workspace.extract import _classify_format, _format_kind
 
     if not archive.has("xl/styles.xml"):
         return []
-    custom: dict[int, str] = {}
+    custom: dict[int, str] = {46: "elapsed"}      # built in: [h]:mm:ss
     styles: list[str] = []
     for group in _safe_xml(archive.read("xl/styles.xml")):
         if _local_name(group.tag) == "numFmts":
             for item in group:
                 if str(item.get("numFmtId", "")).isdigit():
-                    custom[int(item.get("numFmtId"))] = _classify_format((item.get("formatCode") or "")[:255])
+                    code = (item.get("formatCode") or "")[:255]
+                    custom[int(item.get("numFmtId"))] = "elapsed" if _ELAPSED.search(code) else _classify_format(code)
         elif _local_name(group.tag) == "cellXfs":
             styles = [str(item.get("numFmtId") or "0") for item in group if _local_name(item.tag) == "xf"]
     return [_format_kind(int(number), custom) if number.isdigit() else "" for number in styles]
@@ -246,7 +266,10 @@ def _extract_xlsx(
                 if _local_name(si.tag) != "si":
                     continue
                 shared.append(_truncate_utf8(_rich_text(si), cell_cap))
-        formats = _xlsx_formats(archive)
+        try:
+            formats = _xlsx_formats(archive)
+        except Exception:  # noqa: BLE001 - without its styles a workbook still gives its text and plain numbers
+            formats = []
         epoch_1904 = False
 
         rels: dict[str, str] = {}
@@ -295,7 +318,8 @@ def _extract_xlsx(
                 return _truncate_utf8(_rich_text(inline), cell_cap) if inline is not None else ""
             v_node = next((n for n in cell if _local_name(n.tag) == "v"), None)
             raw_v = (v_node.text or "") if v_node is not None else ""
-            if v_node is None:
+            # Excel keeps an empty result as a string; other programs write an empty value for "not computed".
+            if v_node is None or not raw_v.strip() and c_type != "str":
                 formula = next((n for n in cell if _local_name(n.tag) == "f"), None)
                 if formula is None:
                     return ""
@@ -312,8 +336,11 @@ def _extract_xlsx(
             if c_type in ("", "n"):
                 style = cell.attrib.get("s", "0")
                 kind = formats[int(style)] if style.isdigit() and int(style) < len(formats) else ""
-                # A stored binary fraction (0.30000000000000004) reads as the number it stands for.
-                if kind or len(raw_v) > 15 or "e" in raw_v.lower():
+                if kind == "elapsed":
+                    return _elapsed_text(raw_v)
+                # A stored binary fraction (0.30000000000000004) reads as the number it stands for. A long
+                # whole number keeps its digits: it can be the number of an order or an account.
+                if kind or "." in raw_v and len(raw_v) > 15 or "e" in raw_v.lower():
                     return _number_text(raw_v, kind, epoch_1904)
             return raw_v
 
@@ -380,6 +407,7 @@ def _extract_xlsx(
                 break
         left_out["comments"] = _count_elements(archive, "xl/", "comment") + _count_elements(
             archive, "xl/comments/", "comment")
+        left_out["text_boxes"] = _count_elements(archive, "xl/drawings/", "txBody")
         images = sum(1 for name in archive.names() if name.startswith("xl/media/"))
         charts = sum(1 for name in archive.names() if re.fullmatch(r"xl/charts/chart\d*\.xml", name))
 
@@ -408,6 +436,8 @@ def _odf_inline_text(elem: XmlNode) -> str:
             parts.append("\t")
         elif lname == "line-break":
             parts.append("\n")
+        elif lname == "annotation":
+            parts.append(f" [comment: {' '.join(_odf_inline_text(p) for p in node if _local_name(p.tag) == 'p')}]")
         else:
             if node.text:
                 parts.append(node.text)
@@ -510,7 +540,10 @@ def _extract_odf(
         if not archive.has("content.xml"):
             return None
         root = _safe_xml(archive.read("content.xml"))
-        styles = _safe_xml(archive.read("styles.xml")) if archive.has("styles.xml") else ()
+        try:
+            styles = _safe_xml(archive.read("styles.xml")) if archive.has("styles.xml") else ()
+        except Exception:  # noqa: BLE001 - it holds only the margins of the pages
+            styles = ()
     margins = sum(1 for page in styles if _local_name(page.tag) == "master-styles" for part in page.iter()
                   if _local_name(part.tag) in ("header", "footer") and "".join(part.itertext()).strip())
 
@@ -520,7 +553,7 @@ def _extract_odf(
         used = 0
         row_total = 0
         stopped: str | None = None
-        left_out: dict[str, int] = {}
+        left_out: dict[str, int] = {"comments": sum(1 for el in root.iter() if _local_name(el.tag) == "annotation")}
         mostly: list[int] = []
         for idx, tbl in enumerate(tables, 1):
             if clock() - started > max_seconds:
@@ -1264,7 +1297,7 @@ def _extract_pptx(
             pres = _safe_xml(archive.read("ppt/presentation.xml"))
             for elem in pres.iter():
                 if _local_name(elem.tag) == "sldSz":
-                    slide_area = float(elem.get("cx") or 0) * float(elem.get("cy") or 0)
+                    slide_area = _pptx_extent(elem, "sldSz")
                 if _local_name(elem.tag) == "sldId":
                     rid = ""
                     for attr_k, attr_v in elem.attrib.items():

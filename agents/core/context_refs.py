@@ -168,6 +168,7 @@ def _read_lines(handle, start: int, end: int, budget: int) -> tuple[str, int]:
 
 
 def _attach_one(scope, raw: str, start: int | None, end: int | None, budget: int) -> tuple[dict | None, str | None]:
+    from .document_reading import not_utf8
     from .file_tools import FileScopeError
 
     label = _label(raw, start, end)
@@ -222,6 +223,8 @@ def _attach_one(scope, raw: str, start: int | None, end: int | None, budget: int
     record["text"] = text
     said = [f"cut to {record['bytes']} bytes"] if cut else []
     said += document.notes if document else []
+    if document is None and "\ufffd" in text and not_utf8(path):
+        said.append("not UTF-8 text: letters in it are wrong or missing")
     return record, f"{label} — {'; '.join(said)}" if said else None
 
 

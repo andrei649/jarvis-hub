@@ -14,6 +14,7 @@ Parsing itself is in :mod:`agents.core.local_docs` and :mod:`agents.core.documen
 
 from __future__ import annotations
 
+import codecs
 import io
 import re
 import zipfile
@@ -104,8 +105,9 @@ def detect(name: str, data: bytes) -> str:
         return ".rtf"
     if data.startswith(_OLE):
         if ending in ZIPPED or _LOCKED in data:
+            better = ending if ending in ZIPPED else _OTHERS.get(ending, ("", _WORD))[1]
             raise Unsupported(ending, "this file is protected with a password, or is an Office file of the old format "
-                                      f"under a new name: {_save_as(ending if ending in ZIPPED else _WORD)} without a password")
+                                      f"under a new name: {_save_as(better)} without a password")
         what, better = _OTHERS.get(ending, ("an Office file of the old format, or a file of another program", ".docx, .xlsx or .pptx"))
         raise Unsupported(ending, f"this is {what}, which Nerva does not read: {_save_as(better)}")
     if data.startswith(_ZIP):
@@ -122,6 +124,21 @@ def detect(name: str, data: bytes) -> str:
         what, better = _OTHERS[ending]
         raise Unsupported(ending, f"this is {what}, which Nerva does not read: {_save_as(better)}")
     return ending if ending == ".ipynb" else ""
+
+
+def not_utf8(path: Path) -> bool:
+    """Whether the first 8 MB of a file hold bytes that are no UTF-8 text."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        with path.open("rb") as handle:
+            for _ in range(128):
+                chunk = handle.read(65_536)
+                decoder.decode(chunk, final=not chunk)
+                if not chunk:
+                    break
+    except UnicodeDecodeError:
+        return True
+    return False
 
 
 def why_unreadable(suffix: str, data: bytes) -> str:
@@ -151,6 +168,7 @@ _LEFT_OUT = {
     "equations": ("equation", "equations"), "comments": ("comment", "comments"),
     "formulas_without_result": ("result of a formula", "results of formulas"),
     "headers_footers": ("header or footer", "headers and footers"), "repeated_cells": ("repeated cell", "repeated cells"),
+    "text_boxes": ("text box", "text boxes"),
     "outputs": ("output of a kind that is no text", "outputs of a kind that is no text")}
 _VISUALS = {"images": ("picture", "pictures"), "charts": ("chart", "charts"), "diagrams": ("diagram", "diagrams"),
             "embedded_objects": ("embedded object", "embedded objects")}
@@ -282,4 +300,4 @@ class Units:
 
 
 __all__ = ["ENDINGS", "HEAD_BYTES", "OTHER_ENDINGS", "READS", "UNITS", "ZIPPED", "Units", "Unsupported", "detect", "left_out_words",
-           "not_read", "notes", "page_range", "visual_words", "why_unreadable"]
+           "not_read", "not_utf8", "notes", "page_range", "visual_words", "why_unreadable"]

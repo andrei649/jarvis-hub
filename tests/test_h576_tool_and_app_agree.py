@@ -187,6 +187,13 @@ async def test_a_long_sheet_and_a_long_document_can_be_read_to_the_end_in_the_ap
     assert [part["text"] for part in look("pdf", book, pages="69-").json()["segments"]] == ["Page 69.", "Page 70."]
 
 
+async def test_a_deck_with_a_very_long_title_has_a_label_that_the_page_takes(both):
+    """The page refuses a whole answer with a label of more than 200 characters or with a tab in it."""
+    _tool, seen = await both("long.pptx", docs.pptx(docs.slide("Why\tnot " * 40, "Body")))
+    [part] = seen.json()["segments"]
+    assert part["label"].startswith("Slide 1: Why not Why not") and len(part["label"]) == 200 and "Body" in part["text"]
+
+
 async def test_an_office_file_under_an_old_name_is_read_and_still_held_to_the_limits_of_the_app(both, monkeypatch):
     from agents.core.workspace import extract
 

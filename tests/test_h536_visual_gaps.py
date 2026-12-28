@@ -105,3 +105,10 @@ async def test_a_page_that_draws_itself_and_one_that_draws_millions_of_lines_are
     monkeypatch.setattr("agents.core.local_docs.MAX_WATCHED_PAGE_BYTES", 2000)
     out = await read("plan.pdf", pdf(*[TEXT] * 5, Page(shapes=400)))
     assert spans(out["visual_content"]["mostly_image_ranges"]) == [(6, 6)]
+
+
+@pytest.mark.parametrize("box", [b"", b"/MediaBox [0 0 612]", b"/MediaBox [/a /b /c /d]", b"/MediaBox [612 792 0 0]"])
+async def test_a_pdf_whose_page_size_is_missing_damaged_or_written_backwards_is_read_and_its_scan_named(read, box):
+    out = await read("sizes.pdf", pdf(TEXT, scan("p. 2")).replace(b"/MediaBox [0 0 612 792]", box))
+    assert out["ok"] is True and "The committee met" in out["content"]
+    assert spans(out["visual_content"]["mostly_image_ranges"]) == [(2, 2)]

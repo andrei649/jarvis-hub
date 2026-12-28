@@ -2927,7 +2927,9 @@ export interface paths {
         put?: never;
         /**
          * Canvas Office Preview
-         * @description Read an owner-supplied Office file without saving or sending it to a model.
+         * @description Read a document the owner chose, without saving it or sending it to a model. *kind* is its ending; one that
+         *     Nerva does not read is answered with why (H576). *pages* ("3-7") picks pages, slides, sheets, cells or chapters,
+         *     and *offset* reads on in a single one.
          */
         post: operations["canvas_office_preview_api_canvas_office_preview_post"];
         delete?: never;
@@ -29561,15 +29563,15 @@ export interface components {
         };
         /** OfficePreview */
         OfficePreview: {
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "docx" | "xlsx" | "pptx";
+            /** Kind */
+            kind: string;
             /** Segments */
             segments: components["schemas"]["OfficePreviewSegment"][];
             /** Total Segments */
             total_segments: number;
+            pages?: components["schemas"]["PreviewPages"] | null;
+            /** Notes */
+            notes?: string[] | null;
         };
         /** OfficePreviewSegment */
         OfficePreviewSegment: {
@@ -29583,6 +29585,8 @@ export interface components {
             offset?: number | null;
             /** Total Characters */
             total_characters?: number | null;
+            /** Number */
+            number?: number | null;
         };
         /** OperatorPlanBody */
         OperatorPlanBody: {
@@ -30064,6 +30068,16 @@ export interface components {
              */
             operation: "run" | "pause" | "resume" | "pin" | "unpin" | "adopt" | "restore" | "archive" | "prune" | "backup" | "rollback" | "purge";
             args?: components["schemas"]["CuratorArgs"];
+        };
+        /** PreviewPages */
+        PreviewPages: {
+            /**
+             * Unit
+             * @enum {string}
+             */
+            unit: "page" | "slide" | "sheet" | "cell" | "chapter";
+            /** Total */
+            total: number;
         };
         /** PreviewRequest */
         PreviewRequest: {
@@ -38171,8 +38185,9 @@ export interface operations {
     canvas_office_preview_api_canvas_office_preview_post: {
         parameters: {
             query: {
-                kind: "docx" | "xlsx" | "pptx";
+                kind: "docx" | "epub" | "ipynb" | "ods" | "odt" | "pdf" | "pptx" | "rtf" | "xlsx";
                 offset?: number;
+                pages?: string | null;
             };
             header?: never;
             path?: never;

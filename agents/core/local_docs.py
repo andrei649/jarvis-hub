@@ -131,6 +131,7 @@ MAX_WATCHED_PAGE_BYTES = 4_000_000
 _PDF_PAINTS = frozenset({b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*", b"S", b"s", b"sh"})
 _PDF_INLINE_IMAGE = re.compile(rb"(?:^|\s)BI\s.{1,2000}?\sID\s", re.DOTALL)
 _IDENTITY = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+_LETTER = (0.0, 0.0, 612.0, 792.0)
 
 
 def mostly_image(text: str, cover: float, *, pictures: bool, shapes: int = 0) -> bool:
@@ -174,6 +175,19 @@ def _placed(inner: tuple[float, ...], outer: tuple[float, ...]) -> tuple[float, 
     return (a * g + b * i, a * h + b * j, c * g + d * i, c * h + d * j, e * g + f * i + k, e * h + f * j + m)
 
 
+def _page_box(page: Any) -> tuple[float, float, float, float]:
+    """The left, bottom, right and top of *page*; a Letter page when its size is missing or damaged, which
+    keeps no reader from its text."""
+    try:
+        box = page.mediabox
+        (left, right), (bottom, top) = sorted((float(box.left), float(box.right))), sorted((float(box.bottom), float(box.top)))
+        if right > left and top > bottom:
+            return left, bottom, right, top
+        return _LETTER
+    except Exception:  # noqa: BLE001 - whatever is wrong with it
+        return _LETTER
+
+
 class _PageLook:
     """What one PDF page draws beside its text, watched while pypdf reads the text (H536).
 
@@ -186,8 +200,7 @@ class _PageLook:
         self.shapes = 0
         self.failed = False
         self._covered = 0.0
-        box = page.mediabox
-        self._box = (float(box.left), float(box.bottom), float(box.right), float(box.top))
+        self._box = _page_box(page)
         self._frames: list[tuple[Any, tuple[float, ...]]] = [(_resolved(page.get("/Resources")), _IDENTITY)]
         self._opened: list[bool] = []
 
