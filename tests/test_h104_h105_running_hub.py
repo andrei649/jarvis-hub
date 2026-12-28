@@ -157,9 +157,13 @@ def test_one_approved_reply_streams_only_after_the_decision_and_that_decision_co
     def answered(calls):
         return "answerCallbackQuery" in telegram_hub.methods(calls)
 
-    for _ in range(2):                                    # the first tap shows the whole request, the second approves
-        card = [f for m, f, _ in hub.calls[start:] if m == "sendMessage" and "reply_markup" in f][-1]
-        button = card["reply_markup"]["inline_keyboard"][0][0]
+    def cards():
+        return [f for m, f, _ in hub.calls[start:] if m == "sendMessage" and "reply_markup" in f]
+
+    for shown in (1, 2):                                  # the first tap shows the whole request, the second approves
+        with hub.changed:                                 # a card is pushed beside what asked for it, not before it answers
+            assert hub.changed.wait_for(lambda: len(cards()) >= shown, 20), hub.calls[start:]
+        button = cards()[-1]["reply_markup"]["inline_keyboard"][0][0]
         assert to_guest() == []
         hub.send({"id": f"tap-{button['text']}", "data": button["callback_data"],
                   "message": {"message_id": 1, "chat": {"id": OWNER, "type": "private"}}}, answered, as_="callback_query")
