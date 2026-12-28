@@ -239,12 +239,17 @@ async def test_a_command_the_hub_answers_itself_is_never_held_up_by_the_model_se
 
 
 @on_the_hub
-async def test_a_model_that_goes_down_after_the_check_refuses_the_message_and_no_other_answers(door, hub):  # noqa: F811
+async def test_a_model_that_goes_down_after_the_check_refuses_the_message_and_no_other_answers(door, hub, monkeypatch):  # noqa: F811
     session = await door.conversation("down")
     cloud = await Cloud().attach(hub.orch)
     hub.set("llm", chat_cloud_models=True, cloud_fallback="always")
     hub.orch.llm_router.set_cloud_fallback_mode("always")
     hub.orch.llm_router._ollama_available = False              # its own watcher noticed; the server list has not
+
+    async def gone(_url):                                      # and the one look for it finds nothing either
+        return False
+
+    monkeypatch.setattr(hub.orch.llm_router, "_check", gone)
     reply = (await door.say("/chat", "private", session, model="only-ollama"))["reply"]
     assert "Nothing was sent: Ollama is not running" in reply and "sent with this message" in reply
     assert "without one" in reply and "/model default" not in reply
