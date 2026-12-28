@@ -1299,5 +1299,6 @@
   "GET /sessions/{session_id}/turns/{exchange}/events": "admin",
   "POST /api/admin/ops/uninstall": "admin",
   "POST /api/admin/ops/update/channel": "admin",
-  "POST /sessions/{session_id}/revise": "admin"
+  "POST /sessions/{session_id}/revise": "admin",
+  "GET /api/analytics/turn-limits": "admin"
 }
