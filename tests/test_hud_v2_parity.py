@@ -175,6 +175,8 @@ RULES = [
     ("/api/creative/", "build"),  # P4 Creative pack — the Build surface (asset pipeline, modes2)
     ("/api/workflows", "build"),
     ("/api/tools/toolsets", "build"),  # H147: the toolsets grid of the Skills page
+    ("/api/capabilities/hub", "build"),        # H204: what a skill or a tool group reaches (Skills page)
+    ("/api/capabilities/toolsets/", "build"),  # H204: the switch of a tool group, for all or for one agent
     ("/api/skills", "build"),
     ("/api/skill-projects", "build"),  # H343: under the installed skills
     ("/api/skill-documents", "build"),  # H619: a skill from a document, on the Skills page

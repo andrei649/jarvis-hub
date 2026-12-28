@@ -132,7 +132,7 @@ def test_actuation_toggles_widen_exactly_one_posture_each():
     assert _names("internal", "system", settings=internal)[0] == ["echo", "file_search", "desktop_run"]
     assert _names("inbound", "owner", settings=internal)[0] == ["echo", "file_search"]
     # A truthy non-bool never counts as on (one env-bool convention, fail closed).
-    loose = lambda key, default: "yes"  # noqa: E731
+    loose = lambda key, default: "yes" if key.startswith("llm.") else default  # noqa: E731
     assert _names("inbound", "owner", settings=loose)[0] == ["echo", "file_search"]
 
 

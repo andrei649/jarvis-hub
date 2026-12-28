@@ -227,7 +227,7 @@ const SPEC: readonly AreaSpec[] = [
         panel('kill-switch', 'Emergency stop', 'Oprire de urgență', { attention: 'killSwitch', aliases: ['Stop all agents', 'Oprește toți agenții', 'Halt'] }),
         panel('payments', 'Payments', 'Plăți', { attention: 'payments' }),
         panel('permissions', 'Permissions', 'Permisiuni'),
-        panel('capabilities', 'Capabilities', 'Capabilități'),
+        panel('capabilities', 'Capability tokens', 'Tokenuri de capabilitate'),
         panel('skill-switches', 'Skill switches', 'Comutatoare de abilități', MORE),
         panel('skill-curator', 'Skill curator', 'Curatorul de abilități', MORE),
       ] },
@@ -276,7 +276,7 @@ const SPEC: readonly AreaSpec[] = [
         panel('sandbox', 'Sandbox', 'Mediu izolat', MORE),
       ] },
       { id: 'skills', en: 'Skills', ro: 'Abilități', pages: [
-        panel('skills', 'Skills', 'Abilități', { aliases: ['Skill manager', 'Toolsets', 'Learn a skill'] }),
+        panel('skills', 'Skills', 'Abilități', { aliases: ['Skill manager', 'Capabilities', 'Capabilități', 'Toolsets', 'Tools', 'Learn a skill'] }),
         panel('skills-import', 'Import skills', 'Importă abilități', MORE),
         panel('marketplace', 'Marketplace', 'Piață'),
         panel('marketplace-admin', 'Marketplace admin', 'Administrarea pieței', MORE),

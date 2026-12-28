@@ -904,7 +904,7 @@ class Skill:
         from . import switches
 
         # H329: a switched-off skill stays installed and is not run; the turn is told why.
-        off = switches.off_reason(self, (context or {}).get("channel"))
+        off = switches.off_reason(self, (context or {}).get("channel"), agent=(context or {}).get("agent"))
         if off:
             logger.info("Skill '%s' is switched off %s; command '%s' refused", self.name, off, command)
             return switches.refusal(self, off)
@@ -2567,7 +2567,7 @@ def register(skill):
     def catalog_gate(skill: "Skill", agent_id: Optional[str] = None, *, switches: Optional[dict] = None,
                      visibility: Optional[dict] = None) -> str:
         """Why ``skill`` is not advertised to ``agent_id`` ("" when it is): ``disabled``
-        (switched off by the owner, everywhere or on this turn's channel — H329),
+        (switched off by the owner, everywhere, on this turn's channel or for ``agent_id`` — H329, H204),
         ``sandboxed``, ``untrusted`` (a signature that does not verify here), ``agent``
         (declared for other agents), ``unsupported`` (another operating system — H328), or
         one of the soft H328 gates, ``environment``, ``channel`` or ``tools``, which only
@@ -2580,7 +2580,7 @@ def register(skill):
         from . import switches as skill_switches
         from . import visibility as skill_visibility
 
-        if skill_switches.off_reason(skill, current=switches):
+        if skill_switches.off_reason(skill, current=switches, agent=agent_id):
             return "disabled"
         if skill.sandboxed:
             return "sandboxed"

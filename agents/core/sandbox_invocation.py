@@ -186,7 +186,7 @@ def bind(
     posture = classify_turn(principal, origin)
     offered_rows, withheld = resolve_tools(
         tools, posture=posture, agent_patterns=agent_patterns, settings=settings,
-        shared_session=shared_session,
+        shared_session=shared_session, agent_id=str(agent or "").strip() or "jarvis",
     )
     offered = frozenset(str(row.get("name") or "") for row in offered_rows) - {""}
     issued = float(now())

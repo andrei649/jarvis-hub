@@ -2037,7 +2037,13 @@ class Agent:
             skill = (self._optional_skill(orchestrator.skills, skill_name) if command
                      else orchestrator.skills.get_skill(skill_name))
             if skill:
-                return await skill.execute(command or skill_name, args, {})
+                from .skills import switches
+
+                asker = switches.bind_turn_agent(self.id)      # H204: the skill may be off for this agent
+                try:
+                    return await skill.execute(command or skill_name, args, {})
+                finally:
+                    switches.reset_turn_agent(asker)
             return f"skill {skill_name} not found"
         except Exception as e:
             logger.error(f"Heartbeat skill {skill_name} failed: {e}")

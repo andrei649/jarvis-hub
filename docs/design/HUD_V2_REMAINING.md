@@ -2019,6 +2019,11 @@ buttons of the Skills page (`/v2/console/skills`, H147). The page's other reads 
 `GET /api/tools/toolsets`; all four are the owner's. So are `GET /api/skills/lock` and
 `POST /api/skills/registries/search` (H335). Native mobile has none of them.
 
+December 28 (H204). The Skills page has the tabs Skills and Tools and switches both, for every agent or for one
+(`frontend/src/panels/capability-scope.tsx`): `GET /api/capabilities/hub`, `GET /api/capabilities/hub/scope`,
+`POST /api/capabilities/toolsets/switch`, and `agent` or a list of `skills` on `POST /api/skills/switch`. All are the
+owner's. The panel that issues capability tokens is now named Capability tokens. Native mobile has none of them.
+
 December 24 (H421). Console → Build → Outside Agents (`/v2/console/outside-agents`, `frontend/src/panels/outside-agents.tsx`) lists the
 owner's outside agents and their runs, adds and removes one, starts one with a task and stops it: the five owner's routes under
 `/api/outside-agents`, and `POST /api/subagents/{spawn_id}/stop`. Native mobile has none of them.

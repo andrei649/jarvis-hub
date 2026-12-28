@@ -154,6 +154,7 @@ export function SkillSwitchesPanel() {
             {s.readiness === 'unsupported' && <Tag c="var(--red)">{s.readiness_reason || 'unsupported here'}</Tag>}
             {s.disabled && <Tag c="var(--amber)">off everywhere</Tag>}
             {!s.disabled && chans.map((c: string) => <Tag key={c} c="var(--amber)">off on {c}</Tag>)}
+            {!s.disabled && arr(s, 'disabled_agents').map((a: string) => <Tag key={a} c="var(--amber)">off for {a}</Tag>)}
             {s.essential
               ? <span style={{ marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>always on</span>
               : <button className="tool-btn" style={{ marginLeft: 'auto' }} disabled={!channelOk || busy !== null}

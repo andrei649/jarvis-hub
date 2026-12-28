@@ -40,7 +40,7 @@ export const CONSOLE_PANELS = [
   {"id": "comms-rate", "label": "Comms Rate", "group": "Trust", "component": "CommsRatePanel"},
   {"id": "safe-comms-draft", "label": "Safe Comms Draft", "group": "Trust", "component": "SafeCommsDraftPanel"},
   {"id": "secrets", "label": "Secrets", "group": "Trust", "component": "SecretsPanel"},
-  {"id": "capabilities", "label": "Capabilities", "group": "Trust", "component": "CapabilitiesPanel"},
+  {"id": "capabilities", "label": "Capability tokens", "group": "Trust", "component": "CapabilitiesPanel"},
   {"id": "pairing", "label": "Pairing", "group": "Trust", "component": "PairingPanel"},
   {"id": "injection-scan", "label": "Injection Scan", "group": "Trust", "component": "InjectionScanPanel"},
   {"id": "permissions", "label": "Permissions", "group": "Trust", "component": "PermissionsPanel"},

@@ -348,6 +348,7 @@ describe('Skills page — H147', () => {
       status: 'not_set_up', selected: false, selectable: true, choice_editable: true, models: [], key: { names: ['K'], name: 'K', set: false, editable: true, own: false, shared_with: [] },
       facts: { host: 'example.com', data_policy: 'unknown', price_known: 'no', price_note: '', receives: 'queries' } })) });
     render(<SkillManagerPanel />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Tools' }));
     fireEvent.click(await screen.findByLabelText('configure toolset Web'));
     const drawer = within(await screen.findByLabelText('configure Web'));
     fireEvent.change(await drawer.findByLabelText('Searches per turn'), { target: { value: '-1' } });

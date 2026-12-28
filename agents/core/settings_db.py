@@ -693,6 +693,9 @@ DEFAULTS: list[dict[str, Any]] = [
     # writes them (ROUTE_ONLY).
     dict(category="skills",  key="disabled",         value=[],                    label="Skills switched off everywhere (kept installed)", kind="tags"),
     dict(category="skills",  key="channel_disabled", value={},                    label="Skills switched off on one channel — JSON {\"telegram\": [\"Spotify\"]}", kind="json"),
+    # H204: the same for one agent, and the tool groups no agent (*), or one, is offered.
+    dict(category="skills",  key="agent_disabled",   value={},                    label="Skills switched off for one agent — JSON {\"frigga\": [\"Spotify\"]}", kind="json"),
+    dict(category="skills",  key="toolsets_disabled", value={},                   label="Tool groups switched off — JSON {\"*\": [\"desktop\"], \"frigga\": [\"web\"]}", kind="json"),
     # H32 governed acquisition — an independent owner switch. Product Posture
     # intentionally does not enable this capability.
     dict(category="acquisition", key="enabled", value=False, label="Governed capability acquisition", kind="toggle"),
@@ -1043,6 +1046,14 @@ def init_db(force: bool = False):
         return _init_db_fenced(force)
 
 
+def insert_default(conn, row: dict) -> bool:
+    """Store one declared default where the store has no row of that name; whether it did."""
+    return conn.execute(
+        "INSERT OR IGNORE INTO settings (category, key, value, label, kind, opts) VALUES (?,?,?,?,?,?)",
+        (row["category"], row["key"], json.dumps(row["value"]), row["label"], row["kind"], json.dumps(row.get("opts", []))),
+    ).rowcount > 0
+
+
 def _init_db_fenced(force: bool = False):
     _require_readable_store()
     fresh = force or not DB_PATH.exists()
@@ -1061,7 +1072,11 @@ def _init_db_fenced(force: bool = False):
         preserve_skill_switches = not force and conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='skill_switch_revision'"
         ).fetchone() is not None
-    
+        from .skills.switches import SCOPE_KEYS, scopes_watched
+
+        # H204: its two rows are seeded into such a store once; from then on they are kept too.
+        kept_switches = {"disabled", "channel_disabled", *(SCOPE_KEYS if scopes_watched(conn) else ())}
+
         # Run INSERT OR IGNORE for all default settings to guarantee new updates are seeded dynamically
         inserted = 0
         seeded: list[str] = []
@@ -1074,13 +1089,9 @@ def _init_db_fenced(force: bool = False):
                  was_category, was_key))
         for row in DEFAULTS:
             if (preserve_skill_switches and row["category"] == "skills"
-                    and row["key"] in {"disabled", "channel_disabled"}):
+                    and row["key"] in kept_switches):
                 continue
-            cursor = conn.execute(
-                "INSERT OR IGNORE INTO settings (category, key, value, label, kind, opts) VALUES (?,?,?,?,?,?)",
-                (row["category"], row["key"], json.dumps(row["value"]), row["label"], row["kind"], json.dumps(row.get("opts", []))),
-            )
-            if cursor.rowcount > 0:
+            if insert_default(conn, row):
                 inserted += 1
                 seeded.append(f"{row['category']}.{row['key']}")
             
@@ -2070,6 +2081,8 @@ ROUTE_ONLY: dict[tuple[str, str], str] = {
     ("security", "data_training_role_ack"): "Console → Trust → Data handling (POST /api/security/data-handling/ack)",
     ("skills", "disabled"): "Console → Trust → Skill Switches (POST /api/skills/switch)",
     ("skills", "channel_disabled"): "Console → Trust → Skill Switches (POST /api/skills/switch)",
+    ("skills", "agent_disabled"): "Console → Skills (POST /api/skills/switch)",
+    ("skills", "toolsets_disabled"): "Console → Skills → Tools (POST /api/capabilities/toolsets/switch)",
     # H613 — a command provider makes the hub run a program: set only through its route, which
     # sends the request to the approval queue's irreversible tier (voice/command_settings.py).
     ("voice", "tts_command"): "Console → Admin → Settings → Voice → Command providers (POST /api/admin/voice/commands)",
@@ -2400,6 +2413,12 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) == ("skills", "channel_disabled"):
             from .skills.switches import channel_map_problem
             err = channel_map_problem(value)
+        if err is None and (cat, key) == ("skills", "agent_disabled"):
+            from .skills.switches import agent_map_problem
+            err = agent_map_problem(value)
+        if err is None and (cat, key) == ("skills", "toolsets_disabled"):
+            from .skills.switches import toolset_map_problem
+            err = toolset_map_problem(value)
         if err is None and (cat, key) == ("security", "website_blocklist"):
             from .security.website_policy import configuration_problem
             err = configuration_problem(value)

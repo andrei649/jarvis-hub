@@ -815,7 +815,11 @@ def build_parser() -> argparse.ArgumentParser:
         switch.add_argument("name", nargs="?", help="the skill's name or folder")
         switch.add_argument("--category", help="every skill of this category instead of one skill")
         switch.add_argument("--bundle", help="every installed skill of this bundle instead of one skill")
-        switch.add_argument("--channel", help="only on this channel (telegram, voice, web, ...)")
+        switch.add_argument("--toolset", metavar="GROUP",
+                            help="a tool group (web, files, terminal, ...) instead of a skill (H204)")
+        scope = switch.add_mutually_exclusive_group()
+        scope.add_argument("--channel", help="only on this channel (telegram, voice, web, ...)")
+        scope.add_argument("--agent", help="only for this agent (H204)")
         switch.add_argument("--json", action="store_true")
     # H349 — the owner's pin: the curator leaves a pinned skill alone, and an agent's batch
     # and the journey's forget refuse to delete it; the owner's own removals are not blocked.
@@ -6763,24 +6767,35 @@ def _skill_switches(ns: argparse.Namespace, ctx: Context) -> int:
             return EXIT_OK
         for name in sorted(skills, key=str.casefold):
             row = skills[name] if isinstance(skills[name], dict) else {}
-            where = ("off everywhere" if row.get("disabled") else
-                     "off on " + ", ".join(row["disabled_channels"]) if row.get("disabled_channels") else "on")
+            scoped = [*(f"on {channel}" for channel in row.get("disabled_channels") or []),
+                      *(f"for {agent}" for agent in row.get("disabled_agents") or [])]
+            where = ("off everywhere" if row.get("disabled") else "off " + ", ".join(scoped) if scoped else "on")
             ctx.say(f"{name}: {where}{' (essential)' if row.get('essential') else ''}"
                     f"{_skill_usage_suffix(row.get('usage'))}{_skill_origin_suffix(row.get('usage'))}")
         for folder in reply.get("missing_shipped") or []:
             ctx.say(f"{_plain(str(folder), 130)}: missing — ships with Nerva, but skills/{_plain(str(folder), 130)} "
                     "holds no SKILL.md")
         return EXIT_OK
-    bundle = getattr(ns, "bundle", None)
-    if sum(1 for target in (ns.name, ns.category, bundle) if target) != 1:
-        ctx.err.write("name one skill, or one --category, or one --bundle\n")
+    bundle, toolset, agent = (getattr(ns, key, None) for key in ("bundle", "toolset", "agent"))
+    if sum(1 for target in (ns.name, ns.category, bundle, toolset) if target) != 1:
+        ctx.err.write("name one skill, or one --category, one --bundle or one --toolset\n")
+        return EXIT_USAGE
+    if toolset and ns.channel:
+        ctx.err.write("a tool group is switched for every agent or for one --agent; what a channel is offered is "
+                      "llm.channel_tools\n")
         return EXIT_USAGE
     body = {"enabled": ns.action == "on"}
     body.update({"skill": ns.name} if ns.name else {"category": ns.category} if ns.category
                 else {"bundle": bundle})
     if ns.channel:
         body["channel"] = ns.channel
-    reply = client.post("/api/skills/switch", body)
+    if agent:
+        body["agent"] = agent
+    if toolset:
+        body = {"toolsets": [toolset], "enabled": body["enabled"], **({"agent": agent} if agent else {})}
+        reply = client.post("/api/capabilities/toolsets/switch", body)
+    else:
+        reply = client.post("/api/skills/switch", body)
     if ns.json:
         ctx.dump(reply)
         return EXIT_OK
@@ -6790,25 +6805,25 @@ def _skill_switches(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.say(f"pending owner approval: task {reply.get('task_id')} · "
                 f"{', '.join(reply.get('pending') or [])}")
         for name in reply.get("off_everywhere") or []:
-            ctx.say(f"{name}: still off everywhere after a channel-only approval")
+            ctx.say(f"{name}: still off everywhere after a {'one-agent' if agent else 'channel-only'} approval")
         for name in missing:
             ctx.say(f"{_plain(str(name), 130)}: in the bundle but not installed, skipped")
         return EXIT_OK
     changed = reply.get("changed") or [] if isinstance(reply, dict) else []
-    where = f"on {ns.channel}" if ns.channel else "everywhere"
+    where = f"on {ns.channel}" if ns.channel else f"for {agent}" if agent else "everywhere"
     if changed:
         ctx.say(f"switched {ns.action} {where}: {', '.join(changed)}")
     for name in (reply.get("unchanged") or []) if isinstance(reply, dict) else []:
         ctx.say(f"{name}: already {ns.action} {where}")
     for name in (reply.get("off_everywhere") or []) if isinstance(reply, dict) else []:
-        ctx.say(f"{name}: still off everywhere (switch it on without --channel)")
+        ctx.say(f"{name}: still off everywhere (switch it on without {'--agent' if agent else '--channel'})")
     for name in (reply.get("unstorable") or []) if isinstance(reply, dict) else []:
         ctx.say(f"{name}: not switched off; the switch could not be stored")
     for name in (reply.get("essential") or []) if isinstance(reply, dict) else []:
         ctx.say(f"{name}: essential, stays on")
     for name in missing:
         ctx.say(f"{_plain(str(name), 130)}: in the bundle but not installed, skipped")
-    if changed and isinstance(reply, dict) and not reply.get("audited"):
+    if changed and not toolset and isinstance(reply, dict) and not reply.get("audited"):
         ctx.say("note: the intent log could not record this switch")
     return EXIT_OK
 
@@ -6834,7 +6849,8 @@ def _skill_switch_config(ctx: Context, client: HubClient) -> int:
         channels = row.get("disabled_channels")
         if isinstance(channels, list) and channels:
             return "off on " + ", ".join(str(item) for item in channels)
-        return "on"
+        agents = row.get("disabled_agents")
+        return f"off for {', '.join(map(str, agents))}" if isinstance(agents, list) and agents else "on"
 
     for number, (kind, name) in enumerate(choices, 1):
         if kind == "skill":

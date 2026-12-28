@@ -75,6 +75,12 @@ reference that cannot be resolved offers nothing. The channel rides on the postu
 checks it as a guest, with no channel) and an action that calls a tool directly (a HUD or
 API route, a quick command, a capability action) do not read the table.
 
+**Switched off (H204).** ``skills.toolsets_disabled`` withholds whole groups of
+``job_toolsets.CATALOG`` from every agent (``"*"``) or from one. It is taken off what is left
+after the rows above and never adds a tool. Switching a group off counts from the next call;
+switching it on again waits for the owner's approval (``skills.switch_approval``). A list that
+cannot be read withholds every tool of every group.
+
 **A room (H278).** The owner may speak in a group, and everyone there reads the answer
 (``agents.core.principal``: :attr:`ToolPosture.audience`). Such a turn keeps the row of its
 posture, less every tool that is not on :data:`ROOM_TOOLS` (none of those reads anything the
@@ -164,6 +170,8 @@ MAX_PATTERN_CHARS = 64
 #: H301 — the owner's toolsets and what each channel may be offered (see the docstring).
 CUSTOM_TOOLSETS_SETTING = "llm.custom_toolsets"
 CHANNEL_TOOLS_SETTING = "llm.channel_tools"
+#: H204 — the toolsets the owner switched off, by agent.
+TOOLSETS_OFF_SETTING = "skills.toolsets_disabled"
 #: An entry of a channel's or an agent's list that names a toolset rather than a tool.
 TOOLSET_REF = "@"
 MAX_TOOLSETS = 32
@@ -440,6 +448,20 @@ def _posture_allows(
     return _posture_refusal(posture, tool, settings, guest_names) is None
 
 
+def switched_off_tools(settings: Callable[[str, Any], Any], agent_id: str = "") -> frozenset[str] | None:
+    """H204 — the tools of the groups the owner switched off for *agent_id* (``""``: of those
+    that are off for every agent), or None when that cannot be read."""
+    from .job_toolsets import CATALOG
+    from .skills.switches import toolsets_off
+
+    try:
+        off = toolsets_off(settings(TOOLSETS_OFF_SETTING, {}), str(agent_id or ""))
+    except Exception:
+        logger.warning("which toolsets are switched off could not be read; none is offered", exc_info=True)
+        return None
+    return frozenset(tool for group in off for tool in CATALOG.get(group, ()))
+
+
 def _clean_patterns(patterns: Sequence[str] | None) -> tuple[str, ...] | None:
     """``None`` means unrestricted; anything malformed narrows to nothing (fail closed)."""
     if patterns is None:
@@ -668,6 +690,7 @@ def resolve_tools(
     bypass_check_cache: bool = False,
     reasons: dict[str, str] | None = None,
     in_scope: bool = True,
+    agent_id: str = "",
 ) -> tuple[list[Mapping[str, Any]], list[str]]:
     """Split *tools* (ToolRPC metadata rows) into the ones this posture offers and the
     names it withholds. The agent's own patterns can only narrow the posture, and so can
@@ -679,11 +702,14 @@ def resolve_tools(
     when given, receives the code of the first rule that withheld each tool, recorded by
     this same pass so it cannot disagree with the offer; it changes nothing else.
     ``in_scope=False`` (H672) leaves out the job or sub-agent scope this code happens to run in:
-    the caller asked about is another one."""
-    from .job_toolsets import allows
+    the caller asked about is another one. ``agent_id`` (H204) is whose turn it is: a toolset may
+    be switched off for that agent alone, and one that is off for every agent needs no name."""
+    from .job_toolsets import CATALOG, allows
     guest_names = guest_tool_names(settings)
     patterns = agent_tool_patterns(agent_patterns, settings)
     channel_patterns = channel_tool_patterns(posture.channel, settings)
+    off = switched_off_tools(settings, agent_id)
+    grouped = frozenset(name for names in CATALOG.values() for name in names) if off is None else frozenset()
     owners_only = shared_session and posture.principal != PRINCIPAL_OWNER
     cache = check_cache if check_cache is not None else DEFAULT_CHECK_FN_CACHE
     offered: list[Mapping[str, Any]] = []
@@ -717,6 +743,10 @@ def resolve_tools(
         if refusal is None and channel_patterns is not None and not any(
                 fnmatch.fnmatchcase(name, pattern) for pattern in channel_patterns):
             refusal = "channel_list"
+        if refusal is None and off is None and name in grouped:
+            refusal = "toolsets_unreadable"
+        if refusal is None and off and name in off:
+            refusal = "toolset_off"
         if refusal is None and check_fns is not None and name in check_fns:
             probe_fn = check_fns[name]
             if not callable(probe_fn) or not cache.check(name, probe_fn, bypass=bypass_check_cache):
@@ -754,6 +784,8 @@ WITHHELD_REASONS: dict[str, str] = {
     "owner_at_the_hud_only": "offered only to the owner at the HUD",
     "agent_list": "the agent's tools: list in agents.yaml leaves it out",
     "channel_list": "this channel's list in llm.channel_tools leaves it out",
+    "toolset_off": "its tool group is switched off: switch it on again under Console → Skills → Tools",
+    "toolsets_unreadable": "which tool groups are switched off could not be read, so none is offered",
     "backend_unavailable": ("its backend is not available on this hub right now "
                             "(execute_code needs a Docker or WASM sandbox, a2a_* a configured peer)"),
     "not_registered": "it is no longer installed or connected on this hub",
@@ -866,7 +898,8 @@ class ToolProfileResolver:
             [row], posture=ToolPosture(str(authority["surface"]), str(authority["principal"]),
                                        str(authority["channel"])),
             agent_patterns=patterns, settings=self._settings,
-            shared_session=authority["shared_session"] is not False, reasons=reasons, in_scope=False)
+            shared_session=authority["shared_session"] is not False, reasons=reasons, in_scope=False,
+            agent_id=str(authority["agent"]))
         return None if offered else next(iter(reasons.values()), "unavailable")
 
     def __call__(
@@ -894,6 +927,7 @@ class ToolProfileResolver:
             tools, posture=posture, agent_patterns=patterns, settings=self._settings,
             shared_session=shared, check_fns=checks,
             check_cache=self._check_cache, bypass_check_cache=bypass, reasons=reasons,
+            agent_id=str(agent_id or ""),
         )
         return offered, ProfileDecision(
             surface=posture.surface,
@@ -915,7 +949,7 @@ __all__ = [
     "ToolsetError", "WITHHELD_REASONS", "agent_tool_patterns", "channel_tool_patterns",
     "classify_turn", "custom_toolsets",
     "guest_tool_names", "no_cache_check_fn", "resolve_tools", "resolve_toolset",
-    "settings_problem", "third_party_patterns", "valid_channel", "validate_channel_tools",
+    "settings_problem", "switched_off_tools", "third_party_patterns", "valid_channel", "validate_channel_tools",
     "validate_toolsets",
     "withheld_feedback",
 ]

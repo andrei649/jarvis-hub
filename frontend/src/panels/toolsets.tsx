@@ -3,13 +3,15 @@
    GET /api/tools/toolsets says what each group does, which of its tools this hub has and
    where it is configured. The drawer edits those settings with the control their kind calls
    for (PUT /api/admin/settings/{category}), sets the providers behind the group with the
-   Integrations card (key, test, consent, choice), and names what only the hub's .env sets. */
+   Integrations card (key, test, consent, choice), and names what only the hub's .env sets.
+   H204: each group has a switch for every agent, and its drawer says which agent is offered it. */
 import React, { useState } from 'react';
-import { Row, Tag, arr, inpS, mono, note as noteS, refusalReason, useApi } from '../panel-kit';
+import { Row, SaidLine, Tag, actA, arr, inpS, mono, note as noteS, notDone, refusalReason, useApi, type Said } from '../panel-kit';
 import { apiPut } from '../api/client';
 import { navigateHud } from '../hud-routing';
 import { CONSOLE_PANELS } from '../console-routes';
 import { INTEGRATIONS_PATH, IntegrationDetail, type Integration } from './integrations';
+import { CapabilityScope, TOOLSET_SWITCH_PATH, switched } from './capability-scope';
 
 export const TOOLSETS_PATH = '/api/tools/toolsets';
 export const SETTINGS_PATH = '/api/admin/settings';
@@ -28,7 +30,7 @@ function Control({ row, value, onChange }: { row: any; value: any; onChange: (va
   }
 }
 
-function CategorySettings({ category, keys, demo }: { category: string; keys: string[]; demo: boolean }) {
+function CategorySettings({ category, keys, demo, onSaved }: { category: string; keys: string[]; demo: boolean; onSaved?: () => void }) {
   const { d, e, reload } = useApi(`${SETTINGS_PATH}/${category}`, true, true);
   const [edits, setEdits] = useState<Record<string, any>>({});
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -39,7 +41,7 @@ function CategorySettings({ category, keys, demo }: { category: string; keys: st
     const values = Object.fromEntries(changed.map((r) => [r.key, edits[r.key]]));
     setBusy(true); setMsg(null);
     apiPut(`${SETTINGS_PATH}/${category}`, { values }, { admin: true })
-      .then(() => { setEdits({}); setMsg({ ok: true, text: 'saved' }); reload(); })
+      .then(() => { setEdits({}); setMsg({ ok: true, text: 'saved' }); reload(); onSaved?.(); })
       .catch((err: any) => {
         const details = arr(err?.body, 'details').map((x) => (typeof x === 'string' ? x : x?.message || x?.msg || '')).filter(Boolean);
         setMsg({ ok: false, text: `not saved · ${details.join(' · ') || refusalReason(err, String(err?.status || 'error'))}` });
@@ -80,7 +82,7 @@ function Providers({ kind }: { kind: string }) {
   ))}</>;
 }
 
-function ToolsetDrawer({ row, demo }: { row: any; demo: boolean }) {
+function ToolsetDrawer({ row, demo, waiting, onChanged }: { row: any; demo: boolean; waiting: any[]; onChanged: () => void }) {
   const categories = [...new Set(arr(row, 'settings').map((s) => s.category as string))];
   const env = arr(row, 'env');
   const pages = arr(row, 'pages').map((id) => CONSOLE_PANELS.find((p) => p.id === id)).filter(Boolean);
@@ -106,18 +108,34 @@ function ToolsetDrawer({ row, demo }: { row: any; demo: boolean }) {
         {pages.map((p) => <button type="button" key={p!.id} className="tool-btn" onClick={() => navigateHud(`/v2/console/${p!.id}`)}>open {p!.label}</button>)}
       </div>}
       {nothing && <div style={META}>there is nothing to configure</div>}
+      <CapabilityScope kind="toolset" name={row.id} demo={demo} waiting={waiting} onChanged={onChanged} />
     </section>
   );
 }
 
-export function ToolsetsGrid({ demo = false }: { demo?: boolean }) {
-  const { d, e, loading } = useApi(TOOLSETS_PATH, true, true);
+export function ToolsetsGrid({ demo = false, hub, onChanged }: { demo?: boolean; hub?: any; onChanged?: () => void }) {
+  const { d, e, loading, reload } = useApi(TOOLSETS_PATH, true, true);
   const [open, setOpen] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<Said>(null);
+  const changed = () => { reload(); onChanged?.(); };
+  const waiting = arr(hub, 'waiting').filter((w) => w.kind === 'toolset');
+  const flip = (row: any, enabled: boolean) => {
+    setBusy(true); setSaid(null);
+    actA(TOOLSET_SWITCH_PATH, { toolsets: [row.id], enabled },
+      (answer: any) => { setSaid({ text: switched(answer, enabled, 'every agent') }); setBusy(false); changed(); },
+      (err: any) => { setSaid({ bad: true, text: notDone('not switched', err) }); setBusy(false); changed(); });
+  };
   const rows = arr(d, 'toolsets');
   if (e) return <div role="alert" style={{ ...META, color: 'var(--amber)' }}>the toolsets could not be read · {String(e)}</div>;
   if (!d) return <div style={META}>{loading ? 'loading…' : ''}</div>;
   return <>
     {(d as any).wired === false && <div style={{ ...META, color: 'var(--amber)' }}>this hub has no tool server running, so no toolset is available</div>}
+    {(d as any).switches_readable === false && <div role="alert" style={{ ...META, color: 'var(--amber)' }}>which groups are switched off could not be read, so no agent is offered a tool of them. The hub’s log has the reason.</div>}
+    {hub?.tool_loop === false && <section aria-label="tools in a chat" style={{ marginBottom: 8 }}>
+      <div style={{ ...META, color: 'var(--amber)' }}>Agents use no tool in a chat while this is off, whatever is switched on below:</div>
+      <CategorySettings category="llm" keys={['tool_loop_enabled']} demo={demo} onSaved={changed} /></section>}
+    <SaidLine said={said} />
     <div style={{ display: 'grid', gap: 6, gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', marginTop: 4 }}>
       {rows.map((r) => (
         <React.Fragment key={r.id}>
@@ -128,10 +146,17 @@ export function ToolsetsGrid({ demo = false }: { demo?: boolean }) {
                 {r.available ? 'available' : arr(r, 'tools').some((t) => t.available) ? 'partly available' : 'not available'}</Tag>
             </div>
             <div style={{ ...META, margin: '4px 0' }}>{r.about}</div>
+            <label style={{ ...META, display: 'flex', gap: 4, alignItems: 'center', marginBottom: 4 }}>
+              <input type="checkbox" role="switch" aria-label={`${r.label} is on`} checked={r.enabled === true} disabled={demo || busy || typeof r.enabled !== 'boolean'}
+                onChange={(ev) => flip(r, ev.target.checked)} />
+              {r.enabled === true ? 'on' : r.enabled === false ? 'off' : 'not known'}
+              {arr(r, 'off_for').length > 0 && r.enabled && <Tag c="var(--amber)">off for {arr(r, 'off_for').join(', ')}</Tag>}
+              {waiting.some((w) => !w.stale && !w.agent && arr(w, 'names').includes(r.id)) && <Tag c="var(--amber)">waits for your approval</Tag>}
+            </label>
             <button type="button" className="tool-btn" aria-expanded={open === r.id} aria-label={`${open === r.id ? 'close' : 'configure'} toolset ${r.label}`}
               onClick={() => setOpen(open === r.id ? '' : r.id)}>{open === r.id ? 'close' : 'configure'}</button>
           </div>
-          {open === r.id && <ToolsetDrawer row={r} demo={demo} />}
+          {open === r.id && <ToolsetDrawer row={r} demo={demo} waiting={waiting} onChanged={changed} />}
         </React.Fragment>
       ))}
     </div>

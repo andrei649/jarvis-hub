@@ -234,6 +234,10 @@ async def list_skills():
             "disabled_channels": [] if essential else sorted(
                 ch for ch, names in switched[switches.CHANNEL_KEY].items()
                 if key in {n.casefold() for n in names}),
+            # H204: switched off for these agents only.
+            "disabled_agents": [] if essential else sorted(
+                agent for agent, names in switched.get(switches.AGENT_KEY, {}).items()
+                if key in {n.casefold() for n in names}),
             # H354: how often it ran, was viewed and was patched, and when last.
             "usage": usage_summary(usage_store, skill.name),
             # H345: the hub or organisation member it was received from, if any.
@@ -270,8 +274,13 @@ class SkillSwitchBody(BaseModel):
     category: str | None = Field(None, max_length=64)
     # H026: the installed skills of one named bundle, as one unit.
     bundle: str | None = Field(None, max_length=64)
+    # H204: the skills the owner was shown and named one by one.
+    skills: list[Annotated[str, Field(min_length=1, max_length=128)]] | None = Field(None, min_length=1, max_length=1024)
     enabled: bool
     channel: str | None = Field(None, max_length=32)
+    agent: str | None = Field(None, max_length=64)
+    # H204: with a list, leave on each skill that was used within so many days after all.
+    unused_days: int | None = Field(None, ge=1, le=3650)
 
 
 @router.post("/api/skills/switch", dependencies=[Depends(admin_guard)])
@@ -285,7 +294,12 @@ async def switch_skill(body: SkillSwitchBody):
     through the same exact-target approval for on, so a bundle grants nothing that
     switching each member would not. A member is a skill's name, or its path matched
     exactly as Hermes writes one (``bundles.find_member``); members that name no
-    installed skill come back under ``missing``."""
+    installed skill come back under ``missing``.
+
+    H204 — ``agent`` instead of ``channel`` switches for that agent only, with the same two
+    speeds: off at once, on by approval. ``skills`` names a list, which is switched as one
+    request; a name that is not installed comes back under ``missing``. ``unused_days`` with
+    such a list leaves on, and names under ``used_since``, a skill that was used meanwhile."""
     import asyncio
 
     from agents.core.skills import switches
@@ -293,8 +307,9 @@ async def switch_skill(body: SkillSwitchBody):
     orch = get_orch()
     if not orch or getattr(orch, "skills", None) is None:
         return JSONResponse({"error": "not initialized"}, status_code=503)
-    if sum(1 for target in (body.skill, body.category, body.bundle) if target) != 1:
-        return JSONResponse({"error": "name one skill, one category or one bundle", "reason": "bad_target"},
+    if sum(1 for target in (body.skill, body.category, body.bundle, body.skills) if target) != 1:
+        return JSONResponse({"error": "name one skill, one category, one bundle or one list of skills",
+                             "reason": "bad_target"},
                             status_code=422)
     channel = ""
     if body.channel:
@@ -302,14 +317,36 @@ async def switch_skill(body: SkillSwitchBody):
         if not channel:
             return JSONResponse({"error": f"{body.channel!r} is not a channel name", "reason": "bad_channel"},
                                 status_code=422)
+    agent, refused = _switch_agent(orch, body.agent, channel)
+    if refused is not None:
+        return refused
+    if body.unused_days is not None and (body.enabled or not body.skills):
+        return JSONResponse({"error": "unused_days goes with a list of skills to switch off", "reason": "bad_target"},
+                            status_code=422)
     loaded = orch.skills.skills
-    bundle_slug, missing = "", []
+    bundle_slug, missing, used_since = "", [], []
     if body.skill:
         found = switches.find(loaded.values(), body.skill)
         targets = [found] if found is not None else []
     elif body.category:
         wanted = body.category.strip().casefold()
         targets = [s for s in loaded.values() if _skill_category(s).casefold() == wanted and wanted]
+    elif body.skills:
+        found_by = {name: switches.find(loaded.values(), name) for name in dict.fromkeys(body.skills)}
+        missing = [name for name, found in found_by.items() if found is None]
+        targets = list({found.name: found for found in found_by.values() if found is not None}.values())
+        if body.unused_days is not None:
+            from agents.core.capability_hub import unused_skills
+
+            unused = await asyncio.to_thread(unused_skills, orch, body.unused_days)
+            if unused is None:
+                return JSONResponse({"error": "how often the skills were used could not be read, so nothing was "
+                                              "switched off", "reason": "usage_unavailable"}, status_code=503)
+            used_since = [s.name for s in targets if s.name not in unused]
+            targets = [s for s in targets if s.name in unused]
+            if not targets:
+                return JSONResponse({"error": "none of these skills is unused any more; nothing was switched off",
+                                     "reason": "used_since", "used_since": used_since}, status_code=409)
     else:
         from agents.core.skills import bundles
 
@@ -329,8 +366,9 @@ async def switch_skill(body: SkillSwitchBody):
             return JSONResponse({"error": f"no skill of bundle {named.name!r} is installed",
                                  "reason": "not_found", "missing": missing}, status_code=404)
     if not targets:
-        what = "skill" if body.skill else "category"
-        return JSONResponse({"error": f"no installed {what} named {(body.skill or body.category)!r}",
+        what = "skill" if body.skill or body.skills else "category"
+        named_as = body.skill or body.category or ", ".join(body.skills or [])[:200]
+        return JSONResponse({"error": f"no installed {what} named {named_as!r}",
                              "reason": "not_found"}, status_code=404)
     targets = targets[:1] if body.skill else targets
     if body.skill and not body.enabled and switches.is_essential(targets[0]):
@@ -342,25 +380,13 @@ async def switch_skill(body: SkillSwitchBody):
             outcome = await asyncio.to_thread(
                 switch_approval.request_enable, orch, targets, channel=channel,
                 category=body.category or "", requested_by="owner", bundle=bundle_slug,
+                agent=agent, listed=bool(body.skills),
             )
         else:
-            outcome = await asyncio.to_thread(switch_approval.disable, targets, channel=channel, actor="owner")
+            outcome = await asyncio.to_thread(switch_approval.disable, targets, channel=channel, actor="owner",
+                                              agent=agent)
     except Exception as exc:
-        from agents.core.kernel.flags import kernel_enabled
-        from agents.core.permission_ledger import PermissionRequestError
-        from agents.core.settings_db import SettingsUnreadable
-
-        logger.warning("skill switch request failed", exc_info=True)
-        if isinstance(exc, PermissionRequestError) and not kernel_enabled():
-            return JSONResponse({"error": "switching a skill on needs your approval, and approvals of this kind need "
-                                          "the Action Kernel, which is off: set NERVA_ACTION_KERNEL=1 in the hub's "
-                                          ".env, restart it and try again", "reason": "approval_unavailable"},
-                                status_code=503)
-        reason = ("approval_unavailable" if isinstance(exc, PermissionRequestError) else
-                  "switches_unavailable" if isinstance(exc, SettingsUnreadable) else "write_failed")
-        denied = exc.kernel_detail if isinstance(exc, PermissionRequestError) else ""
-        return JSONResponse({"error": denied or "the skill switch could not be requested or saved",
-                             "reason": reason}, status_code=503)
+        return switch_failure(exc, "skill")
     if body.skill and not outcome.get("changed") and outcome.get("status") != "pending":
         name = targets[0].name
         if outcome["off_everywhere"]:
@@ -370,6 +396,10 @@ async def switch_skill(body: SkillSwitchBody):
             return JSONResponse({"error": f"{name} cannot be stored as a switch",
                                  "reason": "unstorable"}, status_code=409)
     extra = {"bundle": bundle_slug, "missing": missing} if bundle_slug else {}
+    if body.skills:
+        extra = {"missing": missing, "used_since": used_since}
+    if agent:
+        extra["agent"] = agent
     if outcome.get("status") == "pending":
         return JSONResponse({"ok": True, "status": "pending", "task_id": outcome["task_id"],
                              "pending": outcome["pending"], "enabled": False,
@@ -380,13 +410,13 @@ async def switch_skill(body: SkillSwitchBody):
         audit = getattr(orch, "intent_log", None)
         if callable(getattr(audit, "record", None)):
             metadata = {"skills": outcome["changed"], "channel": channel or None,
-                        "category": body.category or None}
+                        "category": body.category or None, **({"agent": agent} if agent else {})}
             if bundle_slug:
                 metadata["bundle"] = bundle_slug
             try:
                 audit.record(actor="owner", action="skill.disable",
                              why=f"the owner switched {', '.join(outcome['changed'])} off "
-                                 f"{'on ' + channel if channel else 'everywhere'}",
+                                 f"{'on ' + channel if channel else 'for ' + agent if agent else 'everywhere'}",
                              cause="skills.switch", metadata=metadata)
                 audited = True
             except Exception:
@@ -396,6 +426,40 @@ async def switch_skill(body: SkillSwitchBody):
             "unchanged": outcome["unchanged"], "essential": outcome["essential"],
             "off_everywhere": outcome["off_everywhere"], "unstorable": outcome["unstorable"],
             "switches": outcome["state"], "audited": audited, **extra}
+
+
+def _switch_agent(orch, named: str | None, channel: str):
+    """``(agent id or "", refusal or None)`` of a switch for one agent (H204)."""
+    from agents.core.skills import switches
+
+    if not named:
+        return "", None
+    agent = switches.clean_agent(named)
+    if agent not in (getattr(orch, "agents", None) or {}):
+        return "", JSONResponse({"error": f"no agent named {named!r}", "reason": "unknown_agent"}, status_code=404)
+    if channel:
+        return "", JSONResponse({"error": "a switch is for one channel or for one agent, not both",
+                                 "reason": "bad_target"}, status_code=422)
+    return agent, None
+
+
+def switch_failure(exc: Exception, what: str) -> JSONResponse:
+    """The answer when a switch could not be requested or stored (a skill's or a toolset's)."""
+    from agents.core.kernel.flags import kernel_enabled
+    from agents.core.permission_ledger import PermissionRequestError
+    from agents.core.settings_db import SettingsUnreadable
+
+    logger.warning("%s switch request failed", what, exc_info=exc)
+    if isinstance(exc, PermissionRequestError) and not kernel_enabled():
+        return JSONResponse({"error": f"switching a {what} on needs your approval, and approvals of this kind need "
+                                      "the Action Kernel, which is off: set NERVA_ACTION_KERNEL=1 in the hub's "
+                                      ".env, restart it and try again", "reason": "approval_unavailable"},
+                            status_code=503)
+    reason = ("approval_unavailable" if isinstance(exc, PermissionRequestError) else
+              "switches_unavailable" if isinstance(exc, SettingsUnreadable) else "write_failed")
+    denied = exc.kernel_detail if isinstance(exc, PermissionRequestError) else ""
+    return JSONResponse({"error": denied or f"the {what} switch could not be requested or saved",
+                         "reason": reason}, status_code=503)
 
 
 class SkillPinBody(BaseModel):

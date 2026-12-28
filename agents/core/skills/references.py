@@ -28,7 +28,7 @@ anyone being told:
   agent suggested, new or changed, that waits for the owner is reported while it does.
 * **quick commands** — an alias or a fixed command that names the skill is reported.
 * **the load set** (H285 ``loadset.skills_disabled`` / ``skills_only``) and **the skill
-  switches** (H329 ``skills.disabled`` / ``channel_disabled``) — reported, never
+  switches** (H329 ``skills.disabled`` / ``channel_disabled`` / ``agent_disabled``) — reported, never
   rewritten: moving an entry to another skill would switch that skill off, or let a skill
   load that the owner's list kept out, so the owner decides. A ``skills_only`` list that
   will not load the absorbing skill is called out.
@@ -763,6 +763,9 @@ def outside(name: str, skill: Any, new: str | None, holders: Holders, *,
             if keys & {str(n).casefold() for n in names or []}:
                 left.append({"holder": "switch", "setting": "skills.channel_disabled", "channel": channel,
                              "skill": name})
+        for agent, names in sorted((state.get("agent_disabled") or {}).items()):
+            if keys & {str(n).casefold() for n in names or []}:
+                left.append({"holder": "switch", "setting": "skills.agent_disabled", "agent": agent, "skill": name})
     for getter, holder, key in ((holders.proposals, "proposal", "skill"), (holders.batches, "batch", "skills")):
         try:
             records = getter()

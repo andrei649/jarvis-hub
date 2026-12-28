@@ -1127,6 +1127,7 @@ NOT_MEMORY = {
     "agents/core/routers/skill_setup.py: audit",
     "agents/core/routers/skills.py: audit",
     "agents/core/routers/skills.py: orch.skills",
+    "agents/core/routers/tools.py: audit",
     "agents/core/routers/workshop_handoff.py: snapshot_cache",
     "agents/core/routers/workshop_studio.py: router",
     "agents/core/routers/workshop_tasks.py: router",

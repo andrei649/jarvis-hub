@@ -1,6 +1,9 @@
 /* H147 — the Skills page: find, open, change, configure, update, install and remove a skill,
    and configure the toolsets, without writing JSON.
 
+   H204: it is the one place to switch a skill or a tool group, for every agent or for one, and to
+   see what each reaches (capability-scope.tsx). It has two tabs, Skills and Tools.
+
    It adds no authority. Each write goes through the route that owned it before this page:
    edits and removals through the atomic batch (skill-editor.tsx), a switch and a pin through
    their own routes, installs through the pinned import (quarantine, then the owner's review)
@@ -19,6 +22,7 @@ import { LOCK_PATH, SkillLock } from './skill-sites';
 import { SkillTaps } from './skills-import';
 import { DocumentSkills } from './document-skills';
 import { ToolsetsGrid } from './toolsets';
+import { BulkSwitches, CapabilityScope, HUB_PATH, WaitingSwitches } from './capability-scope';
 
 const META: React.CSSProperties = { ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' };
 const H = ({ children }: { children: React.ReactNode }) => (
@@ -56,6 +60,9 @@ export function SkillManagerPanel() {
   const { d, e, loading, reload } = useApi(SKILLS_PATH);
   const updates = useApi(UPDATES_PATH, true, true);
   const lock = useApi(LOCK_PATH, true, true);
+  const hub = useApi(HUB_PATH, true, true);
+  const about: any = hub.d;
+  const [tab, setTab] = useState<'skills' | 'tools'>('skills');
   const demo = readDemoMode(window.location.search);
   // The address may name one skill (#skill=<name>, from the Ctrl K search, H189): it is listed and opened.
   const [query, setQuery] = useState(() => namedOnPage('skill') || '');
@@ -72,7 +79,7 @@ export function SkillManagerPanel() {
   const inCategory = (n: string) => !category || (category === NO_CATEGORY ? !map[n]?.category : map[n]?.category === category);
   const shown = names.filter((n) => inCategory(n) && skillMatches(n, map[n], query));
   const held = new Set(arr(updates.d, 'opted_out').map(String));
-  const changed = () => { reload(); updates.reload(); lock.reload(); };
+  const changed = () => { reload(); updates.reload(); lock.reload(); hub.reload(); };
 
   const post = (key: string, path: string, body: any, done: (r: any) => string) => {
     if (busy) return;
@@ -89,8 +96,17 @@ export function SkillManagerPanel() {
     () => `${n}: ${optedOut ? 'updates held' : 'follows its source again'}`);
 
   return (
-    <Card title="SKILLS" live={asLive(d)} sub={d ? `${names.length} installed` : null} onReload={changed}>
+    <Card title="SKILLS AND TOOLS" live={asLive(d)} sub={d ? `${names.length} installed${about?.profile ? ` · profile ${about.profile}` : ''}` : null} onReload={changed}>
       {demo && <div role="note" style={META}>The demo sample is on: nothing can be changed here. Exit the demo to manage your skills.</div>}
+      <div role="tablist" aria-label="skills or tools" style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+        {(['skills', 'tools'] as const).map((t) => (
+          <button key={t} type="button" role="tab" className="tool-btn" aria-selected={tab === t} aria-pressed={tab === t} onClick={() => setTab(t)}>
+            {t === 'skills' ? 'Skills' : 'Tools'}</button>))}
+      </div>
+      {hub.e && !hub.d && <div role="alert" style={{ ...META, color: 'var(--amber)' }}>what waits for approval and what is unused could not be read · {String(hub.e)}</div>}
+      <WaitingSwitches rows={about ? about.waiting : undefined} />
+      {tab === 'tools' && <ToolsetsGrid demo={demo} hub={about} onChanged={changed} />}
+      {tab === 'skills' && <>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
         <input type="search" aria-label="search installed skills" placeholder="search installed skills" value={query}
           onChange={(ev) => { dropNamedOnPage('skill'); setQuery(ev.target.value); }} style={{ ...inpS, flex: 1, minWidth: 140 }} />
@@ -107,6 +123,8 @@ export function SkillManagerPanel() {
       {msg && <div role="status" style={{ ...META, color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
       <BatchReferences refs={left} />
       <State e={e} loading={loading && !d} n={names.length} />
+      {names.length > 0 && <BulkSwitches demo={demo} unused={about ? about.unused : undefined} days={about?.unused_days || 30} onSwitched={changed}
+        shown={shown.map((n) => ({ name: n, off: !!map[n]?.disabled, essential: !!map[n]?.essential }))} />}
       {names.length > 0 && !shown.length && <div style={META}>no installed skill matches</div>}
       {shown.map((n) => {
         const s = map[n] || {};
@@ -115,6 +133,7 @@ export function SkillManagerPanel() {
         const pinned = usage?.pinned === true;
         const expanded = open === n;
         const channels = arr(s, 'disabled_channels');
+        const agents = arr(s, 'disabled_agents');
         return (
           <div key={n} data-testid="skill-row">
             <Row>
@@ -125,6 +144,7 @@ export function SkillManagerPanel() {
               {pinned && <Tag c="var(--accent-light)">pinned</Tag>}
               {s.readiness === 'unsupported' && <Tag c="var(--red)">{s.readiness_reason || 'unsupported here'}</Tag>}
               {channels.length > 0 && !s.disabled && <Tag c="var(--amber)">off on {channels.join(', ')}</Tag>}
+              {agents.length > 0 && !s.disabled && <Tag c="var(--amber)">off for {agents.join(', ')}</Tag>}
               <span style={{ ...META, flex: 1, minWidth: 120 }}>{String(s.description || '')}</span>
               {s.essential
                 ? <span style={META}>always on</span>
@@ -137,14 +157,16 @@ export function SkillManagerPanel() {
               onRemoved={(reply) => {
                 setOpen(''); setMsg(`${n} uninstalled · a copy is kept on the hub`); setLeft(arr(reply, 'references')); changed();
               }}>
-              {(view) => <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
+              {(view) => <><div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
                 {usageCounts(usage) && <span style={META}>{usageCounts(usage)}</span>}
                 {(pinned || usage?.pinnable === true) && <button type="button" className="tool-btn" disabled={demo || !!busy}
                   onClick={() => pin(n, !pinned)}>{pinned ? 'unpin' : 'pin'}</button>}
                 {usage?.origin === 'import' && <button type="button" className="tool-btn" disabled={demo || !!busy || !updates.d}
                   onClick={() => hold(n, view.folder, !held.has(view.folder))}>{held.has(view.folder) ? 'follow its source again' : 'hold updates'}</button>}
                 <button type="button" className="tool-btn" onClick={() => navigateHud('/v2/console/skill-switches')}>switch it off on one channel</button>
-              </div>}
+              </div>
+              <H>WHAT IT REACHES</H>
+              <CapabilityScope kind="skill" name={n} demo={demo} waiting={arr(about, 'waiting')} onChanged={changed} showTools /></>}
             </SkillDetail>}
           </div>
         );
@@ -161,9 +183,7 @@ export function SkillManagerPanel() {
       <div style={META}>Preview reads a skill whole and scans it before anything is installed. A skill from outside waits for{' '}
         <button type="button" className="tool-btn" onClick={() => navigateHud('/v2/console/pending-skills')}>your review</button> before it is used.</div>
       <SkillTaps onInstalled={changed} />
-
-      <H>TOOLSETS</H>
-      <ToolsetsGrid demo={demo} />
+      </>}
     </Card>
   );
 }

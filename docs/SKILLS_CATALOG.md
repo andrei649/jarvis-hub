@@ -58,6 +58,7 @@ the admin token.
 
 - **Find.** Search the installed skills by any words of the name, description, category or
   origin, and filter by category. Each skill has its own switch.
+- **Switch, and see what it reaches.** See [below](#switch-a-skill-or-a-tool-group-for-everybody-or-for-one-agent).
 - **Open.** The text of `SKILL.md` and of the supporting files, whether the model is offered
   the skill and why not, the values and files it still needs, its pin and whether its updates
   are held.
@@ -92,9 +93,55 @@ the admin token.
   Dockerfile), a file that is not text and one it did not finish are listed as not scanned whole.
   A sentence that only mentions such a command is a finding too. It also lists what the skill needs
   and what it mentions without declaring. A clean scan is not a promise.
-- **Toolsets.** What each group of tools does, which of its tools this hub has, and a drawer
-  with its settings and providers. A variable of the hub's `.env` is named and shown as set or
-  not set; it is still changed in `.env`.
+- **Toolsets**, under the tab **Tools**. What each group of tools does, which of its tools this
+  hub has, a switch, and a drawer with its settings and providers. A variable of the hub's
+  `.env` is named and shown as set or not set; it is still changed in `.env`.
+
+### Switch a skill or a tool group, for everybody or for one agent
+
+The switch on a row counts for every agent. Open the row for the rest:
+
+- the tools a skill's header asks for, or the tools of the group, and which of them ask for
+  your approval;
+- who does the work: this computer, or a service, with the one in use and what is still to be
+  set up;
+- each agent, whether a turn offers it to that agent, and if not, why. Choose whose turn it is:
+  yours at the desk, a guest's, one from a channel, or a job with nobody there. The hub asks
+  the code that a real turn runs, so the list and the next turn agree;
+- a switch for each agent.
+
+**Off counts at once**: from the next message for a skill, from the next tool call for a tool
+group. A request that already waits for your approval does not run once its group is off. **On
+waits for your approval.** The page names the task, and nothing changes until you have approved
+it. Such an approval needs the Action Kernel (`NERVA_ACTION_KERNEL=1` in the hub's `.env`); without
+it the page says so and nothing is switched. If you switch the same thing off again before you
+approve, the approval does nothing, and the page marks it as out of date. Switching on
+for every agent also takes back what was off for single agents and channels.
+
+A switch only takes away. An agent's own `tools:` list, `llm.channel_tools` and the rules for
+guests and jobs stay as they are, and no switch gives an agent what those withhold. While
+`llm.tool_loop_enabled` is off no agent uses a tool in a chat; the **Tools** tab says so and lets
+you change it. The switches are for Nerva's own agents. What another program may call through
+Nerva's MCP server, and a tool you start yourself from a page or a quick command, are not
+decided here.
+
+**Many at once.** **switch off all shown** and **switch on all shown** take the skills that the
+search shows, and **switch off the unused** those that nobody ran or opened in 30 days. Each
+shows the names first. A skill that is pinned, that came to this hub within that time or that must
+stay on is never among the unused, and one that is used while you read the list stays on. Switching
+many on is one approval. Its card names as many as fit and says how many more there are; the page
+names them all.
+
+In a terminal:
+
+```bash
+nerva skills off weather --agent frigga
+nerva skills off --toolset web --agent frigga
+nerva skills on --toolset web --agent frigga      # asks for your approval
+nerva skills list                                 # shows where each skill is off
+```
+
+To switch a skill on one channel only, use `--channel`, or **Trust → Skill switches**.
 
 ## Browse
 

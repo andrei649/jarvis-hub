@@ -10,7 +10,7 @@ or not set, never by its value.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from . import job_toolsets
@@ -30,6 +30,10 @@ class _About:
     env: tuple[str, ...] = ()
     #: Console pages that hold the rest of its configuration.
     pages: tuple[str, ...] = ()
+    #: H204: who does the work when one of its tools runs, and the kind of integration that
+    #: lists the services which may (the Integrations page).
+    served_by: str = "this hub"
+    providers: str = ""
 
 
 _ABOUT: dict[str, _About] = {
@@ -83,6 +87,24 @@ _ABOUT: dict[str, _About] = {
                       settings=("autonomy.allow_agent_scheduling",), pages=("jobs",)),
 }
 _UNDESCRIBED = _About("", "No description yet.")
+_SERVED: dict[str, tuple[str, str]] = {
+    "files": ("this computer", ""),
+    "terminal": ("this computer, or a target you allowed", ""),
+    "video": ("the video model you set", ""),
+    "vision": ("the image model you set; a picture leaves this computer only with your approval", ""),
+    "web": ("a search service, and the sites it reads", "search"),
+    "code": ("a closed container on this computer", ""),
+    "skill_scripts": ("a closed container on this computer", ""),
+    "desktop": ("this computer's desktop", ""),
+    "image": ("the picture generator on this computer, or a service you approve for that picture", "image"),
+    "voice": ("the voice on this computer, or a cloud voice you approve", "voice"),
+}
+
+
+def about(group: str) -> _About:
+    """What is known of one toolset."""
+    served_by, providers = _SERVED.get(group, ("this hub", ""))
+    return replace(_ABOUT.get(group, _UNDESCRIBED), served_by=served_by, providers=providers)
 
 
 def _is_set(name: str) -> bool:
@@ -94,15 +116,15 @@ def grid(server: Any) -> list[dict]:
     registered = {row["name"]: bool(row.get("gated")) for row in server.tools()} if server is not None else {}
     rows = []
     for key, names in job_toolsets.CATALOG.items():
-        about = _ABOUT.get(key, _UNDESCRIBED)
+        about_it = about(key)
         rows.append({
-            "id": key, "label": about.label or key, "about": about.about,
+            "id": key, "label": about_it.label or key, "about": about_it.about,
             "available": all(name in registered for name in names),
             "tools": [{"name": name, "available": name in registered, "approval": registered.get(name, False)}
                       for name in names],
-            "settings": [dict(zip(("category", "key"), s.split(".", 1), strict=True)) for s in about.settings],
-            "integrations": about.integrations or None,
-            "env": [{"name": other_spelling(name) or name, "set": _is_set(name)} for name in about.env],
-            "pages": list(about.pages),
+            "settings": [dict(zip(("category", "key"), s.split(".", 1), strict=True)) for s in about_it.settings],
+            "integrations": about_it.integrations or None,
+            "env": [{"name": other_spelling(name) or name, "set": _is_set(name)} for name in about_it.env],
+            "pages": list(about_it.pages),
         })
     return rows

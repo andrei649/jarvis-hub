@@ -46,7 +46,8 @@ MAX_TREE_BYTES = 64 * 1024 * 1024
 _DERIVED_DIRS = frozenset({"__pycache__", ".git"})
 
 #: Settings reported by name in :func:`references.outside`, or that hold only names of other things.
-_REPORTED = frozenset({("commands", "quick_commands"), ("skills", "disabled"), ("skills", "channel_disabled")})
+_REPORTED = frozenset({("commands", "quick_commands"), ("skills", "disabled"), ("skills", "channel_disabled"),
+                       ("skills", "agent_disabled")})
 #: Settings whose every string is text for a model, however short.
 _ALL_TEXT = frozenset({("llm", "channel_overrides"), ("skills", "template_vars")})
 

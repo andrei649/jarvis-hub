@@ -190,10 +190,11 @@ def candidates(loader: Any, usage: Any = None) -> dict[str, str]:
     from .loader import SkillLoader, _shipped_location
 
     try:
-        by_channel = switches.state().get("channel_disabled") or {}
+        now = switches.state()
+        scoped = [*(now.get("channel_disabled") or {}).values(), *(now.get("agent_disabled") or {}).values()]
     except Exception:
-        by_channel = {}
-    off_somewhere = {str(n).casefold() for names in by_channel.values() for n in names or []}
+        scoped = []
+    off_somewhere = {str(n).casefold() for names in scoped for n in names or []}
     out: dict[str, str] = {}
     for name, skill in sorted((getattr(loader, "skills", None) or {}).items())[:MAX_CANDIDATES]:
         path = getattr(skill, "path", None)

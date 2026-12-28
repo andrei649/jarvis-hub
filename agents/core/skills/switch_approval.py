@@ -19,8 +19,10 @@ from . import signing, switches
 
 logger = logging.getLogger("jarvis.skills.switch_approval")
 _REQUEST_LOCK = threading.RLock()
+#: A task in one of these states applies nothing any more, so its request may be asked again.
+_OVER = frozenset({"done", "failed", "rejected", "quarantined", "expired"})
 
-_SCHEMA = """
+_SCHEMA_BASE = """
 CREATE TABLE IF NOT EXISTS skill_switch_revision (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
 INSERT OR IGNORE INTO skill_switch_revision(id, revision) VALUES (1, 0);
 CREATE TABLE IF NOT EXISTS skill_switch_requests (
@@ -46,6 +48,19 @@ CREATE TRIGGER IF NOT EXISTS skill_switch_delete AFTER DELETE ON settings
 WHEN OLD.category='skills' AND OLD.key IN ('disabled','channel_disabled')
 BEGIN UPDATE skill_switch_revision SET revision=revision+1 WHERE id=1; END;
 """
+#: H204: the two rows for one agent and for toolsets move the same revision.
+_SCHEMA_SCOPES = """
+CREATE TRIGGER IF NOT EXISTS skill_switch_scope_update AFTER UPDATE OF value ON settings
+WHEN NEW.category='skills' AND NEW.key IN ('agent_disabled','toolsets_disabled')
+BEGIN UPDATE skill_switch_revision SET revision=revision+1 WHERE id=1; END;
+CREATE TRIGGER IF NOT EXISTS skill_switch_scope_delete AFTER DELETE ON settings
+WHEN OLD.category='skills' AND OLD.key IN ('agent_disabled','toolsets_disabled')
+BEGIN UPDATE skill_switch_revision SET revision=revision+1 WHERE id=1; END;
+CREATE TRIGGER IF NOT EXISTS skill_switch_scope_insert AFTER INSERT ON settings
+WHEN NEW.category='skills' AND NEW.key IN ('agent_disabled','toolsets_disabled')
+BEGIN UPDATE skill_switch_revision SET revision=revision+1 WHERE id=1; END;
+"""
+_SCHEMA = _SCHEMA_BASE + _SCHEMA_SCOPES
 
 
 def _connection():
@@ -53,7 +68,8 @@ def _connection():
     settings_db.ensure_initialized()
     conn = settings_db.get_conn()
     try:
-        conn.executescript(_SCHEMA)
+        conn.executescript(_SCHEMA_BASE)
+        switches.adopt_scope_rows(conn)
         return conn
     except BaseException:
         conn.close()
@@ -75,51 +91,86 @@ def revision() -> int:
         conn.close()
 
 
-def _write_state(conn, state: dict) -> None:
+def _skill_rows(state: dict) -> dict:
+    """A skill switch state as the rows that hold it: with nothing off for one agent, that row is empty."""
+    return {**state, switches.AGENT_KEY: state.get(switches.AGENT_KEY, {})}
+
+
+def _write_state(conn, rows: dict) -> None:
     from agents.core.managed_scope import check_setting_write
 
-    for key in (switches.GLOBAL_KEY, switches.CHANNEL_KEY):      # G1: a pinned switch is refused
-        check_setting_write(switches.CATEGORY, key, state[key])
-    for key in (switches.GLOBAL_KEY, switches.CHANNEL_KEY):
+    for key, value in rows.items():      # G1: a pinned switch is refused
+        check_setting_write(switches.CATEGORY, key, value)
+    for key, value in rows.items():
         result = conn.execute(
             "UPDATE settings SET value=? WHERE category=? AND key=?",
-            (json.dumps(state[key], sort_keys=True), switches.CATEGORY, key),
+            (json.dumps(value, sort_keys=True), switches.CATEGORY, key),
         )
         if result.rowcount != 1:
             raise settings_db.SettingsUnreadable("skill switch row missing")
 
 
 def _event(conn, action: str, *, task_id=None, approver: str, binding=None,
-           targets: list[str], channel: str) -> None:
+           targets: list[str], channel: str, agent: str = "") -> None:
+    """One switch in the store's own record. No channel has a ``:``, so ``agent:<id>`` in that
+    column is the one agent it was for."""
     conn.execute(
         "INSERT INTO skill_switch_events(action,task_id,approver,binding,targets,channel,revision,at) "
         "VALUES (?,?,?,?,?,?,?,?)",
-        (action, task_id, approver, binding, json.dumps(targets), channel, _revision(conn), time.time()),
+        (action, task_id, approver, binding, json.dumps(targets), f"agent:{agent}" if agent else channel,
+         _revision(conn), time.time()),
     )
 
 
-def disable(skills: list, *, channel: str = "", actor: str = "owner") -> dict:
-    """Narrow immediately. Even a redundant disable invalidates older requests."""
+def _check_scope(channel: str, agent: str) -> None:
+    if channel and agent:
+        raise ValueError("a switch is for one channel or one agent, not both")
     if channel and switches.clean_channel(channel) != channel:
         raise ValueError("invalid skill channel")
+    if agent and switches.clean_agent(agent) != agent:
+        raise ValueError("invalid agent")
+
+
+def _narrow(targets: list[str], decide, rows_of, *, action: str, channel: str, agent: str, actor: str) -> dict:
+    """Store a switch-off now: *decide* reads the transaction's own state, *rows_of* names what it writes."""
+    _check_scope(channel, agent)
     with switches._WRITE_LOCK:
         conn = _connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
             settings_db._require_readable_store()
-            before = switches.state_from_connection(conn)
-            outcome = switches.plan(skills, enabled=False, channel=channel, now=before)
+            outcome = decide(conn)
             # Updating one row, including on a no-op, moves the durable revision.
-            _write_state(conn, outcome["state"])
-            _event(conn, "disable", approver=actor, targets=[s.name for s in skills], channel=channel)
+            rows = rows_of(outcome["state"])
+            _write_state(conn, rows)
+            _event(conn, action, approver=actor, targets=targets, channel=channel, agent=agent)
             conn.commit()
         except BaseException:
             conn.rollback()
             raise
         finally:
             conn.close()
-    settings_db._changed(switches.CATEGORY, outcome["state"])
+    settings_db._changed(switches.CATEGORY, rows)
     return outcome
+
+
+def disable(skills: list, *, channel: str = "", actor: str = "owner", agent: str = "") -> dict:
+    """Narrow immediately. Even a redundant disable invalidates older requests."""
+    return _narrow([s.name for s in skills],
+                   lambda conn: switches.plan(skills, enabled=False, channel=channel, agent=agent,
+                                              now=switches.state_from_connection(conn)),
+                   _skill_rows, action="disable", channel=channel, agent=agent, actor=actor)
+
+
+def disable_toolsets(ids: list[str], *, agent: str = "", actor: str = "owner") -> dict:
+    """H204 — withhold these toolsets from every agent, or from one, from its next call on."""
+    return _narrow(list(ids), lambda conn: _plan_toolsets(conn, ids, enabled=False, agent=agent),
+                   lambda state: {switches.TOOLSET_KEY: state},
+                   action="toolset.disable", channel="", agent=agent, actor=actor)
+
+
+def _plan_toolsets(conn, ids: list[str], *, enabled: bool, agent: str) -> dict:
+    return switches.plan_toolsets(ids, enabled=enabled, agent=agent, now=switches.toolsets_from_connection(conn))
 
 
 def _target_record(skills: list) -> list[dict]:
@@ -146,7 +197,33 @@ def _retire_grant(ledger, grant, *, reason: str) -> None:
         logger.warning("refused skill switch grant cleanup pending", exc_info=True)
 
 
+def _is_toolset(record: dict) -> bool:
+    return record.get("kind") == "toolset"
+
+
+def _named_label(record: dict) -> str:
+    """The card of a switch H204 added: what is left out of a long list is counted, never cut silently."""
+    names = [item["name"] for item in record["targets"]]
+    shown = names[:]
+    while len(shown) > 1 and len(", ".join(shown)) > 220:
+        shown.pop()
+    listed = ", ".join(name if len(name) <= 128 else f"{name[:125]}..." for name in shown)
+    if len(shown) < len(names):
+        listed += f" and {len(names) - len(shown)} more (all named on the Skills page)"
+    if _is_toolset(record):
+        tools = [tool for item in record["targets"] for tool in item["tools"]]
+        named = ", ".join(tools)
+        what = f"the {'tool group' if len(names) == 1 else f'{len(names)} tool groups'} {listed}"
+        what += f" ({named if len(named) <= 160 else f'{len(tools)} tools'})"
+    else:
+        what = f"the {'skill' if len(names) == 1 else f'{len(names)} skills'} {listed}"
+    where = f"agent {record['agent']}" if record.get("agent") else record["channel"] and f"channel {record['channel']}"
+    return f"Switch on {what} for {where or 'every agent'}"
+
+
 def _approval_label(record: dict) -> str:
+    if record.get("agent") or record.get("listed") or _is_toolset(record):
+        return _named_label(record)
     display = ", ".join(item["name"] for item in record["targets"])
     if len(display) > 120:
         display = display[:117] + "..."
@@ -165,40 +242,66 @@ def _expected_payload(record: dict, binding: str) -> dict:
 
 
 def request_enable(orch, skills: list, *, channel: str = "", category: str = "",
-                   requested_by: str = "owner", bundle: str = "") -> dict:
+                   requested_by: str = "owner", bundle: str = "", agent: str = "", listed: bool = False) -> dict:
     """Queue one governed, exact-target approval; do not widen the switches.
 
     H026: *bundle* (a bundle's slug) names the bundle the targets came from. The
     approval still binds the exact targets; the worker also refuses it when the bundle
-    no longer resolves to them, as it does for a category."""
+    no longer resolves to them, as it does for a category. H204: *agent* asks for one agent
+    only, and *listed* says that the owner named these skills one by one."""
+    _check_scope(channel, agent)
+
+    def read(conn):
+        state = switches.state_from_connection(conn)
+        return state, switches.plan(skills, enabled=True, channel=channel, agent=agent, now=state)
+
+    def terms(changed: list[str]) -> dict:
+        # A list is what the owner ticked: the card names those of it that the approval switches.
+        asked = [s for s in skills if s.name in changed] if listed else skills
+        # Only when given: a skill, category or bundle request keeps its binding unchanged.
+        return {"targets": _target_record(asked), "channel": channel, "category": category,
+                **({"bundle": bundle} if bundle else {}), **({"agent": agent} if agent else {}),
+                **({"listed": True} if listed else {})}
+
     with _REQUEST_LOCK:
-        return _request_enable_locked(orch, skills, channel=channel, category=category,
-                                      requested_by=requested_by, bundle=bundle)
+        return _request_locked(orch, read, terms, requested_by=requested_by)
 
 
-def _request_enable_locked(orch, skills: list, *, channel: str, category: str,
-                           requested_by: str, bundle: str = "") -> dict:
+def request_toolsets(orch, ids: list[str], *, agent: str = "", requested_by: str = "owner") -> dict:
+    """H204 — ask to offer these toolsets again, by the same approval, which is
+    bound to the tools of each: once a group holds others, the approval does not count."""
+    from agents.core.job_toolsets import CATALOG
+
+    _check_scope("", agent)
+
+    def read(conn):
+        outcome = _plan_toolsets(conn, ids, enabled=True, agent=agent)
+        return outcome["before"], outcome
+
+    def terms(changed: list[str]) -> dict:
+        return {"kind": "toolset",
+                "targets": [{"name": name, "tools": list(CATALOG[name])} for name in sorted(changed)],
+                "channel": "", "category": "", **({"agent": agent} if agent else {})}
+
+    with _REQUEST_LOCK:
+        return _request_locked(orch, read, terms, requested_by=requested_by)
+
+
+def _request_locked(orch, read, terms, *, requested_by: str) -> dict:
     ledger = getattr(orch, "permission_ledger", None)
     worker = getattr(orch, "autonomy", None)
-    if channel and switches.clean_channel(channel) != channel:
-        raise ValueError("invalid skill channel")
     conn = _connection()
     try:
         # SQLite's read transaction pins the switch rows and revision to one snapshot.
         conn.execute("BEGIN")
-        state = switches.state_from_connection(conn)
-        outcome = switches.plan(skills, enabled=True, channel=channel, now=state)
+        state, outcome = read(conn)
         if not outcome["changed"]:
             conn.rollback()
             return {**outcome, "status": "unchanged"}
         if (not kernel_enabled() or ledger is None or getattr(ledger, "_authorizer", None) is None
                 or worker is None or not callable(getattr(worker, "govern_enqueue", None))):
             raise PermissionRequestError("skill switch approval intake or Action Kernel unavailable")
-        record = {"targets": _target_record(skills), "channel": channel,
-                  "category": category, "revision": _revision(conn), "requested_by": requested_by}
-        if bundle:
-            # Only when given: a skill or category request keeps its binding unchanged.
-            record["bundle"] = bundle
+        record = {**terms(outcome["changed"]), "revision": _revision(conn), "requested_by": requested_by}
         conn.rollback()
         binding = _binding(record)
         prior = conn.execute("SELECT task_id FROM skill_switch_requests WHERE binding=? AND status='pending'",
@@ -206,8 +309,7 @@ def _request_enable_locked(orch, skills: list, *, channel: str, category: str,
         task_queue = getattr(worker, "queue", None)
         if prior is not None and callable(getattr(task_queue, "get", None)):
             existing_task = task_queue.get(prior["task_id"])
-            if existing_task is None or getattr(existing_task, "status", None) in {
-                    "done", "failed", "rejected", "quarantined", "expired"}:
+            if existing_task is None or getattr(existing_task, "status", None) in _OVER:
                 conn.execute("DELETE FROM skill_switch_requests WHERE task_id=? AND status='pending'",
                              (prior["task_id"],))
                 conn.commit()
@@ -247,6 +349,50 @@ def _request_enable_locked(orch, skills: list, *, channel: str, category: str,
         raise
     finally:
         conn.close()
+
+
+def waiting(orch) -> list[dict]:
+    """H204 — the switches that wait for the owner's yes, each with everything it names."""
+    queue = getattr(getattr(orch, "autonomy", None), "queue", None)
+    get = getattr(queue, "get", None)
+    if not callable(get):
+        return []
+    conn = _connection()
+    try:
+        rows = conn.execute("SELECT task_id, record FROM skill_switch_requests WHERE status='pending' "
+                            "ORDER BY task_id DESC LIMIT 50").fetchall()
+        now = _revision(conn)
+    finally:
+        conn.close()
+    out = []
+    for row in rows:
+        task, record = get(row["task_id"]), json.loads(row["record"])
+        if getattr(task, "status", None) in {None, *_OVER}:
+            continue
+        out.append({"task_id": row["task_id"], "kind": "toolset" if _is_toolset(record) else "skill",
+                    "names": [item["name"] for item in record["targets"]], "agent": record.get("agent") or None,
+                    "channel": record["channel"] or None,
+                    # A switch that changed since makes the approval refuse: say so before it is given.
+                    "stale": record["revision"] != now})
+    return out
+
+
+def _still_the_targets(record: dict, loader) -> tuple[list, str]:
+    """``(targets, "")`` while what was approved is what is installed, else ``([], why)``."""
+    if _is_toolset(record):
+        from agents.core.job_toolsets import CATALOG
+
+        same = all(list(CATALOG.get(item["name"], ())) == item["tools"] for item in record["targets"])
+        return ([item["name"] for item in record["targets"]], "") if same else ([], "stale_toolset")
+    current = []
+    for target in record["targets"]:
+        skill = loader.skills.get(target["name"])
+        if (skill is None or str(skill.path.resolve()) != target["path"]
+                or getattr(skill, "source_fingerprint", None) != target["fingerprint"]
+                or signing.source_snapshot(skill.path).fingerprint != target["fingerprint"]):
+            return [], "stale_skill_source"
+        current.append(skill)
+    return current, ""
 
 
 async def apply_approved(task, *, ledger, loader, usage=None, intent_log=None) -> dict:
@@ -295,16 +441,11 @@ async def apply_approved(task, *, ledger, loader, usage=None, intent_log=None) -
                 conn.rollback()
                 _retire_grant(ledger, grant, reason="stale_switch_request")
                 return {"status": "refused", "reason": "stale_switch_request"}
-            current = []
-            for target in record["targets"]:
-                skill = loader.skills.get(target["name"])
-                if (skill is None or str(skill.path.resolve()) != target["path"]
-                        or getattr(skill, "source_fingerprint", None) != target["fingerprint"]
-                        or signing.source_snapshot(skill.path).fingerprint != target["fingerprint"]):
-                    conn.rollback()
-                    _retire_grant(ledger, grant, reason="stale_skill_source")
-                    return {"status": "refused", "reason": "stale_skill_source"}
-                current.append(skill)
+            current, stale = _still_the_targets(record, loader)
+            if stale:
+                conn.rollback()
+                _retire_grant(ledger, grant, reason=stale)
+                return {"status": "refused", "reason": stale}
             if record["category"]:
                 from agents.core.routers.skills import _skill_category
 
@@ -324,24 +465,30 @@ async def apply_approved(task, *, ledger, loader, usage=None, intent_log=None) -
                     conn.rollback()
                     _retire_grant(ledger, grant, reason="stale_skill_bundle")
                     return {"status": "refused", "reason": "stale_skill_bundle"}
-            state = switches.state_from_connection(conn)
-            outcome = switches.plan(current, enabled=True, channel=record["channel"], now=state)
-            _write_state(conn, outcome["state"])
+            toolset, agent = _is_toolset(record), record.get("agent", "")
+            if toolset:
+                outcome = _plan_toolsets(conn, current, enabled=True, agent=agent)
+                rows = {switches.TOOLSET_KEY: outcome["state"]}
+            else:
+                outcome = switches.plan(current, enabled=True, channel=record["channel"], agent=agent,
+                                        now=switches.state_from_connection(conn))
+                rows = _skill_rows(outcome["state"])
+            _write_state(conn, rows)
             conn.execute("UPDATE skill_switch_requests SET status='applied' WHERE task_id=?", (task_id,))
             conn.execute("INSERT INTO skill_switch_receipts(task_id,binding,revision,approver,grant_id,applied_at) "
                          "VALUES (?,?,?,?,?,?)", (task_id, row["binding"], _revision(conn), grant.granted_by,
                                                 grant.id, time.time()))
-            _event(conn, "enable", task_id=task_id, approver=grant.granted_by,
-                   binding=row["binding"], targets=outcome["changed"], channel=record["channel"])
+            _event(conn, "toolset.enable" if toolset else "enable", task_id=task_id, approver=grant.granted_by,
+                   binding=row["binding"], targets=outcome["changed"], channel=record["channel"], agent=agent)
             conn.commit()
-        settings_db._changed(switches.CATEGORY, outcome["state"])
+        settings_db._changed(switches.CATEGORY, rows)
         try:
             ledger.consume_skill_switch_grant(grant.id, task_id=task_id, binding=row["binding"])
         except Exception:
             # The settings receipt is the sole effect authority and bars replay even
             # when ledger cleanup must be retried on a later worker invocation.
             logger.warning("approved skill switch grant cleanup pending", exc_info=True)
-        if usage is not None and callable(getattr(usage, "bump", None)):
+        if not toolset and usage is not None and callable(getattr(usage, "bump", None)):
             for name in outcome["changed"]:
                 try:
                     usage.bump(name, "switch_on")
@@ -349,9 +496,11 @@ async def apply_approved(task, *, ledger, loader, usage=None, intent_log=None) -
                     logger.warning("skill usage clock could not be updated", exc_info=True)
         if intent_log is not None and callable(getattr(intent_log, "record", None)):
             try:
-                intent_log.record(actor=grant.granted_by, action="skill.enable",
-                                  why="approved skill switch task applied", cause="skills.switch",
-                                  metadata={"task_id": task_id, "skills": outcome["changed"]})
+                intent_log.record(actor=grant.granted_by, action="toolset.enable" if toolset else "skill.enable",
+                                  why="approved toolset switch task applied" if toolset
+                                  else "approved skill switch task applied", cause="skills.switch",
+                                  metadata={"task_id": task_id, "toolsets" if toolset else "skills": outcome["changed"],
+                                            **({"agent": agent} if agent else {})})
             except Exception:
                 logger.warning("optional skill switch projection failed", exc_info=True)
         return {"status": "ok", "task_id": task_id, "changed": outcome["changed"]}

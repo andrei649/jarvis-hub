@@ -113,7 +113,7 @@ export function referenceLine(e: any): string {
     case 'bundle': return `bundle ${e.name} · lists ${e.member}${e.why ? ` · ${e.why}` : ''}`;
     case 'job': return `job ${e.name} (${e.id}) · ${e.field}`;
     case 'load_set': return `${e.setting}${e.warning ? ` · ${e.warning}` : ''}`;
-    case 'switch': return `${e.setting}${e.channel ? ` · ${e.channel}` : ''}`;
+    case 'switch': return `${e.setting}${e.channel || e.agent ? ` · ${e.channel || e.agent}` : ''}`;
     case 'proposal': return `pending proposal ${e.id}`;
     case 'batch': return `pending batch ${e.id}`;
     case 'quick_command': return `quick command /${e.name}${e.command ? ` · runs it with "${e.command}"` : ''}`;

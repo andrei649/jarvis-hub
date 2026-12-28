@@ -2195,7 +2195,8 @@ class Orchestrator:
                 offered, withheld = resolve_tools(
                     rows, posture=posture, agent_patterns=(
                         live(agent_id) if callable(live) else getattr(table.get(agent_id), "tools", None)),
-                    settings=self.get_setting, shared_session=shared, reasons=reasons)
+                    settings=self.get_setting, shared_session=shared, reasons=reasons,
+                    agent_id=agent_id or "")
                 names &= {str(row.get("name")) for row in offered}
                 for name in withheld:
                     refused.setdefault(name, f"{agent_id} was not offered {name}"
@@ -5054,27 +5055,32 @@ class Orchestrator:
             return outcome.reply
 
         skills = project_skills.turn_view(self.skills)      # H343: with the project's own
-        skill_cmd = None if bundle_loaded else skills.parse_command(text)
-        if skill_cmd:
-            skill_name, command, args = skill_cmd
-            skill = skills.get_skill(skill_name)
-            if skill:
-                result = await skill.execute(command, args, {"channel": channel, "agent": agent_override})
-                if result:
-                    await Orchestrator._store_command_reply(self, result, skill_name)
-                    self.last_cognition = {
-                        "scoring": [],
-                        "decision": {
-                            "source": "skill",
-                            "confidence": 1.0,
-                            "agents_selected": [skill_name],
-                            "alternatives": [],
-                            "timing": {"classify": 0, "route": 0, "total": 0}
-                        },
-                        "trace": [{"step": "skill_execution", "duration_ms": 10, "result": skill_name}]
-                    }
-                    record_turn_completion("command")
-                    return result
+        # H204: a skill may be off for one agent only. A command addressed to nobody is Jarvis's.
+        from .chat_cloud_history import selected_agent
+
+        asker = skill_switches.bind_turn_agent(agent_override or selected_agent() or "jarvis")
+        try:
+            skill_cmd = None if bundle_loaded else skills.parse_command(text)
+            skill_name, command, args = skill_cmd or ("", "", "")
+            skill = skills.get_skill(skill_name) if skill_cmd else None
+            result = await skill.execute(command, args, {"channel": channel, "agent": agent_override}) if skill else None
+        finally:
+            skill_switches.reset_turn_agent(asker)
+        if result:
+            await Orchestrator._store_command_reply(self, result, skill_name)
+            self.last_cognition = {
+                "scoring": [],
+                "decision": {
+                    "source": "skill",
+                    "confidence": 1.0,
+                    "agents_selected": [skill_name],
+                    "alternatives": [],
+                    "timing": {"classify": 0, "route": 0, "total": 0}
+                },
+                "trace": [{"step": "skill_execution", "duration_ms": 10, "result": skill_name}]
+            }
+            record_turn_completion("command")
+            return result
 
         # Natural-language LLM-backend control (start / load / unload / status).
         if not bundle_loaded and self._chat_control_enabled():

@@ -395,11 +395,25 @@ def _skill_channels_problem(value: Any) -> str | None:
     return channel_map_problem(value) or (None if clean_channel_map(value) == value else "expected plain names")
 
 
+def _skill_agents_problem(value: Any) -> str | None:
+    from agents.core.skills.switches import agent_map_problem
+
+    return agent_map_problem(value)
+
+
+def _toolsets_problem(value: Any) -> str | None:
+    from agents.core.skills.switches import toolset_map_problem
+
+    return toolset_map_problem(value)
+
+
 #: Switches only their own route writes. A bundle carries each in the one position that
 #: takes something away; the function answers why a value is not that position.
 SWITCHES: dict[str, Any] = {
     "skills.disabled": _skill_names_problem,
     "skills.channel_disabled": _skill_channels_problem,
+    "skills.agent_disabled": _skill_agents_problem,
+    "skills.toolsets_disabled": _toolsets_problem,
     "memory.core_enabled": lambda value: None if value is False else "a bundle can only switch this off",
     "memory.write_approval": lambda value: None if value is True else "a bundle can only switch this on",
 }
