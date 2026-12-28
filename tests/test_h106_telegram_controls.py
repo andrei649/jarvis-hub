@@ -163,7 +163,7 @@ def test_the_owner_approves_answers_a_question_and_picks_a_model_in_one_telegram
         hub.send({"text": "stamp the form"}, until("requires approval"))
         hub.client.portal.call(hub.orch.autonomy.tick)
         card = Card(hub, hub.calls[start:])
-        shown = Card(hub, card.tap("Arată"))
+        shown = Card(hub, card.tap("Show the request"))
         assert "the blue form" in shown.text and made == []
         shown.tap("", data=next(iter(shown.buttons.values())))
         for _ in range(3):
@@ -291,6 +291,7 @@ def test_a_used_replaced_closed_or_old_list_changes_nothing_and_loses_its_button
 
 def test_a_list_of_a_conversation_that_was_left_does_not_set_the_new_one(hub, monkeypatch):
     monkeypatch.setitem(hub.orch._runtime_settings, "channels.pending_inputs_enabled", False)
+    say(hub, "answer from")                                                 # an empty one is not copied
     card = ask_for_models(hub)
     hub.send({"text": "/branch"}, answered)
     data = card.buttons["Close"][:-1] + "c1"
