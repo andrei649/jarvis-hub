@@ -100,6 +100,8 @@ REASONS: dict[str, tuple[int, str]] = {
     "not_a_directory": (400, "it is not a folder"),
     "not_a_file": (400, "it is not a regular file"),
     "too_large": (413, "it is larger than the file browser's limit"),
+    "not_showable": (415, "it is not a picture, sound or video that a browser can show"),
+    "too_large_to_show": (413, "it is too large to be shown here; it can be downloaded"),
     "exists": (409, "something with that name already exists"),
     "not_empty": (409, "the folder is not empty"),
     "unreadable": (500, "it could not be read"),
@@ -499,8 +501,64 @@ def list_dir(root_id: object, rel: object = "") -> dict:
             "truncated": truncated, "max_bytes": max_bytes()}
 
 
+#: A picture, sound or video larger than this is downloaded instead of shown.
+SHOW_BYTES = 50 * 1024 * 1024
+_MP4_VIDEO = {b"isom", b"iso2", b"iso4", b"iso5", b"iso6", b"mp41", b"mp42", b"avc1", b"M4V ", b"MSNV", b"dash"}
+
+
+def media_type(head: bytes) -> str | None:
+    """What a browser may show of a file that starts with *head*, told by its content and never by its name.
+
+    Only formats that carry no script: an SVG or an HTML page is text here."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if head[:4] == b"RIFF":
+        return {b"WEBP": "image/webp", b"WAVE": "audio/wav"}.get(head[8:12])
+    if head[4:8] == b"ftyp":
+        brand = head[8:12]
+        return ("image/avif" if brand == b"avif" else "audio/mp4" if brand in {b"M4A ", b"M4B "}
+                else "video/mp4" if brand in _MP4_VIDEO else None)
+    if head.startswith(b"\x1a\x45\xdf\xa3"):
+        return "video/webm" if b"webm" in head[:64] else None
+    if head.startswith(b"OggS"):
+        return "audio/ogg" if any(codec in head[:128] for codec in (b"\x01vorbis", b"OpusHead", b"\x7fFLAC")) else None
+    if head.startswith(b"fLaC"):
+        return "audio/flac"
+    # An MP3 starts with a tag, or with a frame of layer III (a UTF-16 text also starts with FF).
+    if (head[:3] == b"ID3" and head[3:4] in {b"\x02", b"\x03", b"\x04"}) or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE6 == 0xE2):
+        return "audio/mpeg"
+    return None
+
+
+def prepare_show(root_id: object, rel: object) -> tuple[Download, str]:
+    """A picture, sound or video to show in the page, and its type. From the one descriptor that was checked."""
+    root = root_for(root_id)
+    parts = split_path(rel)
+    fd, fst = _open_file(root, parts)
+    try:
+        head = os.read(fd, 128)
+        os.lseek(fd, 0, os.SEEK_SET)
+        kind = media_type(head)
+        if kind is None:
+            raise FileBrowserError("not_showable")
+        if fst.st_size > min(SHOW_BYTES, max_bytes()):
+            raise FileBrowserError("too_large_to_show")
+    except OSError:
+        os.close(fd)
+        raise FileBrowserError("unreadable") from None
+    except BaseException:
+        os.close(fd)
+        raise
+    return Download(root, parts, fd, fst.st_size), kind
+
+
 def read_preview(root_id: object, rel: object) -> dict:
-    """At most :data:`PREVIEW_BYTES` of a file as text, or ``binary: true``."""
+    """At most :data:`PREVIEW_BYTES` of a file as text, or ``binary: true``. ``media`` is the type of a picture,
+    sound or video that :func:`prepare_show` hands out."""
     root = root_for(root_id)
     parts = split_path(rel)
     fd, fst = _open_file(root, parts)
@@ -513,8 +571,9 @@ def read_preview(root_id: object, rel: object) -> dict:
     truncated = len(data) > PREVIEW_BYTES
     data = data[:PREVIEW_BYTES]
     body: dict[str, Any] = {"root": root.id, "path": "/".join(parts), "size": fst.st_size,
-                            "modified": fst.st_mtime, "truncated": truncated}
-    if b"\x00" in data:
+                            "modified": fst.st_mtime, "truncated": truncated,
+                            "media": media_type(data[:128]) if fst.st_size <= min(SHOW_BYTES, max_bytes()) else None}
+    if b"\x00" in data or body["media"]:
         return {**body, "binary": True, "text": None}
     try:
         text = data.decode("utf-8")

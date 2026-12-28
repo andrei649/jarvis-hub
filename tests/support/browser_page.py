@@ -52,6 +52,48 @@ class PlayedLocator(FakeLocator):
         return '- button "Delete"'
 
 
+class PlayedElement:
+    def __init__(self, page, role: str, name: str, does) -> None:
+        self.page, self.role, self.name, self.does, self.value = page, role, name, does, ''
+
+    async def element_handle(self):
+        return self
+
+    async def is_visible(self) -> bool:
+        return True
+
+    async def evaluate(self, _script) -> dict:
+        return {'connected': True, 'hidden': False, 'disabled': False, 'role': self.role, 'name': self.name,
+                'target': '', 'focus': True}
+
+    async def click(self, **_kwargs) -> None:
+        await self.page.moves()
+        self.page.calls.append(('click', self.name))
+        if self.does is not None:
+            self.does()
+
+    async def fill(self, text: str, **_kwargs) -> None:
+        self.value = text
+
+
+class PlayedFrame:
+    def __init__(self, page) -> None:
+        self.page, self.elements = page, []
+
+    @property
+    def url(self) -> str:
+        return self.page.url
+
+    def locator(self, _selector):
+        return self
+
+    async def count(self) -> int:
+        return len(self.elements)
+
+    def nth(self, index: int) -> PlayedElement:
+        return self.elements[index]
+
+
 class PlayedPage(FakePage):
     def __init__(self) -> None:
         super().__init__()
@@ -84,6 +126,17 @@ class PlayedPage(FakePage):
         """No call into the page ends while a dialog is open."""
         for dialog in self.dialogs:
             await dialog.closed.wait()
+
+    def has(self, role: str, name: str, does=None) -> None:
+        """An element that a snapshot finds and an approved step uses; *does* is called when it is clicked."""
+        if not self.frames:
+            self.main_frame = PlayedFrame(self)
+            self.frames = [self.main_frame]
+        self.main_frame.elements.append(PlayedElement(self, role, name, does))
+
+    async def evaluate(self, script, arg=None):
+        await self.moves()
+        return self.text if 'innerText' in script else await super().evaluate(script, arg)
 
     async def goto(self, url: str, **_kwargs):
         await self.moves()

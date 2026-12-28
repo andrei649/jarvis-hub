@@ -13,7 +13,8 @@ element, paging a tour with Back and Next.
   most twenty, each gone after ten minutes), so a flood of them never pushes a saved
   element off the canvas.
 - **Named places only.** A target must be one of :data:`~agents.core.canvas.POINTER_ANCHORS`
-  (the rail's modes, the message box, the Decision Inbox panel, the Console button); the
+  (the rail's modes, the preview of a page beside the conversation, the message box, the
+  Decision Inbox panel, the Console button); the
   schema offers exactly that list, so a tip can never land on an approve or reject button.
 - **Said who wrote it.** A tip written by an untrusted turn (an inbound channel, a
   recalled or fetched text) or by a turn that is not the owner's at the operator surface

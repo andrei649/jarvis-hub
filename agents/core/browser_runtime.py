@@ -16,7 +16,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import browser_attached, browser_dialogs, browser_recording, browser_scripts, browser_vision
+from . import (
+    browser_attached,
+    browser_dialogs,
+    browser_preview,
+    browser_recording,
+    browser_scripts,
+    browser_vision,
+)
 from .env_config import env_str
 
 logger = logging.getLogger('jarvis.browser.runtime')
@@ -59,6 +66,9 @@ class BrowserPlanStopped(BrowserPlanRefused):
 #: What the hub says of the steps only its own browser has, before a card and in a result.
 OWN_STEP_DETAILS = {
     **browser_dialogs.DETAILS, **browser_scripts.DETAILS, **browser_vision.DETAILS,
+    'browser_session_other_site': (
+        'A page that stays open keeps to the site it was started on. Start a new one for another site; the open one '
+        'can be closed first.'),
     'browser_disconnected': 'The browser ended by itself. What was open in it is gone; start a new one.',
     'attached_browser_own_steps_only': (
         'A dialog, script or vision step runs in a fresh browser of the hub, not in one the owner attached.'),
@@ -437,24 +447,34 @@ def _launch_target() -> dict:
     return {'executable_path': binary} if binary else {'channel': 'chrome'}
 
 
-def local_browser_ready(*, kernel=None, queue=None, fixture_origin=None) -> bool:
-    """Read-only local prerequisites; never launches a browser or resolves a site."""
+def missing_for_browser(*, kernel=None, queue=None, fixture_origin=None) -> str:
+    """The first local prerequisite that is not there, or ''; never launches a browser or resolves a site."""
     from .env_config import env_flag
     from .kernel import kernel_enabled
 
     try:
-        if not env_flag('JARVIS_PLAYWRIGHT_HOST') or not env_flag('JARVIS_UNIFIED_ACTION_API'):
-            return False
-        if not kernel_enabled() or not callable(kernel) or getattr(queue, 'mediation_mode', None) != 'enforce':
-            return False
+        if not env_flag('JARVIS_PLAYWRIGHT_HOST'):
+            return 'browser_switched_off'
+        if not env_flag('JARVIS_UNIFIED_ACTION_API') or not kernel_enabled() or not callable(kernel):
+            return 'browser_needs_action_kernel'
+        if getattr(queue, 'mediation_mode', None) != 'enforce':
+            return 'browser_needs_mediation'
         if env_str('JARVIS_PLAYWRIGHT_BROWSER', 'chromium') != 'chromium':
-            return False
+            return 'browser_engine_unsupported'
         if fixture_origin is None:
             _server_domains()
-        return (importlib.util.find_spec('playwright') is not None
-                and importlib.util.find_spec('psutil') is not None and bool(_chrome_binary()))
-    except (ImportError, ValueError, BrowserPlanRefused):
-        return False
+        if importlib.util.find_spec('playwright') is None or importlib.util.find_spec('psutil') is None:
+            return 'browser_package_missing'
+        return '' if _chrome_binary() else 'browser_chrome_missing'
+    except BrowserPlanRefused as exc:
+        return str(exc)
+    except (ImportError, ValueError):
+        return 'browser_unavailable'
+
+
+def local_browser_ready(*, kernel=None, queue=None, fixture_origin=None) -> bool:
+    """Read-only local prerequisites; never launches a browser or resolves a site."""
+    return not missing_for_browser(kernel=kernel, queue=queue, fixture_origin=fixture_origin)
 
 
 def _fixture_allowed() -> bool:
@@ -492,6 +512,8 @@ class BrowserRuntime:
         self._cleanup_lock = asyncio.Lock()
         from .browser_session import BrowserOwnershipJournal
         self.sessions = {}
+        #: What each page showed last, for the owner's preview pane.
+        self.previews = browser_preview.PagePreviews()
         self._active_plans = set()
         self.journal = BrowserOwnershipJournal(
             Path(env_str('JARVIS_HOME', str(Path.home() / '.jarvis'))) / 'browser-ownership')
@@ -509,6 +531,35 @@ class BrowserRuntime:
         return (not self._uncertain_drivers and not self._journal_uncertain
                 and local_browser_ready(kernel=self.authorizer, queue=self.queue,
                                         fixture_origin=self.fixture_origin))
+
+    def unavailable_reason(self) -> str:
+        """Why no browser can start on this hub now, or ''."""
+        if self.ready():
+            return ''
+        if self._uncertain_drivers or self._journal_uncertain:
+            return 'browser_cleanup_unverified'
+        return missing_for_browser(kernel=self.authorizer, queue=self.queue,
+                                   fixture_origin=self.fixture_origin) or 'browser_unavailable'
+
+    def sites(self) -> tuple[str, ...]:
+        """The sites a plan may open; their subdomains are included."""
+        return ('fixture.browser.test', 'frame.other.test') if self.fixture_origin else _server_domains()
+
+    def _sites_listed(self, steps) -> None:
+        """No card is raised for a site the plan could not open. The run checks again, with the address behind it."""
+        sites = self.sites()
+        for step in steps:
+            if step['action'] != 'navigate':
+                continue
+            host = (urlsplit(step['url']).hostname or '').lower().rstrip('.')
+            if not any(host == site or host.endswith('.' + site) for site in sites):
+                raise BrowserPlanRefused('browser_site_not_listed')
+
+    def _site_note(self) -> str:
+        sites = self.sites()
+        more = f' and {len(sites) - MAX_DOMAINS_SHOWN} more' if len(sites) > MAX_DOMAINS_SHOWN else ''
+        return (f'The browser opens only these sites and their subdomains: {", ".join(sites[:MAX_DOMAINS_SHOWN])}{more}. '
+                'The owner names them in NERVA_BROWSER_ALLOWED_DOMAINS.')
 
     def schema_overrides(self):
         """H296 — the sites a plan may open here, and whether a run can be filmed now."""
@@ -609,7 +660,8 @@ class BrowserRuntime:
         files = ('browser_runtime.py', 'browser_agent.py', 'browser_transport.py',
                  'browser_playwright.py', 'browser_kernel.py', 'browser_session.py',
                  'browser_profile.py', 'browser_recording.py', 'browser_attached.py',
-                 'browser_broker.py', 'browser_dialogs.py', 'browser_scripts.py', 'browser_vision.py')
+                 'browser_broker.py', 'browser_dialogs.py', 'browser_scripts.py', 'browser_vision.py',
+                 'browser_preview.py')
         if os.name == 'nt':
             files += ('browser_windows_journal.py', 'checkpoint_windows_fs.py', 'persistence/private_file.py')
         for name in files:
@@ -673,6 +725,7 @@ class BrowserRuntime:
                     raise BrowserPlanRefused('attached_browser_one_run_only')
                 if task is None:
                     request = validate_browser_request(args)
+                    self._sites_listed(request.steps)
                     session = self.sessions.get(request.session_id) if request.session_id else None
                     if request.mode == 'start':
                         if len(self.sessions) >= 4:
@@ -682,6 +735,9 @@ class BrowserRuntime:
                         raise BrowserPlanRefused('browser_session_unavailable')
                     elif session.paused and request.mode != 'close':
                         raise BrowserPlanRefused('browser_session_paused')
+                    elif any(step['action'] == 'navigate' and urlsplit(step['url']).hostname not in session.pins.pinned_hosts()
+                             for step in request.steps):
+                        raise BrowserPlanRefused('browser_session_other_site')
                     else:
                         generation = session.generation
                     spec = self.registration() if callable(self.registration) else None
@@ -724,6 +780,7 @@ class BrowserRuntime:
                 return args
             if task is None:
                 plan = validate_browser_plan(args)
+                self._sites_listed(plan.steps)
                 self._recording_ready(plan)
                 spec = self.registration() if callable(self.registration) else None
                 if spec is None:
@@ -754,7 +811,8 @@ class BrowserRuntime:
                 raise BrowserPlanRefused('attached_browser_changed')
             return args
         except BrowserPlanRefused as exc:
-            details = {**browser_recording.DETAILS, **browser_attached.DETAILS, **OWN_STEP_DETAILS}
+            details = {**browser_recording.DETAILS, **browser_attached.DETAILS, **OWN_STEP_DETAILS,
+                       **({'browser_site_not_listed': self._site_note()} if str(exc) == 'browser_site_not_listed' else {})}
             raise ToolRPCValidationError(str(exc), detail=details.get(str(exc), '')) from None
         except OSError:
             raise ToolRPCValidationError('browser_unavailable') from None
@@ -930,6 +988,7 @@ class BrowserRuntime:
             browser = GovernedBrowser(driver=driver, policy=policy, agent=task.agent,
                                       action_executor=executor, transport=pins)
             trace = []
+            page, ended = f"run-{getattr(task, 'id', 0)}", 'failed'
             if hasattr(driver, 'dialogs'):      # held only for a plan that says how to answer
                 driver.dialogs.hold = any(step['action'] == 'dialog' for step in plan.steps)
             sid = None
@@ -972,6 +1031,8 @@ class BrowserRuntime:
                             if outcome.get('status') != 'done':
                                 raise BrowserPlanRefused('browser_step_refused')
                             _append_within_budget(trace, outcome)
+                            await self._show(driver, page, step, last=index == len(plan.steps) - 1,
+                                             kind='run', agent=task.agent)
                 except (BrowserPlanRefused, TimeoutError) as exc:
                     refused = exc
                 except Exception as exc:
@@ -989,8 +1050,10 @@ class BrowserRuntime:
                     return {**_stopped_result(refused, driver, trace, session=False), **video}
                 if refused is not None:
                     raise refused
+                ended = 'finished'
                 return {'ok': True, 'plan_sha256': plan.sha256, **_left_open(driver, trace), 'trace': trace, **video}
             finally:
+                self.previews.end(page, ended)
                 try:
                     if not await self._close_driver(driver, sid):
                         raise BrowserPlanRefused('browser_cleanup_unverified') from None
@@ -1003,6 +1066,12 @@ class BrowserRuntime:
         finally:
             if part is not None:
                 browser_recording.discard(part)
+
+    async def _show(self, driver, page: str, step: dict, *, last: bool, kind: str, agent: str, session=None) -> None:
+        """Keep what an approved step left on the page for the owner's preview pane, while its approval holds."""
+        if last or step['action'] in browser_preview.CHANGES:
+            await self.previews.look(driver, page, kind=kind, agent=agent,
+                                     generation=lambda: session.generation if session is not None else 0)
 
     @staticmethod
     async def _look(driver, step: dict, args: dict) -> dict:
@@ -1191,7 +1260,8 @@ class BrowserRuntime:
         except Exception:
             return False
 
-    async def _close_session(self, session):
+    async def _close_session(self, session, why='closed'):
+        self.previews.end(session.id, why)
         session.closed = True
         session.active_task = None
         session.active_args = None
@@ -1238,6 +1308,8 @@ class BrowserRuntime:
                 except Exception:
                     stale = True
                 if stale:
+                    self.previews.end(session.id, 'browser_ended' if getattr(session.driver, 'lost', False) is True
+                                      else 'withdrawn' if session.current() else 'time_is_up')
                     await self.close_owner_session(session.id)
             if self._uncertain_sessions and cleanup_attempts < 3:
                 cleanup_attempts += 1
@@ -1369,6 +1441,8 @@ class BrowserRuntime:
                 if step['action'] in {'navigate', 'back'}:
                     session.invalidate()
                 _append_within_budget(trace, outcome)
+                await self._show(driver, session.id, step, last=index == len(request.steps) - 1,
+                                 kind='session', agent=session.agent, session=session)
         session.last_used = __import__('time').monotonic()
         return {'ok': True, 'session_id': session.id, 'generation': session.generation,
                 **_left_open(driver, trace), 'trace': trace}
@@ -1460,7 +1534,7 @@ class BrowserRuntime:
                     session.active_worker = None
         except (BrowserPlanRefused, TimeoutError) as exc:
             if session is not None and (new or (entered and request is not None and request.mode != 'close')):
-                await self._close_session(session)
+                await self._close_session(session, 'failed')
             reason = 'browser_timeout' if isinstance(exc, TimeoutError) else str(exc)
             detail = OWN_STEP_DETAILS.get(reason)
             return {'ok': False, 'reason': reason, **({'detail': detail} if detail else {})}
@@ -1474,9 +1548,9 @@ class BrowserRuntime:
                 # other cancellation (budget, shutdown) still propagates.
                 return {'ok': False, 'reason': 'browser_session_closed'}
             if session is not None and not session.closed:
-                await self._close_session(session)
+                await self._close_session(session, 'failed')
             raise
         except Exception:
             if session is not None and not session.closed:
-                await self._close_session(session)
+                await self._close_session(session, 'failed')
             return {'ok': False, 'reason': 'browser_failed'}

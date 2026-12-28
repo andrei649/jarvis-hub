@@ -18,7 +18,7 @@ export const POINTER_ANCHORS = [
   'mode.cockpit', 'mode.chat', 'mode.projects', 'mode.agents', 'mode.trust', 'mode.memory',
   'mode.autonomy', 'mode.build', 'mode.observe', 'mode.interop', 'mode.finance', 'mode.health',
   'mode.knowledge', 'mode.family', 'mode.comms', 'mode.admin',
-  'composer', 'decisions', 'console',
+  'preview', 'composer', 'decisions', 'console',
 ] as const;
 export const POINTER_TTL_SECONDS = 600;
 export const POLL_MS = 5000;

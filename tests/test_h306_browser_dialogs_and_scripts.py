@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from agents.core import browser_dialogs, browser_scripts
+from agents.core import browser_dialogs, browser_preview, browser_scripts
 from agents.core.autonomy.dry_run import browser_request
 from agents.core.browser_runtime import BrowserPlanRefused, validate_browser_plan
 from tests.support.attached_browser import OWNER_HEADERS, USER
@@ -156,7 +156,10 @@ async def test_a_yes_that_waits_is_not_given_to_another_dialog_that_took_the_pla
     assert hub.page.dialogs[1].answered is None
 
 
-async def test_a_page_that_floods_a_plan_with_alerts_does_not_end_it(hub):
+async def test_a_page_that_floods_a_plan_with_alerts_does_not_end_it(hub, monkeypatch):
+    # The picture for the owner's preview is one more call into this page, which would set off its alerts too.
+    monkeypatch.setattr(browser_preview, 'CHANGES', frozenset())
+
     async def noisy():
         for _ in range(6):
             hub.page.asks('alert', '\U0001F600' * 300)

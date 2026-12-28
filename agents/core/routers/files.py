@@ -10,6 +10,8 @@ lives in ``agents/core/file_browser.py``; a refusal is a bounded reason, never a
 * ``GET  /api/files/roots`` — the approved folders (opaque ids) and the limits.
 * ``GET  /api/files/list?root=&path=`` — one folder; denied names hidden and counted.
 * ``GET  /api/files/read?root=&path=`` — a text preview (256 KiB at most).
+* ``GET  /api/files/media?root=&path=`` — a picture, sound or video to show in the page (50 MiB at most), its
+  type told by the content; never an SVG or a page, which could carry a script.
 * ``GET  /api/files/download?root=&path=`` — the bytes, as an attachment
   (``application/octet-stream``, ``nosniff``), within ``JARVIS_FILE_BROWSER_MAX_BYTES``.
 * ``PUT  /api/files/upload?root=&path=&name=`` — a new file; never replaces one (409).
@@ -88,6 +90,25 @@ async def files_read(root: str = _ROOT, path: str = _PATH):
         return nocache_json(await asyncio.to_thread(fb.read_preview, root, path))
     except fb.FileBrowserError as exc:
         return _refusal(exc)
+
+
+@router.get("/api/files/media", dependencies=[Depends(admin_guard)])
+async def files_media(root: str = _ROOT, path: str = _PATH):
+    """The bytes of a picture, sound or video, for the preview. As a document of its own it can do nothing."""
+    try:
+        shown, kind = await asyncio.to_thread(fb.prepare_show, root, path)
+    except fb.FileBrowserError as exc:
+        return _refusal(exc)
+    try:
+        await fb.audit(get_orch(), f"showed {shown.size} bytes from {shown.root.label}", "file_browser_preview")
+    except BaseException:
+        shown.close()
+        raise
+    from starlette.background import BackgroundTask
+
+    return StreamingResponse(shown.chunks(), media_type=kind, background=BackgroundTask(shown.close), headers={
+        "Content-Disposition": "inline", "Content-Length": str(shown.size), "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "sandbox; default-src 'none'", "Cache-Control": "no-store"})
 
 
 @router.get("/api/files/download", dependencies=[Depends(admin_guard)])

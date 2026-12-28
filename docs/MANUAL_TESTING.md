@@ -758,6 +758,12 @@ picture, one of more than 4 MiB, the same pictures and the file after the hub wa
 the message names, and a learning request from a link (`/v2/chat?learn=…`). It reads what the model server was
 asked. `E2E_PYTHON=python npx playwright test -c playwright.composer-live.config.ts`, also after a build.
 
+`frontend/e2e/preview-recovery.spec.ts` shows a file of such a hub beside the conversation, kills the hub,
+changes the file and starts the hub again: the preview says that Nerva does not answer, then shows the new
+text without a click. The second half opens, reads, uses and puts away a page with the keyboard at two
+widths; there the answers of the hub's browser are played.
+`E2E_PYTHON=python npx playwright test -c playwright.preview.config.ts`, also after a build.
+
 If a manual check fails but its automated test passes, the bug is almost always
 in the **wiring** (config, token, model backend, CORS, service availability),
 not the core logic — start there.

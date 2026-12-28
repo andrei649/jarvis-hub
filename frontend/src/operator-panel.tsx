@@ -5,6 +5,7 @@ import { apiGet, apiPost } from './api/client';
 import { appUrl } from './base-path';
 import { isWritten, pageDialog, PageQuestion, WrittenStepField, writtenStep, type PageDialog, type WrittenStep } from './browser-page-questions';
 import { BrowserRecordings, useBrowserRecordings, videoSize } from './browser-recordings';
+import { navigatePage } from './hud-routing';
 import {
   canonicalizeDesktopSteps,
   desktopPlanSignature,
@@ -16,6 +17,8 @@ import {
   type SafeDesktopResult,
 } from './operator-contract';
 import { note } from './panel-kit';
+import { approvalQueued } from './preview/pages';
+import { remember } from './preview/remembered';
 import { LABEL, LABEL_STRONG } from './theme/type';
 
 type BrowserAction = 'navigate' | 'extract' | 'click' | 'type' | 'submit';
@@ -152,11 +155,6 @@ const MAX_DOMAIN = 253;
 const MAX_SELECTOR = 512;
 const MAX_TYPE_TEXT = 4_000;
 
-/** ToolRPC answers a queued browser approval with 422 approval_required and the task id:
-    the task was created, so it is the expected answer, not a failed action (#1321 review). */
-const approvalQueued = (status: number, body: unknown): boolean =>
-  status === 422 && isRecord(body) && body.reason === 'approval_required'
-  && Number.isSafeInteger(body.task_id) && Number(body.task_id) > 0;
 const MAX_REASON = 240;
 const BROWSER_DECISIONS = new Set(['run', 'approve', 'block']);
 
@@ -1096,6 +1094,8 @@ export function OperatorPanel() {
             </button>
             <button className="tool-btn" type="button" disabled={browserBusy !== null}
               onClick={() => { void closeBrowserSession(); }}>Close fresh session</button>
+            <button className="tool-btn" type="button"
+              onClick={() => { remember({ open: true, file: null }); navigatePage('/v2/chat'); }}>See the page beside the conversation</button>
           </div>}
           <Alert value={browserError} />
           <BrowserResult check={browserCheck} preview={browserPreview} />

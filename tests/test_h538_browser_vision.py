@@ -43,7 +43,9 @@ async def test_the_card_names_the_model_and_only_an_approved_picture_reaches_it(
     assert model.seen == [] and not any(call[0] == 'screenshot' for call in hub.page.calls)
     result = await (await hub.accept(asked['task_id']))
     assert result['ok'] is True, result
-    assert [call[1]['full_page'] for call in hub.page.calls if call[0] == 'screenshot'] == [False]
+    # The JPEG ones are for the owner's preview pane and reach no model.
+    assert [call[1]['full_page'] for call in hub.page.calls
+            if call[0] == 'screenshot' and call[1]['type'] == 'png'] == [False]
     assert result['trace'][1]['result'] == {
         'observation': 'vision', 'text': 'No captcha. A "Delete" button.', 'truncated': False, 'model': MODEL,
         'untrusted': True, 'url': OPEN['url']}

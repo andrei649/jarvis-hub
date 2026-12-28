@@ -1,10 +1,10 @@
 ---
 summary: Let Nerva open pages, fill in forms and press buttons on sites you name, in a fresh browser or in one that you lend it.
-pages: /v2/console/operator, /v2/console/browser-broker, /v2/console/decision-inbox
+pages: /v2/chat, /v2/console/operator, /v2/console/browser-broker, /v2/console/decision-inbox
 commands: nerva browser attach, nerva browser list, nerva browser take-over, nerva browser hand-back, nerva browser stop, nerva browser detach
 settings: llm.tool_loop_enabled, system.autonomy_tick
 variables: NERVA_PLAYWRIGHT_HOST, NERVA_UNIFIED_ACTION_API, NERVA_ACTION_KERNEL, NERVA_TASK_MEDIATION, NERVA_BROWSER_ALLOWED_DOMAINS
-tests: tests/test_h246_attached_browser.py, tests/test_h246_attached_browser_chromium.py, tests/test_h246_plan_after_outside_text.py, tests/test_browser_runtime.py, tests/test_browser_session.py, tests/test_browser_chromium_runtime.py
+tests: tests/test_h246_attached_browser.py, tests/test_h246_attached_browser_chromium.py, tests/test_h246_plan_after_outside_text.py, tests/test_browser_runtime.py, tests/test_browser_session.py, tests/test_browser_chromium_runtime.py, tests/test_h308_page_preview.py, tests/test_h308_page_preview_chromium.py
 ---
 # The browser
 
@@ -18,6 +18,7 @@ For a page that has to be used and not only read, Nerva can drive Chrome. It wri
 - **Lets you take over.** While you have the lent browser, Nerva does nothing in it and the plan waits. Enter a password or prove that you are a person, then hand it back with a note.
 - **Keeps to the sites you named.** When a click leads elsewhere, the plan ends, and nothing of that page goes to the model. A lent browser does load that page; a fresh one does not.
 - **Can keep a fresh page open** between two requests, when the next step depends on what the page shows. It closes after five minutes without a step, and after ten in all.
+- **Shows you the page.** In a chat, press **Preview** at the top: a picture of the page in the fresh browser after the last step, and its words. From there you can ask to open a page, press a button on it or type into a field, and each is a request that you accept as usual.
 - **Can film a run** in a fresh browser, if you tick **Record this run as a video** under **Build → Operator**.
 
 ## Example
@@ -71,6 +72,7 @@ Without a model you can put a plan together under **Build → Operator**: **add 
 - There is no step that saves a download or attaches a file to a form. A browser that `attach` started refuses downloads, also yours.
 - It works with Chrome and Chromium only, and not with sites in your home network.
 - A plan ends after two minutes, not counting the time that you have the browser. You have ten minutes to hand it back, or up to 60 with `--minutes`, but a plan waits 20 in all. When a step finds no such field or button, the plan ends there and says at which step. What was done before stays done.
+- The preview shows the page after the last accepted step, not live, and only for a fresh browser. A restart of Nerva closes the page; the preview says so and offers to open it again. The picture is kept in memory until ten minutes after the page closed.
 - One plan at a time runs in a lent browser, and it cannot be filmed. Filming a fresh one needs a small program more: `.venv/bin/python -m playwright install ffmpeg`.
 - The folder of a lent browser holds your sign-ins. Whoever can read it has them. Backups leave it out.
 - Some sites refuse a sign-in in a browser that a program started. Start Chrome yourself and use `--cdp` for those.

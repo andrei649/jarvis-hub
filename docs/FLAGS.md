@@ -572,7 +572,8 @@ same prerequisites; see "Use a browser you are signed in to" in `docs/PLAYWRIGHT
 without browser launch or DNS lookup. Missing prerequisites or pending cleanup
 return `available:false`. Admin-only session/task projections and close controls
 use `/api/browser/sessions`, `/api/browser/tasks/{task_id}` and
-`/api/browser/sessions/{session_id}/close`. Strict session actions add grounded
+`/api/browser/sessions/{session_id}/close`; what a page showed last is at
+`/api/browser/preview`. Strict session actions add grounded
 refs, scroll/back/press and no-argument console/get_images observations to the
 existing bounded plan. Console records and visible image metadata are bounded,
 untrusted and owner-only. Vision/dialog/JS/CDP tools, other engines, owner profiles

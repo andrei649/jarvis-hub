@@ -31,6 +31,7 @@ from urllib.parse import urlparse
 
 from agents.core import browser_scripts, outbound
 from agents.core.browser_dialogs import DialogOpened, DialogRefused, DialogWatch
+from agents.core.browser_preview import MAX_TEXT
 from agents.core.browser_profile import create_owned_profile, remove_owned_profile
 from agents.core.browser_transport import (
     ALLOWED_SCHEMES,
@@ -59,6 +60,8 @@ _SHOWN_VALUE = """(e) => {
   if (!field || !e.checkVisibility({visibilityProperty: true, opacityProperty: true})) return null;
   return (getComputedStyle(e).webkitTextSecurity || 'none') === 'none' ? e.value : null;
 }"""
+# The words a person sees on the page, with one character more than is kept, so that a cut is known.
+_SHOWN_TEXT = f"() => (document.body ? document.body.innerText : '').slice(0, {MAX_TEXT + 1})"
 _BLOCK_LOG_SIZE = 50
 # A click or a page load that a dialog holds up must outlive the wait for the owner's answer.
 # Without a dialog the driver's own timeout ends it.
@@ -948,6 +951,25 @@ class PlaywrightBrowserDriver:
             "bytes": len(image),
             "url": self._bounded_text(str(page.url), 2_048),
         }
+
+    async def look(self) -> dict:
+        """What the page shows now, for the owner (browser_preview.py): a picture of its visible part, its words,
+        title and address. It moves nothing, and like every step it holds only while the plan is approved."""
+        page = self._page
+        if page is None:
+            raise PlaywrightUnavailable("no page is open")
+        self._assert_execution_current()
+        seen = self.dialogs.until_dialog        # not ``reading``: a dialog that opens meanwhile stops no step
+        picture = bytes(await seen(page.screenshot(full_page=False, type="jpeg", quality=80)))
+        title = text = ""
+        # A page can put something of its own in the way of its words, but not of its picture.
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(1.5):
+                title = await seen(page.title())
+                text = await seen(page.evaluate(_SHOWN_TEXT))
+        self._assert_execution_current()
+        return {"picture": picture, "title": str(title), "text": text if isinstance(text, str) else "",
+                "url": str(page.url)}
 
     async def wait(self, *, selector: str | None = None, timeout_ms: int = 1_000) -> dict:
         timeout_ms = int(timeout_ms)

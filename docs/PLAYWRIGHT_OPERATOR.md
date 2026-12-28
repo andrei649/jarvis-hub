@@ -28,7 +28,8 @@ These prerequisites are not activated by source installation.
 
 `GET /api/browser/status` is a user-guarded read-only availability check. It does
 not launch Chrome or resolve a site. Session/ref listing, task results and owner
-close are admin-only: `GET /api/browser/sessions`, `GET /api/browser/tasks/{task_id}`
+close are admin-only (what the page itself showed is under "See the page beside the conversation"):
+`GET /api/browser/sessions`, `GET /api/browser/tasks/{task_id}`
 and `POST /api/browser/sessions/{session_id}/close`. A user-only token cannot read
 those projections or stop a session. The owner projection contains bounded
 origin/ref/status fields, not profile paths, raw task payloads or page dumps.
@@ -140,6 +141,40 @@ does not hold for another one (`browser_vision_changed`). Nerva does not keep th
 
 When one of these steps ends a session's plan, the result says after which step (`stopped_at`), and the session
 stays open. When Chrome itself ends, the result says `browser_disconnected`, and a new session can start.
+
+## See the page beside the conversation
+
+On the Conversation page, **Preview** opens a pane beside the chat. It shows what the hub's own browser had on
+the page after the last approved step: a picture of the visible part, the title, the address and, under **Read
+the words**, the text of the main page, up to 100,000 characters in parts of 8,000. It works for a page that stays
+open and for a one-shot plan while it runs; when a plan is done its last picture can still be seen. A browser that you
+attached is on your own screen and is not shown here.
+
+- **Looking changes nothing.** The hub takes the picture after a step, while the approval of that step holds. The
+  pane reads it from the hub's memory, so it starts no request to the site, keeps no page open and needs no approval. What
+  the page did by itself after the last step is not in the picture.
+- **Open a page** names the sites it may open and raises the card of a new session. A site that is not in
+  `NERVA_BROWSER_ALLOWED_DOMAINS` is refused before there is a card (`browser_site_not_listed`), also when the agent
+  asks. A page that stays open keeps to the site it was started on (`browser_session_other_site`).
+- **Use the page** lists the elements of the last reading: click one, type into it, scroll, go back or read again.
+  Each raises a card with exactly that step, whichever agent opened the page, and the page is read again after it. A page
+  that changed since the picture is refused (`browser_session_changed`). A dialog of the page is answered here too.
+- **Pause the page** holds it until you go on. **Close the page** ends its browser and drops the picture and the words.
+- **After a restart** of Nerva its browser is closed. The pane says that the hub does not answer, asks again by
+  itself, then says that the page was closed by the restart, and **Ask to open it again** raises a card for its address. What
+  followed the `?` in an address is not kept, because it can hold a sign-in.
+
+The picture and the words can show anything that the page does. Only the owner gets them. They are held in memory, one
+of each for a page, never written to a file, a log or a model's context, and dropped ten minutes after the page has
+closed. The routes are admin-only: `GET /api/browser/preview`, `GET /api/browser/preview/{page_id}/picture`,
+`GET /api/browser/preview/{page_id}/text`, `DELETE /api/browser/preview/{page_id}` for a closed page, and
+`POST /api/browser/sessions/{session_id}/steps`, which only raises a card.
+
+The pane also shows a file: in **Settings → Files** open one and press **show beside the conversation**. Pictures, sounds and
+videos up to 50 MB are shown as what they hold, whatever their name (`GET /api/files/media`); an SVG or an HTML file is
+shown as text. The file is looked at every five seconds, and comes back by itself after a restart of Nerva.
+
+Not part of it: a site of your home network or `localhost`, a window of its own, and tabs of a terminal.
 
 ## Record one run as a video
 
@@ -297,7 +332,8 @@ cleanup regression and subsequent runtime result are recorded separately.
 
 The dialog, script, frame, vision and disconnect journeys run in a real Chrome in
 `tests/test_h616_browser_chromium.py`, on a site that lives as long as one test, and in the workflow
-`h246-chromium-native.yml`.
+`h246-chromium-native.yml`. So does the preview, in `tests/test_h308_page_preview_chromium.py`;
+`frontend/e2e/preview-recovery.spec.ts` kills and restarts a hub behind the pane.
 
 browser_exec, other engines, LAN sidecar and snapshot spill remain accepted follow-ups.
 The owner-host external-site/headed journey and other platforms retain separate

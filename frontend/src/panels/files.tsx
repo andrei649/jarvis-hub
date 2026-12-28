@@ -5,7 +5,7 @@
    that no link is followed and no hard link is read, and the size limits. This panel only
    shows what it is given and says why something was refused.
 
-   - Browse a folder, preview a text file, download a file.
+   - Browse a folder, look at a text, a picture, a sound or a video, download a file.
    - Upload a new file or make a folder: these never replace anything.
    - Rename and delete are never done here. They become a card in the decision inbox, and
      happen only when the owner accepts it there, after the hub checks that the file is
@@ -13,26 +13,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { apiGet, apiGetBlob, apiPost, apiPutBytes } from '../api/client';
 import { refreshDecisions } from '../api/decisions';
+import { navigatePage } from '../hud-routing';
 import { Card, Tag, inpS, mono, refusalReason, useApi } from '../panel-kit';
+import { FilePreview, humanSize, type FileTarget } from '../preview/FilePreview';
+import { remember } from '../preview/remembered';
+
+export { humanSize };
 
 export const FILES_ROOTS_PATH = '/api/files/roots';
 
 type Root = { id: string; label: string; path: string };
 type Entry = { name: string; kind: 'dir' | 'file' | 'link' | 'other'; size?: number; modified: number; hard_link?: boolean };
 type Listing = { path: string; entries: Entry[]; hidden: number; truncated: boolean; max_bytes: number };
-type Preview = { path: string; size: number; binary: boolean; text: string | null; truncated: boolean };
 
 const q = (o: Record<string, string>) => new URLSearchParams(o).toString();
-
-export function humanSize(n: number | undefined): string {
-  if (n == null) return '';
-  if (n < 1024) return `${n} B`;
-  const units = ['KiB', 'MiB', 'GiB'];
-  let v = n / 1024;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
-  return `${v.toFixed(1)} ${units[i]}`;
-}
 
 const why = (err: any) => {
   const body = err?.body;
@@ -48,7 +42,7 @@ export function FilesPanel() {
   const [listing, setListing] = useState<Listing | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [preview, setPreview] = useState<Preview | null>(null);
+  const [preview, setPreview] = useState<FileTarget | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
   const [folder, setFolder] = useState('');
@@ -73,8 +67,9 @@ export function FilesPanel() {
     setNote(null);
     if (e.kind === 'dir') { setPreview(null); load(root, join(e.name)); return; }
     if (e.kind !== 'file') { setNote('links are never followed'); return; }
-    apiGet<Preview>(`/api/files/read?${q({ root, path: join(e.name) })}`, { admin: true })
-      .then(setPreview).catch((x: any) => setNote(`not shown · ${why(x)}`));
+    const target = { root, path: join(e.name), label: current?.label || '' };
+    apiGet(`/api/files/read?${q({ root, path: target.path })}`, { admin: true })
+      .then(() => setPreview(target)).catch((x: any) => setNote(`not shown · ${why(x)}`));
   };
   const download = (e: Entry) => {
     apiGetBlob(`/api/files/download?${q({ root, path: join(e.name) })}`, { admin: true })
@@ -214,10 +209,9 @@ export function FilesPanel() {
       )}
       {preview && (
         <div role="region" style={{ marginTop: 8 }} aria-label="preview">
-          <div style={{ ...mono, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{preview.path} · {humanSize(preview.size)}{preview.truncated ? ' · first 256 KiB' : ''}</div>
-          {preview.binary
-            ? <div style={{ fontSize: 'var(--n-fs-meta)' }}>binary file · download it to open</div>
-            : <pre style={{ ...mono, maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', background: 'var(--surface)', padding: 6 }}>{preview.text}</pre>}
+          <button className="tool-btn" style={{ marginBottom: 6 }}
+            onClick={() => { remember({ open: true, file: preview }); navigatePage('/v2/chat'); }}>show beside the conversation</button>
+          <FilePreview key={`${preview.root} ${preview.path}`} target={preview} />
         </div>
       )}
     </Card>

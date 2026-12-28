@@ -312,9 +312,12 @@ async def test_a_page_outside_the_allowed_sites_gives_nothing_and_ends_the_plan(
 
 
 async def test_an_address_the_plan_may_not_open_is_not_sent(hub, browser):
-    result = await ended(hub, await approved(hub, [{"action": "navigate", "url": "http://elsewhere.example/"}]),
+    refused = await hub.ask([{"action": "navigate", "url": "http://elsewhere.example/"}], browser="work")
+    assert refused["reason"] == "browser_site_not_listed" and "task_id" not in refused, refused
+    # One that only the run can refuse: the site of the plan, on a port that is not its own.
+    result = await ended(hub, await approved(hub, [{"action": "navigate", "url": "http://fixture.browser.test:9/"}]),
                          "attached_browser_site_refused")
-    assert result["site"] == "elsewhere.example" and browser.steps == []
+    assert result["site"] == "fixture.browser.test" and browser.steps == []
 
 
 async def test_the_query_of_a_signed_in_page_does_not_reach_the_agent(hub, browser):

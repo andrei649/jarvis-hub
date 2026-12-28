@@ -247,6 +247,15 @@ jobs:
         env:
           E2E_PYTHON: python
 
+      # A file and a page in the preview beside the conversation, over a hub that is killed and started
+      # again (H216, H308, H541; playwright.preview.config.ts). Chromium only, once per run; about a minute.
+      - name: The preview beside the conversation (real hub in a clone, killed and restarted)
+        if: ${{ !cancelled() && matrix.project == 'chromium' }}
+        run: npx playwright test -c playwright.preview.config.ts
+        working-directory: frontend
+        env:
+          E2E_PYTHON: python
+
       - name: Upload workspace screenshots
         if: ${{ failure() && matrix.project == 'chromium' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
