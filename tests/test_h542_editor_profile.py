@@ -191,6 +191,31 @@ def test_a_script_of_an_editors_chat_reaches_the_same_tools(hub):
         "file_read", "canvas_point", "desktop_plan"}
 
 
+def test_what_a_script_of_an_editors_chat_asks_for_is_judged_by_the_editors_list_when_it_runs(hub):
+    from agents.core.commands import Principal
+    from agents.core.sandbox_invocation import bind
+    from agents.core.tool_rpc_runtime import ToolCallBroker
+
+    server, sid = hub.orch.tool_rpc, open_chat(hub)
+    choose(hub, ["file_read", "file_write"])
+    target = hub.project / "from-a-script.txt"
+    with session_scope(sid):
+        invocation, _ = bind(tools=server.tools(), agent="jarvis", principal=Principal(channel="web", admin=True),
+                             shared_session=False, settings=hub.orch.get_setting)
+    broker = ToolCallBroker(server, invocation)
+    (hub.project / "seen.txt").write_text("7\n", encoding="utf-8")
+    assert hub.client.portal.call(broker.call, "file_read", {"path": str(hub.project / "seen.txt")})["ok"] is True
+    asked = hub.client.portal.call(broker.call, "file_write", {"path": str(target), "content": "9\n"})
+    assert asked["reason"] == "approval_required", asked
+    choose(hub, ["file_read"])
+    said = hub.client.post(f"/autonomy/tasks/{asked['task_id']}/decision", headers=OWNER, json={"action": "accept"})
+    assert said.status_code == 200, said.text
+    hub.client.portal.call(lambda: hub.orch.autonomy.tick(limit=5, task_id=asked["task_id"]))
+    result = json.dumps(hub.orch.autonomy_queue.get(asked["task_id"]).result)
+    assert "permission_revoked" in result and "llm.editor_tools" in result
+    assert not target.exists()
+
+
 def test_an_editors_chat_reads_its_skills_as_a_coding_chat_does():
     from agents.core.skills.visibility import coding_posture
 

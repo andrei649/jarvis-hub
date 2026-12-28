@@ -89,6 +89,9 @@ class SandboxInvocation:
     #: The tool this script itself was started by ("" for the owner's own sandbox run): once it is
     #: taken away, no call of the script goes through.
     outer: str = ""
+    #: H542 — the editor's conversation this run belongs to ("" for any other): a card that one of its
+    #: calls leaves behind is judged by the editor's tool list again.
+    editor: str = ""
 
     def as_dict(self) -> dict:
         """An owner-readable projection. Carries names and ids, never a tool's args."""
@@ -217,6 +220,7 @@ def bind(
         shared_session=bool(shared_session),
         still_allowed=still_allowed,
         outer=str((outer or {}).get("name") or ""),
+        editor=posture.editor,
     )
     return invocation, ProfileDecision(
         surface=posture.surface, principal=posture.principal,
