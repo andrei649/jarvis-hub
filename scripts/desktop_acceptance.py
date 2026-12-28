@@ -146,24 +146,22 @@ class Trial:
         if not front["ok"]:
             return json.dumps(front)
         since = len(self.two.events())
-        pressed = await self.plan(("click", {"name": "Save", "window": self.one.title}))
-        problem = self._undisturbed(pressed)
-        if problem:
-            # Windows brings a classic button's own window forward when it is pressed. Nerva cannot
-            # hold that back: what must hold is that the press happened and that it was said.
-            if sys.platform != "win32" or [row.get("reason") for row in pressed.get("ran", [])] != ["focus_stolen"]:
+        for step in (("click", {"name": "Save", "window": self.one.title}),
+                     ("type", {"name": "Title", "text": "Nerva", "window": self.one.title}),
+                     ("set_value", {"name": "Volume", "value": "30", "window": self.one.title}),
+                     ("scroll", {"name": "Lines", "direction": "down", "notches": 5, "window": self.one.title})):
+            answer = await self.plan(step)
+            problem = self._undisturbed(answer)
+            if not problem:
+                continue
+            # Windows brings a classic control's own window forward when it is pressed or filled in.
+            # Nerva cannot hold that back: what must hold is that the step happened and that it was said.
+            if sys.platform != "win32" or [row.get("reason") for row in answer.get("ran", [])] != ["focus_stolen"]:
                 return problem
-            self.note = "Windows brought the program forward for its button; the step said so and the plan stopped"
+            self.note = "Windows brought the program forward for its own control; the step said so and the plan stopped"
             back = await self.plan(("focus_app", {"window": self.two.title, "foreground": True}))
             if not back["ok"]:
                 return json.dumps(back)
-        answer = await self.plan(
-            ("type", {"name": "Title", "text": "Nerva", "window": self.one.title}),
-            ("set_value", {"name": "Volume", "value": "30", "window": self.one.title}),
-            ("scroll", {"name": "Lines", "direction": "down", "notches": 5, "window": self.one.title}))
-        problem = self._undisturbed(answer)
-        if problem:
-            return problem
         for wanted in ({"event": "clicked", "name": "Save"}, {"event": "text", "value": "Nerva"},
                        {"event": "value", "value": 30}, {"event": "scrolled", "down": True}):
             if await self.one.saw(**wanted) is None:
