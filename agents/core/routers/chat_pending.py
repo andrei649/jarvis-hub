@@ -53,11 +53,25 @@ def http_owner(request: Request) -> bool:
         return False
 
 
+def reads_questions(request: Request) -> bool:
+    """False for a client that says it cannot show a question (``X-Nerva-Pending: none``): its
+    turn is told at once that nobody can be asked, instead of waiting for an answer (H316)."""
+    return request.headers.get("x-nerva-pending", "").strip().lower() != "none"
+
+
+def shows_questions(request: Request) -> bool:
+    """Whether a client that streams its turn is known to show the ``clarify`` event: it says so
+    (``X-Nerva-Pending: stream``), or it names its turn, as the desktop, the terminal and the editor
+    bridge do. For any other the question waits a minute, not an hour (H316)."""
+    return (request.headers.get("x-nerva-pending", "").strip().lower() == "stream"
+            or "x-nerva-turn-id" in request.headers)
+
+
 @asynccontextmanager
 async def http_chat_binding(orch, request: Request, session_id):
     actor = http_actor(request)
     service = getattr(orch, "_pending_input_service", None)
-    runtime = service() if actor is not None and callable(service) else None
+    runtime = service() if actor is not None and callable(service) and reads_questions(request) else None
     if runtime is None or runtime.enabled() is not True:
         yield
         return

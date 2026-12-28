@@ -168,7 +168,8 @@ export async function chat({ prompt, brain, context }) {
     body.attachments = grounding.attachments;
   }
   // This window speaks the reply, so the hub asks the model for words and not for formatting (H388).
-  const res = await postJson(`${HUB_ROOT}/chat`, body, false, { "X-Nerva-Spoken": "1" });
+  // It shows no question of an agent, so the hub must not wait here for an answer.
+  const res = await postJson(`${HUB_ROOT}/chat`, body, false, { "X-Nerva-Spoken": "1", "X-Nerva-Pending": "none" });
   if (!res.ok) {
     throw new Error(`hub chat answered ${res.status}`);
   }

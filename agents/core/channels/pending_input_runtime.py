@@ -1,8 +1,10 @@
 """H067 gateway/model clarification binding, before conversation turn leases.
 
-This runtime supports Telegram and authenticated HTTP questions. `nerva chat` answers
-through the HTTP poll binding (GET /chat/pending, POST /chat/pending/{id}/answer), the
-same one the HUD's non-streaming turn uses (H226). Any other channel is refused.
+This runtime supports Telegram, authenticated HTTP and the hub's own microphone. `nerva chat`
+answers through the HTTP poll binding (GET /chat/pending, POST /chat/pending/{id}/answer), the
+same one the HUD's non-streaming turn uses (H226). A turn that began at the microphone is asked
+aloud there and answered with the next words, without a wake word (H316). Any other channel is
+refused, and an HTTP client that gives no sign of showing a question is waited for once and briefly.
 
 Secret entry (H226): ``request_secret`` asks the owner of an HTTP poll turn to store
 one named secret. The value never crosses this runtime, the turn or the answer route:
@@ -27,6 +29,7 @@ from ..native_human_wait import native_human_wait_window
 from ..turn_runtime import note_turn_progress
 from .clarify_protocol import _normalize_questions
 from .ephemeral import EphemeralReply
+from .outbound_safety import sanitize_outbound
 from .pending_input import SECRET_STORED, PendingInputs, parse_clarify, parse_confirmation
 from .pending_input_cards import NativePromptCards
 from .send_result import confirmed
@@ -43,6 +46,9 @@ class _Binding:
     http_current: object = None
     http_poll: bool = False
     http_owner: object = None
+    shows: bool = True                # the client shows questions, as far as the request tells
+    unread: bool = False              # it left one unread or unanswered: this turn asks no more
+    microphone: object = None
 
     def owner_now(self) -> bool:
         """The turn's credential is still the owner's (re-evaluated, never cached)."""
@@ -53,6 +59,17 @@ class _Binding:
 
 
 _CURRENT = contextvars.ContextVar("channel_pending_input", default=None)
+#: H316: what a turn spoken at the hub is asked through: ``ask(text)`` says it and answers the
+#: next words (None when it could not be said, "" when nobody spoke), ``live()`` while it may.
+_MICROPHONE = contextvars.ContextVar("channel_pending_microphone", default=None)
+#: How long a poll turn waits for its client to read a question. One that polls does it within
+#: seconds; one that never does must not hold the conversation for the whole answer time.
+UNREAD_SECONDS = 30.0
+#: The same for a client that streams its turn and never said that it shows questions: an older
+#: page or the phone app drops the event, and the person there would wait for nothing.
+UNSHOWN_SECONDS = 60.0
+#: The longest a question asked aloud waits, whatever the answer time of a chat is.
+SPOKEN_SECONDS = 120.0
 ENABLED_SETTING = "channels.pending_inputs_enabled"
 UNAVAILABLE = {"ok": False, "reason": "clarify_context_unavailable"}
 SECRET_UNAVAILABLE = {"ok": False, "reason": "secret_prompt_unavailable_here"}
@@ -67,6 +84,56 @@ def _without_recommendation(label):
     label = label.strip()
     suffix = "(Recommended)"
     return label[: -len(suffix)].strip() if label.casefold().endswith(suffix.casefold()) else label
+
+
+_SPOKEN_NUMBERS = {word: str(number) for number, words in enumerate((
+    "one first unu una prima primul întâi intai",
+    "two second doi două doua",
+    "three third trei treia treilea",
+    "four fourth patru patra patrulea",
+), 1) for word in words.split()}
+_SPOKEN_FILLER = frozenset({"the", "a", "al", "option", "number", "answer", "choice", "opțiunea", "optiunea", "varianta",
+                            "numărul", "numarul"})
+_SPOKEN_CANCEL = frozenset({"cancel", "never mind", "nevermind", "anulează", "anuleaza", "renunță", "renunta"})
+
+
+def _spoken_choice(part: str, choices) -> str | None:
+    """The choice that *part* names by its label or its number, as people say one."""
+    chosen = parse_clarify(part, choices)
+    if chosen.status != "resolved":
+        words = [word for word in part.casefold().split() if word not in _SPOKEN_FILLER]
+        if len(words) == 2 and words[1] in {"one", "unu", "una"}:      # "the second one"
+            words.pop()
+        if len(words) != 1:
+            return None
+        chosen = parse_clarify(_SPOKEN_NUMBERS.get(words[0], words[0]), choices)
+    return chosen.value if chosen.status == "resolved" else None
+
+
+def spoken_answer(words: str, choices, multi_select: bool):
+    """What was said, as an answer: the choice or choices it names, else the words themselves."""
+    said = words.strip().strip(".!?,;: ").strip()
+    if not choices:
+        return said
+    whole = _spoken_choice(said, choices)
+    if whole is not None:
+        return [whole] if multi_select else whole
+    if multi_select:
+        parts = [part.strip(" .") for part in re.split(r",|\s(?:and|și|si|&)\s", said) if part.strip(" .")]
+        named = [_spoken_choice(part, choices) for part in parts]
+        if named and all(name is not None for name in named):
+            return list(dict.fromkeys(named))
+    return said
+
+
+@contextmanager
+def spoken_at(microphone):
+    """The turn inside was spoken at the hub's own microphone. Only the voice channel says so."""
+    token = _MICROPHONE.set(microphone)
+    try:
+        yield
+    finally:
+        _MICROPHONE.reset(token)
 
 
 def pending_key(source: SessionSource):
@@ -119,7 +186,11 @@ class ChannelPendingRuntime:
                 self._offered[prompt.id] = binding
                 ack = asyncio.get_running_loop().create_future()
                 self._http_acks[prompt.id] = ack
+                give_up = time.monotonic() + UNREAD_SECONDS
                 while not ack.done():
+                    if time.monotonic() >= give_up:
+                        binding.unread = True
+                        return False
                     candidate = self.inputs.pending(prompt.key, prompt.kind)
                     if (candidate is None or candidate.id != prompt.id
                             or not binding.active or not self._allowed(binding.source)):
@@ -200,6 +271,11 @@ class ChannelPendingRuntime:
         return not self.closed and self.orch.get_setting(ENABLED_SETTING, False) is True
 
     def _allowed(self, source):
+        if source.channel == "voice":
+            binding = _CURRENT.get()
+            return (self.enabled() and binding is not None and binding.runtime is self and binding.active
+                    and binding.source == source and binding.microphone is not None
+                    and binding.microphone.live() is True)
         if not self.enabled() or pending_key(source) is None:
             return False
         if source.channel == "web":
@@ -227,7 +303,7 @@ class ChannelPendingRuntime:
             return False
 
     @contextmanager
-    def bind_http(self, actor, session_id, send, current, *, poll=False, owner=None):
+    def bind_http(self, actor, session_id, send, current, *, poll=False, owner=None, shows=True):
         if (not isinstance(actor, str) or len(actor) != 64
                 or not isinstance(session_id, str) or not session_id
                 or (not callable(send) and not (poll is True and send is None))
@@ -236,7 +312,7 @@ class ChannelPendingRuntime:
         source = SessionSource(channel="web", sender=actor, thread_id=session_id,
                                explicit_session_id=session_id, chat_type="private")
         binding = _Binding(self, source, {}, http_send=send, http_current=current, http_poll=poll is True,
-                           http_owner=owner if callable(owner) else None)
+                           http_owner=owner if callable(owner) else None, shows=shows is True)
         token = _CURRENT.set(binding)
         try:
             yield
@@ -331,7 +407,8 @@ class ChannelPendingRuntime:
         metadata = {
             key: delivery[key] for key in fields if key in delivery
         }
-        binding = _Binding(self, source, metadata)
+        binding = _Binding(self, source, metadata,
+                           microphone=_MICROPHONE.get() if source.channel == "voice" else None)
         token = _CURRENT.set(binding)
         try:
             yield
@@ -442,7 +519,8 @@ class ChannelPendingRuntime:
             binding is None
             or binding.runtime is not self
             or not binding.active
-            or binding.source.channel not in {"telegram", "web"}
+            or binding.source.channel not in {"telegram", "web", "voice"}
+            or binding.unread
             or (binding.source.channel == "web"
                 and ((not callable(binding.http_send) and not binding.http_poll)
                      or not callable(binding.http_current)))
@@ -466,13 +544,18 @@ class ChannelPendingRuntime:
                 return {"ok": False, "reason": "invalid_clarify_args"}
             if len(choices) >= 2 and not choices[0].casefold().endswith("(recommended)"):
                 choices[0] += " (Recommended)"
+        if binding.source.channel == "voice":
+            return await self._ask_aloud(binding, args["question"], choices, args.get("multi_select", False))
+        longest = self.orch.get_setting("agents.clarify_timeout_seconds", 3600)
+        if not binding.shows:
+            longest = min(longest, UNSHOWN_SECONDS) if longest and longest > 0 else UNSHOWN_SECONDS
         try:
             prompt = self.inputs.register_clarify(
                 pending_key(binding.source),
                 args["question"],
                 choices,
                 multi_select=args.get("multi_select", False),
-                timeout_seconds=self.orch.get_setting("agents.clarify_timeout_seconds", 3600),
+                timeout_seconds=longest,
             )
         except (TypeError, ValueError, OverflowError, RuntimeError):
             return {"ok": False, "reason": "invalid_clarify_args"}
@@ -520,6 +603,7 @@ class ChannelPendingRuntime:
                     await asyncio.wait({waiter}, timeout=0.5)
                 answer = await waiter
             if answer is None:
+                binding.unread = not binding.shows
                 return {"ok": False, "reason": "clarify_cancelled_or_timed_out"}
             return {
                 "ok": True,
@@ -534,6 +618,40 @@ class ChannelPendingRuntime:
             if not waiter.done():
                 waiter.cancel()
             await asyncio.gather(waiter, return_exceptions=True)
+
+    async def _ask_aloud(self, binding, question, choices, multi_select):
+        """The question of a turn that was spoken at the hub, asked and answered there (H316)."""
+        longest = self.orch.get_setting("agents.clarify_timeout_seconds", 3600)
+        try:
+            prompt = self.inputs.register_clarify(
+                ("voice", "microphone", "speaker"), question, choices, multi_select=multi_select,
+                timeout_seconds=min(longest, SPOKEN_SECONDS) if longest and longest > 0 else SPOKEN_SECONDS)
+        except (TypeError, ValueError, OverflowError, RuntimeError):
+            return {"ok": False, "reason": "invalid_clarify_args"}
+        text = "\n".join([prompt.question, *(f"{number}. {choice}"
+                                             for number, choice in enumerate(prompt.choices or (), 1))])
+        waiter = asyncio.create_task(self.inputs.wait(prompt), name="spoken-clarify-answer")
+        asking = asyncio.create_task(binding.microphone.ask(str(sanitize_outbound(text))), name="spoken-clarify")
+        try:
+            with native_human_wait_window(deadline=prompt.deadline, current=lambda: self._allowed(binding.source)):
+                while not waiter.done() and not asking.done():
+                    if not self._allowed(binding.source):
+                        return {"ok": False, "reason": "prompt_binding_lost"}
+                    note_turn_progress()
+                    await asyncio.wait({waiter, asking}, timeout=0.5, return_when=asyncio.FIRST_COMPLETED)
+            if asking.done() and (asking.exception() is not None or asking.result() is None):
+                return {"ok": False, "reason": "prompt_delivery_failed"}
+            answer = spoken_answer(asking.result() if asking.done() else "", prompt.choices, prompt.multi_select)
+            if not answer or waiter.done() or (isinstance(answer, str) and answer.casefold() in _SPOKEN_CANCEL):
+                return {"ok": False, "reason": "clarify_cancelled_or_timed_out"}
+            return {"ok": True, "user_response": answer,
+                    "choices_offered": [_without_recommendation(choice) for choice in prompt.choices or ()],
+                    "multi_select": prompt.multi_select}
+        finally:
+            self.inputs.cancel_prompt(prompt.id, prompt.key)
+            for task in (waiter, asking):
+                task.cancel()
+            await asyncio.gather(waiter, asking, return_exceptions=True)
 
     def _secret_stored(self, name):
         broker = getattr(self.orch, "secret_broker", None)
@@ -668,13 +786,11 @@ class ChannelPendingRuntime:
 
 
 def register_clarify_tool(server, orch):
-    getter = getattr(orch, "get_setting", None)
-    try:
-        enabled = callable(getter) and getter(ENABLED_SETTING, False) is True
-    except Exception:
-        enabled = False
-    if not enabled:
-        return False
+    """Both tools stay registered; the owner's switch decides at each message and each call
+    whether the model has them, so it needs no restart (H316)."""
+    def switched_on():
+        return orch.get_setting(ENABLED_SETTING, False) is True
+
     async def clarify(args):
         # A same-instance channel restart retires the old runtime. Resolve at
         # call time so a registered tool cannot retain its closed prompt store.
@@ -689,6 +805,7 @@ def register_clarify_tool(server, orch):
         # H399 — an interactive wait on the user: the rest of the step must not run
         # around (or ahead of) the answer it is waiting for.
         parallel_safe=False,
+        visible=switched_on,
         description="Ask this conversation's user a clarification and wait for their reply.",
         input_schema={
             "type": "object",
@@ -733,6 +850,7 @@ def register_clarify_tool(server, orch):
         # answer arriving mid-turn, so it is read as data, like clarify's.
         untrusted_output=True,
         parallel_safe=False,
+        visible=switched_on,
         description=("Ask the owner, in their terminal, to store a missing API key that an "
                      "installed skill declares as required (an upper-case environment-style name). "
                      "Refused once the turn has read untrusted content. Returns its "

@@ -206,7 +206,7 @@ function App() {
     try {
       var resp = await fetch('/chat/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Nerva-Pending': 'none' },
         body: JSON.stringify({ message: text, agent: activeAgent }),
       });
       if (!resp.ok) throw new Error('HTTP ' + resp.status);

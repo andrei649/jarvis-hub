@@ -157,7 +157,9 @@ def plan(path=None, table: tuple[RetiredModel, ...] | None = None) -> list[Chang
                                   "a skill switch row the switches have observed is never reseeded "
                                   "(H329: a missing one is reported, see `nerva skills list`)"))
             continue
-        changes.append(Change(".".join(name), "seed", None, spec["value"], "new in this build"))
+        carried = values.get(settings_db.SPLIT_FROM.get(name), _MISSING)
+        changes.append(Change(".".join(name), "seed", None, spec["value"] if carried is _MISSING else carried,
+                              "new in this build"))
     ladder = _ladder_plan(values, applied)
     if any(c.kind == "refused" for c in ladder):
         # review M5: a store the ladder refuses gets no value migration at all
@@ -252,7 +254,7 @@ def _apply_fenced(changes: list[Change]) -> list[Change]:
                     cur = conn.execute(
                         "INSERT OR IGNORE INTO settings (category, key, value, label, kind, opts) "
                         "VALUES (?,?,?,?,?,?)",
-                        (category, key, json.dumps(spec["value"]), spec["label"], spec["kind"],
+                        (category, key, json.dumps(change.after), spec["label"], spec["kind"],
                          json.dumps(spec.get("opts", []))))
                 elif change.kind in ("default", "retired"):
                     cur = conn.execute(

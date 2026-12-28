@@ -89,6 +89,6 @@ CORS_HEADERS = (
     "X-Admin-Token", "X-User-Token", "X-Capability-Token", "X-Api-Key", "X-Goog-Api-Key", "Anthropic-Version",
     "Mcp-Protocol-Version", "Mcp-Session-Id",
     # the console's own (frontend/src/api)
-    "X-CSRF-Token", "X-Nerva-Gateway", "X-Nerva-Page-Origin", "X-Nerva-Profile", "X-Nerva-Reconnect", "X-Nerva-Save-Partial",
-    "X-Nerva-Save-Tool-Outcomes", "X-Nerva-Turn-Id",
+    "X-CSRF-Token", "X-Nerva-Gateway", "X-Nerva-Page-Origin", "X-Nerva-Pending", "X-Nerva-Profile", "X-Nerva-Reconnect",
+    "X-Nerva-Save-Partial", "X-Nerva-Save-Tool-Outcomes", "X-Nerva-Turn-Id",
 )

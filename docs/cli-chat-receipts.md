@@ -158,9 +158,19 @@ right where you are, while the turn waits:
 A script never sees any of this: with stdin piped, `--json`, or `--no-prompts`, nothing
 is read from the terminal and the exit codes above are unchanged.
 
-Questions and secret prompts need the clarification preview to be on:
-`nerva config set channels.pending_inputs_enabled true`, then restart the hub. It is
-off by default; while it is off the model has no `clarify` or `request_secret` tool.
+Questions and secret prompts are on as shipped, for an agent that may use tools
+(`llm.tool_loop_enabled`). `nerva config set channels.pending_inputs_enabled false` turns
+them off within half a minute, without a restart: the model then has no `clarify` or
+`request_secret` tool. An unanswered question ends after `agents.clarify_timeout_seconds`
+(one hour as shipped) and the turn goes on without the answer.
+
+A program of your own that calls `POST /chat` or `POST /chat/stream` reads the questions with
+`GET /chat/pending` or as `clarify` events. If it cannot show one, send the header
+`X-Nerva-Pending: none`: the turn is then told at once that nobody can be asked, as it is
+for a script. A program that streams and shows the `clarify` event says `X-Nerva-Pending: stream`,
+or names its turn with `X-Nerva-Turn-Id`. Without any of these a question is waited for once and
+briefly: 30 seconds for it to be read (`POST /chat`), or a minute for the answer
+(`POST /chat/stream`), and then the turn goes on.
 
 ## The interactive chat: `nerva chat -i` (H224)
 

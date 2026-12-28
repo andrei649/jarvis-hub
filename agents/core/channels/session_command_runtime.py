@@ -98,7 +98,8 @@ class SessionCommandRuntime:
             return None     # the channel handler judges the sender, then says what is wrong
         operation = "undo" if change is not None and change.kind == "undo" else (
             "reset" if service.reset_requested(text) else None)
-        if operation is None:
+        # A store that never held the setting asks; the shipped value is not to (H316).
+        if operation is None or self.orch.get_setting("channels.confirm_conversation_changes", True) is not True:
             return None
         if (delivery.get("pending_input_eligible", True) is not True
                 or not self._owner(source, delivery)):

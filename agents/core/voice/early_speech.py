@@ -25,6 +25,9 @@ from .tts import discard_clip
 
 logger = logging.getLogger("jarvis.voice.early_speech")
 
+#: How often a question looks whether the words before it were heard.
+_LOOK_S = 0.05
+
 _CLOSED = re.compile(r"(```|~~~)[\s\S]*?\1|<(think|thinking|reasoning)\b[^>]*>[\s\S]*?</\2\s*>", re.IGNORECASE)
 #: A block that has not ended yet, or a tail that may still become the start of one.
 _OPEN = re.compile(r"(?:```|~~~|<(?:think|thinking|reasoning)\b[^>]*>)[\s\S]*$|(?:`{1,2}|~{1,2}|<[A-Za-z]{0,9}[^>\s]*)$",
@@ -60,6 +63,7 @@ class SpokenDraft:
         self._tasks: list[asyncio.Task] = []
         self._said: list[str] = []                 # the sentences handed on, as they stand in the reply
         self._heard = 0
+        self._due = 0                              # handed on and neither heard nor given up yet
         self.cut = False                           # somebody talked over it, so the rest is not said
         self.finished = False
 
@@ -102,6 +106,7 @@ class SpokenDraft:
             self._begun()
             self._tasks = [asyncio.create_task(self._make(), name="spoken-draft-make"),
                            asyncio.create_task(self._play(), name="spoken-draft-play")]
+        self._due += 1
         self._to_say.put_nowait(words)
 
     async def _make(self) -> None:
@@ -111,9 +116,12 @@ class SpokenDraft:
                 clip = await self._pipeline.tts.speak(words)
             except Exception as exc:
                 logger.warning("a sentence of the reply could not be spoken (%s)", type(exc).__name__)
+                self._due -= 1
                 continue
             if clip:
                 await self._clips.put((clip, words))
+            else:
+                self._due -= 1
         await self._clips.put(None)
 
     async def _play(self) -> None:
@@ -128,6 +136,18 @@ class SpokenDraft:
                     self._heard += 1
                     self.cut = True
                     self._to_say.put_nowait(None)
+                self._due -= 1
+
+    async def catch_up(self) -> None:
+        """Say all that is written so far, an unfinished sentence included, and wait until it was heard: the
+        turn stops writing here to ask something."""
+        if self.finished or self.cut or (not self.started and may_become_silence(self._text)):
+            return
+        self._feed(_sayable(self._text))
+        for sentence in self._sentences.flush():
+            self._say(sentence)
+        while self._due > 0 and not (self.cut or self.finished or any(task.done() for task in self._tasks)):
+            await asyncio.sleep(_LOOK_S)
 
     def _rest(self, final: str) -> list[str]:
         """The sentences that have not been handed on yet. The *final* text of a turn with tools is only

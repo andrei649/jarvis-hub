@@ -2782,7 +2782,7 @@ _CHAT_STREAM_PING_SECONDS = 15.0
 
 async def _chat_event_stream(orch, message: str, agent: str, agent_override, principal=None, reasoning=None, session_id=None,
                              attached=None, own_words=None, pending_actor=None, pending_current=None, refused=None,
-                             tool_events=False, turn_id=None, pending_poll=False, pending_owner=None, board_sources=None,
+                             tool_events=False, turn_id=None, pending_poll=False, pending_shows=True, pending_owner=None, board_sources=None,
                              disclosure=None, local_projects=False, still_bound=None, expected_session_instance=None,
                              save_partial="off", save_tool_outcomes=False, entry=None, message_model=None, read_as="",
                              turn_events=False):
@@ -2802,7 +2802,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
     one: the stream ends with the interrupted reply and a ``turn_interrupted`` notice.
     With *pending_poll* (header ``X-Nerva-Pending: poll``, `nerva chat -i`) the turn's
     questions are offered through ``GET /chat/pending`` exactly as for ``POST /chat``
-    (the owner check is *pending_owner*, ``http_owner``) instead of as in-stream events."""
+    (the owner check is *pending_owner*, ``http_owner``) instead of as in-stream events.
+    *pending_poll* None: the client shows no question, so none is asked (H316)."""
     # A detached reader can stall at a send. Backpressure tokens and end the
     # stream as incomplete if synchronous progress callbacks cannot keep up.
     queue: asyncio.Queue = asyncio.Queue(maxsize=128 if still_bound is not None else 0)
@@ -3003,7 +3004,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                     if live is not None:
                         live.session_id, live.began = str(bound_session or ""), True
                     pending_service = getattr(orch, "_pending_input_service", None)
-                    runtime = (pending_service() if pending_actor is not None and callable(pending_service) else None)
+                    runtime = (pending_service() if pending_actor is not None and pending_poll is not None
+                               and callable(pending_service) else None)
                     bound_session = session_id or getattr(orch, "session_id", None)
                     if runtime is None:
                         binding = nullcontext()
@@ -3012,7 +3014,8 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                         binding = runtime.bind_http(pending_actor, bound_session, None, pending_current,
                                                     poll=True, owner=pending_owner)
                     else:
-                        binding = runtime.bind_http(pending_actor, bound_session, on_clarify, pending_current)
+                        binding = runtime.bind_http(pending_actor, bound_session, on_clarify, pending_current,
+                                                    shows=pending_shows)
                     with binding:
                         await _bind_status_scope(collector, orch, session_id or getattr(orch, "session_id", None))
                         conversation_token = code_interruptions.bind_conversation(
@@ -3265,12 +3268,14 @@ async def chat_stream(req: ChatRequest, request: Request):
         if prefix:
             message = prefix + message
     from agents.core import turn_interrupts
-    from agents.core.routers.chat_pending import http_actor, http_owner
+    from agents.core.routers.chat_pending import http_actor, http_owner, reads_questions, shows_questions
     from agents.core.routers._deps import direct_local_owner
     actor = http_actor(request)
     # H223: `nerva chat -i` asks for the POST /chat question path (GET /chat/pending, which
     # also carries the owner's secret prompts) instead of in-stream clarify events.
     pending_poll = request.headers.get("x-nerva-pending", "").strip().lower() == "poll"
+    if not reads_questions(request):
+        pending_poll = None         # H316: nobody reads a question there, so none is asked
     if reconnect and not (binding.bound() and chat_reconnect.make_room()):
         reconnect, binding = False, None
     from agents.core.memory.interrupted import copy_mode
@@ -3285,7 +3290,7 @@ async def chat_stream(req: ChatRequest, request: Request):
                            pending_current=lambda: actor is not None and http_actor(request) == actor,
                            refused=refused, tool_events=req.tool_events,
                            turn_id=turn_interrupts.turn_id_from(request.headers.get(turn_interrupts.TURN_ID_HEADER)),
-                           pending_poll=pending_poll, pending_owner=lambda: http_owner(request),
+                           pending_poll=pending_poll, pending_shows=shows_questions(request), pending_owner=lambda: http_owner(request),
                             local_projects=direct_local_owner(request), still_bound=binding,
                             expected_session_instance=req.expected_session_instance,
                             entry=_held_entry(req, request),

@@ -557,21 +557,20 @@ def test_secret_is_not_sent_to_a_remote_plain_http_hub():
     assert not any(p == "/api/secrets/broker" for _m, p, _b in hub.calls)
 
 
-# ── registration follows the preview setting (H316) ───────────────────────────
+# ── the offer follows the owner's setting (H316) ───────────────────────────
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_tools_register_only_while_the_preview_setting_is_on(enabled):
+def test_the_model_is_offered_the_tools_only_while_the_setting_is_on(enabled):
     from agents.core.channels.pending_input_runtime import register_clarify_tool
     from agents.core.tool_rpc import ToolRPCServer
 
     server = ToolRPCServer()
     orch = SimpleNamespace(get_setting=lambda key, default=None: enabled
                            if key == "channels.pending_inputs_enabled" else default)
-    assert register_clarify_tool(server, orch) is enabled
+    assert register_clarify_tool(server, orch)
     for name in ("clarify", "request_secret"):
-        assert server.allows(name) is enabled
-        if enabled:
-            assert server.declares_untrusted_output(name) is True
+        assert (name in {tool["name"] for tool in server.tools()}) is enabled
+        assert server.declares_untrusted_output(name) is True
 
 
 def test_children_and_jobs_cannot_reach_the_secret_prompt():

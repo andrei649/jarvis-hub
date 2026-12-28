@@ -245,7 +245,7 @@ _CONSENT = frozenset().union(
     _names("cognition", "enabled review_enabled"),
     _names("learning", "curator_purge_days auto_promote"), _names("oracle", "watch_enabled"),
     _names("plugins", "stark_ga4_enabled"),
-    _names("channels", "pending_inputs_enabled"),
+    _names("channels", "pending_inputs_enabled confirm_conversation_changes"),
     _names("openai_api", "enabled rate_limit_per_min max_concurrent max_request_kb max_input_chars"),
     _names("acquisition", "enabled"), _names("ambient", "enabled"), _names("system", "log_to_file"),
     _names("autonomy", "allow_agent_scheduling earned_autonomy_enabled night_shift subagent_worktrees "

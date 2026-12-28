@@ -553,8 +553,8 @@ without a recorded price is counted after the turn, not before it.
   has no webhook mode and speaks only to `api.telegram.org`.
 - **From your phone, in the chat with your bot,** you decide with buttons. A request that waits for you arrives
   as a card: the first button shows the whole request, and the message it opens has the button that approves it.
-  When Nerva has to ask you something, the answers are buttons too, with **Other** for your own words; for that,
-  turn on **Chat clarification preview** in Settings → Channels and restart the hub (it is off as shipped).
+  When Nerva has to ask you something, the answers are buttons too, with **Other** for your own words. That needs
+  a model that may use tools (`llm.tool_loop_enabled`).
   `/model` alone shows which model answers there and a list to tap: providers first when there are many models,
   eight on a page, the one in use marked. A tap sets the model for that conversation, as
   `/model <provider>:<model>` would, and **Let Nerva choose** takes it back. A model that would send your messages

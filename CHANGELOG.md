@@ -20,6 +20,7 @@
 - Model setup names every switch that a download needs. `nerva status` names the model of the server it names. The Agents page shows the model that answers now. **set default** in Local models says that it also fixes the server, and how to undo that.
 - `nerva chat` with a question prints the hub's notices beside the answer (on stderr), and `nerva sessions search` and `branch` show the IDs of your own conversations.
 - The privacy page names the one public file that Nerva fetches at its start, where from, and how to do without it.
+- **Nerva asks you when your request can be read in two ways, instead of guessing (H316).** An agent that may use tools (`llm.tool_loop_enabled`, off as shipped) can put a question with choices to you in the app, in `nerva chat`, on Telegram and, new, aloud at the computer's own microphone, where your next words are the answer. The turn goes on with what you chose, or without it when you do not answer in time. This needs no setting of its own any more, also after an update. **Let an agent ask you a question in the chat** under **Settings → Channels** turns it off, without a restart. `/new` and `/undo` in Telegram work as they did before the update; whether they ask for a yes first is a setting of its own.
 - The hub's own notices are no longer counted as work. A service that stopped, its recovery and a log spike raised the number of accepted actions, the night work and WHILE YOU SLEPT on Today's receipt, and lowered the reject rate; so did an approved task that then refused or failed. Only a task that did its work counts now, and the receipt marks the others `not counted` or `failed`.
 - **You see that a microphone is open, also with every Nerva window hidden or closed (H222).** The computer that Nerva runs on shows a small sign with a red dot in front of all windows while Nerva listens, waits for its wake word, or a page there has the microphone. A browser tab says it in its title. The voice settings say when no sign can be shown and why, and `voice.mic_cue` turns it off. The sign stays while Nerva answers, since the wake-word listener keeps the microphone then.
 - **Uninstall Nerva from inside the app (H174).** Settings → Restart and update → Uninstall lists every file and folder that would go, with its size, and what stays. Choose the desktop app only, Nerva without your data, or Nerva with your data, type the name shown and accept the card under Decisions: Nerva stops, exactly that list is removed, and a receipt beside your data folder says what went. An encrypted copy is made before data is erased; if that fails, nothing is removed.
@@ -1263,10 +1264,9 @@ New answers cite the physical PDF page containing the passage, including on shor
 - After a turn that queued approvals, each card is shown with its exact command and rollback,
   and you can accept, reject, defer or leave it queued, through the same route as the HUD.
 - Scripts are unaffected: with piped input, `--json` or `--no-prompts`, nothing is asked.
-- Questions and secret prompts still need the clarification preview turned on
-  (`nerva config set channels.pending_inputs_enabled true`, then restart). It stays off by
-  default until you decide otherwise, so the clarify tool is not yet always available as it is
-  in Hermes Agent. Details: [docs/cli-chat-receipts.md](docs/cli-chat-receipts.md).
+- Questions and secret prompts come from an agent that may use tools
+  (`llm.tool_loop_enabled`). `nerva config set channels.pending_inputs_enabled false` turns
+  them off. Details: [docs/cli-chat-receipts.md](docs/cli-chat-receipts.md).
 
 **Settings an administrator pins stay pinned**
 - Whoever administers the box can now pin single settings and environment values in a folder

@@ -234,7 +234,15 @@ END;
 _CHANGED_DEFAULTS: tuple[tuple[str, str, str, Any, Any], ...] = (
     # H315 review: the guest allowlist gained todo (a guest's own plan on its own chat).
     ("llm.guest_tools+todo", "llm", "guest_tools", ["echo", "time"], ["echo", "time", "todo"]),
+    # H316: a question from Nerva is part of a turn, not a preview.
+    ("channels.pending_inputs_enabled+on", "channels", "pending_inputs_enabled", False, True),
 )
+
+#: A setting a later build split off another one: {new: the one it was part of}. A store that
+#: already holds the old one seeds the new one with that value, so the split changes nothing there.
+SPLIT_FROM: dict[tuple[str, str], tuple[str, str]] = {
+    ("channels", "confirm_conversation_changes"): ("channels", "pending_inputs_enabled"),
+}
 
 # ── default settings — seed values ────────────────────────────────
 _STATUS_FIELDS = (
@@ -600,7 +608,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="channels", key="hold_after_stop", value=True, label="After Stop, keep new messages in that chat waiting until you send them or resume it", kind="toggle"),
     dict(category="channels", key="keep_interrupted_replies", value=True, label="Keep on this hub the words of a chat reply that was cut off, for you to read when you open the chat again", kind="toggle"),
     dict(category="channels", key="keep_model_thinking", value=True, label="Keep on this hub what a model said it was thinking, beside its reply in the chat, for you alone to read", kind="toggle"),
-    dict(category="channels",key="pending_inputs_enabled", value=False, label="Chat clarification preview (restart to apply)", kind="toggle"),
+    dict(category="channels",key="pending_inputs_enabled", value=True, label="Let an agent ask you a question in the chat and wait for your answer", kind="toggle"),
+    dict(category="channels",key="confirm_conversation_changes", value=False, label="Ask for a yes before /new, /reset or /undo changes a Telegram chat (needs the questions above)", kind="toggle"),
     dict(category="channels", key="directory", value={}, label="Named channels: the owner's names for Telegram chats and topics, and \"home\" for Nerva's own messages (/sethome, /channels)", kind="json"),
     dict(category="channels", key="inbound_rules", value={}, label="Who is answered on a channel, in one chat or in one forum topic, and at what hours (Channels edits it; shape: docs/FLAGS.md)", kind="json"),
     dict(category="channels", key="config", value={}, label="Channel settings set in the HUD Channels panel (no secrets; .env wins; restart to apply)", kind="json"),
@@ -1056,6 +1065,13 @@ def _init_db_fenced(force: bool = False):
         # Run INSERT OR IGNORE for all default settings to guarantee new updates are seeded dynamically
         inserted = 0
         seeded: list[str] = []
+        for (category, key), (was_category, was_key) in SPLIT_FROM.items():
+            spec = _SPEC[(category, key)]
+            conn.execute(
+                "INSERT OR IGNORE INTO settings (category, key, value, label, kind, opts) "
+                "SELECT ?,?,value,?,?,? FROM settings WHERE category=? AND key=?",
+                (category, key, spec["label"], spec["kind"], json.dumps(spec.get("opts", [])),
+                 was_category, was_key))
         for row in DEFAULTS:
             if (preserve_skill_switches and row["category"] == "skills"
                     and row["key"] in {"disabled", "channel_disabled"}):

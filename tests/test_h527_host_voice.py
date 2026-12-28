@@ -318,3 +318,103 @@ def test_a_microphone_given_up_in_the_middle_of_a_sentence_keeps_nothing_of_it(h
     host.call(host.channel.stop)
     until(lambda: not pipeline_now._exchanges)
     assert host.recordings == [] and host.model.calls == []
+
+
+# ── H316: a question in the middle of a spoken turn ──────────────────────────
+
+QUESTION = "Which harbour?\n1. The old one (Recommended)\n2. The new one"
+
+
+@pytest.fixture
+def asking(host, monkeypatch):
+    """A turn that writes a sentence, asks a question with the clarify tool's own code and then ends."""
+    told = []
+
+    async def with_a_question(model, prompt, on_token=None, **_):
+        host.model.calls.append({"prompt": prompt})
+        try:
+            for piece in ("I look it up. ", "One ", "question: "):
+                await on_token(piece)
+            told.append(await host.orch._pending_input_service().clarify(
+                {"question": "Which harbour?", "choices": ["The old one", "The new one"]}))
+            await on_token("\nIt opened in 1909.")
+        except asyncio.CancelledError:
+            host.model.ended.append("stopped")
+            raise
+        host.model.ended.append("finished")
+        return "It opened in 1909."
+
+    monkeypatch.setattr(host.model, "generate_stream", with_a_question)
+    host.told = told
+    return host
+
+
+def question_is_heard(host) -> None:
+    until(lambda: QUESTION in host.spoken)
+    until(lambda: len(host.room.played) == host.spoken.index(QUESTION) + 1)
+
+
+def test_a_question_comes_after_what_was_written_before_it_and_its_echo_is_no_answer(asking):
+    asking.asked.append("the second one")
+    ask(asking)
+    question_is_heard(asking)
+    assert asking.spoken == ["I look it up.", "One question:", QUESTION]
+    until(lambda: not asking.room.busy())
+    wait(asking, 4.0)                                       # a person who thinks before the answer
+    assert len(asking.recordings) == 1 and asking.told == []
+    asking.room.talk(speech(1.0, pitch=210, loudness=0.4, seed=63))
+    until(lambda: asking.told)
+    assert asking.told[0]["user_response"] == "The new one"
+    until(lambda: not asking.channel.pipeline._exchanges)
+    assert asking.model.ended == ["finished"] and asking.spoken[3:] == ["It opened in 1909."]
+    clips = asking.room.played
+    assert all(after["from"] >= before["to"] for before, after in zip(clips, clips[1:], strict=False))
+
+
+@pytest.mark.parametrize("talk", ["stop", "quiet"])
+def test_an_answer_that_begins_over_the_question_answers_it_and_ends_no_turn(asking, monkeypatch, talk):
+    set_talk_over(monkeypatch, talk)
+    before = len(stops_written(asking))
+    asking.asked.append("the second one")
+    ask(asking)
+    question_is_heard(asking)
+    wait(asking, 3.0)
+    asking.room.talk(speech(1.5, pitch=210, loudness=0.6, seed=64))
+    until(lambda: asking.told)
+    assert asking.told[0]["user_response"] == "The new one"
+    until(lambda: not asking.channel.pipeline._exchanges)
+    assert asking.model.ended == ["finished"] and len(asking.model.calls) == 1
+    assert asking.spoken[-1] == "It opened in 1909." and len(stops_written(asking)) == before
+
+
+@pytest.mark.parametrize("talk", ["stop", "off"])
+def test_a_short_answer_at_once_after_the_question_is_heard(asking, monkeypatch, talk):
+    set_talk_over(monkeypatch, talk)
+    asking.asked.append("the second one")
+    ask(asking)
+    question_is_heard(asking)
+    until(lambda: not asking.room.busy())
+    wait(asking, 0.3)
+    said = speech(0.8, pitch=210, loudness=0.5, seed=65)
+    asking.room.talk(said)
+    until(lambda: asking.told)
+    assert asking.told[0]["user_response"] == "The new one"
+    start, heard = said[800:2400], asking.recordings[1]
+    assert np.correlate(heard, start, "valid").max() > 0.8 * float(start @ start)      # from its first word
+
+
+def test_what_was_said_over_the_words_before_a_question_is_no_answer_to_it_and_comes_next(asking, monkeypatch):
+    set_talk_over(monkeypatch, "quiet")
+    asking.asked += ["the second one", "and what about the crane"]
+    ask(asking)
+    talk_over(asking)                                       # over "I look it up."
+    until(lambda: QUESTION in asking.spoken and asking.room.busy())
+    assert asking.told == [] and len(asking.recordings) == 1
+    until(lambda: not asking.room.busy())
+    wait(asking, 1.0)
+    asking.room.talk(speech(1.0, pitch=210, loudness=0.4, seed=66))
+    until(lambda: asking.told)
+    assert asking.told[0]["user_response"] == "The new one"
+    until(lambda: len(asking.model.calls) == 2)
+    assert "and what about the crane" in asking.model.calls[1]["prompt"]
+    asking.call(asking.channel.stop)

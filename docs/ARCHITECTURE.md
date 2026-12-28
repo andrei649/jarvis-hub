@@ -918,7 +918,7 @@ headers on `/workspace*` and `/api/workspace*`, preflights included);
 
 Every ToolRPC tool the coordinator can register (`AutonomyCoordinator._wire_agent_tool_runtime`,
 with every default-off one switched on: `JARVIS_FILE_TOOLS`, `JARVIS_MEDIA_DIRECTOR`,
-`JARVIS_VIDEO_ANALYSIS`, `llm.execute_code`, `llm.delegate_task`, `channels.pending_inputs_enabled`, the browser host),
+`JARVIS_VIDEO_ANALYSIS`, `llm.execute_code`, `llm.delegate_task`, the browser host),
 as the capability board labels it. **Risk** and **Rollback** are what the tool declared at
 registration (`register_tool(risk=…, rollback=…)`, H325) — an ungated tool may still write, and
 says how that is put back. **Schema** says whether a live H296 override narrows the declared

@@ -206,7 +206,7 @@ Unblocks: the live half of H070, and a live record for H018.
 
 About 10 minutes, after the [Telegram step](#step-telegram). Why this is yours: it needs your bot and your phone. The repository's tests press the same buttons on a running hub against a stand-in for Telegram.
 
-1. In **Console**, **Settings**, group **Channels**, turn on **Chat clarification preview** and restart the hub. This lets Nerva ask you a question and wait. It is off until you decide so.
+1. Let the model use tools: `python scripts/nerva.py config set llm.tool_loop_enabled true`. A question to you is one of them.
 2. From your phone send the bot `Ask me with buttons whether I want tea or coffee, then tell me what I chose.` Tap an answer. The same turn must go on with it.
 3. In **Connect**, **Inbox**, choose the Telegram thread, write `approved from the phone` and press **Queue reply**. A card arrives in the chat. Tap the first button, read the request, and tap the button that approves it. The text must arrive once.
 4. Send `/model`. Tap a model that is not marked as in use, then send `hello`, then `/model status`.

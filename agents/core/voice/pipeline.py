@@ -14,7 +14,7 @@ import logging
 import threading
 import time
 from collections import deque
-from typing import Callable, Optional
+from typing import Awaitable, Callable, Optional
 
 from agents.core.paths import data_path
 
@@ -78,12 +78,16 @@ class Utterance:
 class VoicePipeline:
     #: Called at once when somebody talks over the reply: whether the answer itself is to end too.
     on_interrupt: Callable[[bool], None] | None = None
+    #: Waited for before a question is asked: what the turn wrote before it is said first.
+    before_question: Callable[[], Awaitable[None]] | None = None
     _recording: Utterance | None = None      # what somebody says right now
     _interruption: Utterance | None = None   # ... when it began over Nerva's voice; the next thing to answer
     _speaking = 0
     _exchanges = 0
     _rings_until = 0.0
     _guard: EchoGuard | None = None
+    _before: deque[bytes] = deque(maxlen=0)
+    _perhaps = False                         # the last sound beside a question may be somebody who answers it
     _talk_over = "stop"
     _voice: asyncio.Lock | None = None       # one sound at a time
     _said: tuple[tuple[str, float], ...] = ()    # what Nerva said last, and until when
@@ -98,6 +102,7 @@ class VoicePipeline:
         self.tts = TTSEngine(default_voice=get_value("voice", "tts_voice", "auto"))
         self.on_transcription = on_transcription
         self._running = False
+        self._asking = False
         self._last_audio: Optional[str] = None
 
     async def start(self):
@@ -109,15 +114,20 @@ class VoicePipeline:
 
     def stop(self):
         self._running = False
-        if self._recording is not None:           # the microphone is given up: what it was hearing is not kept
-            self._recording.frames, self._recording.started = [], False
-            self._recording.done.set()
-            self._recording = None
+        self._forget_recording()                 # the microphone is given up: what it was hearing is not kept
         self.detector.stop()
         listening.set_state(listening.HUB, "off")
         logger.info("Voice pipeline stopped")
 
+    def _forget_recording(self) -> None:
+        if self._recording is not None:
+            self._recording.frames, self._recording.started = [], False
+            self._recording.done.set()
+            self._recording = None
+
     def _on_wake_word(self, word: str):
+        if self._asking:             # the words that come now answer a question; they begin no turn
+            return
         logger.info(f"Wake: {word}")
         task = asyncio.create_task(self._capture_and_process(word))
         # B6: surface exceptions from the fire-and-forget capture task.
@@ -179,13 +189,14 @@ class VoicePipeline:
         if self._speaking and (self._playing is not None or now() < self._rings_until):
             self._beside_own_voice(pcm)
             return True
-        if self._speaking and self._guard is not None:      # it works in silence: talk in the room stops nothing
+        if self._speaking and self._guard is not None and not self._asking:
+            # It works in silence: talk in the room stops nothing.
             self._guard.rest()
             self._before.clear()
         return now() < self._rings_until
 
     def _beside_own_voice(self, pcm: bytes) -> None:
-        if self._talk_over == "off":
+        if self._talk_over == "off" and not self._asking:
             return
         if self._guard is None:
             self._guard, self._before = EchoGuard(), deque(maxlen=int(BEFORE_S * 1000 / STEP_MS))
@@ -193,12 +204,15 @@ class VoicePipeline:
         parts = [pcm[at:at + step] for at in range(0, len(pcm), step)]
         for number, part in enumerate(parts, start=1 - len(parts)):
             self._before.append(part)
-            if self._interruption is None and self._guard.hear(
-                    at_ms + number * STEP_MS, _level(part), self._own_level(number * STEP_MS)) == "barge":
+            if self._interruption is not None:
+                continue
+            heard = self._guard.hear(at_ms + number * STEP_MS, _level(part), self._own_level(number * STEP_MS))
+            self._perhaps = heard == "maybe"
+            if heard == "barge" and (self._talk_over != "off" or self._playing is None):
                 logger.info("Somebody talks over the reply")
                 self._recording = self._interruption = Utterance(b"".join(self._before), started=True)
                 self._before.clear()
-                if self.on_interrupt is not None:
+                if self.on_interrupt is not None and not self._asking:
                     self.on_interrupt(self._talk_over == "stop")
 
     def _own_level(self, ago_ms: float) -> float | None:
@@ -246,23 +260,100 @@ class VoicePipeline:
         if self._interruption is not None:
             discard_clip(path)
             return False
-        with self.replying():
-            async with listening.holding(listening.HUB, "speaking"):
-                self._said = (*self._said[-9:], (str(words), float("inf")))
-                try:
-                    await self._play_audio(path)
-                finally:
-                    self._said = (*self._said[:-1], (str(words), now()))
+        await self._sound(path, words)
         if self._interruption is None:
             return True
         if not self._exchanges:                   # an announcement: nobody waits for the answer to it
             self._on_wake_word("")
         return False
 
+    async def _sound(self, path: str, words: str) -> bool:
+        """Play *path* beside the open microphone. False when it could not be played."""
+        with self.replying():
+            async with listening.holding(listening.HUB, "speaking"):
+                self._said = (*self._said[-9:], (str(words), float("inf")))
+                try:
+                    return await self._play_audio(path) is not False
+                finally:
+                    self._said = (*self._said[:-1], (str(words), now()))
+
+    # ── a question ───────────────────────────────────────────────────────────────
+
+    def live(self) -> bool:
+        return self._running
+
+    async def ask(self, question: str, *, tries: int = 2) -> Optional[str]:
+        """Say *question* and take the next words as its answer, without a wake word (H316). Words that
+        begin over the question are its answer too; they do not end the turn that asks.
+
+        None when it could not be said, "" when nobody spoke after *tries* times."""
+        if self.before_question is not None:
+            await self.before_question()
+        if self._voice is None:
+            self._voice = asyncio.Lock()
+        async with self._voice:                   # nothing else is said into the question or its answer
+            if self._recording is not None:
+                await self._until_over(self._recording)
+            waiting, self._interruption = self._interruption, None    # said over the answer before: still the next turn
+            self._asking = True
+            try:
+                for _ in range(tries):
+                    clip = await self.tts.speak(question)
+                    if not clip:
+                        return None
+                    if not await self._put(clip, question):
+                        return None
+                    words = await self._hear() if self._running else ""
+                    if not self._running:        # the microphone was given away: nothing it heard counts
+                        return ""
+                    if words:
+                        return words
+                return ""
+            finally:
+                self._asking = self._perhaps = False
+                self._interruption = waiting
+                if self._running:
+                    listening.set_state(listening.HUB, "thinking")
+
+    async def _put(self, clip: str, question: str) -> bool:
+        """Say the question, and let the room ring out: its own echo is no answer. Who talks meanwhile is heard."""
+        with self.replying():
+            self._perhaps = False
+            self._before.clear()
+            if self._guard is not None:
+                self._guard.rest()
+            if not await self._sound(clip, question):
+                return False
+            if not self._perhaps:
+                self._before.clear()              # the end of the question does not belong to the answer
+            while self.detector.running and self._interruption is None and now() < self._rings_until:
+                await asyncio.sleep(LOOK_S)
+        return True
+
+    async def _hear(self) -> str:
+        """The words said next, "" for silence or for what the recogniser could not read."""
+        listening.set_state(listening.HUB, "listening")
+        recording = asyncio.ensure_future(self._what_was_said())
+        try:
+            clip = await asyncio.shield(recording)
+        except asyncio.CancelledError:
+            self._forget_recording()
+            recording.add_done_callback(_discard_recording)      # a thread that records ends by itself
+            raise
+        if not clip:
+            return ""
+        listening.set_state(listening.HUB, "thinking")
+        try:
+            words = (await self.stt.transcribe_async(clip) or "").strip()
+        finally:
+            discard_clip(clip)
+        return "" if words.startswith("[") and words.endswith("]") else words
+
     async def _record_audio(self) -> Optional[str]:
         """Record from mic until silence. Returns temp path."""
         if self.detector.running and getattr(self.detector, "taken", None) is not None:
-            self._recording = said = Utterance()
+            early = b"".join(self._before) if self._asking and self._perhaps else b""
+            self._recording = said = Utterance(early)
             return await self._recorded(said)
         return await asyncio.to_thread(self._record_and_say_so)     # off the event loop
 
@@ -348,8 +439,8 @@ class VoicePipeline:
             logger.error(f"Record error: {e}")
             return None
 
-    async def _play_audio(self, path: str):
-        """Play a clip from the TTS engine, then delete it (it is played once)."""
+    async def _play_audio(self, path: str) -> bool:
+        """Play a clip from the TTS engine, then delete it (it is played once). False when it failed."""
         try:
             import pygame
             pygame.mixer.init()
@@ -367,8 +458,10 @@ class VoicePipeline:
             finally:
                 self._playing = None
                 pygame.mixer.music.unload()   # Windows cannot delete a file the mixer holds
+            return True
         except Exception as e:
             logger.error(f"Playback error: {e}")
+            return False
         finally:
             discard_clip(path)
 
@@ -384,6 +477,11 @@ def clip_levels(pygame, path: str) -> list[float] | None:
     except Exception as exc:
         logger.debug("the loudness of a clip is not known (%s)", type(exc).__name__)
         return None
+
+
+def _discard_recording(recording: asyncio.Future) -> None:
+    if not recording.cancelled() and recording.exception() is None and recording.result():
+        discard_clip(recording.result())
 
 
 TEMP_DIR = data_path("audio")

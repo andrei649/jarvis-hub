@@ -245,9 +245,9 @@ async def test_empty_display_choice_is_rejected_without_delivery(tmp_path, choic
     runtime.close()
 
 
-def test_default_off_does_not_change_registered_tool_list(tmp_path):
+def test_switched_off_or_unreadable_the_setting_keeps_the_tool_from_the_model(tmp_path):
     orch, _cap, _ = host(tmp_path)
-    server = ToolRPCServer()
-    assert not register_clarify_tool(server, orch)
-    assert not server.allows("clarify")
-    assert not register_clarify_tool(server, SimpleNamespace())
+    for settings in (orch, SimpleNamespace()):
+        server = ToolRPCServer()
+        register_clarify_tool(server, settings)
+        assert server.tools() == []

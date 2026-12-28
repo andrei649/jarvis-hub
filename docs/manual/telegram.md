@@ -2,7 +2,7 @@
 summary: Write to Nerva from your phone through a Telegram bot of your own, and answer its requests there.
 pages: /v2/console/channels-config, /v2/console/pairing, /v2/console/decision-inbox
 commands: nerva channels setup, nerva channels status, nerva channels test, nerva channels trial, nerva pairing approve, nerva send
-settings: ambient.quiet_hours_start, ambient.quiet_hours_end, autonomy.interrupt_budget, autonomy.approval_expiry_minutes, autonomy.telegram_tool_cards, channels.unknown_dm, channels.max_inbound_media_bytes, channels.turn_reactions, commands.user_allowed_commands, llm.inbound_actuation, sessions.reset_triggers
+settings: ambient.quiet_hours_start, ambient.quiet_hours_end, autonomy.interrupt_budget, autonomy.approval_expiry_minutes, autonomy.telegram_tool_cards, channels.unknown_dm, channels.max_inbound_media_bytes, channels.turn_reactions, commands.user_allowed_commands, llm.inbound_actuation, llm.tool_loop_enabled, sessions.reset_triggers
 variables: TELEGRAM_ALLOWED_USER_IDS, TELEGRAM_ALLOWED_CHAT_IDS, TELEGRAM_GROUP_ALLOWED_USER_IDS, TELEGRAM_GROUP_REQUIRE_MENTION, NERVA_CHANNEL_PAIRING
 tests: tests/test_h017_channel_setup.py, tests/test_h111_policy_precedence.py, tests/test_h113_thread_isolation.py, tests/test_h065_chat_approvals.py, tests/test_h108_real_attachment.py, tests/test_h107_media_every_channel.py, tests/test_job_quiet_hours.py, tests/test_tool_profiles.py, tests/test_h116_missed_while_offline.py, tests/test_h683_telegram_turn_lifecycle.py
 ---
@@ -15,6 +15,7 @@ You write to a Telegram bot of your own, and Nerva answers there. Nerva fetches 
 - **Answers the people you let in.** With your own Telegram number in the list of owners, the bot answers you and nobody else. With no list, a stranger's message is held until you approve that person or give them a link that works once.
 - **Takes part in a group** when somebody names it or replies to it. Each topic of a group has a conversation of its own. For every chat and topic you can set who is answered, which words call the bot and at what hours. Everyone in a group reads the answer, so there Nerva writes without your memory, mail, calendar and files, also when you ask.
 - **Lets you decide from the phone.** What needs your yes arrives as a card. You see the whole request first and approve exactly that. You can also refuse it with a reason, or put it off.
+- **Asks you with buttons** when your message can be read in two ways and the model may use tools (`llm.tool_loop_enabled`). **Other** takes your own words.
 - **Changes the model with a tap.** `/model` in your own chat shows the models, and one tap sets the one that answers that conversation. A model of a provider asks once more, with its price.
 - **Reads what you send**: photos, videos, voice notes, PDF, Word, Excel, PowerPoint and text files. They are read on your computer. What was read goes to the model that answers, as if you had typed it.
 - **Sends files and voice notes.** In your own chat a reply can carry up to four files that Nerva made. After `/voice voice` it answers a voice note with one.

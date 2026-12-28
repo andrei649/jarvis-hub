@@ -22,6 +22,7 @@ from typing import Callable, Optional
 
 from .base import ChannelAdapter
 from .catalog import SHIPPED
+from .pending_input_runtime import spoken_at
 from .send_result import SendResult
 from ..voice import mic
 from ..voice.early_speech import SpokenDraft
@@ -92,6 +93,7 @@ class VoiceChannel(ChannelAdapter):
         first_word = asyncio.Event()
         pipeline = self.pipeline = VoicePipeline(on_transcription=self.handle_transcription)
         pipeline.on_interrupt = self._talked_over
+        pipeline.before_question = self._say_what_is_written
         detector = getattr(pipeline, "detector", None)
         if detector is not None:
             detector.on_state = functools.partial(self._microphone, pipeline, first_word)
@@ -200,6 +202,11 @@ class VoiceChannel(ChannelAdapter):
         if stop and draft.being_written and callable(self.stop_turn):
             self._stopping = asyncio.create_task(self.stop_turn(), name="stop-spoken-turn")
 
+    async def _say_what_is_written(self) -> None:
+        """What the turn wrote before its question is heard before it (H316)."""
+        if self._draft is not None:
+            await self._draft.catch_up()
+
     def session_key(self, options: dict):
         # One microphone, one conversation.
         return "default"
@@ -212,7 +219,9 @@ class VoiceChannel(ChannelAdapter):
         turn = {"said": False}
         token = _TURN.set(turn)
         try:
-            answer = await self.receive(text)
+            # H316: a question of this turn is asked and answered at the microphone it came from.
+            with spoken_at(self.pipeline):
+                answer = await self.receive(text)
         finally:
             _TURN.reset(token)
         return None if turn["said"] else answer

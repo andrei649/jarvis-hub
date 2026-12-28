@@ -81,7 +81,7 @@ RESTART_SETTINGS = frozenset({
     ("security", "sandbox_temp_dir"), ("security", "sandbox_timeout"), ("security", "sandbox_memory"),
     ("memory", "vector_backend"), ("memory", "max_turns"), ("memory", "persist"),
     ("general", "wake_words"), ("general", "timezone"),
-    ("channels", "rate_limit"), ("channels", "web_enabled"), ("channels", "pending_inputs_enabled"),
+    ("channels", "rate_limit"), ("channels", "web_enabled"),
     ("channels", "telegram_enabled"), ("channels", "voice_enabled"),
     ("channels", "config"),
     ("system", "log_level"), ("system", "log_to_file"), ("system", "log_max_mb"), ("system", "log_backups"),

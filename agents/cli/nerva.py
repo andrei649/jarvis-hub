@@ -10205,6 +10205,8 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 from .chat_prompts import run_turn
 
                 reply = run_turn(ctx, body, read_secret=ctx.secret_reader)
+            elif isinstance(ctx.client(), HubClient):      # H316: a script reads no question
+                reply = ctx.client().post("/chat", body, headers={"X-Nerva-Pending": "none"})
             else:
                 reply = ctx.client().post("/chat", body)
         except HubUnavailable:
