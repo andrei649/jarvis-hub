@@ -35,9 +35,10 @@ to an OpenTelemetry collector that you name, for example one on this computer. N
   length of the turn, the channel (web, telegram), the agents, the names of the lookups, the models
   and providers, the tokens, and the cost that the ledger took for each model call;
 - the question and the answer **only** with `observability.trace_export_content` set to `text`. Stored
-  secrets, keys, e-mail addresses, card, phone and personal numbers are masked first, then each text is
-  cut to 500 characters. Names of people and places are not masked;
-- never: the conversation before it, error texts, files, tool arguments and results, or the id of the chat.
+  secrets are masked first, and so is what has the form of a key, an e-mail address, or a card, phone or
+  personal number. Then each text is cut to 500 characters. Names of people and places are not masked, and a
+  number written in an unusual way can be missed. When an agent failed, the answer stays here;
+- never: the conversation before it, error texts, attached files, tool arguments and results, or the id of the chat.
 
 A turn in which Frigga, Ultron or Howard took part, one under `NERVA_STRICT_LOCAL`, and one that could
 read history held for this computer goes only to a collector on this computer, and without its words.
@@ -47,7 +48,7 @@ passes the Action Kernel, so the stop switch holds it, and is listed as `trace-e
 monitor. Safe mode switches the export off.
 
 Without a collector the same facts, never the words, are kept in the data folder (`trace_history/`) for
-fourteen days. `POST /api/traces/clear` and "forget everything" erase them.
+fourteen days; the oldest day goes when the next turn is kept. `POST /api/traces/clear` and "forget everything" erase them.
 
 **This promise is tested, and here is exactly what the test measures** (0.22):
 `tests/test_no_telemetry_proof.py` boots the real app through its real lifespan, holds a

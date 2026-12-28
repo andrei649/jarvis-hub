@@ -28,6 +28,7 @@ import ipaddress
 import json
 import logging
 import math
+import re
 import time
 from collections import deque
 from collections.abc import Iterable, Mapping
@@ -52,10 +53,15 @@ BATCH = 32
 #: Seconds: how long turns are gathered into one request, and the wait before the second try.
 GATHER = 2.0
 AGAIN = 1.0
+#: Seconds for one whole request; the client's own limits are for each step of it.
+WHOLE = 15.0
 #: Seconds the hub's stop gives to what waits.
 CLOSING = 2.0
 MAX_ANSWER = 64 * 1024
 _CUT = "…"
+#: A phone number as people write it, with its country (+40 722 123 456, 0040-722-123-456) or without
+#: (0722.123.456, (021) 312 34 56). ``PIIScanner`` knows the unbroken and the American forms.
+_PHONE = re.compile(r"(?<![\w.+])(?:(?:\+|00)[1-9]\d{0,2}|\(?0[1-9]\d{1,2})(?:[ .()/-]{0,3}\d){6,12}(?!\w)")
 
 
 # ── the settings ─────────────────────────────────────────────────────────────────
@@ -179,7 +185,7 @@ def scrubbed(text: str, limit: int, broker: Any) -> str | None:
         out = scrub_credentials(out)
         if REDACTION_UNAVAILABLE in out:
             return None
-        out = PIIScanner().redact(SecretScanner().redact(out))
+        out = _PHONE.sub("[REDACTED:phone]", PIIScanner().redact(SecretScanner().redact(out)))
     except Exception:  # noqa: BLE001 — fail closed: the words stay here, the numbers go
         logger.warning("a turn's words could not be checked, so its trace goes without them", exc_info=True)
         return None
@@ -268,7 +274,7 @@ def lines(rows: Iterable[Mapping[str, Any]]) -> Iterable[str]:
     for row in rows:
         try:
             yield json.dumps(document(spans_of(row)), separators=(",", ":")) + "\n"
-        except (KeyError, TypeError, ValueError):       # a line somebody edited
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):     # a line somebody edited
             logger.warning("a kept trace is not complete and was left out")
 
 
@@ -321,6 +327,7 @@ class TraceExporter:
         self._waiting: deque[_Waiting] = deque()
         self._recent: deque[float] = deque()
         self._task: asyncio.Task | None = None
+        self._forgets = 0
         self.counts = dict.fromkeys(("sent", "not_in_the_share", "over_the_limit", "kept_here", "dropped"), 0)
         self.last_sent: float | None = None
         self.problem: str | None = None
@@ -351,6 +358,7 @@ class TraceExporter:
             self._task = asyncio.create_task(self._run(), name=PLUGIN, context=contextvars.Context())
 
     def forget(self) -> None:
+        self._forgets += 1              # also what is between two tries
         self._waiting.clear()
 
     async def _run(self) -> None:
@@ -369,6 +377,7 @@ class TraceExporter:
         self.counts["kept_here"] += len(batch) - len(going)
         if not going:
             return
+        forgets = self._forgets
         try:
             spans = [span for item in going for span in spans_of(item.row, item.words if found.content == "text" else None)]
             for left in range(tries - 1, -1, -1):
@@ -379,8 +388,12 @@ class TraceExporter:
                     if not (exc.again and left):
                         raise
                 await asyncio.sleep(AGAIN)
+                if self._forgets != forgets:
+                    self.counts["dropped"] += len(going)
+                    return
         except asyncio.CancelledError:          # the hub stops: `aclose` tries these once more
-            self._waiting.extendleft(reversed(going))
+            if self._forgets == forgets:
+                self._waiting.extendleft(reversed(going))
             raise
         except Exception as exc:  # noqa: BLE001 — a trace that cannot be sent must not end the sending
             why = str(exc) if isinstance(exc, _NotSent) else f"they could not be prepared ({type(exc).__name__})"
@@ -414,7 +427,8 @@ class TraceExporter:
         client = _Client(PLUGIN, timeouts=PluginTimeouts(connect=5.0, read=5.0, total=5.0),
                          authorize_egress=_authorize(self._orch, found.url))
         try:
-            async with client, client.stream("POST", found.url, content=body, headers=headers, follow_redirects=False) as answer:
+            async with (asyncio.timeout(WHOLE), client,
+                        client.stream("POST", found.url, content=body, headers=headers, follow_redirects=False) as answer):
                 status, said = answer.status_code, bytearray()
                 async for chunk in answer.aiter_bytes():
                     said += chunk
@@ -468,15 +482,17 @@ def exporter_of(orch: Any) -> TraceExporter:
 
 
 async def after_turn(orch: Any, trace: Mapping[str, Any] | None, calls: Iterable[Mapping[str, Any]], *, question: str,
-                     answer: str, contributors: Iterable[str] | None, **turn: Any) -> None:
+                     answer: str | None, contributors: Iterable[str] | None, **turn: Any) -> None:
     """What a finished turn leaves: one line in the history, and, when the owner exports, one
-    trace that waits for the collector. *trace* is the tracer's; None leaves nothing."""
+    trace that waits for the collector. *trace* is the tracer's; None leaves nothing. *answer* is None
+    when an error stands in it."""
     from agents.core.memory.local_hold import open_contributors
 
     if not trace or not trace.get("id"):
         return
     row = row_of(trace, calls, held=not open_contributors(contributors), **turn)
-    await asyncio.to_thread(TRACE_HISTORY.add, row)
+    if not await asyncio.to_thread(TRACE_HISTORY.add, row):
+        return
     found = config(orch)
     if not found.enabled:
         return

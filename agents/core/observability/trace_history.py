@@ -63,6 +63,10 @@ def _count(value: Any) -> int:
     return max(0, int(value)) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
 
 
+def _no_number(word: str) -> Any:
+    raise ValueError(f"{word} in a kept trace")
+
+
 def _names(values: Iterable[Any]) -> list[str]:
     return [plain(str(value)) for value in list(dict.fromkeys(values))[:MAX_NAMES]]
 
@@ -119,13 +123,14 @@ class TraceHistory:
 
         return Path(data_path(FOLDER))
 
-    def add(self, row: Mapping[str, Any]) -> None:
-        """Append one line. A disk that refuses is said in :meth:`health`; the turn goes on."""
+    def add(self, row: Mapping[str, Any]) -> bool:
+        """Append one line. A disk that refuses is said in :meth:`health`; the turn goes on. False
+        only for a turn from before a forget: nothing of it may be kept or sent."""
         day = datetime.fromtimestamp(row["ended"], UTC).date().isoformat()
         line = json.dumps(row, separators=(",", ":"), ensure_ascii=True).encode() + b"\n"
         with self._lock:
             if row["ended"] <= self._forgot:            # it waited here while the owner erased everything
-                return
+                return False
             try:
                 folder = self.folder()
                 folder.mkdir(parents=True, exist_ok=True)
@@ -137,7 +142,7 @@ class TraceHistory:
                     size = handle.seek(0, 2)
                     if size + len(line) > MAX_DAY_BYTES:
                         self._left_out += 1
-                        return
+                        return True
                     if size:
                         handle.seek(size - 1)
                         if handle.read(1) != b"\n":     # a line cut short by a crash spoils itself only
@@ -148,6 +153,7 @@ class TraceHistory:
                 if self._error is None:
                     logger.warning("a turn's trace could not be kept (%s)", type(exc).__name__)
                 self._error = f"{FOLDER} in the data folder could not be written ({type(exc).__name__})"
+        return True
 
     @staticmethod
     def _days(folder: Path) -> list[tuple[str, Path]]:
@@ -178,10 +184,10 @@ class TraceHistory:
                     continue
             for line in reversed(lines):
                 try:
-                    row = json.loads(line)
+                    row = json.loads(line, parse_constant=_no_number)
                     if not isinstance(row["models"], list) or not isinstance(row["id"], str):
                         raise ValueError("not a trace")
-                    float(row["ended"]), float(row["cost_usd"])
+                    float(row["ended"]), float(row["cost_usd"]), int(row.get("unpriced_calls", 0))
                 except (ValueError, KeyError, TypeError, RecursionError):
                     continue
                 yield row

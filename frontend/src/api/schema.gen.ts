@@ -14162,7 +14162,8 @@ export interface paths {
          * Get Monitoring
          * @description H047 — is the measuring itself working? For each record the figures are read from: kept
          *     or not, since when, when last written, and what is wrong with it
-         *     (``observability/monitoring.py``). Read-only; nothing of it leaves this computer.
+         *     (``observability/monitoring.py``). Read-only; asking sends nothing anywhere. ``exported_to``
+         *     names the collector that turns' traces are sent to, "" for none (H282).
          */
         get: operations["get_monitoring_api_analytics_monitoring_get"];
         put?: never;
@@ -14485,9 +14486,54 @@ export interface paths {
         put?: never;
         /**
          * Clear Traces
-         * @description Flush all traces from the in-memory ring buffer.
+         * @description Erase the traces: the ring buffer, the kept history and what waits for a collector.
          */
         post: operations["clear_traces_api_traces_clear_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/traces/kept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Kept Traces
+         * @description H282 — what each turn of one UTC ``day``, or of the last ``days``, did and cost, newest or
+         *     dearest first: agents, models, tokens, times and the cost ledger's amount for each call. They
+         *     are kept fourteen days, over a restart, without the question or the answer. ``turns`` and
+         *     ``cost_usd`` are of all of them, not only of those shown.
+         */
+        get: operations["kept_traces_api_admin_traces_kept_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/traces/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Traces
+         * @description H282 — the same turns as a file of OpenTelemetry JSON lines, one trace a line, which a
+         *     collector's file receiver reads. No words of a conversation, and nothing leaves this computer
+         *     but the answer to this request.
+         */
+        get: operations["export_traces_api_admin_traces_export_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -54307,6 +54353,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    kept_traces_api_admin_traces_kept_get: {
+        parameters: {
+            query?: {
+                days?: number;
+                day?: string;
+                limit?: number;
+                by_cost?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_traces_api_admin_traces_export_get: {
+        parameters: {
+            query?: {
+                days?: number;
+                day?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

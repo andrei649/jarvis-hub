@@ -13,7 +13,8 @@ See [PRIVACY.md](PRIVACY.md).
 ### Is there any telemetry / phone-home?
 **No.** No analytics beacon, no crash reporter, no usage tracker — there's no
 Jarvis-operated server to receive it. The local "analytics" table is first-party and never
-transmitted.
+transmitted. You can have traces of turns sent to a collector that you name yourself; that is off as
+shipped, see [PRIVACY.md](PRIVACY.md).
 
 ### Do I need a GPU?
 For **cloud** LLMs, no. For **local** models, a GPU makes larger models comfortable, but

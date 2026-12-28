@@ -257,6 +257,57 @@ async def test_a_strictly_local_agents_turn_leaves_only_for_a_collector_on_this_
     assert [host for host, _spans in posts] == ["collector.example"]
 
 
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+@pytest.mark.parametrize("agents", [["steve"], ["steve", "pepper"]])
+async def test_an_error_that_is_the_answer_stays_here_when_words_are_sent(traced, monkeypatch, path, agents):
+    """An agent's failure is saved as its answer, and may name a file or an address."""
+    async def broken(*args, **kwargs):
+        raise RuntimeError("cannot open /home/maria/diary.txt")
+
+    real = traced.orch.router.classify
+
+    async def to_these(*args, **kwargs):
+        intent = await real(*args, **kwargs)
+        intent.target_agents = list(agents)
+        return intent
+
+    monkeypatch.setattr(traced.orch.router, "classify", to_these)
+    for name in ("process", "respond_stream", "process_stream"):
+        if hasattr(traced.orch.agents["steve"], name):
+            monkeypatch.setattr(traced.orch.agents["steve"], name, broken)
+    traced.answers = {"anthropic": 529, "lm-studio": lambda row: local_reply(stream=row.stream)}
+    await traced.switch(content="text")
+    answer = await traced.call("POST", path, json={"message": "an ordinary question"})
+    assert answer.status_code == 200
+    await traced.sent_all()
+    turn = held_by(traced.collector.turns()[0])
+    assert turn["nerva.agents"] and "steve" in turn["nerva.agents"]
+    assert turn["nerva.question"] == "an ordinary question" and "nerva.answer" not in turn
+    assert "diary" not in traced.collector.text() and "error" not in traced.collector.text()
+
+
+async def test_an_answer_that_only_looks_like_an_error_goes_along(traced):
+    traced.answers = {"anthropic": 529, "lm-studio": lambda row: local_reply("[1, 2] and [a link](https://example.com)", stream=row.stream)}
+    await traced.switch(content="text")
+    said = (await traced.ask(agent="pepper"))["said"]
+    await traced.sent_all()
+    assert said.startswith("[1, 2] and") and held_by(traced.collector.turns()[0])["nerva.answer"].startswith("[1, 2] and")
+
+
+@pytest.mark.parametrize("number", [
+    "0722 123 456", "0722.123.456", "0722-123-456", "+40 722 123 456", "0040 722 123 456", "(021) 312 34 56", "+44 20 7946 0958",
+    "+49 (0)30 1234567", "0722123456", "415-555-0132"])
+def test_a_phone_number_is_masked_however_it_is_written(number):
+    said = trace_export.scrubbed(f"call {number}, please", 500, None)
+    assert said.startswith("call") and said.endswith(", please") and "REDACTED" in said
+    assert not any(part in said for part in ("456", "34 56", "0958", "4567", "0132"))
+
+
+@pytest.mark.parametrize("text", ["on 01.02.2026 12:30", "2026-12-28 10:15:00", "version 0.12.3 of 1000000 rows", "10 000 000 lei"])
+def test_a_date_or_a_sum_is_no_phone_number(text):
+    assert trace_export.scrubbed(text, 500, None) == text
+
+
 # ── bounds ───────────────────────────────────────────────────────────────────────
 
 
@@ -322,6 +373,52 @@ async def test_a_collector_that_fails_costs_one_more_try_and_no_answer(traced):
     traced.collector.http.server_close()
     assert (await traced.ask())["said"] == "paid answer"
     assert "did not answer" in (await traced.sent_all()).problem
+
+
+async def test_a_turn_that_was_cleared_between_two_tries_is_not_sent_again(traced, monkeypatch):
+    monkeypatch.setattr(trace_export, "AGAIN", 0.3)
+    await traced.switch(content="text")
+    traced.collector.answers = [(503, b"")]
+    await traced.ask(message=SECRET_TEXT)
+    while not traced.collector.got:
+        await asyncio.sleep(0.01)
+    assert (await traced.call("POST", "/api/traces/clear")).json()["ok"] is True
+    exporter = await traced.sent_all()
+    assert len(traced.collector.got) == 1 and exporter.counts["sent"] == 0 and exporter.counts["dropped"] == 1
+
+
+async def test_a_turn_from_before_a_forget_is_not_sent_after_it(traced, monkeypatch):
+    await traced.switch()
+    monkeypatch.setattr(TRACE_HISTORY, "_forgot", time.time() + 60)
+    await traced.ask()
+    await traced.sent_all()
+    assert traced.collector.got == [] and list(TRACE_HISTORY.rows()) == []
+
+
+async def test_a_collector_that_never_ends_its_answer_does_not_hold_the_next_turns(traced, monkeypatch):
+    monkeypatch.setattr(trace_export, "WHOLE", 0.2)
+    ended = asyncio.Event()
+
+    async def drip(reader, writer):
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 9999\r\n\r\n")
+        try:
+            while not ended.is_set():
+                writer.write(b" ")
+                await writer.drain()
+                await asyncio.sleep(0.02)
+        except OSError:
+            pass
+        writer.close()
+
+    server = await asyncio.start_server(drip, "127.0.0.1", 0)
+    try:
+        await traced.switch(endpoint=f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}")
+        await traced.ask()
+        exporter = await asyncio.wait_for(traced.sent_all(), 4)
+        assert "did not answer" in exporter.problem and exporter.counts["dropped"] == 1
+    finally:
+        ended.set()
+        server.close()
 
 
 # ── who decides ──────────────────────────────────────────────────────────────────
@@ -425,6 +522,17 @@ async def test_the_turns_are_still_there_after_a_restart_and_say_what_they_cost(
     # Clearing the traces clears these too, and what waits for a collector.
     assert (await traced.call("POST", "/api/traces/clear")).json()["ok"] is True
     assert (await traced.call("GET", "/api/admin/traces/kept")).json()["turns"] == 0
+
+
+async def test_a_line_somebody_edited_spoils_itself_only(traced):
+    await traced.ask()
+    file = next(TRACE_HISTORY.folder().iterdir())
+    row = json.loads(file.read_text(encoding="utf-8"))
+    for wrong in ({"steps": []}, {"models": ["x"]}, {"ended": float("inf")}, {"cost_usd": float("nan")}, {"unpriced_calls": None}):
+        file.write_text(json.dumps({**row, **wrong}) + "\n" + json.dumps(row) + "\n", encoding="utf-8")
+        assert (await traced.call("GET", "/api/admin/traces/kept?by_cost=true")).status_code == 200
+        found = await traced.call("GET", "/api/admin/traces/export")
+        assert found.status_code == 200 and len(found.text.splitlines()) == 1
 
 
 async def test_the_terminal_lists_the_dearest_turn_and_writes_the_file(traced, tmp_path):

@@ -7949,9 +7949,11 @@ class Orchestrator:
             if not isinstance(kept, dict):
                 return
             parts = self._last_metered_calls if billed is None else billed
+            said = responses.items() if isinstance(responses, dict) else ()
+            wrong = failed or any(is_failed_turn_reply(name, reply) for name, reply in said)
             await trace_export.after_turn(              # H282
                 self, kept, [row for part in list(parts.values()) for row in (part or {}).get("rows", ())],
-                question=text, answer=synthesized, contributors=contributors, ended=ended, channel=channel,
+                question=text, answer=None if wrong else synthesized, contributors=contributors, ended=ended, channel=channel,
                 agents=[name for name in responses if name] if isinstance(responses, dict) else [responder_id or ""],
                 lookups=plugin_data or (), failed=failed, latencies=dict(self._last_latencies))
 
