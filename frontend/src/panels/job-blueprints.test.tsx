@@ -107,7 +107,7 @@ describe('blueprint form', () => {
         expect(posts()[0].body, written).toEqual({blueprint: id, params: row.values});
         await waitFor(() => expect((screen.getByText('arm') as HTMLButtonElement).disabled).toBe(false));
       }
-    });
+    }, 20_000);   // one test follows every written link of the blueprint: slow on a busy machine
 
   it.each([['reminder', 'message', ''], ['ask_agent&prompt=hi', 'agent', ' '], ['habit_reminder', 'habit', '']])(
     'a %s link that leaves the text of %s blank shows it blank and never sends the default', async (id, key, blank) => {

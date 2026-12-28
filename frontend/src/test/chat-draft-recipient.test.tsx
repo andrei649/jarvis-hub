@@ -23,6 +23,9 @@ vi.mock('../api/loaders', () => ({
   },
 }));
 
+// Every test here draws the whole App, which passes 5 seconds on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 const SID = 'chat-1', INSTANCE = 'instance-1';
 const agent = (id: string, name: string, routing: string) => ({ id, name, rosterSource: 'api', chat_routing: routing, enabled: true });
 const ALL = [agent('jarvis', 'Jarvis', 'orchestrated'), agent('athena', 'Athena', 'cloud'), agent('frigga', 'Frigga', 'local')];
