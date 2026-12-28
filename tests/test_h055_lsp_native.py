@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from agents.core.codeintel.lsp import confine, npm_fetch
+from agents.core.codeintel.lsp import confine, confine_macos, npm_fetch
 from agents.core.codeintel.lsp import manager as lsp_manager
 from agents.core.codeintel.lsp.client import kill_group
 from agents.core.codeintel.lsp.manager import LspManager
@@ -97,7 +97,7 @@ async def test_the_real_pyright_is_installed_checks_an_edit_and_answers_inside_t
     folder, manager = home
     root = folder / "shop"
     monkeypatch.setenv("JARVIS_LSP_TIMEOUT_SECONDS", "90")     # a runner's first pyright can take over 10 s
-    assert confine.isolation() == SANDBOX and manager.status()["can_start"] is True
+    assert confine.isolation() == SANDBOX and manager.status()["can_start"] is True, confine_macos.why
     orch = _orch(monkeypatch)
     queued = TestClient(web.app).post("/api/codeintel/lsp/install", json={"server": "pyright"}, headers=ADMIN)
     assert queued.status_code == 202, queued.text

@@ -38,6 +38,8 @@ NETWORK_FILES = ("/private/etc/resolv.conf", "/private/etc/hosts", "/private/var
 NETWORK_SERVICES = ("com.apple.SecurityServer", "com.apple.trustd", "com.apple.trustd.agent", "com.apple.dnssd.service",
                     "com.apple.networkd", "com.apple.SystemConfiguration.configd", "com.apple.SystemConfiguration.DNSConfiguration",
                     "com.apple.ocspd")
+#: What the last trial of :func:`available` saw when the sandbox did not hold; empty otherwise.
+why: list[str] = []
 
 
 def _quoted(path: str) -> str:
@@ -107,6 +109,7 @@ def available() -> bool:
         except (OSError, subprocess.SubprocessError) as exc:
             works = False
             said.append(type(exc).__name__)
+    why[:] = [] if works else said
     if not works:
         logger.warning("sandbox-exec does not hold a program on this Mac; no language server will start (%s)",
                        "; ".join(said))
