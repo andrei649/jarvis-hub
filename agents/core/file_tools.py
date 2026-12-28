@@ -1557,6 +1557,11 @@ class FileTools:
             return {"ok": False, "reason": exc.reason}
         limit = _bounded_int(args.get("max_bytes"), self.max_bytes, minimum=1, maximum=self.max_bytes)
         raw = args.get("raw") is True
+        pages = None
+        if args.get("pages") is not None:
+            pages = document_reading.page_range(args["pages"])
+            if pages is None or raw:
+                return {"ok": False, "reason": "bad_pages", "detail": _BAD_PAGES}
 
         def _read() -> dict:
             if not target.exists():
@@ -1576,9 +1581,11 @@ class FileTools:
                         return _unsupported(why)
                 if kind in DOCUMENT_SUFFIXES:
                     page = _read_document(target, size, limit, offset, cache=self._documents,
-                                          window=window, line_format=line_format, kind=kind)
+                                          window=window, line_format=line_format, kind=kind, pages=pages)
                     if b"\x00" in head or page.get("reason") != "extraction_failed":
                         return page         # else a text that only begins like a document
+            if pages is not None:
+                return _no_pages("this file")
             if window is not None:
                 with target.open("rb") as handle:
                     page = {"ok": True, "path": str(target),
@@ -2565,6 +2572,14 @@ def _unsupported(why: document_reading.Unsupported) -> dict:
             "detail": f"{why}. raw=true returns its bytes"}
 
 
+_BAD_PAGES = "pages is one number or a range, such as 3, 3-7 or 3- (to the end), and not for raw=true"
+
+
+def _no_pages(what: str) -> dict:
+    return {"ok": False, "reason": "no_pages",
+            "detail": f"{what} has no numbered pages, slides, sheets, cells or chapters: read it by lines with line_offset"}
+
+
 def _parser_available(suffix: str) -> bool:
     import importlib.util
 
@@ -3096,14 +3111,18 @@ def _parse_document(suffix: str, data: bytes, target: Path, *,
 def _read_document(target: Path, size: int, limit: int, offset: int = 0, *,
                    cache: DocumentCache | None = None,
                    window: tuple[int, int] | None = None,
-                   line_format: Mapping[str, Any] | None = None, kind: str | None = None) -> dict:
+                   line_format: Mapping[str, Any] | None = None, kind: str | None = None,
+                   pages: tuple[int, int | None] | None = None) -> dict:
     """Extract a bounded text page from an admitted document (one of :data:`DOCUMENT_SUFFIXES`;
     *kind* names the reader when the name of the file does not).
 
     ``offset`` counts bytes of the *extracted text* (UTF-8), not of the file: that is
     the text the reader was shown, so it is the only thing a page number can mean.
     ``window`` (``line_offset``, ``line_limit``) pages the same text by lines instead,
-    rendered as ``line_format`` says (:func:`_line_format_args`, H303).
+    rendered as ``line_format`` says (:func:`_line_format_args`, H303). ``pages`` (H576) first narrows
+    the text to those pages, slides, sheets, cells or chapters; every offset, line and size then counts
+    in that part. The answer's own ``pages`` says which parts its content covers, of how many, and which
+    of them gave no text.
     ``size`` is the observed on-disk input size; refuse above 50,000,000 bytes
     before probing a parser. ``text_size`` names the extracted text's byte size.
 
@@ -3145,12 +3164,38 @@ def _read_document(target: Path, size: int, limit: int, offset: int = 0, *,
             # truncated prefix to every later read. A text-budget stop is
             # deterministic and stays cached.
             cache.put(key, parsed)
-    text = parsed.text
+    text, total_lines, units, base, covered = parsed.text, parsed.total_lines, parsed.units, 0, None
+    if pages is not None:
+        if units is None:
+            return _no_pages(f"a {suffix} file")
+        try:
+            covered = units.clip(*pages)
+        except ValueError as why:
+            return {"ok": False, "reason": "pages_out_of_range", "detail": str(why),
+                    "pages": {"unit": units.unit, "total": units.total}}
+        base, end = units.bytes_of(*covered)
+        text = text[base:end]
+        total_lines = _count_lines(text)
     if window is not None:
-        page = _line_page(io.BytesIO(text), *window, budget=limit, total_lines=parsed.total_lines,
+        page = _line_page(io.BytesIO(text), *window, budget=limit, total_lines=total_lines,
                           **(line_format or {}))
     else:
         page = _page(text[offset:offset + limit], offset=offset, total=len(text))
+        if units is not None and units.read:
+            # What this page of the text covers: parts without text belong to it when they stand before
+            # its start or after its end and nothing else does.
+            first, last = covered or (1, units.read)
+            touched = units.at(base + offset, base + offset + page["bytes"])
+            if touched:
+                covered = first if not offset else touched[0], last if not page["truncated"] else touched[1]
+            else:
+                covered = (first, last) if not offset else None
+    if units is not None:
+        page["pages"] = {"unit": units.unit, "total": units.total}
+        if covered is not None:
+            page["pages"] |= {"from": covered[0], "to": covered[1]}
+            if missing := units.without_text(*covered):
+                page["pages"]["without_text"] = missing
     return {
         "ok": True,
         "path": str(target),
@@ -3685,6 +3730,10 @@ def _preflight_read(args: dict) -> Mapping:
         if not _valid_offset(value):
             raise ToolRPCValidationError("bad_offset")
         clean["offset"] = value
+    if "pages" in args:
+        if document_reading.page_range(args["pages"]) is None or clean.get("raw"):
+            raise ToolRPCValidationError("bad_pages", detail=_BAD_PAGES)
+        clean["pages"] = args["pages"]
     for name in ("line_offset", "line_limit", "line_numbers", "max_line_chars"):
         if name in args:
             clean[name] = args[name]
@@ -3833,6 +3882,8 @@ FILE_TOOL_SPECS: dict[str, dict[str, Any]] = {
             "for reading code — and max_line_chars (8..100000; default 2000 when numbered, "
             "no cap otherwise) cuts a longer line with a ' …[+N chars]' marker while it "
             "still counts as one line, so a minified line cannot fill a page by itself. "
+            "pages='3-7' (or '3', '3-') reads only those pages of a PDF, slides, sheets, notebook cells or "
+            "EPUB chapters; the result's pages says what its content covers. "
             "Documents may have at most 50 MB (50,000,000 bytes). Tables come as | rows; text boxes, "
             "headers, notes and comments of a .docx are included. What the text does not hold is reported "
             "beside it, and no OCR is done: coverage_warning (PDF pages without text or with garbled text, "
@@ -3855,6 +3906,7 @@ FILE_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "line_numbers": {"type": "boolean"},
                 "max_line_chars": {"type": "integer", "minimum": MIN_LINE_CHARS,
                                    "maximum": MAX_LINE_CHARS},
+                "pages": {"type": "string", "maxLength": 17},
                 "raw": {"type": "boolean"},
             },
             "required": ["path"],

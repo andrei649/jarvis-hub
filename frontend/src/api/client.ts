@@ -170,12 +170,12 @@ export function apiFetchOnce(path: string, opts: {
   });
 }
 
-/** One-attempt, same-origin Office preview. The raw file carries no local name or path. */
-export async function apiPostOfficePreview(file: File, kind: 'docx' | 'xlsx' | 'pptx', signal: AbortSignal, offset = 0): Promise<Response> {
+/** One-attempt, same-origin look into a document. The raw file carries no local name or path; `kind` is its ending. */
+export async function apiPostOfficePreview(file: File, kind: string, signal: AbortSignal, offset = 0, pages = ''): Promise<Response> {
   if (needsOwnerSession('POST')) await loadOwnerSession();
   const headers = buildHeaders(false, 'POST');
   headers['Content-Type'] = 'application/octet-stream';
-  return fetch(appUrl(`/api/canvas/office-preview?kind=${kind}${offset ? `&offset=${offset}` : ''}`), {
+  return fetch(appUrl(`/api/canvas/office-preview?kind=${encodeURIComponent(kind)}${offset ? `&offset=${offset}` : ''}${pages ? `&pages=${encodeURIComponent(pages)}` : ''}`), {
     method: 'POST', headers, body: file, signal, redirect: 'error',
     credentials: 'same-origin', cache: 'no-store',
   });

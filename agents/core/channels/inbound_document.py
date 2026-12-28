@@ -117,7 +117,7 @@ class InboundDocumentReader:
         if not text and ending in DOC_EXTS:
             try:
                 reading = await asyncio.to_thread(chat_files.read, f"document{ending}", bytes(data),
-                                                  max_bytes=self.max_bytes, carried=None, seconds=EXTRACT_TIMEOUT_S)
+                                                  max_bytes=self.max_bytes, carried=None, seconds=EXTRACT_TIMEOUT_S, keep=False)
             except chat_files.FileRefused as why:
                 return DocumentText(False, reason=REASON_NO_TEXT if why.code == "file_no_text" else REASON_FAILED,
                                     detail=str(why))

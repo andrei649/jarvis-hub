@@ -1199,3 +1199,4 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-28 (H232):** the desktop Ctrl+K sheet chooses a conversation, a model and a skill for the next message with the keyboard. mobile: frozen, 2026-11-25.
 **2026-12-28 (H617):** the desktop's **Personalisation** resets the look in one step and names the choices that an administrator made (`pinned` in `GET`/`PUT /api/preferences/appearance`). mobile: frozen, 2026-11-25.
 **2026-12-28 (H663):** the desktop shows short tips beside its parts while the owner is not busy, and one switch ends them and the tips of the agents (`tips` in `/api/preferences/appearance`; `POST /api/canvas/post` answers 409 for a tip then). mobile: frozen, 2026-11-25.
+**2026-12-28 (H576):** the desktop chat shows a PDF, notebook, OpenDocument, EPUB or RTF file by page before a passage is sent, with what its text leaves out (`POST /api/canvas/office-preview`, `pages`). mobile: frozen, 2026-11-25.

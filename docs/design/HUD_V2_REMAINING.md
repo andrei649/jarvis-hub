@@ -783,8 +783,9 @@ the preview and file-sharing controls.
 
 ## Office documents in chat
 
-Chat and Cockpit accept Word (.docx) and Excel (.xlsx) files for preview on
-the hub through `POST /api/canvas/office-preview`. Owners can review selections
+Chat and Cockpit accept PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OpenDocument,
+EPUB, RTF and notebook files for preview on the hub through `POST /api/canvas/office-preview`,
+by page, sheet, slide, cell or chapter, with a range (`3-7`) for a long one. Owners can review selections
 from multiple documents, remove individual passages and compare the retained
 passages in a single message. Each selection carries its filename and, for an
 Excel workbook, the sheet name. A comparison that exceeds the combined

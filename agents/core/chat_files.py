@@ -107,10 +107,10 @@ def _missing(parsed: file_tools._ParsedDocument, carried: int | None) -> list[st
 
 
 def read(name: str, data: bytes, *, max_bytes: int = MAX_BYTES, carried: int | None = MAX_REF_BYTES,
-         seconds: float | None = None) -> Reading:
+         seconds: float | None = None, keep: bool = True) -> Reading:
     """The text of *data*, or :class:`FileRefused`. Heavy for a document: call it off the event loop.
     *carried* is how much of the text its reader will send on; the notes say where that ends.
-    *seconds* is a shorter time for parsing than the usual one."""
+    *seconds* is a shorter time for parsing than the usual one. *keep* False leaves the text in no memory after."""
     if not data:
         raise FileRefused("file_empty", "the file is empty")
     if len(data) > max_bytes:
@@ -133,7 +133,7 @@ def read(name: str, data: bytes, *, max_bytes: int = MAX_BYTES, carried: int | N
             if parsed is None:
                 raise FileRefused("file_unreadable", document_reading.why_unreadable(suffix, data)
                                   or f"the file is damaged, protected with a password, or no {suffix} file")
-            if parsed.annotations.get("extraction_incomplete", {}).get("reason") != "time_limit":
+            if keep and parsed.annotations.get("extraction_incomplete", {}).get("reason") != "time_limit":
                 _parsed.put(key, parsed)
         mime = {".pdf": "application/pdf", ".rtf": "application/rtf"}.get(suffix, "application/octet-stream")
         reading = Reading(parsed.text.decode("utf-8"), mime, _missing(parsed, carried), parsed.units)

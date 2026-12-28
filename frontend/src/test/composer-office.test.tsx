@@ -452,7 +452,7 @@ it('rejects wrong shapes and size before any model attachment, then allows retry
   vi.stubGlobal('fetch', fetcher);
   const submit = vi.fn();
   const { container } = render(<InputBar onSubmit={submit} t={t}/>);
-  choose(container, new File(['x'], 'bad.pdf'));
+  choose(container, new File(['x'], 'bad.exe'));
   expect(screen.getByRole('alert').textContent).toContain('8 MiB');
   expect(fetcher).not.toHaveBeenCalled();
   choose(container);
@@ -788,6 +788,6 @@ it('previews a PPTX deck by slide, attaches a slide passage, and downloads an ed
     fireEvent.change(screen.getByPlaceholderText('Message'), { target: { value: 'Review slide 2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Transmit' }));
     expect(submit).toHaveBeenCalledExactlyOnceWith('Review slide 2', undefined,
-      [{ name: 'Pitch.pptx · Slide 2 — Budget', text: 'Target: 42k' }]);
+      [{ name: 'Pitch.pptx · Slide 2 — Budget', text: 'Target: 42k' }], false, { awaitAdmission: true });
   } finally { URL.createObjectURL = previousCreate; URL.revokeObjectURL = previousRevoke; downloaded.mockRestore(); }
 });

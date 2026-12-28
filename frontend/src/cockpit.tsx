@@ -886,7 +886,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
         office.clear(); setDirectReplyScope(''); setVal(current => current === val ? '' : current);
         setSentCount(n => n + 1);
       };
-      if (office.kind === 'docx' || office.kind === 'xlsx' || office.kind === 'text') {
+      if (office.kind !== 'blend' && office.kind !== 'godot') {
         setOfficeSending(true);
         const accepted = onSubmit(message, undefined, passages, directReply, { awaitAdmission: true });
         if (accepted?.then) void accepted.then(finish, () => finish(false));

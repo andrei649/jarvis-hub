@@ -20,6 +20,8 @@ from agents.core.office_export import (
 )
 from agents.core.canvas import POINTER_TYPES
 from agents.core.pointer_tool import tips_refusal
+from agents.core import chat_files, document_reading
+from agents.core.env_config import env_flag
 from agents.core.routers._deps import _web, admin_guard, user_guard
 
 from agents.core.session_access import kept_apart, may_see
@@ -35,6 +37,10 @@ _preview_slots = threading.BoundedSemaphore(2)
 _blend_preview_slot = threading.BoundedSemaphore(1)
 _OFFICE_BYTES = 8 * 1024 * 1024
 _OFFICE_BASE64 = ((_OFFICE_BYTES + 2) // 3) * 4
+_OFFICE_KINDS = ("docx", "xlsx", "pptx")
+_PREVIEW_KINDS = tuple(sorted(ending[1:] for ending in document_reading.ENDINGS))
+_PREVIEW_CHARS = 12_000
+_PREVIEW_PARTS = 32
 
 
 class OfficePreviewSegment(BaseModel):
@@ -43,12 +49,23 @@ class OfficePreviewSegment(BaseModel):
     truncated: bool
     offset: int | None = None
     total_characters: int | None = None
+    #: Which page, slide, sheet, cell or chapter it is, for a document that has numbered parts.
+    number: int | None = None
+
+
+class PreviewPages(BaseModel):
+    unit: Literal["page", "slide", "sheet", "cell", "chapter"]
+    total: int
 
 
 class OfficePreview(BaseModel):
-    kind: Literal["docx", "xlsx", "pptx"]
+    kind: str
     segments: list[OfficePreviewSegment]
     total_segments: int
+    #: The numbered parts of the document, when it has them.
+    pages: PreviewPages | None = None
+    #: What of the document is not in its text, in sentences.
+    notes: list[str] | None = None
 
 
 class BlenderPreview(BaseModel):
@@ -228,12 +245,19 @@ async def canvas_office_edit(request: Request):
     }}},
 )
 async def canvas_office_preview(request: Request, kind: str = Query(..., json_schema_extra={
-    "enum": ["docx", "xlsx", "pptx"],
-}), offset: int = 0):
-    """Read an owner-supplied Office file without saving or sending it to a model."""
-    if kind not in ("docx", "xlsx", "pptx"):
-        return nocache_json({"error": "Choose docx, xlsx, or pptx"}, 422)
-    if offset < 0 or offset > extract.MAX_TEXT_CHARS or offset % 12000 or (kind != "docx" and offset):
+    "enum": list(_PREVIEW_KINDS),
+}), offset: int = 0, pages: str | None = None):
+    """Read a document the owner chose, without saving it or sending it to a model. *kind* is its ending; one that
+    Nerva does not read is answered with why (H576). *pages* ("3-7") picks pages, slides, sheets, cells or chapters,
+    and *offset* reads on in a single one."""
+    ending = f".{kind}"
+    if ending not in document_reading.ENDINGS | document_reading.OTHER_ENDINGS:
+        return _no_preview("Choose a document", f"Nerva reads {document_reading.READS}.")
+    asked = document_reading.page_range(pages) if pages is not None else None
+    if pages is not None and asked is None:
+        return _no_preview("Invalid pages", "Write one number or a range, such as 3, 3-7 or 3- (to the end).")
+    if offset < 0 or offset > extract.MAX_TEXT_CHARS or offset % _PREVIEW_CHARS or offset and ending in (
+            document_reading.UNITS) and (asked is None or asked[0] != asked[1]):
         return nocache_json({"error": "Invalid preview offset"}, 422)
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/octet-stream":
         return nocache_json({"error": "Expected application/octet-stream"}, 415)
@@ -244,12 +268,18 @@ async def canvas_office_preview(request: Request, kind: str = Query(..., json_sc
         data = await read_bounded_body(request, _OFFICE_BYTES)
         if data is None:
             return nocache_json({"error": "Office file exceeds 8 MiB"}, 413)
-        if not data or not extract.content_matches(kind, data):
+        try:
+            found = document_reading.detect(f"document{ending}", data)
+        except document_reading.Unsupported as why:
+            return _no_preview("This document is not read", f"{str(why)[0].upper()}{str(why)[1:]}.")
+        reader = (found or ending)[1:]          # an .xls can be a newer workbook under its old name
+        if not data or ending in document_reading.ENDINGS and not found or (
+                reader in _OFFICE_KINDS and not extract.content_matches(reader, data)):
             return nocache_json({"error": "Invalid Office file"}, 422)
-        processing = asyncio.create_task(extract.extract_document(data, kind))
+        processing = asyncio.create_task(_read_upload(data, reader))
         processing.add_done_callback(partial(_release_preview_slot, slots=_preview_slots))
         try:
-            extracted = await asyncio.shield(processing)
+            reading = await asyncio.shield(processing)
         except extract.ExtractionError as exc:
             if exc.code == "no_text":
                 return nocache_json({"error": "No readable content"}, 422)
@@ -258,24 +288,62 @@ async def canvas_office_preview(request: Request, kind: str = Query(..., json_sc
             if exc.code == "timeout":
                 return nocache_json({"error": "Office preview timed out"}, 503)
             return nocache_json({"error": "Invalid Office file"}, 422)
-        segments = [segment.text for segment in extracted.segments if segment.text.strip()]
-        if not segments:
-            return nocache_json({"error": "No readable content"}, 422)
-        if kind == "docx" and offset >= len(segments[0]):
-            return nocache_json({"error": "Invalid preview offset"}, 422)
-        return nocache_json({
-            "kind": kind,
-            "segments": [{
-                "label": "Document" if kind == "docx" else text.partition("\n")[0].removeprefix("## "),
-                "text": text[offset:offset + 12000],
-                "truncated": len(text) > offset + 12000,
-                **({"offset": offset, "total_characters": len(text)} if kind == "docx" else {}),
-            } for text in segments[:32]],
-            "total_segments": len(segments),
-        })
+        except chat_files.FileRefused as why:
+            return _no_preview("No readable content" if why.code == "file_no_text" else "This document is not read",
+                               f"{str(why)[0].upper()}{str(why)[1:]}.", why.status)
+        try:
+            return nocache_json({"kind": kind, **_preview_of(reading, asked, offset)})
+        except ValueError as why:
+            return _no_preview("Invalid preview range", f"{str(why)[0].upper()}{str(why)[1:]}.")
     finally:
         if processing is None:
             _preview_slots.release()
+
+
+def _no_preview(error: str, detail: str, status: int = 422) -> Response:
+    return nocache_json({"error": error, "detail": detail}, status)
+
+
+async def _read_upload(data: bytes, kind: str) -> chat_files.Reading:
+    """The text that every door of Nerva reads in *data*. The Workspace reader goes first over what it knows: it holds
+    an Office file to its limits, and runs where it can be killed when the owner set that."""
+    if kind in _OFFICE_KINDS:
+        await extract.extract_document(data, kind)
+    elif kind == "pdf" and env_flag("NERVA_WORKSPACE_KILLABLE_EXTRACTION", False):
+        try:
+            await extract.extract_document(data, kind, ocr=False)
+        except extract.ExtractionError as exc:
+            if exc.code != "no_text":
+                raise
+    return await asyncio.to_thread(chat_files.read, f"document.{kind}", data, max_bytes=_OFFICE_BYTES, carried=None,
+                                   keep=False)
+
+
+def _preview_of(reading: chat_files.Reading, asked: tuple[int, int | None] | None, offset: int) -> dict:
+    """The parts of a text that one look shows. ``ValueError`` when what was asked for is not there."""
+    units = reading.units
+    if units is None:
+        if asked is not None:
+            raise ValueError("this document has no numbered pages")
+        parts, total, more = [(None, "Document", reading.text)], 1, {}
+    else:
+        first, last = units.clip(*(asked or (1, None)))
+        raw = reading.text.encode("utf-8")
+        parts, total, more = [], units.total, {"pages": {"unit": units.unit, "total": units.total}}
+        for number in range(first, min(last, first + _PREVIEW_PARTS - 1) + 1):
+            start, end = units.bytes_of(number, number)
+            text = raw[start:end].decode("utf-8")
+            heading = text.partition("\n")[0] if units.unit in ("sheet", "slide") else ""
+            label = heading.removeprefix("## ").removeprefix("Sheet: ") or f"{units.unit.capitalize()} {number}"
+            parts.append((number, label, text))
+    if offset and offset >= len(parts[0][2]):
+        raise ValueError("the text ends before that place")
+    if reading.notes:
+        more["notes"] = reading.notes
+    return {"segments": [{
+        "label": label, "text": text[offset:offset + _PREVIEW_CHARS], "truncated": len(text) > offset + _PREVIEW_CHARS,
+        "offset": offset, "total_characters": len(text), **({"number": number} if number is not None else {}),
+    } for number, label, text in parts], "total_segments": total, **more}
 
 
 @router.post(

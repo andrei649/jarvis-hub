@@ -22,11 +22,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .local_docs import DOC_EXTS, page_ranges
+
 #: What Nerva reads, in the words every refusal and the tool's own description use.
 READS = ("PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OpenDocument (.odt, .ods), EPUB, RTF, "
          "Jupyter notebook (.ipynb) and text files")
 #: The documents that have numbered parts, and what one part is called.
 UNITS = {".pdf": "page", ".pptx": "slide", ".xlsx": "sheet", ".ods": "sheet", ".ipynb": "cell", ".epub": "chapter"}
+ENDINGS = frozenset(DOC_EXTS)
 ZIPPED = frozenset({".docx", ".xlsx", ".pptx", ".ods", ".odt", ".epub"})
 #: How much of a file :func:`detect` needs.
 HEAD_BYTES = 8192
@@ -244,10 +247,23 @@ class Units:
             at += size + len(separator)
         return cls(unit, total, read, tuple(spans))
 
-    def clip(self, first: int, last: int | None) -> tuple[int, int] | None:
-        """The parts from *first* to *last* that there are, or ``None`` when the document has fewer."""
-        end = self.total if last is None else min(last, self.total)
-        return (first, end) if first <= end else None
+    def clip(self, first: int, last: int | None) -> tuple[int, int]:
+        """The parts from *first* to *last* that were read, or ``ValueError`` with why there are none."""
+        if first > self.total:
+            raise ValueError(f"this document has {self.total} {self.unit}{'' if self.total == 1 else 's'}")
+        if first > self.read:
+            raise ValueError(f"only the first {self.read} of its {self.total} {self.unit}s could be read, because of "
+                             "the limits on time and size")
+        return first, self.read if last is None else min(last, self.read)
+
+    def without_text(self, first: int, last: int) -> str:
+        """Which of the parts from *first* to *last* gave no text: ``"2-3, 7"``, or ""."""
+        worded = {number for number, start, end in self.spans if end > start}
+        missing = [number for number in range(first, last + 1) if number not in worded]
+        found = page_ranges(missing, unit="part")
+        shown = [str(row["start_part"]) if row["start_part"] == row["end_part"] else f"{row['start_part']}-{row['end_part']}"
+                 for row in found["ranges"]]
+        return ", ".join([*shown, *([f"and {found['omitted_range_count']} more"] if found["ranges_truncated"] else [])])
 
     def bytes_of(self, first: int, last: int) -> tuple[int, int]:
         """The bytes of the text that parts *first* to *last* take (an empty stretch when they gave none)."""
@@ -265,5 +281,5 @@ class Units:
         return (touched[0], touched[-1]) if touched else None
 
 
-__all__ = ["HEAD_BYTES", "OTHER_ENDINGS", "READS", "UNITS", "ZIPPED", "Units", "Unsupported", "detect", "left_out_words",
+__all__ = ["ENDINGS", "HEAD_BYTES", "OTHER_ENDINGS", "READS", "UNITS", "ZIPPED", "Units", "Unsupported", "detect", "left_out_words",
            "not_read", "notes", "page_range", "visual_words", "why_unreadable"]
