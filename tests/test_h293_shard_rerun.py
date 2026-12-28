@@ -388,8 +388,10 @@ def test_a_run_in_which_nothing_happens_is_stopped_and_names_the_test_it_hangs_i
 def test_the_limit_without_progress_is_above_every_limit_a_single_test_asks_for():
     from scripts import test_shard as runner
 
+    # The tests that install a real service are skipped in the suite and run by their own workflow.
     asked = [int(number) for path in (ROOT / "tests").rglob("test_*.py")
-             for number in re.findall(r"mark\.timeout\((\d+)", path.read_text(encoding="utf-8"))]
+             for text in [path.read_text(encoding="utf-8")] if "NERVA_SERVICE_NATIVE" not in text
+             for number in re.findall(r"mark\.timeout\((\d+)", text)]
     assert asked and max(asked) < runner.STALLED_AFTER
 
 

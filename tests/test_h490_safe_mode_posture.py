@@ -185,6 +185,8 @@ def test_nothing_moved_is_not_reported(monkeypatch):
 #: messages or spend; a knob read only by a layer safe mode switches off; or one whose
 #: shipped default is already the loosest value.
 _NUMBERS_NOT_FORCED = {
+    # H608: a sub-agent's own dollar cap; the shipped 0 (only the daily limit) is the loosest value.
+    "autonomy.subagent_max_cost_usd",
     # the tool loop and the pre-turn recall are off in safe mode
     "llm.tool_loop_max_iterations", "llm.tool_loop_context_tokens", "llm.tool_loop_per_tool_cap",
     "llm.tool_loop_web_search_cap", "llm.tool_loop_subagent_spawn_cap",
