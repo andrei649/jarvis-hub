@@ -45,7 +45,8 @@ approval state and no bypass: no answer, a timeout, a cancel or a closed editor 
 **reject** the card. An irreversible card is marked as such and never offered "always";
 the hub still applies its own tier rules when the accept arrives.
 
-**Modes (H543).** ``session/set_mode`` knows two: ``default``, where the hub's own settings decide
+**Modes (H543).** ``session/set_mode``, or the one config option ``mode`` for an editor that knows
+options only (CodeCompanion), knows two: ``default``, where the hub's own settings decide
 what asks, and ``plan``, the hub's plan mode for this conversation, in which only tools that read
 run. The hub holds the mode and its kernel reads it at every call; what is kept here is what the
 editor was last told. A mode or an option that would ask less than the hub does is refused.
@@ -325,8 +326,10 @@ class AcpServer:
             return await self._list_sessions(params)
         if method == "session/set_mode":
             return await self._set_mode(params)
-        if method in ("session/set_model", "session/set_config_option"):
-            # Deliberately absent: the model and what asks first are the hub's own settings.
+        if method == "session/set_config_option":
+            return await self._set_option(params)
+        if method == "session/set_model":
+            # Deliberately absent: the model is the hub's own setting.
             raise RpcError(METHOD_NOT_FOUND, f"{method} is not supported")
         raise RpcError(METHOD_NOT_FOUND, "method not found")
 
@@ -362,11 +365,26 @@ class AcpServer:
 
     # ── modes (H543) ─────────────────────────────────────────────────────────
 
-    async def _set_mode(self, params: Any) -> dict[str, Any]:
+    async def _set_option(self, params: Any) -> dict[str, Any]:
         session = self._session(params)
-        mode = params.get("modeId")
+        if params.get("configId") != "mode":
+            raise RpcError(INVALID_PARAMS, "the only option is mode; everything else is set in Nerva")
+        await self._choose(session, params.get("value"))
+        return {"configOptions": self._options(session)}
+
+    async def _set_mode(self, params: Any) -> dict[str, Any]:
+        await self._choose(self._session(params), params.get("modeId"))
+        return {}
+
+    @staticmethod
+    def _options(session: _Session) -> list[dict[str, Any]]:
+        return [{"id": "mode", "name": "Mode", "category": "mode", "type": "select",
+                 "currentValue": session.mode or "default",
+                 "options": [{"value": m["id"], "name": m["name"], "description": m["description"]} for m in MODES]}]
+
+    async def _choose(self, session: _Session, mode: Any) -> None:
         if mode not in [m["id"] for m in MODES]:
-            raise RpcError(INVALID_PARAMS, "modeId is default or plan: an editor cannot make Nerva ask less")
+            raise RpcError(INVALID_PARAMS, "the mode is default or plan: an editor cannot make Nerva ask less")
         try:
             await self.backend.set_mode(session.hub, mode)
         except BackendRefused as exc:
@@ -376,7 +394,6 @@ class AcpServer:
             raise RpcError(INVALID_REQUEST, _hub_refusal("the hub did not change the mode", exc)) from None
         session.mode = mode
         session.chosen += 1
-        return {}
 
     async def _sync_mode(self, session: _Session) -> None:
         """Renew the lease, and tell the editor when the mode is another one than it shows."""
@@ -386,14 +403,16 @@ class AcpServer:
             return                      # the editor chose one meanwhile, and that is newer
         session.mode = mode
         await self._notify(session, {"sessionUpdate": "current_mode_update", "currentModeId": mode})
+        await self._notify(session, {"sessionUpdate": "config_option_update", "configOptions": self._options(session)})
 
     async def _modes(self, session: _Session) -> dict[str, Any]:
-        """The ``modes`` of a conversation that opens."""
+        """The mode of a conversation that opens, in both forms of the protocol."""
         try:
             session.mode = await self.backend.renew(session.hub) or ""
         except Exception:  # noqa: BLE001 - it is told when the hub next answers
             logger.info("the mode of editor session %s is unavailable", session.id)
-        return {"modes": {"currentModeId": session.mode or "default", "availableModes": [dict(m) for m in MODES]}}
+        return {"modes": {"currentModeId": session.mode or "default", "availableModes": [dict(m) for m in MODES]},
+                "configOptions": self._options(session)}
 
     # ── session/new ──────────────────────────────────────────────────────────
 

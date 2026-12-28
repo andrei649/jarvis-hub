@@ -177,7 +177,8 @@ Timeout: `--permission-timeout SECONDS`, or `NERVA_ACP_PERMISSION_TIMEOUT` (defa
 
 ## Modes: an editor can only make Nerva stricter
 
-Each conversation has two modes, in the editor's own mode picker (`session/set_mode`):
+Each conversation has two modes, in the editor's own picker (`session/set_mode`, or the option `mode` of
+`session/set_config_option`). In agent-shell it is `C-c C-m`, in CodeCompanion `/acp_session_options`:
 
 | Mode | What it does |
 |---|---|
@@ -191,8 +192,8 @@ Each conversation has two modes, in the editor's own mode picker (`session/set_m
   the desktop app, within a minute.
 - A conversation that is opened again, copied (`session/fork`, or continued in the app) or that the hub had closed
   keeps it. If the hub cannot make the new conversation read-only, it does not send your message.
-- There is no "accept edits", "don't ask" or "bypass": such a mode is an error and changes nothing, and so are config
-  options and the choice of a model (`session/set_config_option`, `session/set_model`).
+- There is no "accept edits", "don't ask" or "bypass": such a mode is an error and changes nothing, and so are any
+  other option and the choice of a model (`session/set_model`).
 
 ## MCP servers the editor hands over
 
@@ -363,6 +364,7 @@ The last run, on 28 December 2026 on Linux:
 | close the chat, open it again and go on with its history | passed (`session/load`) | passed (`session/resume`) |
 | a read names its file | passed, the file | passed, the file and the lines |
 | say something to an answer that runs | the editor sends nothing then | passed (`M-RET`) |
+| choose **Read only**: nothing is written and nobody is asked; then **Default** again | passed (`/acp_session_options`) | passed (`C-c C-m`) |
 | an edit is shown first, and written after **Accept** | passed, as a diff in the chat | passed |
 | a command is shown whole; **Reject** stops it | passed | passed |
 | stop an answer in the middle; the hub stops writing it and the chat goes on | passed | passed |

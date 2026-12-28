@@ -135,6 +135,16 @@ class Neovim(Editor):
     def refuse(self) -> None:
         self._press("reject")
 
+    def choose_mode(self, name: str) -> None:
+        """/acp_session_options: the values of the one option, from the editor's own list."""
+        self.lua("picks = {} local c = require('codecompanion').last_chat() "
+                 "require('codecompanion.interactions.chat.slash_commands.builtin.acp_session_options')"
+                 ".new({ Chat = c, config = {} }):execute() return true")
+        at = self.until(lambda: self.lua(
+            f"for i, p in ipairs(picks) do if tostring(p):find('{name}', 1, true) then return i end end return nil"),
+            f"it did not offer {name}")
+        self.lua(f"pick({at}) return true")
+
     def stop(self, *, asked: bool = False) -> None:
         self.keys("<Esc>q")
 
@@ -179,6 +189,9 @@ class Emacs(Editor):
 
     def send(self, text: str) -> None:
         self.lisp(f"(progn (nerva-type {json.dumps(text)}) nil)")
+
+    def choose_mode(self, name: str) -> None:
+        self.lisp(f'(progn (nerva-press "C-c C-m {name[0]} TAB RET") nil)')
 
     def steer(self, text: str) -> None:
         self.lisp(f"(progn (nerva-steer {json.dumps(text)}) nil)")

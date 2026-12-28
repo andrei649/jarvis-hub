@@ -76,7 +76,7 @@ async def test_load_replays_the_transcript_and_resume_does_not(tmp_path):
         await _initialize(editor)
         sid = "acp_" + "a" * 24
         assert set(await editor.conn.request("session/load", {"sessionId": sid, "cwd": str(tmp_path),
-                                                              "mcpServers": []})) == {"modes"}
+                                                              "mcpServers": []})) == {"modes", "configOptions"}
         assert backend.loads[-1] == (str(tmp_path.resolve()), sid, None)
         users = editor.kinds("user_message_chunk")
         agents = [u for u in editor.kinds("agent_message_chunk") if u["content"]["text"] == "Done: see a.py"]
@@ -86,7 +86,8 @@ async def test_load_replays_the_transcript_and_resume_does_not(tmp_path):
             await editor.conn.request("session/load", {"sessionId": sid, "cwd": str(tmp_path)})
         before = len(editor.updates)
         other = "acp_" + "b" * 24
-        assert set(await editor.conn.request("session/resume", {"sessionId": other, "cwd": str(tmp_path)})) == {"modes"}
+        assert set(await editor.conn.request("session/resume", {"sessionId": other, "cwd": str(tmp_path)})) == {
+            "modes", "configOptions"}
         assert not [u for u in editor.updates[before:] if u.get("sessionUpdate") == "user_message_chunk"]
         result = await editor.conn.request("session/prompt", {"sessionId": other, "prompt": [
             {"type": "text", "text": "go on"}]})
@@ -103,7 +104,7 @@ async def test_fork_returns_the_new_conversation_and_the_hub_refusal_is_relayed(
     try:
         await _initialize(editor)
         forked = await editor.conn.request("session/fork", {"sessionId": "acp_" + "c" * 24, "cwd": str(tmp_path)})
-        assert forked["sessionId"] == "session_" + "f" * 32 and set(forked) == {"sessionId", "modes"}
+        assert forked["sessionId"] == "session_" + "f" * 32 and set(forked) == {"sessionId", "modes", "configOptions"}
         assert backend.loads[-1][2] == "acp_" + "c" * 24
         with pytest.raises(RpcError) as refused:
             await editor.conn.request("session/load", {"sessionId": "acp_refused", "cwd": str(tmp_path)})

@@ -170,14 +170,22 @@ async def test_without_a_yes_in_time_the_file_stays_and_the_request_is_over(hub,
 # ── modes ────────────────────────────────────────────────────────────────────
 
 
-async def test_read_only_mode_refuses_the_next_change_and_default_asks_again(hub):
+@pytest.mark.parametrize("by_option", [False, True], ids=["set_mode", "set_config_option"])
+async def test_read_only_mode_refuses_the_next_change_and_default_asks_again(hub, by_option):
+    async def choose(mode):
+        if not by_option:
+            return await editor.ask("session/set_mode", sessionId=sid, modeId=mode) == {}
+        [option] = (await editor.ask("session/set_config_option", sessionId=sid, configId="mode", value=mode))["configOptions"]
+        return (option["id"], option["category"], option["currentValue"]) == ("mode", "mode", mode)
+
     file = price(hub)
     before = await _get(hub, "/autonomy/mode")
     async with desk(hub, "reject") as editor:
         sid = await editor.new()
         modes = editor.opened["modes"]
         assert modes["currentModeId"] == "default" and [m["id"] for m in modes["availableModes"]] == ["default", "plan"]
-        assert await editor.ask("session/set_mode", sessionId=sid, modeId="plan") == {}
+        assert [[o["value"] for o in option["options"]] for option in editor.opened["configOptions"]] == [["default", "plan"]]
+        assert await choose("plan")
         assert plan_mode.default_store().is_active(sid)          # the hub holds it, not the editor's process
 
         await editor.prompt(sid, "raise the price", tool("file_read", path=str(file)), passage(file), ["I cannot."])
@@ -185,7 +193,7 @@ async def test_read_only_mode_refuses_the_next_change_and_default_asks_again(hub
         assert "plan_mode" in hub.model.asked[2]                 # the change was refused, and nobody was asked
         assert editor.permissions == [] and await waiting(hub) == [] and file.read_bytes() == BEFORE
 
-        assert await editor.ask("session/set_mode", sessionId=sid, modeId="default") == {}
+        assert await choose("default")
         await editor.prompt(sid, "raise the price", passage(file), ["I asked."])
         assert len(editor.permissions) == 1 and file.read_bytes() == BEFORE
         assert not plan_mode.default_store().is_active(sid)
@@ -204,10 +212,13 @@ async def test_a_mode_that_would_ask_less_does_not_exist(hub):
             with pytest.raises(RpcError) as refused:
                 await editor.ask("session/set_mode", sessionId=sid, modeId=mode)
             assert refused.value.code == INVALID_PARAMS and "default" in refused.value.message
-        for method in ("session/set_config_option", "session/set_model"):
+        for option, value in (("mode", "dont_ask"), ("mode", True), ("model", "plan"), ("approvals", "off"), (None, "plan")):
             with pytest.raises(RpcError) as refused:
-                await editor.ask(method, sessionId=sid, configId="mode", value="dont_ask")
-            assert refused.value.code == METHOD_NOT_FOUND
+                await editor.ask("session/set_config_option", sessionId=sid, configId=option, value=value)
+            assert refused.value.code == INVALID_PARAMS
+        with pytest.raises(RpcError) as refused:
+            await editor.ask("session/set_model", sessionId=sid, modelId="other")
+        assert refused.value.code == METHOD_NOT_FOUND
         with pytest.raises(RpcError):
             await editor.ask("session/set_mode", sessionId="acp_" + "0" * 24, modeId="plan")
         await editor.prompt(sid, "raise the price", passage(file), ["I asked."])
@@ -251,6 +262,7 @@ async def test_a_mode_changed_elsewhere_is_told_to_the_editor(hub):
         assert editor.modes == ["plan"]
         await editor.prompt(sid, "/plan off")
         assert editor.modes == ["plan", "default"]
+        assert [u["configOptions"][0]["currentValue"] for u in editor.kinds("config_option_update")] == editor.modes
         await asyncio.to_thread(plan_mode.default_store().enter, sid, owner=True, by="the desktop app")
         await _until(lambda: editor.modes == ["plan", "default", "plan"])      # no message was needed
 
@@ -283,7 +295,11 @@ async def test_an_earlier_a_copied_and_a_reopened_conversation_stay_read_only(hu
 
 async def test_a_conversation_continued_in_the_app_stays_read_only_too(hub, monkeypatch):
     """The same copy, by the door the desktop app uses."""
-    from agents.core.session_continuation import ContinuationRefused, ContinuationStore, create_continuation
+    from agents.core.session_continuation import (
+        ContinuationRefused,
+        ContinuationStore,
+        create_continuation,
+    )
 
     with hub.client.stream("POST", "/chat/stream", headers=OWNER, json={"message": "hello"}) as answer:
         answer.read()

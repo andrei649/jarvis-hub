@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 
 from agents.core import turn_steer
+from agents.core.kernel import plan_mode
 from tests.support.acp_editors import EDITORS, Emacs, Neovim
 from tests.terminal_chat_rig import OWNER, TOKEN, served, tool, until
 from tests.test_h542_editor_profile import EVERY_HUB_HAS, MAY_ALSO_HAVE
@@ -102,6 +103,20 @@ def test_a_read_shows_its_file_and_lines_and_a_running_answer_takes_words(hub, e
         editor.shows("a.py:50-51")
         assert hub.model.asked[-1].count("mind the shelf") == 1
         assert "declined" not in editor.screen()
+    editor.close_chat()
+
+
+def test_read_only_is_chosen_in_the_editor_and_left_again(hub, editor):
+    kept = editor.project / "kept.txt"
+    sid, store = editor.open_chat(), plan_mode.default_store()
+    editor.choose_mode("Read only")
+    until(lambda: store.is_active(sid), said=editor.said)
+    hub.model.play(tool("file_write", path=str(kept), content="x\n"), ["I may only read."])
+    editor.send("write the file")
+    editor.shows("I may only read.")
+    assert not cards(hub) and not kept.exists()
+    editor.choose_mode("Default")
+    until(lambda: not store.is_active(sid), said=editor.said)
     editor.close_chat()
 
 
