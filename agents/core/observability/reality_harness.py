@@ -648,6 +648,8 @@ async def _probe_hub_update_signed_late_revocation() -> bool:
         try:
             with (patch.dict(os.environ, {"JARVIS_ACTION_KERNEL": "1", "JARVIS_HOME": directory}),
                   patch.object(hub_update_apply, "state_dir", return_value=root / "update"),
+                  # the lock of this checkout belongs to its real updates, not to a probe
+                  patch.object(hub_update_apply, "lock_path", return_value=root / hub_update_apply.LOCK_NAME),
                   patch.object(hub_update_apply, "plan", return_value=plan),
                   patch.object(hub_update_apply, "_audit", return_value=None),
                   patch.object(hub_update_apply, "head", return_value="a" * 40),
