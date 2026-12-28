@@ -3178,7 +3178,8 @@ local models until it is fixed.
 (`GET` and `PUT /api/admin/channels/profiles`) edits these three fields and leaves the others alone. It
 shows for each channel, and for each chat and topic with a value of its own, what is in force, which place
 or setting it comes from, and why a skill is not read. `/platform show telegram` says the same in a chat.
-No message changes them. The owner's `/personality` in a conversation comes before them.
+No message changes them. The owner's `/personality` in a conversation comes before them. `voice` is the
+microphone of the hub itself; a spoken conversation on the page belongs to `web`.
 
 - `skills`: up to three installed skills. The text of each goes with every message of that place to the
   model that answers, **a cloud model included, and also when a guest writes there**. `[]` means none,
@@ -3189,7 +3190,8 @@ No message changes them. The owner's `/personality` in a conversation comes befo
 - `verbosity`, for `telegram` and `web`: what stands beside an answer. `quiet` sends the answer whole, with
   no line while it is made, none about recalled memories and none about what was learned; what was
   learned is told in another place. `normal` leaves each of these to its own setting. `detailed` also names
-  the tools of a long turn, the skills of the place, and each fact that was learned. A group reads the
+  the tools of a long turn, the skills of the place, and each fact that was learned. What was learned is
+  never told in a group, whatever is set there. A group reads the
   names of the tools only when the group itself or its topic is set to `detailed`. On `web` it changes the
   lines about skills and what was learned; the page always shows an answer as it is written. Requests for
   your approval, refusals, failures and warnings are shown at every level.

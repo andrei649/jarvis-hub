@@ -176,14 +176,20 @@ def _persona(orch: Any, channel: str, chat: str | None, topic: str | None) -> di
 def _skills(orch: Any, layers: list, channel: str) -> dict[str, Any]:
     """Each skill of the place, and why it is not read when it is not."""
     from .. import safe_mode
+    from ..prompt_builder import PromptBuilder
     from ..skills import bundles, project_skills, switches
+
+    def options(agent: str) -> dict[str, Any]:
+        return PromptBuilder._load_options(orch, agent, (getattr(orch, "agents", None) or {}).get(agent))
 
     names, source = _pick(layers, "skills")
     token = switches.bind_turn_channel(channel)
     try:
         rows = [{"name": name, "loaded": not why and not safe_mode.enabled(), "agents": agents,
                  "why": "safe mode is on" if safe_mode.enabled() else why}
-                for name, why, agents in bundles.place_state(names or (), project_skills.turn_view(getattr(orch, "skills", None)))]
+                for name, why, agents in (bundles.place_state(
+                    names, project_skills.turn_view(getattr(orch, "skills", None)),
+                    lambda agent: options(agent)["max_bytes"], options("jarvis")["template_vars"]) if names else ())]
     finally:
         switches.reset_turn_channel(token)
     return {"value": rows, "from": source or "policy"}
@@ -201,12 +207,14 @@ def _shows(orch: Any, channel: str, chat: str | None, topic: str | None) -> dict
         return {}
     said = set_level(orch, channel, chat, topic)
     learned, whose = notification_choice(orch.get_setting, channel, said)
-    out: dict[str, Any] = {"learning": {"value": learned, "from": whose}}
+    group = bool(chat) and chat.startswith("-")
+    # Others read a group, so what was learned of the owner is never told there.
+    out: dict[str, Any] = {} if group else {"learning": {"value": learned, "from": whose}}
     if descriptor.supports_edit:
         adapter = (getattr(orch, "channels", None) or {}).get(channel)
         written, where = in_place(orch, channel, chat, topic)
         line, by = turn_progress.level_and_source(orch.get_setting, channel, chat, owner=True,
-                                                  group=bool(chat) and chat.startswith("-"), said=said)
+                                                  group=group, said=said)
         out["in_place"] = {"value": written and (adapter is None or can_edit(adapter)), "from": where}
         out["working"] = {"value": line, "from": by}
     return out

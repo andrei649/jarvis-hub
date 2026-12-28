@@ -926,6 +926,23 @@ def load_budget(window_tokens: Any) -> int:
     return min(LOAD_MAX_BYTES, int(window_tokens * LOAD_BYTES_PER_WINDOW_TOKEN))
 
 
+_NO_ROOM = "past this turn's room for loaded skills"
+
+
+def _piece(skill: Any, reply: dict, bundle: Any = None) -> str:
+    """One read skill as the prompt holds it, in a fence its text cannot close."""
+    from . import tools
+
+    attrs = f"name={json.dumps(skill.name)}"
+    if bundle is not None:
+        attrs += f" bundle={json.dumps(bundle.slug)}"
+    text = tools._fence(tools._carry_text(reply))
+    if reply.get("tainted"):
+        attrs += ' tainted="true"'
+        text = f"warning: {reply.get('warning', '')}\n{text}"
+    return f"<loaded-skill {attrs}>\n{text}\n</loaded-skill>"
+
+
 def _read_members(load: _Load, loader: Any, agent: str, *, session: str, template_vars: Any, max_bytes: int,
                   environment_registry: Any, principal_tag: Any,
                   current_loader: Any) -> tuple[list[str], list[str], list[tuple[str, str]]]:
@@ -945,17 +962,10 @@ def _read_members(load: _Load, loader: Any, agent: str, *, session: str, templat
         if skill is None:
             late.append((name, _why(loader, (getattr(loader, "skills", None) or {}).get(name), reply, agent)))
             continue
-        attrs = f"name={json.dumps(skill.name)}"
-        if load.bundle is not None:
-            attrs += f" bundle={json.dumps(load.bundle.slug)}"
-        text = tools._fence(tools._carry_text(reply))
-        if reply.get("tainted"):
-            attrs += ' tainted="true"'
-            text = f"warning: {reply.get('warning', '')}\n{text}"
-        piece = f"<loaded-skill {attrs}>\n{text}\n</loaded-skill>"
+        piece = _piece(skill, reply, load.bundle)
         size = len(piece.encode("utf-8"))
         if used + size > budget:
-            late.append((name, "past this turn's room for loaded skills"))
+            late.append((name, _NO_ROOM))
             continue
         if reply.get("tainted"):
             mark_turn_recall_tainted()
@@ -1051,21 +1061,33 @@ def turn_block(loader: Any, agent: str, *, session: str, template_vars: Any = No
     return "\n".join([*lines, *pieces])
 
 
-def place_state(names: Iterable[str], loader: Any) -> list[tuple[str, str, list[str]]]:
+def place_state(names: Iterable[str], loader: Any, room: Any = None,
+                template_vars: Any = None) -> list[tuple[str, str, list[str]]]:
     """``(name, why it is not read or "", the only agents that read it)`` for the skills set for a
-    channel or a chat (H114), as the read of its next turn answers."""
+    channel or a chat (H114), as the read of its next turn answers. *room* says how many bytes of
+    skills an agent's turn holds: one past it, after those before it, is not read either. Judged for
+    the first of the agents a skill is meant for, else for jarvis."""
     from . import tools
 
     rows: list[tuple[str, str, list[str]]] = []
     pool = list((getattr(loader, "skills", None) or {}).values())
+    used: list[tuple[list[str], int]] = []
     for name in names:
         skill, why = find_member(pool, name)
         if skill is None:
             rows.append((name, why, []))
             continue
-        reply, read, _rendered = tools.read_skill(loader, skill.name)
+        reply, read, _rendered = tools.read_skill(loader, skill.name, template_vars=template_vars)
         only = [str(agent) for agent in getattr(skill, "agents", None) or [] if str(agent).strip()]
-        rows.append((skill.name, "" if read is not None else _why(loader, skill, reply), [] if "all" in only else only))
+        only = [] if "all" in only else only
+        why = "" if read is not None else _why(loader, skill, reply)
+        if not why and room is not None:
+            reader, size = (only or ["jarvis"])[0], len(_piece(skill, reply).encode("utf-8"))
+            if size + sum(taken for others, taken in used if not others or reader in others) > room(reader):
+                why = _NO_ROOM
+            else:
+                used.append((only, size))
+        rows.append((skill.name, why, only))
     return rows
 
 

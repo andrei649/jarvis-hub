@@ -19,10 +19,13 @@ from agents.core.channels.catalog import SHIPPED
 from agents.core.channels.descriptor import ChannelDescriptor
 from agents.core.channels.profile import derived
 from agents.core.cognition import personality_presets
+from agents.core.context_compressor import window_for
 from agents.core.learning.review_policy import ReviewNotice
 from agents.core.llm.tool_protocol import ToolCall, ToolTurn
+from agents.core.memory.recall_admission import recall_status
 from agents.core.operating_guidance import build_operating_guidance
-from agents.core.skills import loader
+from agents.core.skills import bundles, loader
+from agents.core.turn_outcome import record_recall_status
 from tests import telegram_hub
 from tests.golden_harness import FakeBackend
 from tests.telegram_hub import GUEST, OWNER
@@ -127,7 +130,8 @@ def answered(calls):
 
 
 def prompt(hub):
-    last = hub.model.calls[-1]
+    # The first answer of a conversation is followed by a request for its title.
+    last = [call for call in hub.model.calls if "short titles" not in call["system"] + call["prompt"]][-1]
     return f"{last['system']}\n{last['prompt']}"
 
 
@@ -249,6 +253,26 @@ def test_a_skill_stands_in_the_prompt_once_also_when_a_message_loads_it_or_an_ea
     assert prompt(hub).count(STEPS) == 1
 
 
+def test_a_skill_there_is_no_room_for_is_shown_as_not_read_and_the_turn_leaves_out_the_same_one(hub):
+    def installed(name, words):
+        folder = hub.root / "skills" / name
+        folder.mkdir(exist_ok=True)
+        (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Long.\nversion: 1.0.0\n---\n"
+                                         f"Start of {name}. {'word ' * words}\n", encoding="utf-8")
+    room = bundles.load_budget(window_for(hub.orch._agent_default_model("jarvis", hub.orch.agents["jarvis"])))
+    installed("longer", room // 8)
+    installed("too-long", room // 8)
+    hub.client.portal.call(hub.orch.skills.discover)
+    write(hub)                                                  # a new file is checked before a message goes on
+    put(hub, "telegram", skills=["longer", "too-long", SKILL])
+    said = telegram_hub.words(write(hub))
+    why = "past this turn's room for loaded skills"
+    assert [(row["name"], row["why"]) for row in shown(hub)["telegram"]["skills"]["value"]] == [
+        ("longer", ""), ("too-long", why), (SKILL, "")]
+    assert "Start of longer." in prompt(hub) and "Start of too-long." not in prompt(hub) and STEPS in prompt(hub)
+    assert f"too-long ({why})" in said
+
+
 def long_turn(hub, monkeypatch, **where):
     """What the bot showed before its answer when the turn calls a tool and goes on for a while."""
     monkeypatch.setattr(turn_progress, "TICK_S", 0.02)
@@ -281,6 +305,19 @@ def test_quiet_gives_the_answer_alone_and_detailed_names_the_tools_the_skills_an
     assert settings_db.get_value("llm", "channel_overrides") == {}
 
 
+def test_quiet_leaves_out_the_line_about_recalled_memories(hub, monkeypatch):
+    status = {**recall_status(), "recalled": 2}
+    block = hub.orch._personality_overlay_block
+
+    def recalled():
+        record_recall_status(status)
+        return block()
+    monkeypatch.setattr(hub.orch, "_personality_overlay_block", recalled)
+    assert "recalled 2 memories" in telegram_hub.words(write(hub))
+    put(hub, CHAT, verbosity="quiet")
+    assert "recalled" not in telegram_hub.words(write(hub))
+
+
 def test_quiet_still_shows_a_refusal(hub):
     put(hub, CHAT, verbosity="quiet", personality="concise")
     store(hub, "llm", channel_overrides={**settings_db.get_value("llm", "channel_overrides"),
@@ -307,6 +344,7 @@ def test_the_narrowest_place_decides_and_a_finer_setting_comes_first_in_its_own_
     group = "telegram:-1007"                    # everyone there reads the names: only the group's own level shows them
     store(hub, "llm", channel_overrides={"telegram": {"verbosity": "detailed"}})
     assert shown(hub, also=group)[group]["shows"]["working"] == {"value": "quiet", "from": "channel"}
+    assert "learning" not in shown(hub, also=group)[group]["shows"]        # nor does a group read what was learned
     put(hub, group, verbosity="detailed")
     assert shown(hub)[group]["shows"]["working"] == {"value": "tools", "from": "chat"}
     store(hub, "channels", directory={"news": {"channel": "telegram", "chat_id": -1009, "thread_id": 3}})
