@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import logging
 from typing import Any, Literal
 
@@ -45,6 +46,7 @@ class RoomPromoteBody(BaseModel):
     reason: str = Field("", max_length=300)
     expected_epoch: int | None = None      # refused when the room has moved on since it was looked at
     force: bool = False                    # take it although the copy is behind, or may only be a copy
+    holder_off: bool = False               # H475: the owner says the hub that held it is switched off; else that is waited for
 
 
 class RoomRenameBody(BaseModel):
@@ -203,7 +205,9 @@ async def rooms_replicate(room_id: str, body: RoomReplicateBody):
 
 @router.post("/api/rooms/{room_id}/promote", dependencies=[Depends(admin_guard)])
 async def rooms_promote(room_id: str, body: RoomPromoteBody):
-    """H657 — promote a surviving replica host to owner at ``epoch + 1`` (explicit confirm)."""
+    """H657 — promote a surviving replica host to owner at ``epoch + 1`` (explicit confirm). H475 — only once no other
+    hub writes in the room: the one that holds it lets go when it can be reached (that may take half a minute), or has
+    stopped by itself after a while. ``holder_off`` is the owner's word that it is switched off."""
     orch, store, err = require_component("rooms", "rooms not available")
     if err is not None:
         return err
@@ -218,14 +222,18 @@ async def rooms_promote(room_id: str, body: RoomPromoteBody):
                                 "Invite this hub again with that permission, or send force if that hub is gone for good")
         if why:
             return shown_json({"ok": False, "error": why[0], "detail": why[1]}, status_code=409)
+    state = store.replica_state(room_id)
+    claim = functools.partial(store.promote, room_id, confirm=body.confirm, new_host=body.new_host or None, reason=body.reason,
+                              expected_epoch=state["authority_epoch"] if state and body.expected_epoch is None else body.expected_epoch)
     try:
-        result = store.promote(
-            room_id,
-            confirm=body.confirm,
-            new_host=body.new_host or None,
-            reason=body.reason,
-            expected_epoch=body.expected_epoch,
-        )
+        if state is None or not body.confirm or body.expected_epoch not in (None, state["authority_epoch"]):
+            result = claim()                   # says what is wrong, and claims nothing
+        elif follow is not None:
+            result = await follow.take_over(room_id, claim, holder_off=body.holder_off)
+        else:
+            if not body.holder_off and not store.lease.may_write(room_id):
+                room_follow.refuse_unless_silent(store, room_id)
+            result = claim(alone=body.holder_off)
     except RoomAuthorityError as exc:
         return shown_json(
             {"ok": False, "error": exc.reason, "detail": exc.detail},

@@ -4221,6 +4221,7 @@ export function RoomsPanel() {
   const [showFailover, setShowFailover] = useState(false);
   const [confirmPromote, setConfirmPromote] = useState(false);
   const [mayForce, setMayForce] = useState(false);
+  const [askOff, setAskOff] = useState<boolean | null>(null);      // H475: the other hub may still write; with the force that was asked
   const [failoverJson, setFailoverJson] = useState('');
   const [failoverNote, setFailoverNote] = useState('');
   const hist = useApi(sel ? '/api/rooms/' + encodeURIComponent(sel) + '/history' : '/api/rooms', Boolean(sel));
@@ -4229,11 +4230,12 @@ export function RoomsPanel() {
   const turns = arr(hist.d, 'history');
   const inp = { background: 'var(--surface)', color: 'var(--ink)', border: '1px solid var(--panel-line)', borderRadius: 4, padding: 5, ...mono, fontSize: 'var(--n-fs-meta)', flex: 1 };
   const create = () => { if (!name.trim()) return; apiPost('/api/rooms', { name: name.trim() }).then(() => { setName(''); reload(); }).catch(() => {}); };
+  const whyNot = (err: any, otherwise: string) => (typeof err?.body?.detail === 'string' ? err.body.detail : refusalReason(err, otherwise));
   const send = () => {
     if (!sel || !msg.trim()) return;
     apiPost('/api/rooms/' + encodeURIComponent(sel) + '/message', { message: msg.trim() })
       .then(() => { setMsg(''); hist.reload(); rep.reload(); })
-      .catch((err: any) => { setFailoverNote(String(err?.message || 'message refused')); });
+      .catch((err: any) => { setFailoverNote(whyNot(err, 'message refused')); rep.reload(); });
   };
   const exportLogPage = () => {
     if (!sel) return;
@@ -4255,20 +4257,21 @@ export function RoomsPanel() {
       })
       .catch((err: any) => setFailoverNote(String(err?.message || 'replicate refused')));
   };
-  const whyNot = (err: any, otherwise: string) => (typeof err?.body?.detail === 'string' ? err.body.detail : refusalReason(err, otherwise));
   // The epoch on screen goes with the step: a room that moved on meanwhile is not taken over (H245).
-  const promoteRoom = (force = false) => {
+  const promoteRoom = (force = false, holderOff = false) => {
     if (!sel) return;
-    apiPost(`/api/rooms/${encodeURIComponent(sel)}/promote`, { confirm: confirmPromote, force, expected_epoch: repData.authority_epoch }, { admin: true })
+    setFailoverNote('asking the other hub to let go of the room; this can take half a minute');
+    apiPost(`/api/rooms/${encodeURIComponent(sel)}/promote`, { confirm: confirmPromote, force, holder_off: holderOff, expected_epoch: repData.authority_epoch }, { admin: true })
       .then((res: any) => {
         if (res?.fencing_proof) setFailoverJson(JSON.stringify(res.fencing_proof, null, 2));
-        setConfirmPromote(false); setMayForce(false);
+        setConfirmPromote(false); setMayForce(false); setAskOff(null);
         setFailoverNote(`this hub holds the room now @ epoch ${res?.authority_epoch}`);
         rep.reload(); reload();
       })
       .catch((err: any) => {
         setFailoverNote(whyNot(err, 'promote refused'));
         setMayForce(['copy_behind', 'copy_only'].includes(err?.body?.error));
+        setAskOff(err?.body?.error === 'holder_may_write' ? force : null);
         rep.reload();
       });
   };
@@ -4310,7 +4313,7 @@ export function RoomsPanel() {
   };
   return <Card title="ROOMS" live={asLive(d)} sub={rooms.length} onReload={reload}>
     <State e={e} loading={loading} n={rooms.length} />
-    {rooms.slice(0, 10).map((r, i) => <Row key={i}><span style={{ ...mono, color: sel === (r.id || r.name) ? 'var(--accent)' : 'var(--accent-light)', cursor: 'pointer' }} onClick={() => { setSel(r.id || r.name); setFailoverNote(''); }}>{r.name || r.id}</span>{r.authority_role && <Tag c={r.authority_role === 'fenced' ? 'var(--amber)' : 'var(--ink-2)'}>{r.authority_role}·e{r.authority_epoch ?? 1}</Tag>}<span style={{ marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{(r.agents || []).join(', ')}</span></Row>)}
+    {rooms.slice(0, 10).map((r, i) => <Row key={i}><span style={{ ...mono, color: sel === (r.id || r.name) ? 'var(--accent)' : 'var(--accent-light)', cursor: 'pointer' }} onClick={() => { setSel(r.id || r.name); setFailoverNote(''); setMayForce(false); setAskOff(null); }}>{r.name || r.id}</span>{r.authority_role && <Tag c={r.authority_role === 'fenced' ? 'var(--amber)' : 'var(--ink-2)'}>{r.authority_role}·e{r.authority_epoch ?? 1}</Tag>}<span style={{ marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{(r.agents || []).join(', ')}</span></Row>)}
     <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
       <input value={name} onChange={(ev) => setName(ev.target.value)} placeholder="new room" style={inp} />
       <button className="tool-btn" onClick={create}>+ room</button>
@@ -4354,9 +4357,11 @@ export function RoomsPanel() {
         </label>
         <button className="tool-btn" disabled={!confirmPromote} onClick={() => promoteRoom()}>promote replica</button>
         {mayForce && <button className="tool-btn" disabled={!confirmPromote} onClick={() => promoteRoom(true)}>take it with what is here</button>}
+        {askOff !== null && <button className="tool-btn" disabled={!confirmPromote} onClick={() => promoteRoom(askOff, true)}>the other hub is switched off, take it</button>}
       </div>
       <textarea value={failoverJson} onChange={(ev) => setFailoverJson(ev.target.value)} rows={3} placeholder="paste room log page JSON (replicate) or fencing proof JSON (demote)" style={{ ...inp, width: '100%', resize: 'vertical' }} />
     </div>}
+    {sel && repData.standing?.why && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 4 }}>This room takes no messages here now: {repData.standing.why}.</div>}
     {sel && failoverNote && <div role="status" style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 4 }}>{failoverNote}</div>}
     {sel && <div style={{ marginTop: 8, padding: 8, background: 'var(--surface)', border: '1px solid var(--panel-line)', borderRadius: 4 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>

@@ -237,8 +237,8 @@ describe('RoomsPanel (H245) — which hub holds the room', () => {
     await screen.findByText('another hub took this room over');
     fireEvent.click(screen.getByText('take it with what is here'));
     await screen.findByText(/this hub holds the room now @ epoch 5/);
-    expect(sent).toEqual([['POST', '/api/rooms/r1/promote', { confirm: true, force: false, expected_epoch: 4 }],
-      ['POST', '/api/rooms/r1/promote', { confirm: true, force: true, expected_epoch: 4 }]]);
+    expect(sent).toEqual([['POST', '/api/rooms/r1/promote', { confirm: true, force: false, holder_off: false, expected_epoch: 4 }],
+      ['POST', '/api/rooms/r1/promote', { confirm: true, force: true, holder_off: false, expected_epoch: 4 }]]);
 
     fireEvent.click(screen.getByText('stop'));
     await screen.findByText('nothing is being answered here');
@@ -246,6 +246,37 @@ describe('RoomsPanel (H245) — which hub holds the room', () => {
     fireEvent.click(screen.getByText('rename…'));
     await screen.findByText('held by laptop');
     expect(sent.at(-1)).toEqual(['PATCH', '/api/rooms/r1', { name: 'Trip to Lisbon' }]);
+  });
+});
+
+describe('RoomsPanel (H475) — one hub at a time takes messages', () => {
+  it('says why the room takes no message, and takes it over from a silent hub only on the owner\'s word', async () => {
+    const sent: any[] = [];
+    global.fetch = vi.fn(async (url: any, init: any = {}) => {
+      const method = init.method || 'GET'; const path = String(url);
+      const body = init.body ? JSON.parse(init.body) : undefined;
+      if (method !== 'GET') sent.push(body);
+      const answer = (status: number, json: any) => ({ ok: status < 400, status, json: async () => json, text: async () => JSON.stringify(json) });
+      if (path.endsWith('/replica-state')) return answer(200, { authority_role: 'owner', authority_epoch: 1, last_seq: 9, standing: { writable: false, why: 'laptop may have taken this room over' } });
+      if (path.endsWith('/history')) return answer(200, { history: [] });
+      if (path.endsWith('/message')) return answer(409, { ok: false, error: 'holder_unconfirmed', detail: 'laptop has not answered' });
+      if (path.endsWith('/promote')) return body.holder_off ? answer(200, { ok: true, authority_epoch: 2 }) : answer(409, { ok: false, error: 'holder_may_write', detail: 'it may still write in 24 hours' });
+      return answer(200, { rooms: [{ id: 'r1', name: 'Trip', agents: [], authority_role: 'owner', authority_epoch: 1, approval_mode: 'auto' }] });
+    }) as any;
+    render(<RoomsPanel />);
+    fireEvent.click(await screen.findByText('Trip'));
+    await screen.findByText(/takes no messages here now: laptop may have taken this room over/);
+    fireEvent.change(screen.getByPlaceholderText(/message r1/), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByText('send'));
+    await screen.findByText('laptop has not answered');
+    fireEvent.click(screen.getByText('failover'));
+    fireEvent.click(screen.getByRole('checkbox'));
+    expect(screen.queryByText('the other hub is switched off, take it')).toBeNull();
+    fireEvent.click(screen.getByText('promote replica'));
+    await screen.findByText('it may still write in 24 hours');
+    fireEvent.click(screen.getByText('the other hub is switched off, take it'));
+    await screen.findByText(/this hub holds the room now @ epoch 2/);
+    expect(sent.slice(1).map((b) => b.holder_off)).toEqual([false, true]);
   });
 });
 

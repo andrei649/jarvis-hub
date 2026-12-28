@@ -74,15 +74,23 @@ def test_a_room_outlives_the_hub_that_held_it_and_goes_back_to_it(tmp_path):
         assert laptop.json("POST", f"/api/room-peers/links/{link}/sync")["link"]["copy"]["problem"] == "transport_failed"
         status, answer = laptop.request("POST", f"/api/rooms/{room}/promote", {"confirm": True, "expected_epoch": 7})
         assert (status, json.loads(answer)["error"]) == (409, "stale_epoch")
-        assert laptop.json("POST", f"/api/rooms/{room}/promote", {"confirm": True, "expected_epoch": 1})["authority_epoch"] == 2
+        # H475: home may only be out of reach, and the laptop cannot tell. The owner can.
+        status, answer = laptop.request("POST", f"/api/rooms/{room}/promote", {"confirm": True, "expected_epoch": 1})
+        assert (status, json.loads(answer)["error"]) == (409, "holder_may_write")
+        assert laptop.json("POST", f"/api/rooms/{room}/promote", {
+            "confirm": True, "expected_epoch": 1, "holder_off": True})["authority_epoch"] == 2
         laptop.json("POST", f"/api/rooms/{room}/message", {"message": "I booked it"})
 
+        # Home starts again, and the laptop's next round may come before or after this: home takes no message either way.
         home.start(port=port)
+        status, answer = home.request("POST", f"/api/rooms/{room}/message", {"message": "I am back"})
+        assert status == 409 and json.loads(answer)["error"] in ("holder_unconfirmed", "room_not_authority", "room_fenced"), answer
         assert laptop.json("POST", f"/api/room-peers/links/{link}/sync")["link"]["copy"]["problem"] == ""
+        assert len(home.json("GET", "/api/rooms")["rooms"]) == 1
         assert said(home, room) == said(laptop, room) and "I booked it" in said(home, room)
         status, answer = home.request("POST", f"/api/rooms/{room}/message", {"message": "I am back"})
         assert (status, json.loads(answer)["error"]) == (409, "room_not_authority")
-        # The way back.
+        # The way back: home waits for the laptop's next round, half a minute at most, and the laptop lets go first.
         assert home.json("POST", f"/api/rooms/{room}/promote", {"confirm": True, "expected_epoch": 2})["authority_epoch"] == 3
         home.json("POST", f"/api/rooms/{room}/message", {"message": "I am back"})
         assert laptop.json("POST", f"/api/room-peers/links/{link}/sync")["link"]["copy"]["role"] == "replica"

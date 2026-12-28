@@ -504,13 +504,15 @@ async def test_a_copy_is_taken_over_only_when_it_may_be_and_is_not_behind_or_at_
     assert desk.orch.asked == [] and (await desk.web.patch(path, json={"name": "x"})).status_code == 409
 
     told = []
-    desk.orch.room_follow = SimpleNamespace(may_stand_in=lambda _room: False, soon=lambda: told.append(1))
+    peers = SimpleNamespace(links=lambda: [], offer=lambda *_a: None, stand_in_of=lambda _room: None)
+    desk.orch.room_follow = RoomFollow(lambda: desk.orch, peers)
+    desk.orch.room_follow.may_stand_in, desk.orch.room_follow.soon = (lambda _room: False), (lambda: told.append(1))
     desk.store.replicate(desk.room, other.export_log_page(desk.room, after_seq=1))
     assert desk.store.rejoin(desk.room) is True
     copy_only = await desk.web.post(f"{path}/promote", json={"confirm": True})
     assert (copy_only.status_code, copy_only.json()["error"]) == (409, "copy_only") and told == []
     assert (await desk.web.post(f"{path}/promote", json={"confirm": True, "expected_epoch": 1, "force": True})).json()["error"] == "stale_epoch"
-    taken = await desk.web.post(f"{path}/promote", json={"confirm": True, "expected_epoch": 2, "force": True})
+    taken = await desk.web.post(f"{path}/promote", json={"confirm": True, "expected_epoch": 2, "force": True, "holder_off": True})
     assert taken.json()["authority_epoch"] == 3 and told == [1]
 
 

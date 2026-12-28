@@ -24,6 +24,9 @@ entry may say. They are never part of what the next agent is sent (:meth:`contex
 H656 adds a discussion between the room's agents that the hub leads by itself (``room_discussion``). Each step of
 it is an entry of the same log, and what it is now is read from there (``room_discussion_state``). A turn is taken
 by one holder: only that one writes its answer, and nobody does once the discussion has ended.
+
+H475: a hub that holds a room which another may take over writes in it only while that one has promised not to
+(``room_lease``); :meth:`RoomStore._require_authority` is where every write passes.
 """
 
 from __future__ import annotations
@@ -33,8 +36,10 @@ import hmac
 import json
 import re
 import socket
+import threading
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Optional
 
@@ -45,6 +50,7 @@ from agents.core.secret_refs import reference_in_env
 from . import room_discussion_state as talk
 from .config import ROOM_HISTORY_CAP as _HISTORY_CAP  # Q4: centralized limit
 from .persistence import JsonStore
+from .room_lease import RoomLease
 
 DEFAULT_PATH = data_path("rooms.json")
 _MENTION = re.compile(r"@([A-Za-z0-9_\-]+)")
@@ -184,10 +190,13 @@ class RoomStore(JsonStore):
         *,
         host_id: str = "",
         signing_secret: Optional[str] = None,
+        lease_clock: Optional[Callable[[], tuple[float, float]]] = None,
     ) -> None:
         self.host_id = (host_id or _default_host_id()).strip() or "local-hub"
         self._given_secret = signing_secret if signing_secret is not None else env_plain("JARVIS_ROOM_FENCING_SECRET")
+        self.lease = RoomLease(self, *([lease_clock] if lease_clock else []))
         super().__init__(path)
+        self._lock = threading.RLock()          # the lease is asked from inside the store's own steps
 
     @property
     def _signing_secret(self) -> str:
@@ -392,7 +401,7 @@ class RoomStore(JsonStore):
         out = {
             k: v
             for k, v in room.items()
-            if k not in {"history", "event_log", "base_seq", "base_digest", "claim", "discussion"}
+            if k not in {"history", "event_log", "base_seq", "base_digest", "claim", "discussion", "lease", "standby", "let_go", "tied"}
         }
         out["last_seq"] = last_seq
         out["discussion"] = talk.view(room.get("discussion"))
@@ -419,6 +428,7 @@ class RoomStore(JsonStore):
                 status=409,
                 detail=f"room {room_id} has role={auth_role}; promote replica before writing",
             )
+        self.lease.require(room)
 
     def require_authority(self, room_id: str) -> None:
         """Raise when another hub holds the room, so nothing may be written in it here."""
@@ -513,10 +523,10 @@ class RoomStore(JsonStore):
             return self._holds(self._rooms.get(room_id), ident, holder)
 
     def discussions_running(self) -> list[tuple[str, str]]:
-        """``(room, discussion)`` of each that runs in a room this host holds."""
+        """``(room, discussion)`` of each that runs in a room this host may write in now."""
         with self._lock:
             return [(rid, room["discussion"]["id"]) for rid, room in self._rooms.items()
-                    if room.get("authority_role", "owner") == "owner" and (room.get("discussion") or {}).get("running")]
+                    if self.lease.may_write(rid) and (room.get("discussion") or {}).get("running")]
 
     def discussion(self, room_id: str, ident: str = "") -> Optional[dict[str, Any]]:
         """The room's discussion as a page shows it; None when it is not (or no longer) the one *ident* names."""
@@ -688,6 +698,7 @@ class RoomStore(JsonStore):
                 "event_count": len(room["event_log"]),
                 "fenced_by": dict(room["fenced_by"]) if isinstance(room.get("fenced_by"), dict) else None,
                 "lineage": [dict(item) for item in room.get("lineage", [])],
+                "standing": self.lease.view(room),
             }
 
     def check_page(self, room_id: str, page: dict[str, Any], *, catch_up: bool = False) -> None:
@@ -945,9 +956,12 @@ class RoomStore(JsonStore):
         new_host: Optional[str] = None,
         reason: str = "",
         expected_epoch: Optional[int] = None,
+        alone: bool = False,
     ) -> Optional[dict[str, Any]]:
         """Promote this surviving host to room authority at ``epoch + 1`` (explicit confirm). With
-        *expected_epoch* the claim is refused when the room has moved on since it was looked at."""
+        *expected_epoch* the claim is refused when the room has moved on since it was looked at. Whether the
+        other hub has stopped is not asked here: ``RoomFollow.take_over`` settles that first. *alone*: no other hub
+        may take the room over now, so nothing it promised is needed."""
         if not confirm:
             raise RoomAuthorityError(
                 "confirm_required",
@@ -969,6 +983,7 @@ class RoomStore(JsonStore):
                 )
             new_epoch = prev_epoch + 1
             claimed_by = (new_host or self.host_id).strip() or self.host_id
+            was_owner = room["authority_role"] == "owner"
             now = time.time()
             claim_reason = (reason or f"promoted from epoch {prev_epoch} ({prev_host})").strip()[:300]
 
@@ -1019,6 +1034,7 @@ class RoomStore(JsonStore):
                 )
 
             room["claim"] = fencing_proof
+            self.lease.claimed(room, was_owner=was_owner, alone=alone)
             self._save()
             return {
                 "ok": True,

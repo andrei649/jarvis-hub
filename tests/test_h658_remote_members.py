@@ -812,7 +812,9 @@ def test_cli_invite_bundle_revoke_and_join():
     assert _nerva(["rooms", "conversations"])[1] == [("GET", "/api/room-peers/conversations", None)]
     assert _nerva(["rooms", "sync", "l1"])[1] == [("POST", "/api/room-peers/links/l1/sync", {})]
     assert _nerva(["rooms", "promote", "room1", "--confirm", "--epoch", "2"])[1] == [("POST", "/api/rooms/room1/promote", {
-        "confirm": True, "new_host": "", "reason": "", "force": False, "expected_epoch": 2})]
+        "confirm": True, "new_host": "", "reason": "", "force": False, "holder_off": False, "expected_epoch": 2})]
+    assert _nerva(["rooms", "promote", "room1", "--confirm", "--holder-off"])[1][0][2]["holder_off"] is True             # H475
+    assert _nerva(["rooms", "follow", "l1", "--wait-hours", "0.5"])[1][0][2] == {"on": True, "wait_seconds": 1800}
     assert _nerva(["rooms", "rename", "room1", "Kitchen"])[1] == [("PATCH", "/api/rooms/room1", {"name": "Kitchen"})]
     assert _nerva(["rooms", "retry", "room1"])[1] == [("POST", "/api/rooms/room1/retry", {})]
     assert _nerva(["rooms", "bundle", "inv1"])[1] == [("POST", "/api/room-peers/invitations/inv1/bundle", {})]

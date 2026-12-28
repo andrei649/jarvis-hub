@@ -31,7 +31,7 @@ type Policy = { tools: string[]; permissions: string[]; max_calls_per_hour: numb
 type Invitation = { id: string; room_id: string; member_id: string; policy: Policy; status: string; task_id?: number; bundle_issued?: boolean };
 type Copy = { last_seq?: number; at?: number | null; role?: string; epoch?: number; host?: string; problem?: string };
 type Member = { id: string; room_id: string; member_id: string; member_hub: string; principal: string; policy: Policy; status: string; key_fingerprint: string; calls?: number; copy?: Copy };
-type Link = { id: string; room_id: string; room_name?: string; member_id: string; target_hub: string; status: string; epoch?: number; target_key_fingerprint: string; last_reason?: string; label?: string; permissions?: string[]; follow?: boolean; copy?: Copy; chats?: { channel: string; chat: string }[] };
+type Link = { id: string; room_id: string; room_name?: string; member_id: string; target_hub: string; status: string; epoch?: number; target_key_fingerprint: string; last_reason?: string; label?: string; permissions?: string[]; follow?: boolean; copy?: Copy; chats?: { channel: string; chat: string }[]; wait_seconds?: number };
 type Moved = { session_id: string; direction: 'given' | 'taken'; peer?: string; link?: string; state?: string; at?: number; came_back_as?: string | null; owed?: boolean; problem?: string };
 
 /* What an invitation may allow beside tools, in the words of its approval card. */
@@ -41,6 +41,8 @@ const PROBLEMS: Record<string, string> = {
   transport_failed: 'the other hub does not answer', membership_revoked: 'the other hub took this membership back',
   permission_denied: 'the other hub did not allow this', kill_switch_engaged: 'stopped by the kill switch',
   both_hold_it: 'both hubs say they hold this room: promote it once more on the one that should go on',
+  stand_in_taken: 'another hub may take this room over already; only one can',
+  copy_behind: 'the copy is not up to date yet',
   room_is_owner: 'this hub has a room of its own with this id', entry_too_large: 'one message is too large to copy',
   log_divergence: 'the two logs have nothing in common any more: delete the copy and follow the room again',
   more_to_copy: 'still copying', ops_budget_exhausted: 'too many requests this hour; it goes on by itself',
@@ -50,6 +52,8 @@ const PROBLEMS: Record<string, string> = {
   conversation_too_large: 'it is too long to be handed over', source_busy: 'it is being answered now; try again in a moment',
   session_not_found: 'there is no such conversation', not_away: 'it is not at another hub',
 };
+/* H475: how long the hub that holds the room must be silent before the one that stands in may take it over by itself. */
+const WAITS: [number, string][] = [[600, '10 minutes'], [3600, 'an hour'], [86400, 'a day'], [604800, 'a week']];
 /** The same finding on the hub that holds the room: what is to go is not here. */
 const NOT_A_COPY = 'what the other hub has is no copy of this room any more; this hub goes on holding the room';
 function CopyState({ copy }: { copy: Copy }) {
@@ -136,9 +140,9 @@ export function RoomPeersPanel() {
       .then((r: any) => { setNote(r?.ok ? 'grant renewed' : `not renewed · ${r?.reason}`); st.reload(); })
       .catch((x: any) => setNote(`not renewed · ${why(x)}`));
   };
-  const follow = (lk: Link, on: boolean) => {
-    apiPut(`/api/room-peers/links/${encodeURIComponent(lk.id)}/follow`, { on }, { admin: true })
-      .then(() => { setNote(on ? 'a copy of the room is kept here' : 'no longer kept in step; the copy stays'); st.reload(); })
+  const follow = (lk: Link, on: boolean, wait?: number) => {
+    apiPut(`/api/room-peers/links/${encodeURIComponent(lk.id)}/follow`, { on, ...(wait ? { wait_seconds: wait } : {}) }, { admin: true })
+      .then(() => { setNote(wait ? 'the new time holds from the next round on' : on ? 'a copy of the room is kept here' : 'no longer kept in step; the copy stays'); st.reload(); })
       .catch((x: any) => setNote(`not changed · ${why(x)}`));
   };
   const sync = (lk: Link) => {
@@ -243,6 +247,14 @@ export function RoomPeersPanel() {
             {lk.status === 'active' && (lk.permissions || []).includes('follow') && (
               <button className="tool-btn" onClick={() => follow(lk, !lk.follow)}>{lk.follow ? 'stop copying' : 'keep a copy here'}</button>)}
             {lk.status === 'active' && lk.follow && <button className="tool-btn" onClick={() => sync(lk)}>copy now</button>}
+            {lk.status === 'active' && lk.follow && (lk.permissions || []).includes('stand_in') && (
+              <label style={{ ...noteS, color: 'var(--ink-2)' }} title="Each of the two hubs also stops taking messages in the room when it has not heard from the other for this long.">
+                may take over after{' '}
+                <select aria-label={`Silence before ${lk.room_name || lk.room_id} is taken over`} value={lk.wait_seconds || 86400}
+                  onChange={(ev) => follow(lk, true, Number(ev.target.value))} style={{ ...inpS }}>
+                  {[...WAITS, ...(lk.wait_seconds && !WAITS.some(([s]) => s === lk.wait_seconds) ? [[lk.wait_seconds, `${Math.round(lk.wait_seconds / 60)} minutes`] as [number, string]] : [])]
+                    .map(([s, words]) => <option key={s} value={s}>{words} of silence</option>)}
+                </select></label>)}
             {lk.copy?.problem === 'log_divergence' && lk.copy.role !== 'owner' && (
               <DeleteRoom room={lk.room_id} role={lk.copy.role || 'replica'} onDeleted={() => copyAnew(lk)}
                 onRefused={(reason) => setNote(`not deleted · ${reason}`)} />)}

@@ -23,6 +23,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from agents.core.app_state import get_orch
+from agents.core.room_lease import MAX_SECONDS, MIN_SECONDS
 from agents.core.routers._deps import admin_guard, audit_door
 from agents.core.web_helpers import nocache_json
 
@@ -78,6 +79,9 @@ class LinkCallBody(BaseModel):
 
 class FollowBody(BaseModel):
     on: bool
+    #: H475: how long the hub that holds the room must have been silent before this one takes it over without being told
+    #: that it is off. That hub, for its part, stops writing in the room after the same time without this one.
+    wait_seconds: int | None = Field(None, ge=MIN_SECONDS, le=MAX_SECONDS)
 
 
 class ChatBody(BaseModel):
@@ -222,7 +226,7 @@ async def room_peers_follow(link_id: str, body: FollowBody):
     if follow is None:
         return _unavailable()
     try:
-        return nocache_json({"ok": True, "link": await follow.follow(link_id, body.on)})
+        return nocache_json({"ok": True, "link": await follow.follow(link_id, body.on, wait_seconds=body.wait_seconds)})
     except RoomPeerError as exc:
         return _refusal(exc)
 
@@ -314,6 +318,7 @@ async def room_peers_leave(request: Request, link_id: str):
     if svc is None:
         return _unavailable()
     try:
+        await svc.part(link_id)
         return nocache_json({"ok": True, **svc.leave(link_id)})
     except RoomPeerError as exc:
         return _refusal(exc)

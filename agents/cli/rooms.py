@@ -60,6 +60,9 @@ def register_parser(verbs):
     follow = ops.add_parser("follow", help="keep a copy of a link's room on this hub")
     follow.add_argument("link_id")
     follow.add_argument("--off", action="store_true", help="stop; the copy that is here stays")
+    follow.add_argument("--wait-hours", type=float, default=None,
+                        help="how long the hub that holds the room must be silent before this one may take it over by itself (24). "
+                             "That hub stops writing in the room after the same time without this one")
     sync = ops.add_parser("sync", help="bring that copy up to date now, and settle which hub holds the room")
     sync.add_argument("link_id")
     chats = ops.add_parser("chats", help="let the hub behind a link answer chats of this hub's bot")
@@ -114,6 +117,8 @@ def register_parser(verbs):
     promote.add_argument("room_id")
     promote.add_argument("--epoch", type=int, default=None, help="the epoch you saw: refused when the room has moved on since")
     promote.add_argument("--force", action="store_true", help="go on from what is here although the copy is behind, or may only be a copy")
+    promote.add_argument("--holder-off", action="store_true",
+                         help="the hub that held the room is switched off; without this it is asked to let go, or waited for")
     promote.add_argument("--confirm", action="store_true", help="explicitly confirm authority claim")
     promote.add_argument("--host", default="", help="override host id recorded on the epoch claim")
     promote.add_argument("--reason", default="", help="lineage reason recorded on the claim")
@@ -177,7 +182,8 @@ def run(ns: argparse.Namespace, ctx) -> int:
         else:
             body = {"op": "status", "task_id": ns.task_id}
     elif op == "follow":
-        method, path, body = "PUT", f"{BASE}/links/{quote(ns.link_id, safe='')}/follow", {"on": not ns.off}
+        method, path, body = "PUT", f"{BASE}/links/{quote(ns.link_id, safe='')}/follow", {
+            "on": not ns.off, **({"wait_seconds": round(ns.wait_hours * 3600)} if ns.wait_hours is not None else {})}
     elif op == "chats":
         listed = [dict(zip(("channel", "chat"), text.partition(":")[::2], strict=True)) for text in ns.chats]
         method, path, body = "PUT", f"{BASE}/links/{quote(ns.link_id, safe='')}/chats", {"chats": listed}
@@ -207,7 +213,7 @@ def run(ns: argparse.Namespace, ctx) -> int:
     elif op == "promote":
         rid = quote(ns.room_id, safe="")
         method, path = "POST", f"{ROOMS_BASE}/{rid}/promote"
-        body = {"confirm": bool(ns.confirm), "new_host": ns.host, "reason": ns.reason, "force": ns.force,
+        body = {"confirm": bool(ns.confirm), "new_host": ns.host, "reason": ns.reason, "force": ns.force, "holder_off": ns.holder_off,
                 **({"expected_epoch": ns.epoch} if ns.epoch is not None else {})}
     elif op == "rename":
         method, path = "PATCH", f"{ROOMS_BASE}/{quote(ns.room_id, safe='')}"
@@ -231,5 +237,6 @@ def run(ns: argparse.Namespace, ctx) -> int:
         method, path, body = "POST", f"{ROOMS_BASE}/{rid}/demote", {"proof": proof}
     elif op != "status":
         raise argparse.ArgumentTypeError("unknown rooms operation")
-    ctx.dump(ctx.client().request(method, path, body))
+    # The hub that holds a room is given half a minute to let go of it.
+    ctx.dump(ctx.client().request(method, path, body, **({"timeout": 90.0} if op == "promote" else {})))
     return 0

@@ -87,6 +87,22 @@ describe('Remote Members panel', () => {
     expect(screen.getByLabelText('take the room over when this hub is gone').checked).toBe(false);
   });
 
+  it('says how long the silence has to be before a room is taken over, and changes it (H475)', async () => {
+    let now: any = { ...STATUS.links[0], permissions: ['follow', 'stand_in'], follow: true, wait_seconds: 7200 };
+    const calls = hub((url, method, body) => {
+      if (url.endsWith('/links/l1/follow') && method === 'PUT') { now = { ...now, ...body }; return { status: 200, body: { ok: true, link: now } }; }
+      if (url.endsWith('/api/room-peers')) return { status: 200, body: { ...STATUS, links: [now] } };
+      return { status: 404, body: {} };
+    });
+    render(<RoomPeersPanel />);
+    const pick = await screen.findByLabelText('Silence before Garage is taken over');
+    expect(pick.selectedOptions[0].textContent).toBe('120 minutes of silence');
+    fireEvent.change(pick, { target: { value: '3600' } });
+    await screen.findByText('the new time holds from the next round on');
+    expect(calls.find((c) => c.method === 'PUT').body).toEqual({ on: true, wait_seconds: 3600 });
+    await waitFor(() => expect(screen.getByLabelText('Silence before Garage is taken over').value).toBe('3600'));
+  });
+
   it('lets the other hub answer a chat, and hands a conversation over and takes it back', async () => {
     const link = { ...STATUS.links[0], permissions: ['message', 'sessions'] };
     let conversations: any[] = [];

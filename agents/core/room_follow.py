@@ -17,6 +17,11 @@ receives what was said since. The way back is the same step on the other hub.
   themselves: :meth:`RoomFollow.sync` reports it, and one more promotion decides.
 * The approval floor of the room travels with every page and only ever gets stricter (H484).
 
+H475: at no moment do both hubs take messages. With every round goes a promise of the hub that does not hold the
+room (``room_lease``), and :meth:`RoomFollow.take_over` is how an owner takes it: the other hub lets go of it when
+it can be reached, and else has stopped by itself after a while. Only the owner's word that it is switched off goes
+past that wait. One hub at a time may stand in for a holder, so two never claim the same number.
+
 :meth:`RoomFollow.watch` repeats :meth:`RoomFollow.sync` for each link the owner turned following on for.
 """
 from __future__ import annotations
@@ -25,11 +30,13 @@ import asyncio
 import contextlib
 import json
 import logging
+import secrets
 import time
 from collections.abc import Callable
 from typing import Any
 
 from .autonomy import mode as approval_mode
+from .room_lease import HOLD_SECONDS, MAX_SECONDS, MIN_SECONDS
 from .room_peers import RoomPeerError
 from .rooms import NOTHING_SHARED, RoomAuthorityError
 
@@ -41,6 +48,8 @@ PAGE_BYTES = 200_000
 PAGE_ENTRIES = 200
 #: Pages of one round. A long log is copied over several rounds.
 MAX_PAGES = 25
+#: How long this hub waits for the next round of a hub it cannot call, when it wants the room back.
+HAND_BACK_SECONDS = EVERY_SECONDS + 15
 #: What a log says to entries that do not go on from its own.
 _PARTED = frozenset({"log_divergence", "sequence_gap"})
 
@@ -81,6 +90,24 @@ def page_of(orch: Any, store: Any, room_id: str, after_seq: int, *, limit: int =
     return {**page, "entries": kept}
 
 
+def refuse_unless_silent(store: Any, room_id: str) -> None:
+    """Raise unless the hub that held the room has stopped writing in it by itself."""
+    left = store.lease.wait_left(room_id)
+    if left == 0:
+        return
+    if left is None:
+        how = "this hub cannot tell whether the hub that held the room still writes in it"
+    else:
+        how = ("the hub that holds the room does not answer, and may still write in it. It stops by itself; this hub may take "
+               f"the room over in {_long(left)}")
+    raise RoomAuthorityError("holder_may_write", detail=f"{how}. If that hub is switched off, say so and take it now")
+
+
+def _long(seconds: float) -> str:
+    minutes = int(seconds // 60) + 1
+    return f"{minutes} minutes" if minutes < 120 else f"{round(minutes / 60)} hours"
+
+
 def _refused(exc: RoomAuthorityError) -> RoomPeerError:
     return RoomPeerError(exc.reason, exc.status if exc.status in (400, 403, 409, 413, 503) else 409)
 
@@ -92,10 +119,16 @@ class RoomFollow:
         self._orch, self._peers, self._clock = orch, peers, clock
         self._locks: dict[str, asyncio.Lock] = {}
         self._due = asyncio.Event()
+        self._tickets: dict[str, tuple[str, float]] = {}      # H475, by link: what the next promise has to name, and since when
+        self._wanted: dict[str, dict[str, Any]] = {}    # by room: the owner's step here that waits for the other hub
         peers.offer("room_page", "follow", self._give_page)
         peers.offer("room_claimed", "stand_in", self._hear_claim)
         peers.offer("room_push", "stand_in", self._take_push)
         peers.offer("room_set_aside", "stand_in", self._set_aside)
+        peers.offer("room_yield", "stand_in", self._let_go)
+        peers.offer("room_yielded", "stand_in", self._take_yielded)
+        peers.stands_down = self._stood_down
+        peers.stand_down = self._stand_down
 
     def _store(self) -> Any:
         store = getattr(self._orch(), "rooms", None)
@@ -117,7 +150,86 @@ class RoomFollow:
         if page is None:
             raise RoomPeerError("room_gone", 410)
         self._peers.note_member(member["id"], copy={"last_seq": after, "at": self._clock()})
-        return {"page": page, "state": self._state(room_id), "claim": self._store().claim(room_id)}
+        standing = self._standing(member, body["standing"]) if isinstance(body.get("standing"), dict) else {}
+        return {"page": page, "state": self._state(room_id), "claim": self._store().claim(room_id), "standing": standing}
+
+    # ── H475: who may write, as the two hubs tell each other with every round ──
+
+    def _standing(self, member: dict, says: dict) -> dict:
+        """What this hub answers to the *says* of the one that stands in for it, or that holds the room now."""
+        store, room_id, want = self._store(), member["room_id"], self._wanted.get(member["room_id"])
+        first = self._peers.stand_in_of(room_id)
+        if "stand_in" not in member["policy"]["permissions"] or first is None or first["id"] != member["id"]:
+            return {}
+        state = store.replica_state(room_id) or {}
+        epoch, holds = state.get("authority_epoch"), state.get("authority_role") == "owner"
+        if holds and says.get("holding") == epoch and epoch > 1:
+            store.lease.tie(room_id)
+        if want is not None and want["epoch"] == epoch:
+            return {"wants": want["id"]}
+        if holds:
+            if says.get("holding") is None:
+                store.lease.promised(room_id, member["id"], says.get("promise"), who=member["member_id"])
+            return {"ticket": store.lease.ticket(room_id), "held": store.lease.armed(room_id) and store.lease.may_write(room_id)}
+        seconds = says.get("seconds")
+        if says.get("holding") != epoch or type(seconds) is not int or not MIN_SECONDS <= seconds <= MAX_SECONDS:
+            return {}
+        store.lease.promise(room_id, seconds)
+        if says.get("armed") is True:
+            store.lease.confirm(room_id)
+        return {"promise": {"ticket": says.get("ticket"), "seconds": seconds}, "who": store.host_id}
+
+    def _let_go(self, member: dict, body: dict) -> dict:
+        """The other hub's owner wants the room now. This hub stops writing in it, once that one has all of it."""
+        store, room_id = self._store(), member["room_id"]
+        first = self._peers.stand_in_of(room_id)
+        if first is None or first["id"] != member["id"]:
+            raise RoomPeerError("permission_denied", 403)
+        if room_id in self._wanted:
+            raise RoomPeerError("wanted_there", 409)
+        state = store.replica_state(room_id) or {}
+        if body.get("epoch") != state.get("authority_epoch"):
+            raise RoomPeerError("stale_epoch", 409)
+        if state.get("authority_role") != "owner":
+            store.lease.give_up(room_id)
+        else:
+            # Both under one number: their logs have parted, and one more claim is what settles it.
+            if body.get("holding") is not True and body.get("last_digest") != state.get("last_digest"):
+                return {"yielded": False}
+            store.lease.let_go(room_id)
+        self._peers.record("roomfollow.let_go", f"room {room_id}: {member['member_id']} goes on with it", room=room_id,
+                           by=member["principal"])
+        return {"yielded": True}
+
+    def _take_yielded(self, member: dict, body: dict) -> dict:
+        """The other hub has let go of the room, because the owner wants it here."""
+        store, room_id = self._store(), member["room_id"]
+        want, state = self._wanted.get(room_id), store.replica_state(room_id) or {}
+        if want is None or body.get("id") != want["id"] or state.get("authority_epoch") != want["epoch"]:
+            return {"taken": False}
+        if state.get("authority_role") != "owner" and body.get("last_digest") != state.get("last_digest"):
+            raise RoomPeerError("copy_behind", 409)
+        self._wanted.pop(room_id)
+        try:
+            want["taken"].set_result(want["claim"](alone=True))
+        except RoomAuthorityError as exc:
+            want["taken"].set_exception(exc)
+            return {"taken": False}
+        return {"taken": True}
+
+    def _stood_down(self, member: dict) -> None:
+        """That hub will not take the room over any more, and says so: this one needs no promise of it."""
+        if self._store().lease.released(member["room_id"], member["id"]):
+            self._peers.record("roomfollow.stood_down", f"room {member['room_id']}: {member['member_id']} no longer stands in",
+                               room=member["room_id"])
+
+    def _stand_down(self, link: dict) -> bool:
+        """This hub stops standing in for the room of a link. Whether the other hub is to be told."""
+        if "stand_in" not in (link.get("permissions") or ()):
+            return False
+        self._store().lease.give_up(link["room_id"])
+        self._tickets.pop(link["id"], None)
+        return True
 
     def _hear_claim(self, member: dict, body: dict) -> dict:
         """The member's hub took the room over. The proof came over its own signed channel, so it is its claim."""
@@ -131,6 +243,8 @@ class RoomFollow:
             raise _refused(exc) from None
         if given is None:
             raise RoomPeerError("room_gone", 410)
+        if (want := self._wanted.pop(room_id, None)) is not None:
+            want["taken"].set_exception(RoomAuthorityError("stale_epoch", detail="the other hub had taken the room over by then; look again"))
         aside = None
         with contextlib.suppress(RoomAuthorityError):      # both had gone on: the one that asks finds where they parted
             aside = store.set_aside(room_id)
@@ -181,14 +295,17 @@ class RoomFollow:
         link = self.link_of(room_id)
         return link is None or "stand_in" in (link.get("permissions") or ())
 
-    async def follow(self, link_id: str, on: bool) -> dict:
-        """Keep a copy of the link's room from now on, or stop. The copy that is there stays."""
+    async def follow(self, link_id: str, on: bool, *, wait_seconds: int | None = None) -> dict:
+        """Keep a copy of the link's room from now on, or stop. The copy that is there stays. *wait_seconds*: how
+        long the hub that holds the room must have been silent before this one may take it over by itself."""
         link = self._peers.link(link_id)
         if on and "follow" not in (link.get("permissions") or ()):
             raise RoomPeerError("permission_denied", 403)
         if on and any(other["id"] != link_id for other in [self.link_of(link["room_id"])] if other):
             raise RoomPeerError("room_already_followed", 409)
-        self._peers.note_link(link_id, follow=bool(on))
+        self._peers.note_link(link_id, follow=bool(on), wait_seconds=wait_seconds)
+        if not on:
+            await self._peers.part(link_id)
         self._peers.record("roomfollow.follow", f"room {link['room_id']}: a copy is {'' if on else 'no longer '}kept",
                            link=link_id)
         return await self.sync(link_id) if on else self._peers.link(link_id)
@@ -201,11 +318,15 @@ class RoomFollow:
             problem, room_id = "", self._peers.link(link_id)["room_id"]
             try:
                 await self._settle(link_id, room_id)
+                if self._tickets.get(link_id) and self._store().lease.wait_left(room_id) is None:
+                    await self._page(link_id, room_id)          # the first copy is here: from now on it stands in
             except RoomPeerError as exc:
                 problem = exc.reason
             except RoomAuthorityError as exc:
                 problem = exc.reason
             store = self._store()
+            if problem:
+                store.lease.note_wait(room_id)
             state = store.replica_state(room_id) or {}
             before = self._peers.link(link_id).get("copy") or {}
             self._peers.note_link(link_id, copy={
@@ -220,17 +341,70 @@ class RoomFollow:
             raise RoomPeerError(str(answer.get("reason") or answer.get("error") or "refused"))
         return answer
 
+    def _says(self, link: dict, room_id: str) -> dict:
+        """What this hub, which can call the other, tells it with a round: its promise, or that it needs one."""
+        store = self._store()
+        state = store.replica_state(room_id)
+        if not link.get("follow") or "stand_in" not in (link.get("permissions") or ()):
+            return {}
+        if state is None:
+            return {"standing": {}}                  # nothing to take over yet
+        seconds = link.get("wait_seconds") or HOLD_SECONDS
+        if state["authority_role"] == "owner":
+            return {"standing": {"holding": state["authority_epoch"], "armed": store.lease.armed(room_id), "seconds": seconds,
+                                 "ticket": store.lease.ticket(room_id)}}
+        if (known := self._tickets.get(link["id"])) is None:
+            return {"standing": {}}
+        ticket, since = known
+        store.lease.promise(room_id, seconds, since=since)
+        return {"standing": {"promise": {"ticket": ticket, "seconds": seconds}}}
+
+    async def _page(self, link_id: str, room_id: str) -> dict:
+        """The other hub's log after what is here, and with it the promise that one of the two gives the other."""
+        store = self._store()
+        for _ in range(2):
+            says = self._says(self._peers.link(link_id), room_id)
+            mine = store.replica_state(room_id) or {}
+            answer = await self._ask(link_id, "room_page", after_seq=mine.get("last_seq", 0), **says)
+            heard = answer["standing"] = answer["standing"] if isinstance(answer.get("standing"), dict) else {}
+            theirs = answer["state"] if isinstance(answer.get("state"), dict) else {}
+            if not says or heard.get("wants"):
+                return answer
+            if mine.get("authority_role") == "owner":
+                store.lease.promised(room_id, link_id, heard.get("promise"), who=heard.get("who"))
+                if says["standing"]["armed"] or not store.lease.armed(room_id):
+                    return answer
+            else:
+                self._tickets.pop(link_id, None)
+                if heard.get("ticket"):
+                    self._tickets[link_id] = (str(heard["ticket"]), store.lease.asked())
+                if heard.get("held") is True and theirs.get("authority_epoch") == mine.get("authority_epoch"):
+                    store.lease.confirm(room_id)
+                if not mine or heard.get("held") is True or not heard.get("ticket"):
+                    return answer
+        return answer
+
     async def _settle(self, link_id: str, room_id: str) -> None:
         store = self._store()
         for _ in range(MAX_PAGES):              # each turn of the loop moves the two hubs one step closer
             mine = store.replica_state(room_id)
             holding = mine is not None and mine["authority_role"] == "owner"
-            answer = await self._ask(link_id, "room_page", after_seq=mine["last_seq"] if mine else 0)
+            answer = await self._page(link_id, room_id)
             theirs, page = answer.get("state") or {}, answer.get("page")
-            epoch = theirs.get("authority_epoch")
+            epoch, want = theirs.get("authority_epoch"), answer["standing"].get("wants")
             if type(epoch) is not int or not isinstance(page, dict):
                 raise RoomPeerError("bad_answer")
+            if want and mine is not None and epoch == mine["authority_epoch"]:
+                # The owner asked for the room over there. This hub writes no more in it from here on.
+                (store.lease.let_go if holding else store.lease.give_up)(room_id)
+                if not holding or theirs["authority_role"] == "owner":
+                    await self._yielded(link_id, room_id, want)
+                    continue
+            elif holding:
+                store.lease.resume(room_id)
             if holding and theirs["authority_role"] == "owner" and epoch == mine["authority_epoch"]:
+                if epoch > 1:
+                    store.lease.tie(room_id)
                 raise RoomPeerError("both_hold_it" if mine["authority_epoch"] > 1 else "room_is_owner")
             if holding and epoch < mine["authority_epoch"]:            # it does not know yet that this hub took over
                 claim = store.claim(room_id)
@@ -247,6 +421,9 @@ class RoomFollow:
                     await self._ask(link_id, "room_set_aside", seq=seq, digest=digest)
                     continue
                 if more:
+                    continue
+                if want:
+                    await self._yielded(link_id, room_id, want)
                     continue
                 return
             if holding:                                                 # it was promoted there: the room goes back
@@ -272,6 +449,10 @@ class RoomFollow:
             if not page.get("entries") or taken["last_seq"] >= (theirs.get("last_seq") or 0):
                 return
         raise RoomPeerError("more_to_copy")          # the next round goes on from here
+
+    async def _yielded(self, link_id: str, room_id: str, want: str) -> None:
+        state = self._store().replica_state(room_id) or {}
+        await self._ask(link_id, "room_yielded", id=want, last_digest=state.get("last_digest"))
 
     async def _shared(self, link_id: str, room_id: str) -> tuple[int, str]:
         """The last entry both logs have: ``(seq, digest)``, from the start of the shorter memory on, or
@@ -310,6 +491,67 @@ class RoomFollow:
             raise RoomPeerError("log_divergence")                   # nothing to add, and yet not the same log
         return bool(page["entries"]) and state.get("last_seq", 0) < page["last_seq"]
 
+    # ── H475: the owner takes the room over ──────────────────────────────────
+
+    async def take_over(self, room_id: str, claim: Callable[..., dict | None], *, holder_off: bool = False) -> dict | None:
+        """Make *claim* (``RoomStore.promote`` with the owner's words) as soon as no other hub writes in the room. It
+        lets go when it can be reached; else it has stopped when the promises of this hub are through. *holder_off*:
+        the owner says that the other hub is switched off, which nobody here can find out."""
+        store = self._store()
+        if holder_off:
+            return claim(alone=True)
+        if store.lease.may_write(room_id):
+            return claim()
+        link = self.link_of(room_id)
+        if link is not None:
+            async with self._locks.setdefault(link["id"], asyncio.Lock()):       # no round of the watch in between
+                if await self._ask_for(link["id"], room_id):
+                    return claim(alone=True)
+        elif store.lease.wait_left(room_id) != 0 and self._peers.stand_in_of(room_id) is not None:
+            taken = await self._wait_for(room_id, claim)
+            if taken is not None:
+                return taken
+        refuse_unless_silent(store, room_id)
+        return claim(alone=True)
+
+    async def _ask_for(self, link_id: str, room_id: str) -> bool:
+        """Whether the hub behind the link let go of the room, with all of it here."""
+        store = self._store()
+        epoch = (store.replica_state(room_id) or {}).get("authority_epoch")
+        try:
+            for _ in range(4):                  # somebody may write there between the last page and the question
+                mine = store.replica_state(room_id) or {}
+                holds = mine.get("authority_role") == "owner"
+                if not holds:
+                    await self._settle(link_id, room_id)
+                    mine = store.replica_state(room_id) or {}
+                if mine.get("authority_epoch") != epoch:
+                    raise RoomPeerError("stale_epoch")
+                if (await self._ask(link_id, "room_yield", epoch=epoch, holding=holds,
+                                    last_digest=mine.get("last_digest"))).get("yielded") is True:
+                    return True
+        except RoomPeerError as exc:
+            if exc.reason == "room_gone":
+                return True
+            if exc.reason in ("stale_epoch", "wanted_there"):
+                raise RoomAuthorityError(exc.reason, detail="the other hub took the room meanwhile, or is about to; look again") from None
+        return False
+
+    async def _wait_for(self, room_id: str, claim: Callable[..., dict | None]) -> dict | None:
+        """The other hub calls this one at each of its rounds: it hears that the room is wanted here, and lets go."""
+        if room_id in self._wanted:
+            raise RoomAuthorityError("already_asked", detail="this hub is already asking for the room")
+        want = {"id": secrets.token_urlsafe(12), "epoch": (self._store().replica_state(room_id) or {}).get("authority_epoch"),
+                "claim": claim, "taken": asyncio.get_running_loop().create_future()}
+        self._wanted[room_id] = want
+        try:
+            return await asyncio.wait_for(want["taken"], HAND_BACK_SECONDS)
+        except TimeoutError:
+            return None
+        finally:
+            if self._wanted.get(room_id) is want:
+                self._wanted.pop(room_id)
+
     def soon(self) -> None:
         """Do the next round now: this hub just took a room over, or a link was turned on."""
         self._due.set()
@@ -330,4 +572,4 @@ class RoomFollow:
                 await asyncio.wait_for(self._due.wait(), every)
 
 
-__all__ = ["EVERY_SECONDS", "RoomFollow", "page_of", "take_page"]
+__all__ = ["EVERY_SECONDS", "HAND_BACK_SECONDS", "RoomFollow", "page_of", "refuse_unless_silent", "take_page"]

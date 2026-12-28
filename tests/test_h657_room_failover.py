@@ -193,7 +193,7 @@ def test_h657_http_router_and_cli_round_trip(tmp_path, monkeypatch):
     assert no_confirm.status_code == 409
     assert no_confirm.json()["error"] == "confirm_required"
 
-    prom_res = client.post(f"/api/rooms/{rid}/promote", json={"confirm": True, "reason": "failover"})
+    prom_res = client.post(f"/api/rooms/{rid}/promote", json={"confirm": True, "reason": "failover", "holder_off": True})
     assert prom_res.status_code == 200
     proof = prom_res.json()["fencing_proof"]
 
@@ -215,7 +215,7 @@ def test_h657_http_router_and_cli_round_trip(tmp_path, monkeypatch):
     calls = []
 
     class _RecordingClient:
-        def request(self, method, path, body=None):
+        def request(self, method, path, body=None, timeout=None):
             calls.append((method, path, body))
             return {"ok": True}
 
@@ -329,7 +329,7 @@ def test_two_local_profiles_own_their_rooms_by_name_and_never_list_each_others(t
         assert beta.names() == ["only-beta", "planning"]
         assert beta.ask("GET", f"/{rid}/replica-state")[1]["authority_host"].endswith("/alpha")
 
-        promoted = beta.ask("POST", f"/{rid}/promote", {"confirm": True})[1]
+        promoted = beta.ask("POST", f"/{rid}/promote", {"confirm": True, "holder_off": True})[1]
         assert promoted["authority_host"] == f"{socket.gethostname().strip()}/beta"
         assert promoted["lineage_event"]["prev_host"].endswith("/alpha")
 

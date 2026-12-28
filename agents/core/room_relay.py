@@ -56,6 +56,10 @@ LOST = "The hub that answers this chat stopped answering before it was done. Ask
 REFUSED = {
     "room_not_authority": "Another hub holds the room this chat goes to. Its owner has to give this chat to that hub.",
     "room_fenced": "Another hub holds the room this chat goes to. Its owner has to give this chat to that hub.",
+    "handed_over": "The room this chat goes to is on its way to another hub. Send your message again in a minute.",
+    "holder_unconfirmed": "The room this chat goes to takes no messages now: another hub may have taken it over, and has not answered. "
+                          "Its owner can settle that on the Rooms page.",
+    "both_hold_it": "Two hubs hold the room this chat goes to. Its owner has to settle that on the Rooms page.",
     "call_budget_exhausted": "This chat has asked the other hub as often as it may within an hour. Try again later.",
     "called_too_often": "This chat has asked the other hub too often within a minute. Send your message again in a minute.",
     "kill_switch_engaged": "Nerva is stopped by its kill switch.",

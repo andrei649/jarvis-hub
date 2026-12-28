@@ -27,30 +27,49 @@ The address must be https, unless it is this same computer. On a home network wi
 
 ## One room on two hubs
 
-One hub *holds* a room: only there can anybody write in it. The other keeps a copy.
+One hub *holds* a room: only there can anybody write in it. The other keeps a copy. At no moment do both take messages,
+also when they cannot reach each other.
 
 - **Keep a copy.** With "keep a copy of the room" allowed, press **keep a copy here** on the other hub
   (`nerva rooms follow <link id>`). It is brought up to date twice a minute. The line beside the link says up to which
   message, and what is wrong when it cannot be. The room's approval floor comes with it: the copy never asks for less.
-- **Take it over.** When the hub that held the room is gone, open **Rooms → failover** on the other one, tick the box and
-  press **promote replica** (`nerva rooms promote <room id> --confirm`). From then on you write there. This needs "take the room
-  over when this hub is gone" in the invitation.
-- **When the first hub comes back** it is told at the next round. It stops writing in the room and gets what was said
-  meanwhile. Anything only it had is moved into a room of its own, named "… (only here)", so nothing said is lost.
-  If the two logs no longer have one message in common, everything it had of the room goes there.
-- **Give it back.** The same step on the first hub, after it has caught up.
+- **Take it over.** Open **Rooms → failover** on the other hub, tick the box and press **promote replica**
+  (`nerva rooms promote <room id> --confirm`). This needs "take the room over when this hub is gone" in the invitation, which one
+  hub at a time can have for a room.
+  - When the hub that holds the room answers, it lets go of it first, and you go on with everything that was said.
+  - When it does not answer, it may be off, or it may only be out of reach and still take messages. The hub in front of you cannot
+    tell. If it is switched off, say so with **the other hub is switched off, take it** (`--holder-off`), and you go on at once. Say
+    it only when it is true: it is the one way in which both could write.
+  - If you do not know, wait: see "a day of silence" below.
+- **When the first hub comes back** it takes no message in the room before it has heard from the other one, half a minute at
+  most. If the room was taken over, it becomes the copy and gets what was said meanwhile. Anything only it had is moved into a room
+  of its own, named "… (only here)", so nothing said is lost. If the two logs no longer have one message in common, everything it
+  had of the room goes there.
+- **Give it back.** The same step on the first hub. It waits for the next round of the other, half a minute at most, which lets
+  go first.
+- **A day of silence.** A hub that holds a room which another may take over keeps to this: when it has not heard from that hub for a
+  day, it takes no more messages in the room, and says so. From then on the other one may take it over without your word. Beside
+  the link, **may take over after** changes the day to ten minutes, an hour or a week (`nerva rooms follow <link id> --wait-hours 1`).
+  Short means that a room whose hub died is soon free; long means that a laptop may be away for as long without the room at home
+  coming to a stop. A longer time that was agreed before runs out first.
+- **Go on without the other hub.** When the room at home has stopped because the laptop is off, open **Rooms → failover** at home,
+  promote it there and say that the other hub is switched off. Revoking the laptop, or ending the copy there, frees the room as
+  soon as both have heard of it.
 - **A long absence.** A room keeps its newest messages, about 800. A copy that missed more goes on from the oldest one the
   holder still has.
 
-Every takeover has a number, one higher than the last, shown as *epoch*. A hub that asks with an older number is refused,
-so two hubs never both go on without noticing. If you did take the room over on both while they could not reach each
-other, each says so. Promote it once more on the one that should go on; what was written on the other is kept
-apart as above.
+Every takeover has a number, one higher than the last, shown as *epoch*. A hub that asks with an older number is refused.
+If you said on both hubs that the other is switched off while it was not, both stop as soon as they reach each other, and say so.
+Promote it once more on the one that should go on; what was written on the other is kept apart as above.
 
 | What the page says | What it means |
 |---|---|
 | the other hub does not answer | it is off or cannot be reached; the copy goes on by itself when it is back |
 | `copy_behind` | another hub took this room over and this copy lacks what was said there. Let it catch up first, or take it with what is here |
+| `holder_may_write` | the hub that holds the room does not answer and may still take messages. Wait as long as it says, or say that it is switched off |
+| `holder_unconfirmed` | this hub holds the room, but has not heard from the one that may take it over: since it was started, or for too long. It goes on by itself when that hub answers |
+| `handed_over` | this hub let go of the room for the other one. If that did not take it, it goes on here at the next round |
+| `stand_in_taken` | another hub may take this room over already. Revoke that one first |
 | `copy_only` | you allowed a copy and no more. Invite the hub again, or take it anyway if the first hub is gone for good |
 | `stale_epoch` | the room changed hands since you looked. Look again |
 | `epoch_regression`, `room_is_owner` | the page you pasted has an older number than this hub knows, or this hub holds the room and the number is no newer. It changes nothing |

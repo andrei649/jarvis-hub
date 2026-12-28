@@ -124,6 +124,8 @@ PERMISSION_WORDS = {
     "message": "write in this room and get an agent's answer", "sessions": "hand conversations over to this hub",
 }
 PERMISSIONS = tuple(PERMISSION_WORDS)
+#: H475: what a hub still says when its membership is over, so that the holder of the room need not wait for it.
+STOOD_DOWN = "room_stood_down"
 KERNEL_KIND = "room.remote_call"
 CALL_KIND = "roompeer.call"
 INVITE_KIND = "roompeer.invite"
@@ -506,7 +508,11 @@ _MEMBER_FIELDS = ("id", "room_id", "member_id", "member_hub", "claimed_hub", "pr
                   "confirm_task_id", "refused_reason", "copy")
 _LINK_FIELDS = ("id", "room_id", "room_name", "member_id", "target_hub", "target_url",
                 "membership_id", "epoch", "policy_digest", "expires_at", "status_expires_at",
-                "status", "label", "joined_at", "last_reason", "permissions", "follow", "copy", "chats")
+                "status", "label", "joined_at", "last_reason", "permissions", "follow", "copy", "chats", "wait_seconds")
+
+
+#: Refusals after which a link needs a new invitation.
+_ENDS_LINK = ("membership_revoked", "room_reauthorization_required", "room_gone")
 
 
 def _pick(rec: dict, fields) -> dict:
@@ -536,6 +542,9 @@ class RoomPeerService:
                  invite_ttl: float = INVITE_TTL, max_skew: float = MAX_SKEW) -> None:
         #: More that a member may ask for than its tools (``room_follow``): op → (permission, handler).
         self._offers: dict[str, tuple[str, Callable]] = {}
+        #: H475 (``room_follow``): a member's hub no longer stands in for the room; this hub is to stop doing so.
+        self.stands_down: Callable[[dict], None] | None = None
+        self.stand_down: Callable[[dict], bool] | None = None
         self._state = _StateStore(state_path)
         self._keys = _KeyStore(key_path)
         self._replay = _ReplayStore(_replay_path(state_path))
@@ -898,6 +907,7 @@ class RoomPeerService:
             raise RoomPeerError("unknown_room", 404)
         policy = self._norm_policy(tools, permissions, max_calls_per_hour)
         self._check_tools_offerable(policy["tools"])
+        self._one_stand_in(room_id, policy)
         from agents.core.a2a import is_lan_host, url_origin, validate_outbound_url
         from agents.core.autonomy.irreversible import card_title
 
@@ -987,6 +997,7 @@ class RoomPeerService:
             member = self._state.data["members"].get(membership_id)
             if member is None or member["status"] != "active":
                 raise RoomPeerError("unknown_member", 404)
+            self._one_stand_in(member["room_id"], policy, member)
             member["policy"] = policy
             self._drop_broker_token(membership_id)
             self._state.save()
@@ -1016,11 +1027,12 @@ class RoomPeerService:
             clash = any(m is not member and m["room_id"] == member["room_id"]
                         and m["member_id"] == member["member_id"] and m["status"] == "active"
                         for m in self._state.data["members"].values())
-            if clash:
+            second = "stand_in" in member["policy"]["permissions"] and self.stand_in_of(member["room_id"]) is not None
+            if clash or second:
+                reason = "member_id_in_use" if clash else "stand_in_taken"
                 member["status"] = "refused"
-                member["refused_reason"] = "member_id_in_use"
+                member["refused_reason"] = reason
                 self._state.save()
-                reason = "member_id_in_use"
             else:
                 member["status"] = "active"
                 member["confirmed_at"] = self._now()
@@ -1225,6 +1237,8 @@ class RoomPeerService:
             self._check_fresh(f"member:{member['id']}", nonce, ts)
             # authenticated: from here on the refusals name their reason
             ctx["authed"] = True
+            if path == PATH_CALL and self._says_farewell(raw):
+                return member, claims, {"op": STOOD_DOWN}
             if member["status"] == "pending_confirmation":
                 raise RoomPeerError("membership_pending_confirmation", 403)
             if member["status"] != "active":
@@ -1248,6 +1262,15 @@ class RoomPeerService:
             raise RoomPeerError("bad_body")
         return member, claims, body
 
+    @staticmethod
+    def _says_farewell(raw: bytes) -> bool:
+        """The one thing that is heard from a member whatever became of its grant: it only gives a right back."""
+        try:
+            body = json.loads(raw or b"{}")
+        except ValueError:
+            return False
+        return isinstance(body, dict) and body.get("op") == STOOD_DOWN
+
     def _peer_renew(self, member: dict, claims: dict) -> dict:
         self._take_ops_budget(member)
         with self._lock:
@@ -1259,6 +1282,10 @@ class RoomPeerService:
         return self._grant_answer(member, grant)
 
     async def _peer_call(self, member: dict, claims: dict, body: dict) -> tuple[int, dict]:
+        if body.get("op") == STOOD_DOWN:
+            if self.stands_down is not None:
+                self.stands_down(member)
+            return 200, {"ok": True}
         if int(claims.get("epoch", -1)) != self._epoch(member["room_id"]):
             raise RoomPeerError("room_epoch_stale", 403)
         op = body.get("op")
@@ -1314,6 +1341,18 @@ class RoomPeerService:
             return any(m.get("room_id") == room_id and m.get("status") == "active"
                        and "follow" in ((m.get("policy") or {}).get("permissions") or ())
                        for side in ("members", "links") for m in self._state.data[side].values())
+
+    def stand_in_of(self, room_id: str) -> dict | None:
+        """The one member whose hub may take the room over when this one is gone (H475)."""
+        with self._lock:
+            return next((m for m in self._state.data["members"].values() if m["room_id"] == room_id
+                         and m["status"] == "active" and "stand_in" in m["policy"]["permissions"]), None)
+
+    def _one_stand_in(self, room_id: str, policy: dict, member: dict | None = None) -> None:
+        """Two hubs that may both take a room over would both claim the same next number for it."""
+        other = self.stand_in_of(room_id) if "stand_in" in policy["permissions"] else None
+        if other is not None and other is not member:
+            raise RoomPeerError("stand_in_taken", 409)
 
     def admit_message(self, member: dict, size: int) -> None:
         """One message of the member's for an agent here: it counts as a call and crosses the kernel as one."""
@@ -1640,7 +1679,7 @@ class RoomPeerService:
                                               {"v": 1}, grant)
         if status != 200 or not answer.get("ok"):
             reason = answer.get("reason") or answer.get("error") or "renew_refused"
-            self._mark_link(link_id, reason)
+            await self._lose(link, grant, reason)
             self._record("roompeer.renew_refused", reason, link=link_id)
             return {"ok": False, "reason": reason}
         with self._lock:
@@ -1649,13 +1688,29 @@ class RoomPeerService:
         self._record("roompeer.renewed_link", link_id, epoch=answer.get("epoch"))
         return {"ok": True, "link": _pick(link, _LINK_FIELDS)}
 
+    async def _lose(self, link: dict, grant: str, reason: str) -> None:
+        """The other hub refused for this *reason*. When that ends the membership, this hub no longer stands in for the
+        room, and says so while it still has what to sign with."""
+        if reason in _ENDS_LINK:
+            await self._say_farewell(link, grant)
+        self._mark_link(link["id"], reason)
+
+    async def _say_farewell(self, link: dict, grant: str) -> None:
+        if self.stand_down is not None and self.stand_down(link):
+            await self._exchange(link["target_url"], PATH_CALL, link["target_key"], {"v": 1, "op": STOOD_DOWN}, grant)
+
+    async def part(self, link_id: str) -> None:
+        """This hub's owner ends the copy or the link: tell the other hub, when it can be reached."""
+        with contextlib.suppress(RoomPeerError):
+            await self._say_farewell(*self._link(link_id))
+
     def _mark_link(self, link_id: str, reason: str) -> None:
         with self._lock:
             link = self._state.data["links"].get(link_id)
             if link is None:
                 return
             link["last_reason"] = reason
-            if reason in ("membership_revoked", "room_reauthorization_required", "room_gone"):
+            if reason in _ENDS_LINK:
                 link["status"] = "revoked" if reason == "membership_revoked" else "needs_invitation"
                 self._keys.data["link_grants"].pop(link_id, None)
                 self._keys.save()
@@ -1691,9 +1746,11 @@ class RoomPeerService:
                 self._state.save()
 
     def note_link(self, link_id: str, *, follow: bool | None = None, copy: dict | None = None,
-                  chats: list[dict] | None = None) -> None:
-        """Keep with a link whether its room is copied here, how the copy stands, and the chats its hub answers."""
-        fields = {key: value for key, value in (("follow", follow), ("copy", copy), ("chats", chats)) if value is not None}
+                  chats: list[dict] | None = None, wait_seconds: int | None = None) -> None:
+        """Keep with a link whether its room is copied here, how the copy stands, how long the other hub must have been
+        silent before this one takes the room over (H475), and the chats its hub answers."""
+        fields = {key: value for key, value in (("follow", follow), ("copy", copy), ("chats", chats),
+                                                ("wait_seconds", wait_seconds)) if value is not None}
         with self._lock:
             link = self._state.data["links"].get(link_id)
             if link is not None and any(link.get(key) != value for key, value in fields.items()):
@@ -1720,7 +1777,7 @@ class RoomPeerService:
                 answer = renewed
             break
         if status in (401, 403, 410) and reason:
-            self._mark_link(link_id, reason)
+            await self._lose(link, grant, reason)
         if not quiet:
             self._record("roompeer.remote_call", label or op, link=link_id, status=status,
                          reason=reason, task_id=answer.get("task_id"))
