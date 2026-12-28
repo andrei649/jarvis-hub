@@ -7,6 +7,7 @@ import { render, screen, waitFor, fireEvent, cleanup, within } from '@testing-li
 import { SkillManagerPanel } from '../panels/skill-manager';
 import { SkillSwitchesPanel } from '../panels/skill-switches';
 import { CONSOLE_PANELS } from '../console-routes';
+import { parseHudRoute } from '../hud-routing';
 
 let calls, routes, hub, scope, skills, toolsets;
 const reply = (status, data) => ({ ok: status < 400, status, headers: new Headers(), json: async () => data, text: async () => JSON.stringify(data) });
@@ -80,6 +81,10 @@ describe('one hub for skills and tools — H204', () => {
     // Still off, and it is not asked for twice.
     await waitFor(() => expect(screen.getByLabelText('switch news on for Frigga').disabled).toBe(true));
     expect(screen.getByTestId('waiting-switch').textContent).toContain('switch on news for frigga');
+    // The button goes to that request on the Decisions page.
+    fireEvent.click(screen.getByRole('button', { name: 'open the approvals' }));
+    expect(parseHudRoute(location.pathname)).toMatchObject({ valid: true, panel: 'decision-inbox' });
+    expect(location.search).toBe('?card=7');
   });
 
   it('switches off for one agent at once, and asks again whose turn it is', async () => {

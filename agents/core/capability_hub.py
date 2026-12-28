@@ -285,6 +285,7 @@ def _skill_scope(orch: Any, name: str, offers: list) -> dict:
         token = visibility.bind_offer(offered)
         try:
             gate = loader.catalog_gate(skill, agent["id"], switches=switched)
+            untold = "" if gate or "skills_list" in offered else _untold(orch, loader, skill, agent["id"])
         finally:
             visibility.reset_offer(token)
         said: list[dict] = []
@@ -294,7 +295,9 @@ def _skill_scope(orch: Any, name: str, offers: list) -> dict:
             said = said or [{"why": "it stands in for a tool that this agent has", "tools": []}]
         elif gate:
             said = [{"why": _gate_words(skill, gate, agent["id"], switched), "tools": []}]
-        rows.append({**agent, "offered": "none" if gate else "all", "reasons": said})
+        elif untold:
+            said = [{"why": untold, "tools": []}]
+        rows.append({**agent, "offered": "none" if gate or untold else "all", "reasons": said})
     key = skill.name.casefold()
     essential = switches.is_essential(skill)
     off = not essential and key in {n.casefold() for n in switched[switches.GLOBAL_KEY]}
@@ -310,6 +313,25 @@ def _skill_scope(orch: Any, name: str, offers: list) -> dict:
             "tools": [{"name": tool, "available": tool in registered, "approval": registered.get(tool, False)}
                       for tool in tools],
             **_served(orch, groups, set(tools) & set(registered)), "agents": rows}
+
+
+def _untold(orch: Any, loader: Any, skill: Any, agent_id: str) -> str:
+    """Why an agent that cannot look skills up with a tool is not told of one that no gate holds
+    back, or "" when its prompt names it (``PromptBuilder.skills_prompt_context``)."""
+    from .skills.loader import INDEX_NAMES_ONLY
+
+    if not _setting(orch, "llm.skills_in_prompt", True):
+        return ("the prompt names no skill (llm.skills_in_prompt is off) and this agent has no tool that lists them; "
+                "a command you write still reaches it")
+    if any(row["skill"] == skill.name for row in loader.prompt_catalog(agent_id)):
+        return ""
+    label = loader._index_label(skill)
+    for line in loader.prompt_index(agent_id).split("\n"):
+        head, names_only, names = line.partition(INDEX_NAMES_ONLY)
+        rest = head.removeprefix(f"    - {label}")
+        if label in names.split(", ") if names_only else rest != head and (not rest or rest.startswith((": ", " (commands: "))):
+            return ""
+    return "the prompt leaves it out: it names only so many skills, and none whose text reads like an order to the model"
 
 
 def _gate_words(skill: Any, gate: str, agent_id: str, switched: dict) -> str:

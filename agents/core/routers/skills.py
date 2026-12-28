@@ -448,8 +448,11 @@ def switch_failure(exc: Exception, what: str) -> JSONResponse:
     from agents.core.kernel.flags import kernel_enabled
     from agents.core.permission_ledger import PermissionRequestError
     from agents.core.settings_db import SettingsUnreadable
+    from agents.core.skills.switch_approval import SourceChanged
 
     logger.warning("%s switch request failed", what, exc_info=exc)
+    if isinstance(exc, SourceChanged):
+        return JSONResponse({"error": str(exc), "reason": "source_changed"}, status_code=409)
     if isinstance(exc, PermissionRequestError) and not kernel_enabled():
         return JSONResponse({"error": f"switching a {what} on needs your approval, and approvals of this kind need "
                                       "the Action Kernel, which is off: set NERVA_ACTION_KERNEL=1 in the hub's "

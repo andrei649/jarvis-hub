@@ -5557,6 +5557,11 @@ export interface paths {
          *     switching each member would not. A member is a skill's name, or its path matched
          *     exactly as Hermes writes one (``bundles.find_member``); members that name no
          *     installed skill come back under ``missing``.
+         *
+         *     H204 — ``agent`` instead of ``channel`` switches for that agent only, with the same two
+         *     speeds: off at once, on by approval. ``skills`` names a list, which is switched as one
+         *     request; a name that is not installed comes back under ``missing``. ``unused_days`` with
+         *     such a list leaves on, and names under ``used_since``, a skill that was used meanwhile.
          */
         post: operations["switch_skill_api_skills_switch_post"];
         delete?: never;
@@ -18010,11 +18015,79 @@ export interface paths {
          * @description H147 — the installed toolsets: which of their tools this hub registered, which need an
          *     approval, and the settings, provider integrations, environment variables (set or not,
          *     never a value) and Console pages that configure each. ``wired`` is false when the hub
-         *     has no tool server, so nothing is available.
+         *     has no tool server, so nothing is available. H204: each says where it is switched off
+         *     (``enabled``, ``off_for``), null while ``switches_readable`` is false.
          */
         get: operations["tools_toolsets_api_tools_toolsets_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/capabilities/hub": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Capability Hub
+         * @description H204 — beside the lists of skills and toolsets: the switches that wait for the owner's
+         *     approval, the skills nobody used in ``unused_days`` days (null: not known), whether agents
+         *     may use tools at all, and the profile this hub runs.
+         */
+        get: operations["capability_hub_api_capabilities_hub_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/capabilities/hub/scope": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Capability Scope
+         * @description H204 — what one skill or toolset reaches: its tools, who serves them and what is still
+         *     to be set up, and for each agent whether a turn of ``view`` (the Inspector's views) is
+         *     offered it and why not. Read-only, asked of the code a turn runs.
+         */
+        get: operations["capability_scope_api_capabilities_hub_scope_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/capabilities/toolsets/switch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Switch Toolsets
+         * @description H204 — switch tool groups for every agent, or for ``agent`` only. Off counts from the
+         *     next tool call. On widens what a model may be offered, so it creates one exact approval
+         *     task (202) and changes nothing until that has run. It never adds a tool that the agent's
+         *     own list, the channel or the posture withholds.
+         */
+        post: operations["switch_toolsets_api_capabilities_toolsets_switch_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -29244,10 +29317,16 @@ export interface components {
             category?: string | null;
             /** Bundle */
             bundle?: string | null;
+            /** Skills */
+            skills?: string[] | null;
             /** Enabled */
             enabled: boolean;
             /** Channel */
             channel?: string | null;
+            /** Agent */
+            agent?: string | null;
+            /** Unused Days */
+            unused_days?: number | null;
         };
         /** SkillUpdatesBody */
         SkillUpdatesBody: {
@@ -29870,6 +29949,15 @@ export interface components {
             args?: {
                 [key: string]: unknown;
             };
+        };
+        /** ToolsetSwitchBody */
+        ToolsetSwitchBody: {
+            /** Toolsets */
+            toolsets: string[];
+            /** Enabled */
+            enabled: boolean;
+            /** Agent */
+            agent?: string | null;
         };
         /** TouchedCheckout */
         TouchedCheckout: {
@@ -59307,6 +59395,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    capability_hub_api_capabilities_hub_get: {
+        parameters: {
+            query?: {
+                unused_days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    capability_scope_api_capabilities_hub_scope_get: {
+        parameters: {
+            query: {
+                kind: "skill" | "toolset";
+                name: string;
+                view?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    switch_toolsets_api_capabilities_toolsets_switch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ToolsetSwitchBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -7,6 +7,7 @@
 import React, { useState } from 'react';
 import { Row, SaidLine, Tag, actA, arr, inpS, mono, note as noteS, notDone, useApi, type Said } from '../panel-kit';
 import { navigateHud } from '../hud-routing';
+import { openDecisionsCard } from '../docket/links';
 import { INSPECTOR_VIEWS, VIEW_LABELS } from './inspector';
 
 export const HUB_PATH = '/api/capabilities/hub';
@@ -110,7 +111,7 @@ export function WaitingSwitches({ rows }: { rows: any[] | null | undefined }) {
   return <>{(rows || []).map((w) => (
     <div key={w.task_id} data-testid="waiting-switch" style={{ ...META, color: 'var(--amber)', margin: '4px 0' }}>
       task {w.task_id} · {w.stale ? 'out of date: a switch changed since, so approving it does nothing. Ask again.' : 'waits for your approval'} · switch on {arr(w, 'names').join(', ')} for {w.agent || (w.channel ? `the channel ${w.channel}` : 'every agent')}{' '}
-      <button type="button" className="tool-btn" onClick={() => navigateHud('/v2/decisions')}>open the approvals</button>
+      <button type="button" className="tool-btn" onClick={() => openDecisionsCard(w.task_id)}>open the approvals</button>
     </div>
   ))}</>;
 }

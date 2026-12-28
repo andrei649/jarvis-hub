@@ -173,13 +173,18 @@ def _plan_toolsets(conn, ids: list[str], *, enabled: bool, agent: str) -> dict:
     return switches.plan_toolsets(ids, enabled=enabled, agent=agent, now=switches.toolsets_from_connection(conn))
 
 
+class SourceChanged(ValueError):
+    """A skill's files are not the ones this hub loaded, so no approval can stand for it."""
+
+
 def _target_record(skills: list) -> list[dict]:
     records = []
     for skill in sorted(skills, key=lambda item: item.name.casefold()):
         loaded = getattr(skill, "source_fingerprint", None)
         live = signing.source_snapshot(skill.path).fingerprint
         if not loaded or loaded != live:
-            raise ValueError(f"skill source changed or is unavailable: {skill.name}")
+            raise SourceChanged(f"the files of {skill.name} changed since this hub read them, so nothing was asked for: "
+                                "write /reload_skills in a chat, then try again")
         records.append({"name": skill.name, "path": str(skill.path.resolve()), "fingerprint": live})
     return records
 
