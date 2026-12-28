@@ -137,6 +137,7 @@ async def _render_answer(work, asked: bool = False):
     from agents.core.creative.export_render import ExportRefused
     from agents.core.creative.render_job import RenderJobs, off_the_loop
     from agents.core.session_access import kept_apart
+    from agents.core.vault import VaultError
 
     try:
         # H435: what the hub made is the owner's; a guest is not told whether it exists.
@@ -145,7 +146,7 @@ async def _render_answer(work, asked: bool = False):
         return nocache_json(await off_the_loop(lambda: work(RenderJobs.of(get_orch()))), status_code=202 if asked else 200)
     except ExportRefused as exc:
         return nocache_json({"error": exc.message, "reason": exc.code}, status_code=exc.status)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, VaultError) as exc:      # a lock that stays taken is a VaultError
         logger.warning("storyboard: the record or the queue failed (type=%s)", type(exc).__name__)
         return nocache_json({"error": "The renders cannot be read or written now. The hub's log has the cause.",
                              "reason": "store_unavailable"}, status_code=503)

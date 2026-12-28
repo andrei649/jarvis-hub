@@ -12,6 +12,7 @@ import io
 import json
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -278,6 +279,35 @@ def test_what_cannot_be_made_is_refused_by_name_before_any_card(studio, clips, m
     assert studio.client.get("/api/creative/render").json() == {"renders": []}
 
 
+async def test_a_stop_while_another_clip_is_open_does_not_stay_on_the_storyboard(studio, monkeypatch):
+    job = studio.ask({"prompt": "a red fox", "seconds": 5}, {"prompt": "a blue fox", "seconds": 5})
+    first, _second = studio.cards()
+    await studio.video.worker.apply_decision(first.id, "accept", decided_by="test owner")
+    with monkeypatch.context() as stopped:         # it came while the first clip was being made
+        stopped.setattr(render_job, "_check_open", lambda _kernel: (_ for _ in ()).throw(
+            render_job.ExportRefused("estop_engaged", "The emergency stop is on, so nothing is rendered.", 409)))
+        await studio.video.worker.tick()
+    going = studio.state(job)
+    assert [scene["state"] for scene in going["scenes"]] == ["ready", "waiting"]
+    assert going["state"] == "waiting_for_clips" and going["why"] == ""
+
+
+async def test_going_on_with_another_service_asks_for_the_shortest_clip_it_makes(studio, monkeypatch):
+    """Veo makes 6 seconds for a scene of 5. xAI makes 5, so 5 are ordered and paid."""
+    job = studio.ask({"prompt": "a red fox runs", "seconds": 5, "model": "veo3.1"})
+    [card] = studio.cards()
+    assert card.payload["video"]["body"]["billed_seconds"] == 6
+    await studio.answer("reject")
+    jobs = render_job.RenderJobs.of(studio.orch)
+    record = jobs._load(job["id"])
+    record["scenes"][0]["clip"]["model"] = ""
+    jobs._save(record)
+    monkeypatch.setenv("JARVIS_VIDEO_PROVIDER", "xai")
+    studio.go_on(job)
+    [card] = studio.cards()
+    assert card.payload["video"]["body"]["billed_seconds"] == 5 and card.payload["amount"] == pytest.approx(0.35)
+
+
 def test_a_clip_the_queue_refuses_takes_back_the_ones_asked_before_it(studio, monkeypatch):
     asked, submit = [], studio.video.runtime.submit
 
@@ -301,8 +331,24 @@ def test_the_same_storyboard_sent_twice_asks_once(studio):
     assert [job["id"] for job in studio.client.get("/api/creative/render").json()["renders"]] == [first["id"]]
 
 
+def test_the_same_storyboard_sent_at_the_same_moment_asks_once(studio):
+    scenes = [{"prompt": f"fox {number}", "seconds": 5} for number in (1, 2)]
+    together, answers = threading.Barrier(3), []
+
+    def send():
+        together.wait()
+        answers.append(render_job.RenderJobs.of(studio.orch).start({"title": "t", "scenes": [dict(scene) for scene in scenes]}))
+
+    threads = [threading.Thread(target=send) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len({answer["id"] for answer in answers}) == 1 and len(answers) == 3 and len(studio.cards()) == 2
+
+
 @pytest.mark.parametrize("provider, scenes", [
-    ("xai", ["text", "image", "reference"]), ("fal", ["text", "image"]), ("deepinfra", ["text"])])
+    ("xai", ["text", "image", "reference"]), ("fal", ["text", "image"]), ("deepinfra", ["text", "image"])])
 async def test_each_route_of_a_service_makes_a_clip_that_ends_up_in_the_video(studio, monkeypatch, provider, scenes):
     from agents.vendor.hermes_compat import video_clock
 
@@ -357,6 +403,7 @@ async def test_a_render_card_from_elsewhere_or_a_machines_yes_renders_nothing(st
 
 def test_every_surface_that_approves_shows_each_file(studio):
     from agents.cli.chat_prompts import media_lines
+    from agents.cli.nerva import cmd_approvals
     from agents.core.routers.autonomy import _review_media
 
     picture = studio.keep(_png("red"))
@@ -367,6 +414,10 @@ def test_every_surface_that_approves_shows_each_file(studio):
     said = "\n".join(media_lines({"kind": card.kind, "title": card.title, "payload": card.payload}))
     assert picture in said and picture in str(shown["effects"]) and shown["target"] == "this computer"
     assert "\u202e" not in said + card.title
+    listed, pending = [], [{"id": card.id, "kind": card.kind, "title": card.title, "payload": card.payload}]
+    hub = SimpleNamespace(get=lambda _path: {"pending": pending})
+    cmd_approvals(SimpleNamespace(action="list", json=False), SimpleNamespace(client=lambda: hub, say=listed.append))
+    assert picture in "\n".join(listed)
 
 
 async def test_the_hub_gives_the_render_card_its_maker_and_the_other_cards_none(studio):

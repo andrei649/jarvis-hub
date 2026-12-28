@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from agents.core.creative import video_renderer
 from agents.core.creative.video_pipeline import TRANSITIONS, build_video_plan
 from agents.core.creative.video_renderer import VideoRenderError, render_video_plan_local
 
@@ -46,6 +47,12 @@ def colour_at(path: Path, seconds: float) -> tuple[int, int, int]:
                           "-frames:v", "1", "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
                          check=True, capture_output=True).stdout
     return tuple(raw[:3])
+
+
+def loudness(path: Path, start: float, seconds: float) -> float:
+    said = subprocess.run([shutil.which("ffmpeg"), "-hide_banner", "-ss", str(start), "-t", str(seconds), "-i", str(path), "-vn",
+                           "-af", "volumedetect", "-f", "null", "-"], check=True, capture_output=True, text=True).stderr
+    return float(said.split("mean_volume:")[1].split("dB")[0])
 
 
 def render(media: Path, scenes: list[dict], **more) -> tuple[dict, Path]:
@@ -114,3 +121,21 @@ def test_the_sound_of_a_clip_is_kept_next_to_a_silent_picture(tmp_path):
     found = probe(out)
     assert sorted(found["streams"]) == ["audio", "video"] and receipt["sound"] is True
     assert found["seconds"] == pytest.approx(2.5, abs=0.15)
+
+
+def test_the_sound_of_later_clips_does_not_bring_their_pictures_into_memory(tmp_path, monkeypatch):
+    """``acrossfade`` reads ahead. When it read the picture's own input, twelve clips of 5 s took 2.5 GB."""
+    commands, build = [], video_renderer._build_ffmpeg_command
+    monkeypatch.setattr(video_renderer, "_build_ffmpeg_command", lambda *args, **more: commands.append(build(*args, **more)) or commands[-1])
+    loud = clip(tmp_path / "a.mp4", "red", 2, tone=True)
+    receipt, out = render(tmp_path, [{"source": loud, "seconds": 2}, {"source": clip(tmp_path / "b.mp4", "blue", 2), "seconds": 2, "transition": "fade"},
+                                     {"source": loud, "seconds": 2, "transition": "fade"}])
+    [command] = commands
+    inputs = [at for at, word in enumerate(command) if word == "-i"]
+    assert [command[at + 1] for at in inputs] == [loud, str(tmp_path / "b.mp4"), loud, loud, loud]
+    graph = command[command.index("-filter_complex") + 1]
+    assert "[3:a:0]" in graph and "[4:a:0]" in graph and "[0:a" not in graph and "[2:a" not in graph
+    assert command[:inputs[3]].count("-vn") == 1 and command[:inputs[4]].count("-vn") == 2       # the sound's own inputs
+    # The first and the last clip are heard and the one between them is silent.
+    quiet, heard = loudness(out, 1.9, 0.2), [loudness(out, 0.3, 0.4), loudness(out, 3.4, 0.4)]
+    assert receipt["sound"] is True and min(heard) > -40 and quiet < min(heard)

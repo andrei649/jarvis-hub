@@ -450,6 +450,7 @@ class RenderJobs:
         """Check every clip that has to be made, and say what each can cost, before the first is asked for."""
         for index in wanted:
             scene = job["scenes"][index]
+            scene["clip"].pop("duration", None)     # the length that an earlier service was asked for
             try:
                 if self.videos is None:
                     raise _Declined("no_video_provider", "")
@@ -495,15 +496,17 @@ class RenderJobs:
             wanted = [index for index, scene in enumerate(job["scenes"]) if scene["clip"]]
             self._price_clips(job, wanted)
             self._save(job)
-        with self._lock(job["id"]):
-            try:
-                for index in wanted:
-                    self._ask_clip(job, index)
-                self._ask_render(job)
-            except ExportRefused:
-                self._take_back(job)
-                raise
-            return self.view(job)
+            # Still under the first lock: until its cards are there, the same storyboard sent at the
+            # same moment would not see that this one asks for them.
+            with self._lock(job["id"]):
+                try:
+                    for index in wanted:
+                        self._ask_clip(job, index)
+                    self._ask_render(job)
+                except ExportRefused:
+                    self._take_back(job)
+                    raise
+                return self.view(job)
 
     def _take_back(self, job: dict) -> None:
         """One clip was refused after others were asked for: none of them is paid for nothing."""
@@ -578,6 +581,8 @@ class RenderJobs:
                     if scene["task_id"] == task.id and not scene["source"]:
                         scene["source"] = {"id": media}
                 self._save(job)
+                if not self._settle(job):
+                    return                  # another clip is still open, so nothing can hinder the render yet
                 try:
                     self._open()
                     self._ask_render(job)

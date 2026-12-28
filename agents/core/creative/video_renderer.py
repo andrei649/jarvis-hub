@@ -383,8 +383,17 @@ def _build_ffmpeg_command(
     filter_parts: list[str] = []
     post_filters = _effect_filters(effects_plan)
     sound = any(sc.get("sound") for sc in scenes)
+    for sc in scenes:
+        # One thread each: every decoder thread holds pictures of its own, and all inputs are open at once.
+        cmd.extend(["-threads", "1", *LOCAL_INPUT, "-i", sc["resolved_source"]])
+    # The sound is read from inputs of its own. ``acrossfade`` asks for the sound of later clips early,
+    # and from a shared input their pictures would come along and wait in memory (gigabytes at 720p).
+    heard: dict[int, int] = {}
     for idx, sc in enumerate(scenes):
-        cmd.extend([*LOCAL_INPUT, "-i", sc["resolved_source"]])
+        if sc.get("sound"):
+            heard[idx] = len(scenes) + len(heard)
+            cmd.extend(["-vn", *LOCAL_INPUT, "-i", sc["resolved_source"]])
+    for idx in range(len(scenes)):
         count = frames[idx][0]
         chain = [
             "setpts=PTS-STARTPTS",
@@ -404,8 +413,8 @@ def _build_ffmpeg_command(
         ]
         filter_parts.append(f"[{idx}:v]{','.join(chain)}[v{idx}]")
         if sound:
-            source = f"[{idx}:a:0]" if sc.get("sound") else f"anullsrc=r={_SOUND_RATE}:cl=stereo,"
-            tempo = [*_sound_filters(_speed(effects_plan))] if sc.get("sound") else []
+            source = f"[{heard[idx]}:a:0]" if idx in heard else f"anullsrc=r={_SOUND_RATE}:cl=stereo,"
+            tempo = [*_sound_filters(_speed(effects_plan))] if idx in heard else []
             filter_parts.append(source + ",".join([
                 *tempo, f"aresample={_SOUND_RATE}", "aformat=sample_fmts=fltp:channel_layouts=stereo",
                 "apad", f"atrim=duration={count / fps:.6f}", "asetpts=PTS-STARTPTS"]) + f"[a{idx}]")

@@ -4293,6 +4293,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/creative/render": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Creative Renders
+         * @description The newest storyboard renders with their state.
+         */
+        get: operations["creative_renders_api_creative_render_get"];
+        put?: never;
+        /**
+         * Creative Render
+         * @description Check a storyboard and ask for the clips it still needs, or for its render.
+         */
+        post: operations["creative_render_api_creative_render_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/creative/render/{render_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Creative Render State
+         * @description One storyboard render: its scenes, what each waits for, its cost and its video.
+         */
+        get: operations["creative_render_state_api_creative_render__render_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/creative/render/{render_id}/continue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Creative Render Continue
+         * @description Ask again for the clips and the render that were declined, failed or never asked for.
+         */
+        post: operations["creative_render_continue_api_creative_render__render_id__continue_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/creative/publish/checklist": {
         parameters: {
             query?: never;
@@ -29809,6 +29873,74 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** RenderBody */
+        RenderBody: {
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Aspect
+             * @default 16:9
+             * @enum {string}
+             */
+            aspect: "16:9" | "9:16" | "1:1";
+            /** Scenes */
+            scenes: components["schemas"]["RenderSceneBody"][];
+            /**
+             * Base Lang
+             * @default en
+             */
+            base_lang: string;
+            /** Target Langs */
+            target_langs?: string[];
+        };
+        /**
+         * RenderSceneBody
+         * @description A scene with what it shows: something of the media catalog, or the words for a new clip.
+         */
+        RenderSceneBody: {
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /** Seconds */
+            seconds: number;
+            /**
+             * Caption
+             * @default
+             */
+            caption: string;
+            /**
+             * Transition
+             * @default
+             */
+            transition: string;
+            /**
+             * Source
+             * @default
+             */
+            source: string;
+            /**
+             * Prompt
+             * @default
+             */
+            prompt: string;
+            /**
+             * Image
+             * @default
+             */
+            image: string;
+            /** References */
+            references?: string[];
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+        };
         /** ReplyAttachment */
         ReplyAttachment: {
             /** Id */
@@ -39794,6 +39926,135 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    creative_renders_api_creative_render_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    creative_render_api_creative_render_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenderBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Checked; its clips, or the render itself, wait for the owner's yes */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    creative_render_state_api_creative_render__render_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                render_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    creative_render_continue_api_creative_render__render_id__continue_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                render_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description What was declined, failed or not asked for waits for the owner's yes again */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
