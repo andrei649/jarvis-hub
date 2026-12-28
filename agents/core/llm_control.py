@@ -17,9 +17,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar
+from contextlib import nullcontext
 from typing import Optional
 
 from .action_origin import DEFAULT_ACTION_ORIGIN, current_action_origin
@@ -28,6 +26,7 @@ from .autonomy.remediation import HOST_CONTROL_CONTRACT, HOST_CONTROL_CONTRACT_K
 from .kernel import Action, Verdict, kernel_enabled
 from .kernel.binding import make_action_kernel
 from .kernel.unattended import through_door
+from .llm.own_words import _own_words, written_by_a_person  # noqa: F401 — its callers import it from here
 from .security.types import SecurityEvent, SecurityEventType
 
 logger = logging.getLogger("jarvis.llm_control")
@@ -122,22 +121,6 @@ def wire_local_models(orch) -> None:
             capacity=capacity))
     except Exception:
         logger.warning("model_manager attach failed — residency tracking off", exc_info=True)
-
-
-#: What a person wrote of the prompt the hub is about to run: one entry, taken by the first turn.
-_own_words: ContextVar[list[str] | None] = ContextVar("llm_control_own_words", default=None)
-
-
-@contextmanager
-def written_by_a_person(words: str) -> Iterator[None]:
-    """The hub puts the prompt of the turn run inside together itself, and only *words* of it are a
-    person's. The rest (another agent's answer, "Start LM Studio and try again" in a failure, a
-    note, the lines of a room) is never read as a command to start or load a model."""
-    token = _own_words.set([words])
-    try:
-        yield
-    finally:
-        _own_words.reset(token)
 
 
 def own_words(text: str) -> str:

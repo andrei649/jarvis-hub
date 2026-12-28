@@ -15,7 +15,7 @@ from collections import deque
 from typing import TYPE_CHECKING
 
 from ..llm import local_turn
-from ..llm_control import written_by_a_person
+from ..llm.own_words import written_by_a_person
 from ..memory import local_hold
 from ..turn_runtime import TURN_CAPACITY_REPLY, not_answered, place
 from .pipeline import Pipeline, WorkflowStep
