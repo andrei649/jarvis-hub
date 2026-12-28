@@ -5,14 +5,28 @@ tests/test_h426_off_turn_persistence.py, tests/test_h443_untrusted_proposals_rev
 tests/test_learning_state_and_phone_mic.py."""
 import asyncio
 import json
+import threading
+from contextlib import suppress
 from types import SimpleNamespace
 
 import pytest
 
 from agents.core.commands import Principal, build_default_registry
+from agents.core.llm.auxiliary_routes import _busy
+from tests.reply_hub import until
 from tests.test_h084_mcp_saved_command import _clear_proposals, _manager, _nonce  # noqa: F401
 from tests.test_h208_selected_model_proof import BASE, FIRST, choose, clean, cloud, cloud_mode, save  # noqa: F401
-from tests.test_h276_endpoint_switch import Provider, _Handler, activate, add, hub, providers, turn  # noqa: F401
+from tests.test_h261_task_routes import desk  # noqa: F401
+from tests.test_h276_endpoint_switch import (  # noqa: F401
+    AGENT,
+    Provider,
+    _Handler,
+    activate,
+    add,
+    hub,
+    providers,
+    turn,
+)
 from tests.test_settings_db import temp_db  # noqa: F401
 
 OWNER = Principal(channel="web", sender="owner", admin=True)
@@ -26,6 +40,19 @@ class _Studio(_Handler):
 
     def _send(self, payload):
         if self.command == "POST" and getattr(self.server, "slow", False):
+            if self.server.begun is not None:                # the head of the answer goes out first
+                data = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data[:20])
+                self.wfile.flush()
+                self.server.begun.set()
+                self.server.release.wait(20)
+                with suppress(OSError):
+                    self.wfile.write(data[20:])
+                return
             self.server.release.wait(20)
         if self.command != "POST" or not self.server.seen[-1].body.get("stream"):
             return super()._send(payload)
@@ -38,12 +65,16 @@ class _Studio(_Handler):
         self.wfile.write(data)
 
 
-async def _saved_during_a_reply(hub, server, path, body):  # noqa: F811
+async def _saved_during_a_reply(hub, server, path, body, *, begun=False):  # noqa: F811
     server.RequestHandlerClass, server.slow = _Studio, True
+    server.begun = threading.Event() if begun else None
     server.entered.clear()
     writing = asyncio.create_task(turn(hub, path))
     try:
-        assert await asyncio.to_thread(server.entered.wait, 15), "the model was not asked"
+        assert await asyncio.to_thread((server.begun or server.entered).wait, 15), "the model was not asked"
+        if begun:                                            # until its head was read on this side
+            old = hub.orch.llm_router._compatible_backend.client
+            await until(lambda: len(old._transport._streams))
         saved = await hub.app.put("/api/admin/settings/llm", json={"values": body})
         assert saved.status_code == 200 and saved.json()["applied"] == "now", saved.text
     finally:
@@ -71,6 +102,31 @@ async def test_a_model_setting_saved_while_the_local_model_answers_does_not_cut_
         server.stop()
 
 
+@pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
+async def test_a_model_setting_saved_while_the_local_model_uses_a_tool_does_not_cut_the_answer(hub, path):  # noqa: F811
+    from agents.core.agent_runtime import AgentToolRuntime
+    from agents.core.tool_rpc import ToolRPCServer
+
+    server, rpc, saved = Provider("lm-studio"), ToolRPCServer(), []
+    server.calls = [{"id": "call-1", "type": "function", "function": {"name": "stamp", "arguments": "{}"}}]
+
+    async def stamp(_args):
+        server.calls = None
+        answer = await hub.app.put("/api/admin/settings/llm", json={"values": {"claude_model": "claude-haiku-4-5"}})
+        saved.append(answer.json()["applied"])
+        return {"receipt": "one-stamp"}
+
+    rpc.register_tool("stamp", stamp, description="Make one stamp.", input_schema={"type": "object"})
+    try:
+        assert (await hub.app.put(f"{BASE}/local", json={"lm_studio_url": server.url})).status_code == 200
+        cloud_mode(hub, "never")
+        hub.orch.agents[AGENT].tool_runtime = AgentToolRuntime(rpc, enabled=lambda: True)
+        said = await turn(hub, path)
+        assert saved == ["now"] and said["reply" if path == "/chat" else "text"].startswith(server.reply), said
+    finally:
+        server.stop()
+
+
 async def test_a_model_setting_saved_while_a_chosen_provider_answers_does_not_cut_the_answer(hub, cloud):  # noqa: F811
     await save(hub, "model.openrouter", FIRST)
     await choose(hub, "openrouter")
@@ -78,11 +134,32 @@ async def test_a_model_setting_saved_while_a_chosen_provider_answers_does_not_cu
     assert said.startswith(cloud.reply), said
 
 
-async def test_a_model_setting_saved_while_your_own_endpoint_answers_does_not_cut_the_answer(hub, providers):  # noqa: F811
+@pytest.mark.parametrize("begun", [False, True])
+async def test_a_model_setting_saved_while_your_own_endpoint_answers_does_not_cut_the_answer(hub, providers, begun):  # noqa: F811
     await add(hub, providers["alpha"])
     await activate(hub, "alpha")
-    said = await _saved_during_a_reply(hub, providers["alpha"], "/chat", {"claude_model": "claude-haiku-4-5"})
+    old = hub.orch.llm_router._compatible_backend
+    said = await _saved_during_a_reply(
+        hub, providers["alpha"], "/chat", {"claude_model": "claude-haiku-4-5"}, begun=begun)
     assert said.startswith(providers["alpha"].reply), said
+    assert not _busy(old.client), "nothing holds the old connection open after the answer"
+    await activate(hub, "alpha")                             # nor the owner's next choice back
+
+
+async def test_a_new_detection_leaves_an_answer_of_the_chatgpt_plan_alone(desk):  # noqa: F811
+    from agents.core.llm.chatgpt_plan import ChatGPTPlanBackend
+
+    plan = desk.router._compatible_backend = ChatGPTPlanBackend("first", "one")
+    reading = SimpleNamespace(is_idle=lambda: False, is_closed=lambda: False)
+    plan.client._transport.inner = SimpleNamespace(_pool=SimpleNamespace(connections=[reading]), aclose=_nothing)
+    await desk.router.detect()
+    assert desk.router._compatible_backend is not plan and not plan.client.is_closed and _busy(plan.client)
+    await desk.router.aclose()
+    assert plan.client.is_closed
+
+
+async def _nothing():
+    pass
 
 
 # ── a note for the hub at the end of a plan ──────────────────────────────────

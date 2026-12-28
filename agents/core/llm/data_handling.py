@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import time
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -254,7 +255,21 @@ def _provider(router, backend):
                 return backend, get_profile(provider)
             except KeyError:
                 break
+    replaced = getattr(router, "_replaced_local", None)
+    if isinstance(replaced, weakref.WeakKeyDictionary) and backend in replaced:
+        return backend, get_profile(replaced[backend])
     raise ValueError("routed backend provider is unknown")
+
+
+def note_replaced(router, backend):
+    """A local adapter that *router* takes out of use keeps its provider: a reply that began on it
+    asks it again after a tool. A cloud adapter's is forgotten, and its next request refused."""
+    try:
+        backend, profile = _provider(router, backend)
+        if profile.id in ("lm-studio", "ollama"):
+            router.__dict__.setdefault("_replaced_local", weakref.WeakKeyDictionary())[backend] = profile.id
+    except (TypeError, ValueError):
+        pass                                # nothing to remember: it stays unknown, and refused
 
 
 def _ack_map(raw):

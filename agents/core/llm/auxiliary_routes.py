@@ -346,8 +346,11 @@ _RETIRE_CHECK = 30.0
 def _busy(client) -> bool:
     """Whether a request of *client* is under way (an answer still being read counts)."""
     transports = [getattr(client, "_transport", None), *getattr(client, "_mounts", {}).values()]
+    transports += [inner for one in transports if (inner := getattr(one, "inner", None)) is not None]
     connections = [one for transport in transports
                    for one in getattr(getattr(transport, "_pool", None), "connections", ())]
+    if any(not body.closed for transport in transports for body in getattr(transport, "_streams", ())):
+        return True                               # a chosen provider's answer has a connection of its own
     return any(not (one.is_idle() or one.is_closed()) for one in connections)
 
 
@@ -355,8 +358,8 @@ def retire(router, backend) -> bool:
     """Take a replaced adapter out of use without cutting off what still runs on it (H372): it
     is closed once it has been idle for a while, or with the router. False when that cannot be
     arranged (no loop, no client), so that the caller closes it."""
-    client = getattr(backend, "client", None)
     try:
+        client = getattr(backend, "client", None)             # a signed provider's proves itself first
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return False

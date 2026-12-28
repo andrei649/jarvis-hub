@@ -369,7 +369,10 @@ class LLMRouter:
         """Take *backend* out of use: a reply that is being written over it goes on to its end, and its
         connections are closed once they were idle for a while (``auxiliary_routes.retire``)."""
         from .auxiliary_routes import retire
+        from .data_handling import note_replaced
 
+        if backend is not None:
+            note_replaced(self, backend)
         if backend is not None and not retire(self, backend):
             await self._close_backend(backend)
 

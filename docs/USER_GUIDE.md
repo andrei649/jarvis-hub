@@ -220,8 +220,9 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   terminal, a restored backup) is in use within half a minute; until then the line says what the
   settings choose and what still runs, and a test message is not called "proven". Nerva connects
   to its model servers anew for what comes next. A reply that your local model is writing just then
-  goes on to its end. One from an endpoint you added yourself can stop with an error when it still has
-  to use a tool; send that message again. The local line also says when your server
+  goes on to its end, also when it uses tools. One from Gemini, Claude, or an endpoint or provider you
+  added yourself goes on too, but can stop with an error when it still has to use a tool; send that
+  message again. The local line also says when your server
   does not list the model you chose (load it there, then save it again), or when another one was
   loaded since; "use … now" goes back to yours.
 - **Accounts.** "connect" opens the provider's own page in your browser, and the line changes by

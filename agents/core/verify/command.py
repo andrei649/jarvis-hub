@@ -96,6 +96,7 @@ def _status_text(root: Path, facts, recipe, source: str) -> str:
     last = state.get("evidence") or {}
     summary = state["status"]
     if last:
+        note_outside_words()           # H443: a command that ran there, whoever wrote it
         when = owner_clock.shown(last["created_at"])
         summary += f" — last `{last['canonical']}` {last['status']} ({ended(last)}, {when})"
     lines.append(f"Evidence: {summary}")

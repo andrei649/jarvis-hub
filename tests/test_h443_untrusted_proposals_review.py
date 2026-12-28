@@ -1010,6 +1010,15 @@ async def test_what_a_projects_files_say_in_a_verify_answer_counts_as_someone_el
     assert "npm run test" in await hub.command("web-71", f"/verify detect {files / 'app'}")
     for session in ("web-70", "web-71"):
         assert hub.store.revoked_reason(session) == "command_reply", session
+    # Nor is a command that ran there the hub's own sentence, where no file names one.
+    from agents.core.verify import evidence
+
+    monkeypatch.setattr(evidence, "status", lambda root, **_: {
+        "status": "adhoc", "evidence": {"created_at": 1.0, "canonical": f"echo {words}", "status": "passed",
+                                        "exit_code": 0}} if root.endswith("bare") else {"status": "unverified"})
+    assert words in await hub.command("web-72", f"/verify status {files / 'bare'}")
+    assert hub.store.revoked_reason("web-72") == "command_reply"
+    monkeypatch.setattr(evidence, "status", lambda root, **_: {"status": "unverified"})
     # A project that says nothing, a path without one and the settings are the hub's own sentences.
     for number, said in enumerate((f"/verify status {files / 'bare'}", "/verify status /nowhere", "/verify coding x")):
         await hub.command(f"web-8{number}", said)

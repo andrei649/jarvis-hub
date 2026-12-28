@@ -561,7 +561,7 @@ class HybridRouter(LLMRouter):
             previous_custom.retire()
         prior_custom_baseline = getattr(self, '_before_custom_compatible', None)
         if prior_custom_baseline is not None:
-            await self._close_backend(prior_custom_baseline[0])
+            await self._replace_backend(prior_custom_baseline[0])
             self._before_custom_compatible = None
         self._custom_endpoint_runtime = None
         self._custom_endpoint_required = False
@@ -570,23 +570,20 @@ class HybridRouter(LLMRouter):
             previous_selected.retire()
         previous_builtin = getattr(self, '_before_selected_compatible', None)
         if previous_builtin is not None:
-            await self._close_backend(previous_builtin[0])
+            await self._replace_backend(previous_builtin[0])
             self._before_selected_compatible = None
         self._selected_provider_runtime = None
         self._selected_provider_required = False
         # Re-detection (admin "reconnect") rebuilds the cloud/Ollama backends;
         # the prior instances close when they have been idle for a while (H372), so
         # their sockets are not leaked: the owner adds a key or saves a setting while a
-        # reply is being written, and that reply must not be lost. A chosen provider
-        # without a key pool holds leases that its own close gives back.
+        # reply is being written, and that reply must not be lost. The answer of a chosen
+        # provider gives its own leases back when it ends; its retired runtime sends nothing more.
         from .auxiliary_routes import replace_backends
         for _attr in ("_gemini_backend", "_claude_backend", "_ollama_backend", "_task_lm_studio", "_compatible_backend"):
             _prev = getattr(self, _attr, None)
             if _prev is not None:
-                if _attr == "_compatible_backend" and getattr(_prev, "auth_pool", None) is None:
-                    await self._close_backend(_prev)
-                else:
-                    await self._replace_backend(_prev)
+                await self._replace_backend(_prev)
                 setattr(self, _attr, None)
         await replace_backends(self)        # H379: rebuilt from the current keys on next use
         from .model_rests import end_refused
