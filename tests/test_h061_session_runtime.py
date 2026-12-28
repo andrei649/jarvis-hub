@@ -153,7 +153,9 @@ async def test_a_burst_of_chats_never_runs_more_turns_than_the_cap_and_every_one
 
     assert replies == [f"answer to slow {n}" for n in range(1, 6)]
     assert agent.peak == 2
-    assert agent.asked() == [f"slow {n}" for n in range(1, 6)]        # first come, first served
+    # First come, first served. Two turns run at once, so the two may reach the agent either way round.
+    order = [int(prompt.split()[1]) for prompt in agent.asked()]
+    assert sorted(order) == list(range(1, 6)) and all(abs(place - n) <= 1 for place, n in enumerate(order, 1)), order
     assert hub.turn_slots()["running"] == 0
 
 

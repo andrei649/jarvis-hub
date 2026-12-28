@@ -213,6 +213,7 @@ class _Read:
 
     ok = True
     cut = False
+    notes: tuple = ()           # what of a file was not read: the sender is told before the answer
 
     @staticmethod
     def to_dict() -> dict:
