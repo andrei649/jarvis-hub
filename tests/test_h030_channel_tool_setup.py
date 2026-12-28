@@ -468,7 +468,7 @@ async def test_an_entry_whose_switch_is_off_names_the_switch(tmp_path, monkeypat
     monkeypatch.setenv("JARVIS_VIDEO_ANALYSIS", "0")
     o = _orch(tmp_path, listed=["@voice", "video_analyze", "time"])
     tools = await _look(o)
-    assert tools["channel_unmatched"] == ["@voice", "video_analyze"]
+    assert tools["channel_unmatched"] == ["video_analyze"]      # @voice still reaches text_to_speech (H524)
     assert "JARVIS_MEDIA_DIRECTOR=1" in tools["setup"]["speak"]
     assert "JARVIS_VIDEO_ANALYSIS=1" in tools["setup"]["video_analyze"]
 

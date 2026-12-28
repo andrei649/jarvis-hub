@@ -1799,9 +1799,12 @@ class ToolRPCServer:
         schema = spec["input_schema"] if isinstance(spec["input_schema"], Mapping) else {}
         declared = schema.get("properties") if isinstance(schema.get("properties"), Mapping) else {}
         required = schema.get("required") if isinstance(schema.get("required"), (list, tuple)) else ()
+        # Only what the caller sent is judged: a preflight adds its own defaults (an empty list of
+        # references), and an optional list that is sent empty says nothing either.
+        sent = {key: value for key, value in args.items() if key in asked and (value != [] or key in required)}
         return problem({"properties": dict.fromkeys(declared), "required": required,
                         "additionalProperties": schema.get("additionalProperties")}, asked) or problem(
-            {"properties": declared, "required": [key for key in required if key in args]}, args,
+            {"properties": declared, "required": [key for key in required if key in sent]}, sent,
             patterns=not self._is_mcp(name, spec))
 
     def _run_preflight(self, spec: dict, args: dict, name: str):

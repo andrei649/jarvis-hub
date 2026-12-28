@@ -287,7 +287,7 @@ def test_an_invitation_with_many_tools_fits_its_card_and_lists_them_all(hub):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool, args", [
     ("a2a_call", {"agent": "alpha", "message": "hi"}),
-    ("a2a_orchestrate", {"goal": "hi", "message": "hi", "capability": "research"}),
+    ("a2a_orchestrate", {"message": "hi", "capability": "research"}),
     ("channel_send", {"channel": "#dev", "text": "the build is green"}),
     (MCP_TOOL, {"to": "x", "ratio": 0.5}),
 ])

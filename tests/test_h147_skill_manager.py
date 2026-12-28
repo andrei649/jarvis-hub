@@ -656,9 +656,10 @@ def test_the_toolsets_say_what_is_available_and_where_each_is_configured(hub, mo
     rows = {row["id"]: row for row in answer["toolsets"]}
     assert set(rows) == set(job_toolsets.CATALOG)
     assert rows["web"]["available"] is True and rows["web"]["integrations"] == "search"
-    assert rows["voice"]["tools"] == [{"name": "speak", "available": True, "approval": True}]
+    assert rows["voice"]["tools"] == [{"name": "speak", "available": True, "approval": True},
+                                      {"name": "text_to_speech", "available": False, "approval": False}]
     assert rows["terminal"]["available"] is False
-    from agents.core.env_config import HUB_ENV_SUFFIXES
+    from agents.core.env_config import other_spelling
 
     console = (ROOT / "frontend" / "src" / "console-routes.ts").read_text(encoding="utf-8")
     assert {v["name"]: v["set"] for v in rows["terminal"]["env"]}["NERVA_TERMINAL_LOCAL_ROOTS"] is True
@@ -667,7 +668,7 @@ def test_the_toolsets_say_what_is_available_and_where_each_is_configured(hub, mo
         assert row["label"] and row["about"]
         # Each names real settings, variables and Console pages, so the drawer never points nowhere.
         assert all((s["category"], s["key"]) in settings_db._SPEC for s in row["settings"])
-        assert all(v["name"].removeprefix("NERVA_") in HUB_ENV_SUFFIXES for v in row["env"])
+        assert all(other_spelling(v["name"]) for v in row["env"]), row["id"]   # a suffix or a family such as VLM_
         assert all(f'{{"id": "{page}"' in console for page in row["pages"])
     del hub.orch.tool_rpc
     down = hub.http.get(TOOLSETS, headers=ADMIN).json()

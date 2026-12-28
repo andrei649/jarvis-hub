@@ -1911,6 +1911,11 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
     from agents.core.skills.tools import VIEW_SCHEMA as SKILL_VIEW_SCHEMA
     from agents.core.todo_tool import DESCRIPTION as TODO_DESCRIPTION
     from agents.core.todo_tool import INPUT_SCHEMA as TODO_SCHEMA
+    from agents.core.voice.clip_tool import DESCRIPTION as CLIP_DESCRIPTION
+    from agents.core.voice.clip_tool import INPUT_SCHEMA as CLIP_SCHEMA
+    from agents.core.vision_tool import CAPABILITY_ID as VISION_CAPABILITY
+    from agents.core.vision_tool import DESCRIPTION as VISION_DESCRIPTION
+    from agents.core.vision_tool import INPUT_SCHEMA as VISION_SCHEMA
 
     wired_tools = orch.tool_rpc.tools()
     kanban_tools = [tool for tool in wired_tools if tool["name"].startswith("kanban_")]
@@ -2146,6 +2151,13 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             "capability_id": "tool:terminal_run",
         },
         {
+            "name": "text_to_speech",
+            "gated": False,
+            "description": CLIP_DESCRIPTION,
+            "input_schema": CLIP_SCHEMA,
+            "capability_id": "tool:text_to_speech",
+        },
+        {
             "name": "time",
             "gated": False,
             "description": "Return the current Unix timestamp.",
@@ -2172,6 +2184,14 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
                            "Every call is refused.",
             "input_schema": {**VIDEO_INPUT_SCHEMA, "properties": {"prompt": VIDEO_INPUT_SCHEMA["properties"]["prompt"]}},
             "capability_id": "tool:video_generate",
+        },
+        {
+            "name": "vision_analyze",
+            "gated": False,
+            "description": VISION_DESCRIPTION,
+            "input_schema": VISION_SCHEMA,
+            "capability_id": VISION_CAPABILITY,
+            "untrusted_output": True,
         },
         {
             # H310: up to five URLs, a 15,000-char head+tail budget, the full text on disk.

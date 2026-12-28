@@ -636,9 +636,9 @@ async def test_a_channel_entry_that_reaches_no_registered_tool_is_named(tmp_path
     listed = ["time", "speak", "@voice", "@nowhere", "web_*"]
     o = _orch(tmp_path, settings={"llm.channel_tools": {"whatsapp": listed}})
     payload = await ins.build_inspector(o, "jarvis", view="inbound-owner@whatsapp", sections=["tools"])
-    assert _names(payload) == ["time", "web_extract", "web_search"]
-    assert payload["tools"]["channel_unmatched"] == ["speak", "@voice", "@nowhere"]
+    assert _names(payload) == ["text_to_speech", "time", "web_extract", "web_search"]   # @voice has it (H524)
+    assert payload["tools"]["channel_unmatched"] == ["speak", "@nowhere"]
     code, out, _err, _calls = _cli(["inspect", "--as", "inbound-owner", "--channel", "whatsapp",
                                     "--section", "tools"], payload)
     assert code == 0
-    assert "channel whatsapp: no tool registered on this hub matches speak, @voice, @nowhere" in out
+    assert "channel whatsapp: no tool registered on this hub matches speak, @nowhere" in out
