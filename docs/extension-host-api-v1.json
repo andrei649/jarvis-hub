@@ -116,11 +116,65 @@
       "occurred_at",
       "command"
     ],
+    "message.received": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "channel",
+      "session_id",
+      "turn_id",
+      "chars"
+    ],
+    "model.completed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "request_id",
+      "turn_id",
+      "session_id",
+      "agent_id",
+      "provider",
+      "model",
+      "http_status",
+      "duration_ms"
+    ],
+    "model.failed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "request_id",
+      "turn_id",
+      "session_id",
+      "agent_id",
+      "provider",
+      "model",
+      "reason",
+      "http_status",
+      "duration_ms"
+    ],
+    "model.requested": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "request_id",
+      "turn_id",
+      "session_id",
+      "agent_id",
+      "provider",
+      "model"
+    ],
     "session.ended": [
       "event",
       "event_id",
       "occurred_at",
       "session_id"
+    ],
+    "session.reset": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "session_id",
+      "previous_session_id"
     ],
     "session.started": [
       "event",
@@ -128,12 +182,69 @@
       "occurred_at",
       "session_id"
     ],
+    "subagent.started": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "subagent_id",
+      "agent_id",
+      "session_id",
+      "child_session_id"
+    ],
+    "subagent.stopped": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "subagent_id",
+      "agent_id",
+      "session_id",
+      "child_session_id",
+      "status",
+      "duration_ms"
+    ],
+    "task.blocked": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "task_id",
+      "board",
+      "agent_id",
+      "run_id"
+    ],
+    "task.claimed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "task_id",
+      "board",
+      "agent_id",
+      "run_id"
+    ],
+    "task.completed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "task_id",
+      "board",
+      "agent_id",
+      "run_id"
+    ],
     "tool.completed": [
       "event",
       "event_id",
       "occurred_at",
       "tool",
       "status"
+    ],
+    "turn.completed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "channel",
+      "session_id",
+      "turn_id",
+      "status",
+      "duration_ms"
     ]
   },
   "refusals": {
@@ -176,7 +287,7 @@
     "event_field_characters": 200,
     "event_seconds": 60,
     "events_in_flight": 64,
-    "events_in_flight_each": 16,
+    "events_in_flight_each": 32,
     "run_seconds": 30,
     "memory_mb": 128,
     "processes": 32

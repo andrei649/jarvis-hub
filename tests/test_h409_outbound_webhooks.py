@@ -425,10 +425,13 @@ def test_every_event_of_the_shared_catalogue_can_be_heard(hub, feed):
     ident = "0" * 12 + "4" + "0" * 3 + "8" + "0" * 15
     smart = {"request_id": ident, "surface": "smart", "command": "ls", "description": "", "choice": "smart_deny",
              "decided_by": "aux_llm"}
+    turn = {"message.received", "turn.completed"}                 # these come from the message below
     for event, names in FIELDS.items():
+        if event in turn:
+            continue
         EXTENSION_EVENTS.emit(event, **{name: smart.get(name, "x") for name in names})
     hub.post("/chat", json={"message": "hello"})
-    _until(lambda: {json.loads(r.body)["event"] for r in feed.got} == {*FIELDS, "message.received", "turn.completed"})
+    _until(lambda: {json.loads(r.body)["event"] for r in feed.got} == set(FIELDS))
     # A turn of an earlier test may still be ending on this worker: find ours among what was heard.
     turns = [json.loads(r.body)["data"] for r in feed.got if json.loads(r.body)["event"] == "message.received"]
     assert 5 in [turn["chars"] for turn in turns] and "hello" not in " ".join(r.body.decode() for r in feed.got)

@@ -77,9 +77,8 @@ range expressions and direct URLs are unsupported.
 
 `boats.summarize` is the qualified tool declaration. Commands cannot collide with
 the core command registry or another descriptor in the batch. Capabilities must
-exactly match non-empty declaration categories. Events are `command.started`, `command.completed`,
-`session.started`, `session.ended`, `tool.completed`, `approval.smart.requested`
-and `approval.smart.decided`. Only activated, consented sandbox observers receive
+exactly match non-empty declaration categories. Events are those of the table under
+[Events and exactly what they carry](#events-and-exactly-what-they-carry). Only activated, consented sandbox observers receive
 events; descriptor inspection alone delivers none. Extension dependencies are exact versions, sorted before
 dependents; cycles fail the batch, and missing or failed dependencies propagate to
 dependents. `validate_registration` is what S2's activation compares the isolated
@@ -578,6 +577,10 @@ capability token and a hash-pinned script. Autonomous local kernel development i
 owner-authorized; these broader mechanisms remain unimplemented in this observer
 bus. Their absence remains a functional gap, not an active scope exclusion.
 
+Every event has one class. The two that may **stop** something, `tool.before` and `verify.before_stop`, exist only
+for the owner's own hooks (`docs/HOOKS.md`), each approved by hand; a manifest that declares one is refused. Every
+event below is only **watched**.
+
 ### What makes it watching
 
 | property | how |
@@ -585,8 +588,10 @@ bus. Their absence remains a functional gap, not an active scope exclusion.
 | **Nothing comes back** | the delivery script prints no envelope, and `observe` reads the exit code and not one byte of output — there is no channel for a veto, an injection, an identity or an escalation, so none is filtered out |
 | **Fixed fields** | original events carry tiny summaries; guardian events add explicitly declared, force-scanned command/description excerpts; unknown fields are refused |
 | **Never blocks** | `emit` builds the payload, picks observers and returns; delivery runs on its own task, from the loop thread or a worker thread |
-| **Bounded** | queued callbacks and running tasks share `MAX_PENDING` slots (64), reserved before scheduling; excess deliveries are dropped and counted — a wedged observer costs a counter, never the chat |
-| **Its failure is its own** | one extension holds at most 16 of those slots, so one that hangs does not take the events of the others; `nerva extensions show` says how often it failed or was left out since the hub started |
+| **In order** | each extension is told of one event at a time, in the order they happened, whichever thread raised them; a slow extension delays only itself |
+| **Limited in time** | a delivery that takes longer than 60 seconds is stopped with its container, and the next one follows |
+| **Bounded** | what waits and what runs share 64 places (`MAX_PENDING`), of which one extension holds at most 32, taken before scheduling; more are dropped and counted — a wedged observer costs a counter, never the chat |
+| **Its failure is its own** | one that hangs fills its own 32 places and does not take the events of the others; `nerva extensions show` says how often it failed or was left out since the hub started |
 
 ### Events and exactly what they carry
 
@@ -594,19 +599,33 @@ bus. Their absence remains a functional gap, not an active scope exclusion.
 |---|---|---|
 | `command.started` | `command` | immediately before an admitted registered handler; canonical name only, never arguments, sender or reply; unknown, refused and quick-exec commands do not emit |
 | `command.completed` | `command`, `status` | `CommandRegistry.dispatch` — the **reply never goes**, and an *unknown* command is not observed at all, because its "name" is whatever the sender typed |
-| `session.started` | `session_id` | `Orchestrator.new_session`, after the checkpoint is flushed |
+| `session.started` | `session_id` | when a conversation begins: `/new` and every change that opens a new one, the first message of a messenger chat, a guest's, an editor's or a caller's own conversation. Those the hub opens for itself (as it starts, for a job's run, for a worktree) are not told |
 | `session.ended` | `session_id` | the same boundary, emitted before `session.started` |
 | `tool.completed` | `tool`, `status` | the tool-event store, on `tool_result`/`tool_failed` only — arguments and results are not omitted there, they never reach it |
 | `approval.smart.requested` | `request_id`, `surface=smart`, `command`, `description` | one validated native guardian send attempt; does not prove remote receipt; static DENYs and advisory scoring do not emit it; for a file edit `command` is the tool and the path, never the content |
 | `approval.smart.decided` | same fields plus `choice=smart_approve|smart_deny`, `decided_by=aux_llm` | after the corresponding exact task verdict is committed; stale, duplicate, ESCALATE and abandoned results emit no response |
+
+| `message.received` | `channel`, `session_id`, `turn_id`, `chars` | the start of a turn, from the web, the terminal or a messenger; the length, never the text |
+| `turn.completed` | `channel`, `session_id`, `turn_id`, `status`, `duration_ms` | its end: `ok`, `refused` or `error` |
+| `session.reset` | `session_id`, `previous_session_id` | after `session.started`, when a chat moved from one conversation to another |
+| `model.requested` | `request_id`, `turn_id`, `session_id`, `agent_id`, `provider`, `model` | when a request for an answer leaves for a model, after every check of the hub; never the prompt |
+| `model.completed` | `request_id`, `turn_id`, `session_id`, `agent_id`, `provider`, `model`, `http_status`, `duration_ms` | when it was answered, a streamed answer to its end; never the answer |
+| `model.failed` | `request_id`, `turn_id`, `session_id`, `agent_id`, `provider`, `model`, `reason`, `http_status`, `duration_ms` | when it was not: `timeout`, `connection`, `http_error`, `stopped` or `error` |
+| `subagent.started` | `subagent_id`, `agent_id`, `session_id`, `child_session_id` | when a sub-agent begins its work; never its task |
+| `subagent.stopped` | `subagent_id`, `agent_id`, `session_id`, `child_session_id`, `status`, `duration_ms` | when it ended; never its answer |
+| `task.claimed` | `task_id`, `board`, `agent_id`, `run_id` | when the hub takes a card of the board for work; never the card's text |
+| `task.completed` | `task_id`, `board`, `agent_id`, `run_id` | when the card is completed |
+| `task.blocked` | `task_id`, `board`, `agent_id`, `run_id` | when it is blocked; never the reason |
+
+Each event costs one container, so declare the `model` events only when you need them: a turn can make several
+requests.
 
 Every payload also carries `event`, a unique `event_id` and `occurred_at`.
 
 The immediate delivery report describes admission for scheduling, not successful
 observer execution. Capacity is shared across emitting threads, and tasks stay on
 the bus's captured event loop. Completion, cancellation and scheduling failures
-release capacity. `drain()` snapshots already-created tasks; it does not wait for
-callbacks still queued on the loop.
+release capacity. `drain()` waits until nothing runs or waits on its own loop.
 
 `command.started` records entry into the handler, not validation of its arguments
 or authorization of an effect. Delivery is asynchronous and may run after the
@@ -622,7 +641,7 @@ the new events explicitly expands the manifest's consent scope. No raw prompt,
 model answer, provider/key configuration, operator policy or execution receipt is
 included. Preparation failure skips observation; decisions remain unchanged.
 The paired response reuses sanitized excerpts and observer tasks run in a fresh
-context. Events are best effort, not a durable delivery or ordered execution gate.
+context. Events are best effort, not a durable delivery: what waits when the hub stops is lost.
 
 ### An observing extension
 

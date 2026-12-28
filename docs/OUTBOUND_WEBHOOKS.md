@@ -30,9 +30,16 @@ At most 16 addresses. `nerva webhook outbound` also has `test`, `off`, `on`, `lo
 
 | Event | What it carries |
 |-------|-----------------|
-| `message.received` | `channel`, `session_id`, `chars` (the length, not the text) |
-| `turn.completed` | `channel`, `session_id`, `status` (`ok`, `refused`, `error`), `duration_ms` |
+| `message.received` | `channel`, `session_id`, `turn_id`, `chars` (the length, not the text) |
+| `turn.completed` | `channel`, `session_id`, `turn_id`, `status` (`ok`, `refused`, `error`), `duration_ms` |
 | `session.started`, `session.ended` | `session_id` |
+| `session.reset` | `session_id`, `previous_session_id` |
+| `model.requested` | `request_id`, `turn_id`, `session_id`, `agent_id`, `provider`, `model` |
+| `model.completed` | `request_id`, `turn_id`, `session_id`, `agent_id`, `provider`, `model`, `http_status`, `duration_ms` |
+| `model.failed` | `request_id`, `turn_id`, `session_id`, `agent_id`, `provider`, `model`, `reason`, `http_status`, `duration_ms` |
+| `subagent.started` | `subagent_id`, `agent_id`, `session_id`, `child_session_id` |
+| `subagent.stopped` | `subagent_id`, `agent_id`, `session_id`, `child_session_id`, `status`, `duration_ms` |
+| `task.claimed`, `task.completed`, `task.blocked` | `task_id`, `board`, `agent_id`, `run_id` |
 | `tool.completed` | `tool`, `status` |
 | `command.started` | `command` |
 | `command.completed` | `command`, `status` |

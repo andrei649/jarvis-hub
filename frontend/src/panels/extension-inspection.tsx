@@ -9,7 +9,9 @@ const TOOL = /^[a-z][a-z0-9_]{0,63}\.[a-z][a-z0-9_]{0,63}$/;
 const CHANNEL = /^ext-[a-z][a-z0-9_]{0,26}-[a-z][a-z0-9_]{0,26}$/;
 const EVENTS = new Set([
   'command.started', 'command.completed', 'session.started', 'session.ended', 'tool.completed',
-  'approval.smart.requested', 'approval.smart.decided',
+  'approval.smart.requested', 'approval.smart.decided', 'message.received', 'turn.completed', 'session.reset',
+  'model.requested', 'model.completed', 'model.failed', 'subagent.started', 'subagent.stopped',
+  'task.claimed', 'task.completed', 'task.blocked',
 ]);
 const CAPABILITIES = new Set(['tools', 'commands', 'events.observe']);
 const REPORT_REASONS = new Set([

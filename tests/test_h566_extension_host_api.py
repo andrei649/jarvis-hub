@@ -122,7 +122,7 @@ def test_an_extension_for_version_1_installs_with_what_it_declared_and_leaves_wh
 @pytest.mark.parametrize(("change", "reason"), [
     ({"api_version": 2}, "unsupported_api_version"),
     ({"manifest_version": 2}, "unsupported_manifest_version"),
-    ({"events": ["tool.completed", "message.received"]}, "invalid_declarations"),
+    ({"events": ["tool.completed", "message.deleted"]}, "invalid_declarations"),
     ({"capabilities": ["tools", "commands", "network"]}, "invalid_declarations"),
     ({"capabilities": ["tools", "commands"]}, "capability_declaration_mismatch"),
     ({"commands": ["help"], "command_requires_args": []}, "command_collision"),

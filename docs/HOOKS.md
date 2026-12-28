@@ -2,7 +2,8 @@
 
 An owner hook is a program you name that Nerva runs when something happens: before or after
 a tool call, before an answer over changed code goes out, when a message arrives or a turn ends, when a session starts or ends, after a
-slash command, and when an approval is asked for or decided. It is how you make Nerva fit
+slash command, when a model is asked, answers or fails, when a sub-agent or a card of the board begins or ends, and when
+an approval is asked for or decided. It is how you make Nerva fit
 your machine without writing a plugin: log every command the agent runs, ping your phone
 when a turn fails, or refuse a tool call your own script does not like.
 
@@ -65,17 +66,92 @@ change.
 
 ## Events
 
-| Event | Hermes name | Blocking | What `extra` carries |
+Each event is of one of two kinds, and there is no third:
+
+- **may stop it**: Nerva waits for the hook, whose answer can stop what comes next. It can never allow
+  something that would be refused, and it can change nothing;
+- **watches**: the hook is told afterwards or beside the work, Nerva does not wait for it, and its answer is not
+  used.
+
+`nerva hooks events` prints this list with a sentence for each event.
+
+| Event | Hermes name | A hook | What `extra` carries |
 |---|---|---|---|
-| `tool.before` | `pre_tool_call` | yes | `agent_id` (plus top-level `tool_name`, `tool_input`, `session_id`) |
-| `tool.after` | `post_tool_call` | no | `status` (plus `tool_name`; never the arguments or the result) |
-| `verify.before_stop` | `pre_verify` | yes | `root`, `status`, `changed_paths` (at most 50), `changed_count`, `attempt` (plus top-level `session_id`) |
-| `message.received` | `pre_llm_call` | no | `channel`, `chars` (never the text) |
-| `turn.completed` | `post_llm_call` | no | `channel`, `status` (`ok`, `refused`, `error`), `duration_ms` |
-| `session.started` / `session.ended` | `on_session_start` / `on_session_end` | no | — |
-| `command.completed` | `pre_command` | no | `command`, `status` |
-| `approval.requested` | `pre_approval_request` | no | `request_id`, `surface`, `command`, `description` (secrets masked) |
-| `approval.decided` | `post_approval_response` | no | the same plus `choice`, `decided_by` |
+| `tool.before` | `pre_tool_call` | may stop it | `agent_id` (plus top-level `tool_name`, `tool_input`, `session_id`) |
+| `verify.before_stop` | `pre_verify` | may stop it | `root`, `status`, `changed_paths` (at most 50), `changed_count`, `attempt` (plus top-level `session_id`) |
+| `tool.after` | `post_tool_call` | watches | `status` (plus `tool_name`; never the arguments or the result) |
+| `message.received` | `pre_llm_call` | watches | `channel`, `turn_id`, `chars` (never the text) |
+| `turn.completed` | `post_llm_call` | watches | `channel`, `turn_id`, `status` (`ok`, `refused`, `error`), `duration_ms` |
+| `session.started` | `on_session_start` | watches | nothing (the conversation is the top-level `session_id`) |
+| `session.ended` | `on_session_end` | watches | nothing |
+| `session.reset` | `on_session_reset` | watches | `previous_session_id`: a chat moved from that conversation to this one |
+| `command.completed` | `pre_command` | watches | `command`, `status` |
+| `model.requested` | `pre_api_request` | watches | `request_id`, `turn_id`, `agent_id`, `provider`, `model` (never the prompt) |
+| `model.completed` | `post_api_request` | watches | the same: `request_id`, `turn_id`, `agent_id`, `provider`, `model`, and `http_status`, `duration_ms` (never the answer) |
+| `model.failed` | `api_request_error` | watches | the same: `request_id`, `turn_id`, `agent_id`, `provider`, `model`, and `reason`, `http_status`, `duration_ms` |
+| `subagent.started` | `subagent_start` | watches | `subagent_id`, `agent_id`, `child_session_id` (never its task) |
+| `subagent.stopped` | `subagent_stop` | watches | `subagent_id`, `agent_id`, `child_session_id`, `status` (`done`, `failed`, `stopped`, `waiting`), `duration_ms` |
+| `task.claimed` | `kanban_task_claimed` | watches | `task_id`, `board`, `agent_id`, `run_id` (never the card's text) |
+| `task.completed` | `kanban_task_completed` | watches | `task_id`, `board`, `agent_id`, `run_id` |
+| `task.blocked` | `kanban_task_blocked` | watches | `task_id`, `board`, `agent_id`, `run_id` |
+| `approval.requested` | `pre_approval_request` | watches | `request_id`, `surface`, `command`, `description` (secrets masked) |
+| `approval.decided` | `post_approval_response` | watches | `request_id`, `surface`, `command`, `description`, `choice`, `decided_by` |
+
+`turn_id` is the same in every event of one turn, and empty for work that is no turn. `request_id` pairs a
+model's request with its end. Each request has one end: `model.completed`, or `model.failed` with `timeout`,
+`connection`, `http_error` (see `http_status`), `stopped` (Nerva ended it: a Stop or a time limit) or `error`.
+Only a request for an answer that really leaves is told: not a list of models, an embedding or a request that your
+rules keep here. The two `approval` events come from the smart approval. The `task` events tell what the hub does with a
+card, not a `nerva kanban` command that you run beside it.
+
+### Order and time
+
+One program hears its events in the order they happened, one at a time, also when several hooks run it: the
+same command line is one line of events. Different programs do not wait for each other, except that
+at most four of those that watch run at the same time. At most 32 events wait for one program; more are dropped, and `nerva hooks list` and the Hooks page say how many.
+A run that reaches its time limit is killed with everything it started, and the next event follows.
+
+### Where Hermes's 37 events are
+
+| Hermes event | Here | What differs, or why there is none |
+|---|---|---|
+| `pre_tool_call` | `tool.before` | It may block a call; it cannot approve one or change its arguments |
+| `post_tool_call` | `tool.after` | The tool's name and status, not its arguments or result |
+| `pre_verify` | `verify.before_stop` | It may hold an answer over changed code |
+| `pre_llm_call` | `message.received` | It only watches: nothing it prints is added to the prompt |
+| `post_llm_call` | `turn.completed` | How the turn ended, not what was said |
+| `pre_api_request` | `model.requested` | Which model is asked, not the request |
+| `post_api_request` | `model.completed` | How long it took, not the answer |
+| `api_request_error` | `model.failed` | The kind of failure; the retry goes on as it would without a hook |
+| `on_session_start` | `session.started` | The same moment |
+| `on_session_end` | `session.ended` | The same moment |
+| `on_session_finalize` | `session.ended` | A conversation ends once, when another one takes its place |
+| `on_session_reset` | `session.reset` | With both ids |
+| `pre_command` | `command.completed` | Told when the command is done; its start is told to extensions only (command.started) |
+| `pre_gateway_dispatch` | `message.received` | It only watches: it cannot drop or rewrite a message. Who may write to Nerva is decided by pairing and the channel's list |
+| `pre_approval_request` | `approval.requested` | It only watches; the smart approval's requests |
+| `post_approval_response` | `approval.decided` | It only watches; the smart approval's decisions |
+| `subagent_start` | `subagent.started` | The ids, not the task |
+| `subagent_stop` | `subagent.stopped` | How it ended, not what it answered |
+| `kanban_task_claimed` | `task.claimed` | Changes the hub makes; not those of a command run beside it |
+| `kanban_task_completed` | `task.completed` | Changes the hub makes; not those of a command run beside it |
+| `kanban_task_blocked` | `task.blocked` | Changes the hub makes; not those of a command run beside it |
+| `on_kanban_task_updated` | none | It is the board's own bookkeeping, which can happen in every round; task.claimed, task.completed and task.blocked tell what became of a card |
+| `on_kanban_worker_spawned` | none | It is the board's own bookkeeping, which can happen in every round; task.claimed, task.completed and task.blocked tell what became of a card |
+| `on_kanban_worker_exited` | none | It is the board's own bookkeeping, which can happen in every round; task.claimed, task.completed and task.blocked tell what became of a card |
+| `on_kanban_worker_stale_claim` | none | It is the board's own bookkeeping, which can happen in every round; task.claimed, task.completed and task.blocked tell what became of a card |
+| `on_kanban_dispatch_tick` | none | It is the board's own bookkeeping, which can happen in every round; task.claimed, task.completed and task.blocked tell what became of a card |
+| `on_stream_start` | none | The words of an answer while it is written go to built-in plugins alone (stream_access in their manifest), not to a program started for every piece; turn.completed tells when the answer is there |
+| `on_stream_delta` | none | The words of an answer while it is written go to built-in plugins alone (stream_access in their manifest), not to a program started for every piece; turn.completed tells when the answer is there |
+| `on_stream_end` | none | The words of an answer while it is written go to built-in plugins alone (stream_access in their manifest), not to a program started for every piece; turn.completed tells when the answer is there |
+| `on_interim_message` | none | The words of an answer while it is written go to built-in plugins alone (stream_access in their manifest), not to a program started for every piece; turn.completed tells when the answer is there |
+| `gateway_platform_event` | none | A messenger's own events (reactions, joins, edits) are not handed on; message.received tells of what a person wrote |
+| `pre_transcription` | none | Speech is made into text before a turn begins; message.received tells of the message that came of it |
+| `on_skill_lifecycle` | none | A change to a skill is a card or a row on the Skills page, not an event |
+| `transform_tool_result` | none | It rewrites what it is given, and in Nerva a hook only stops something or watches |
+| `transform_terminal_output` | none | It rewrites what it is given, and in Nerva a hook only stops something or watches |
+| `transform_llm_output` | none | It rewrites what it is given, and in Nerva a hook only stops something or watches |
+| `transform_api_error_classification` | none | It rewrites what it is given, and in Nerva a hook only stops something or watches |
 
 `--matcher` (tool events only) is a tool name or a glob such as `terminal_*`.
 
@@ -155,7 +231,7 @@ process group: at the timeout the whole group is killed (what the hook started t
 running hook's group is killed as soon as hooks are switched off, safe mode or the emergency
 stop comes on, or the hook is switched off or removed. `tool.before` hooks and observers each
 have four slots, so observers never make a tool call wait; all `tool.before` hooks of one call
-share a 60-second budget, and so do all `verify.before_stop` hooks of one answer; at most 32 observer runs wait.
+share a 60-second budget, and so do all `verify.before_stop` hooks of one answer.
 
 While you refuse websites or list the only hosts programs may reach, a hook's connections are held to
 that, and where the machine cannot do this the hook does not run (`child_network_not_held`) until you add
@@ -193,7 +269,8 @@ and its receipt names the approval that allowed it.
 
 | | |
 |---|---|
-| `nerva hooks list` | every hook, its state, guard, matcher, file drift and last run; whether hooks can run here |
+| `nerva hooks list` | every hook, its state, guard, matcher, file drift, last run and lost events; whether hooks can run here |
+| `nerva hooks events` | every event, what a hook may do there, and where Hermes's events are |
 | `nerva hooks add <event> [--guard] [--matcher G] [--timeout S] [--name N] [--replaces ID] -- <argv…>` | queue the card |
 | `nerva hooks test <id> [--tool T] [--payload-file F]` | run one active hook once on a synthetic event, through the same gates and evaluation (audited as a test) |
 | `nerva hooks disable <id>` / `enable <id>` / `remove <id>` | switch off now / ask to turn on or re-approve changed files (a card) / delete now |
@@ -206,7 +283,7 @@ must come from this origin as JSON.
 
 ## Not built (yet)
 
-- Hermes's other events (context injection before a model call, `transform_*`, stream,
-  sub-agent, kanban, gateway platform events, `pre_command`).
+- An event for each Hermes name that has none in the map above. Adding text to the model's prompt from a hook is
+  among what is not built.
 - Rewriting a tool call's arguments (`modify`): refused by design for now.
 - Python plugin hooks that veto or rewrite (H080): signed extensions still only observe.

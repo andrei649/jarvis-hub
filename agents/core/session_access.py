@@ -538,9 +538,12 @@ async def open_session(orch: Any, sid: str, channel: str, speaker: str) -> None:
     """Start an empty kept conversation that belongs to *speaker* from its first moment."""
     import asyncio
 
+    from .extensions.events import tell_session_moved
+
     await orch.memory.new_session(sid, startup_placeholder=True, select=False)
     await asyncio.to_thread(orch.memory.conversation._save_snapshot, sid)
     await asyncio.to_thread(record, orch.checkpoints, sid, channel, speaker=speaker, messages=0)
+    tell_session_moved(None, sid)
 
 
 def public_door(channel: str) -> bool:
@@ -626,8 +629,11 @@ def _own_conversation(channel: str, who: str, taken: Collection[str]) -> str:
 
 
 async def _opened(orch: Any, sid: str) -> None:
+    from .extensions.events import tell_session_moved
+
     if not await orch.memory.resume_session(sid):
         await orch.memory.new_session(sid)
+        tell_session_moved(None, sid)
     await _back_in_the_list(orch, sid)
 
 

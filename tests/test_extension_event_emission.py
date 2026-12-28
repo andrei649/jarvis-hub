@@ -152,6 +152,7 @@ async def test_a_session_boundary_emits_ended_then_started_with_ids_only(recorde
     assert recorder.emitted == [
         ("session.ended", {"session_id": "session_old"}),
         ("session.started", {"session_id": "session_new"}),
+        ("session.reset", {"session_id": "session_new", "previous_session_id": "session_old"}),
     ]
 
 
@@ -177,7 +178,7 @@ async def test_the_checkpoint_is_flushed_before_anyone_is_told(recorder, orchest
     orch._flush_checkpoint = flush
     recorder.emit = lambda event, **fields: order.append(event)
     await orchestrator_new_session(orch)
-    assert order == ["flush", "session.ended", "session.started"]
+    assert order == ["flush", "session.ended", "session.started", "session.reset"]
 
 
 # ── tool.completed ───────────────────────────────────────────────────────────

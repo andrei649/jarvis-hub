@@ -63,7 +63,7 @@ def _happens(rig, *rows):
     async def go():
         for row in rows:
             ToolEventLog().record(row)
-        running = len(EXTENSION_EVENTS.bus._pending)
+        running = EXTENSION_EVENTS.bus._lanes.pending
         await EXTENSION_EVENTS.bus.drain()
         return running
 
@@ -173,22 +173,26 @@ def test_one_that_hangs_does_not_take_the_events_of_another(tmp_path, rig):
     runtime.observe = observe
     bus = EXTENSION_EVENTS.bus
 
+    def held(extension):
+        """What is under way or waits for this one."""
+        lane = bus._lanes._lanes.get(extension)
+        return bus._lanes._length(lane) if lane is not None else 0
+
     async def flood():
         """More events than the bus holds in all, while the one hangs and the other keeps up."""
         for _ in range(MAX_PENDING + 5):
             ToolEventLog().record(DONE)
-            while bus._held["boats"] >= 2:
+            while held("boats") >= 2:
                 await asyncio.sleep(0.01)
-        while bus._held["boats"]:
+        while held("boats"):
             await asyncio.sleep(0.01)
-        held = dict(bus._held)
-        for task in tuple(bus._pending):
-            task.cancel()
-        return held
+        stuck = held("tide_notes")
+        bus.cancel("tide_notes")
+        await bus.drain()
+        return stuck
 
     rig.runner.run = _instant
-    held = rig.run(flood)
-    assert held["tide_notes"] == MAX_PENDING_EACH and len(taken) == MAX_PENDING + 5
+    assert rig.run(flood) == MAX_PENDING_EACH and len(taken) == MAX_PENDING + 5
     assert "boats" not in bus.trouble
     assert bus.trouble["tide_notes"]["dropped"] == MAX_PENDING + 5 - MAX_PENDING_EACH
 

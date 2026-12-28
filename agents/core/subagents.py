@@ -1136,6 +1136,7 @@ class SubAgentManager:
         self._admission_leases: dict[str, Any] = {}
         self._admission_slots_done: set[str] = set()
         self._admission_settled: set[str] = set()
+        self._told: dict[str, tuple[dict, float]] = {}      # H567: started, end not told yet
         self._settlement_tasks: dict[str, asyncio.Task] = {}
         # H400 — the per-child wall clock: a number or a reader (the setting in prod).
         self._child_timeout = child_timeout
@@ -1706,6 +1707,7 @@ class SubAgentManager:
                                  "runtime": runtime,
                                  "session": await self._conversation_of(parent_session)}))
             self._tasks[spawn_id] = child
+            self._tell_started(rec, parent_session)
             monitor = asyncio.ensure_future(self._monitor(rec, transcript))
             try:
                 await asyncio.wait({child, ending}, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
@@ -2891,7 +2893,26 @@ class SubAgentManager:
             logger.warning("sub-agent %s: its cost could not be attributed", rec["id"], exc_info=True)
             cost = None
         rec["cost"] = cost
+        self._tell_stopped(rec)
         self._release_after_threads(rec)
+
+    def _tell_started(self, rec: dict, parent_session: Optional[str]) -> None:
+        """H567: whoever watches ``subagent.started`` is told, by ids; never the task."""
+        from .extensions.events import tell
+
+        names = {"subagent_id": rec["id"], "agent_id": rec["agent"], "session_id": parent_session,
+                 "child_session_id": rec["session_id"]}
+        self._told[rec["id"]] = (names, time.monotonic())
+        tell("subagent.started", **names)
+
+    def _tell_stopped(self, rec: dict) -> None:
+        """The end of every sub-agent whose start was told, once: how, and after how long."""
+        from .extensions.events import tell
+
+        told = self._told.pop(rec["id"], None)
+        if told is not None:
+            tell("subagent.stopped", **told[0], status=rec["status"],
+                 duration_ms=int((time.monotonic() - told[1]) * 1000))
 
     def _release(self, spawn_id: str) -> None:
         """Give back one slot — once per spawn, whoever calls."""

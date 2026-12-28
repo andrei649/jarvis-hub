@@ -17,6 +17,7 @@ from time import time
 
 from .. import held_input, session_commands
 from ..commands import MESSAGE_ARRIVED, NOTHING_TO_CANCEL, side_question_command_name
+from ..extensions.events import tell_session_moved
 from ..paths import data_path
 from ..session_runtime import carry_choices
 from ..turn_runtime import SessionState, TurnStopped, note_turn_progress, refusal_reply
@@ -256,6 +257,9 @@ class ChannelSessionLifecycle:
             fresh = (new_topic or session_commands.parse(text)) if explicit else None
             now = self.now()
             current = self.selected(base, state)
+            # Whether there is a conversation that a reset ends: not when /new is a chat's first word.
+            began = (state.active or base in self.orch._channel_sessions
+                     or current == self.orch._session_id_default)
             reset = explicit or (state.last_activity is not None
                                  and should_reset(state.last_activity, now, policy)
                                  and not self._unanswered(current))
@@ -270,6 +274,7 @@ class ChannelSessionLifecycle:
                     yield None
                     return
                 selected = None if reset else self.orch._channel_sessions.get(base)
+                created = False
                 if selected is None:
                     if shared and state.generation == 0 and not reset:
                         selected = self.orch._session_id_default
@@ -284,6 +289,7 @@ class ChannelSessionLifecycle:
                                 selected = await self._new_memory_session(
                                     key, prior_route=state.active and not reset
                                     and self.targets.target(base, state.generation) is None)
+                                created = True
                 actual_held = await leases.enter_async_context(self.orch.turn_lease(selected))
                 if not actual_held:
                     yield None
@@ -299,6 +305,10 @@ class ChannelSessionLifecycle:
                 self.store.touch(base, now, source.channel, kind)
                 if not (shared and state.generation == 0):
                     self.orch._channel_sessions[base] = selected
+                if reset and current != selected:
+                    tell_session_moved(current if began else None, selected)
+                elif created:
+                    tell_session_moved(None, selected)
                 if reset and current and selected and current != selected:
                     from ..orchestrator import current_principal
 
@@ -463,6 +473,7 @@ class ChannelSessionLifecycle:
                     await asyncio.shield(session_commands.discard(self.orch, selected))
                     raise
                 self.orch._channel_sessions[base] = selected
+                tell_session_moved(actual, selected)
                 if prepared.continues:
                     self._follow(actual, selected, source.channel, once=True)
                     # H060: so does what waits unsent, and the pause. The owner's own shared
@@ -565,6 +576,7 @@ class ChannelSessionLifecycle:
                 else:
                     selected = await self._new_memory_session(
                         key, prior_route=state.active and self.targets.target(base, state.generation) is None)
+                    tell_session_moved(None, selected)
                 current = self.store.state(base)
                 if (current.generation, current.active) != (state.generation, state.active):
                     continue
@@ -612,6 +624,7 @@ class ChannelSessionLifecycle:
                         continue    # a turn opened this session directly while we prepared
                     previous = self.selected(state.base, state)
                     self.store.rotate(state.base, now, state.channel, state.kind)
+                    tell_session_moved(previous, generation_key(state.base, state.generation + 1))
                     # G2: the next message opens the next generation; the loop and plan
                     # mode are waiting there for it.
                     self._follow(previous, generation_key(state.base, state.generation + 1),

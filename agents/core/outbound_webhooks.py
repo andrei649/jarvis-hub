@@ -6,9 +6,8 @@ events it hears. From then on each of those events is one signed JSON POST to it
     {"id": "whd_...", "event": "tool.completed", "occurred_at": "2026-01-02T03:04:05.678Z",
      "data": {"tool": "web_search", "status": "ok"}}
 
-* **What leaves** is the event catalogue's own allowlist (``extensions.events.FIELDS`` and, for
-  a turn, ``hooks.store.EVENTS``): names, states and ids, never a message, an answer, an argument
-  or a result. The two ``approval.smart.*`` events carry an excerpt of a command, so no
+* **What leaves** is the event catalogue's own allowlist (``extensions.events.FIELDS``): names,
+  states and ids, never a message, an answer, an argument or a result. The two ``approval.smart.*`` events carry an excerpt of a command, so no
   subscriber hears them unless they were chosen by name. Every text is masked by
   ``scrub_record`` and cut to 200 characters before it is stored, and a body has at most
   :data:`MAX_BODY_BYTES`.
@@ -110,9 +109,6 @@ class WebhookRefused(ValueError):
 
 # ── the events ─────────────────────────────────────────────────────────────────
 
-#: The two of the owner hooks' catalogue that the extension bus does not have.
-_TURN_EVENTS = ("message.received", "turn.completed")
-
 _WORDS = {
     "command.started": "a slash command begins: its name",
     "command.completed": "a slash command ended: its name and status",
@@ -123,15 +119,23 @@ _WORDS = {
     "approval.smart.decided": "the smart approval decided: an excerpt of the command, and the answer",
     "message.received": "a message arrives: its channel, conversation and length",
     "turn.completed": "an answer ended: channel, conversation, status and time",
+    "session.reset": "a chat moved on to a new conversation: both ids",
+    "model.requested": "a language model is asked: which one, and by which agent",
+    "model.completed": "a language model answered: which one, and how long it took",
+    "model.failed": "a request to a language model failed: which one, and the kind of failure",
+    "subagent.started": "a sub-agent begins: its id and agent",
+    "subagent.stopped": "a sub-agent ended: its id, status and time",
+    "task.claimed": "a card of the board is taken: its id, board and agent",
+    "task.completed": "a card of the board is done: its id, board and agent",
+    "task.blocked": "a card of the board is blocked: its id, board and agent",
 }
 
 
 def catalogue() -> dict[str, tuple[str, ...]]:
     """``{event: the fields it carries}``: the shared catalogue, nothing of its own."""
     from .extensions.events import FIELDS
-    from .hooks.store import EVENTS
 
-    return {**FIELDS, **{name: tuple(EVENTS[name]["fields"]) for name in _TURN_EVENTS}}
+    return dict(FIELDS)
 
 
 def event_choices() -> list[dict]:

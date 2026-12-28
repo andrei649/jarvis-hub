@@ -8,7 +8,8 @@ and with its authentication header on.
 
 The four places a model request leaves from call :func:`show_wire_request`: the shared
 request hook (``egress._recorder``), the named-endpoint transport, the signed-package
-transport and the ChatGPT-plan transport. Outside a :func:`watching` block that is a no-op.
+transport and the ChatGPT-plan transport. Outside a :func:`watching` block nobody looks.
+It is also where ``request_events`` learns that a request leaves (H567).
 The observer runs in the task that sends, is given the request and nothing else, and must
 not keep it: the header is still on it. A failing observer never touches the request.
 """
@@ -20,6 +21,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
+
+from .request_events import request_left
 
 logger = logging.getLogger("jarvis.wire_witness")
 
@@ -37,6 +40,7 @@ def watching(observe: Callable[[Any], None]) -> Iterator[None]:
 
 
 def show_wire_request(request: Any) -> None:
+    request_left(request)
     observe = _OBSERVER.get()
     if observe is None:
         return

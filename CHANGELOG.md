@@ -58,6 +58,8 @@
 - **The wake words you type are the ones that work.** A change counts while Nerva listens, a word can be the name of an agent, and a word nobody can hear is named with the reason instead of being ignored.
 - **A bar on every page names an open microphone and has a Stop.** Stop closes the microphone of Nerva's computer and keeps it closed until you start it again. A phone's is named and closes when the phone lets go. Before, the hub wrote the microphone off and went on listening.
 - **WAKE WORD on a page is heard by your own hub**, not by the maker of the browser. The recognition of the browser is a choice of its own, **BROWSER**.
+- **Your own program or extension can hear more of what Nerva does (H567).** New moments are a model that is asked, answers or fails, a sub-agent and a card of the board that begin or end, and a chat that moves to a new conversation, also in Telegram. `nerva hooks events` lists them all, says at which ones a program may stop something, and where the events of Hermes are. Each program hears events in the order they happened.
+- A hook on a Telegram message is told which conversation the message belongs to. Before, that was empty.
 - When Nerva finishes an answer after another page took its microphone and gave it back, the sign for an open microphone keeps saying what the microphone does now.
 - A card whose worker Nerva's rules refuse no longer leaves one more record on the board every minute.
 - A browser plan can be approved with `/approve` in a chat, also one for a browser that you lent. Before, the hub's own checksums on the request looked like a secret, so the chat sent you to the Decision Inbox.

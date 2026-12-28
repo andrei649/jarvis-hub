@@ -74,6 +74,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import functools
 import json
 import logging
 import os
@@ -84,6 +85,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from agents.core.event_lanes import EventLanes
+
 from . import store
 
 logger = logging.getLogger("jarvis.hooks.runner")
@@ -93,7 +96,9 @@ MAX_STDIN_BYTES = 64 * 1024
 MESSAGE_CHARS = 400
 EXCERPT_CHARS = 300
 MAX_CONCURRENT = 4
+#: How many events may wait for one program that watches, and for all of them together.
 MAX_PENDING_OBSERVERS = 32
+MAX_PENDING_TOTAL = 256
 #: The most wall-clock time all ``tool.before`` hooks together may take for one tool call, and
 #: all ``verify.before_stop`` hooks for one answer.
 TOOL_BEFORE_BUDGET_S = 60
@@ -113,7 +118,8 @@ DEFAULT_BLOCK_MESSAGE = "Blocked by an owner hook."
 _RUNS: collections.deque = collections.deque(maxlen=RUN_LOG_SIZE)
 _RUNS_LOCK = threading.Lock()
 _SLOTS: dict[int, asyncio.Semaphore] = {}
-_PENDING: set[asyncio.Task] = set()
+#: H567: one line per program, so it hears events in the order they happened, one at a time.
+_LANES = EventLanes(each=MAX_PENDING_OBSERVERS, total=MAX_PENDING_TOTAL)
 _STATE = {"loop": None, "dropped": 0}
 _HASH_CACHE: dict[tuple, str] = {}
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
@@ -540,6 +546,9 @@ async def run_hook(row: dict, event: str, fields: dict, *, orch: Any = None, tes
             async with _slot(event in store.BLOCKING_EVENTS):
                 result = await _spawn(row, stdin, limit, orch)
     except asyncio.CancelledError:
+        # The turn that waited for it was stopped, or the hub stops: its process is gone.
+        run.update(outcome="stopped", reason="cancelled", duration_ms=int((time.monotonic() - started) * 1000))
+        _record(orch, row, event, run)
         raise
     except Exception:  # noqa: BLE001 — a crash in here is a failed run, never the turn's
         logger.warning("hook run failed", exc_info=True)
@@ -659,16 +668,13 @@ async def before_stop(*, orch: Any = None, **fields: Any) -> dict:
 
 def observe(event: str, **fields: Any) -> int:
     """Hand an event to the active hooks that watch it, without waiting. Safe from any
-    thread; never raises. Returns how many runs were scheduled."""
+    thread; never raises. Returns how many runs were scheduled.
+
+    One program (the same command line, in however many hooks) is one subscriber: it is run
+    for one event at a time, in the order the events happened, also across its hooks."""
     try:
         if event not in store.EVENTS or event in store.BLOCKING_EVENTS:
             return 0
-        if event in ("message.received", "turn.completed"):
-            # H409: the webhooks the owner registered. The other events reach them from the
-            # extension bus, which has names of its own for some.
-            from agents.core.outbound_webhooks import publish
-
-            publish(event, fields)
         _remember_loop()
         rows = store.active_for(event, fields.get("tool_name"))
         if not rows:
@@ -678,41 +684,29 @@ def observe(event: str, **fields: Any) -> int:
             if isinstance(value, str):
                 clean[key] = value[:200]
         loop = _STATE["loop"]
-        try:
-            running = asyncio.get_running_loop()
-        except RuntimeError:
-            running = None
         if loop is None or loop.is_closed():
             _STATE["dropped"] += len(rows)
             return 0
-        scheduled = 0
-        for row in rows:
-            if len(_PENDING) >= MAX_PENDING_OBSERVERS:
-                _STATE["dropped"] += 1
-                continue
-
-            def spawn(row=row) -> None:
-                task = asyncio.get_running_loop().create_task(run_hook(row, event, dict(clean)))
-                _PENDING.add(task)
-                task.add_done_callback(_PENDING.discard)
-
-            if running is loop:
-                spawn()
-            else:
-                loop.call_soon_threadsafe(spawn)
-            scheduled += 1
-        return scheduled
+        return sum(_LANES.put(store.command_line(row["argv"]), row["id"],
+                              functools.partial(run_hook, row, event, dict(clean)), loop=loop) for row in rows)
     except Exception:  # noqa: BLE001 — observation never breaks what it observes
         logger.debug("hook observation failed", exc_info=True)
         return 0
 
 
+def backlog(ident: str) -> dict:
+    """``waiting`` and ``dropped`` events of one hook since the hub started (or its last change)."""
+    return _LANES.counts(ident)
+
+
 async def drain(timeout: float | None = None) -> int:
-    """Await observer runs in flight (shutdown and tests)."""
-    pending = tuple(_PENDING)
-    if pending:
-        await asyncio.wait(pending, timeout=timeout)
-    return len(pending)
+    """Wait until no observer runs or waits (shutdown and tests); how many there were."""
+    return await _LANES.drain(timeout)
+
+
+async def aclose(grace: float) -> None:
+    """The hub stops: observers under way get *grace* seconds, then their processes are killed."""
+    await _LANES.aclose(grace)
 
 
 def status() -> dict:
@@ -729,8 +723,8 @@ def status() -> dict:
     return {"switched_on": store.hooks_switched_on(), "safe_mode": safe_mode.enabled(),
             "admin_credential": admin_credential_configured(), "kernel": kernel_enabled(),
             "ready": not blockers, "blockers": blockers, "max_timeout_s": store.max_timeout(),
-            "dropped_observations": _STATE["dropped"]}
+            "dropped_observations": _STATE["dropped"] + _LANES.dropped}
 
 
-__all__ = ["BLOCK_EXIT_CODE", "before_stop", "before_tool", "build_stdin", "drain", "evaluate", "intent_log", "observe",
+__all__ = ["BLOCK_EXIT_CODE", "aclose", "backlog", "before_stop", "before_tool", "build_stdin", "drain", "evaluate", "intent_log", "observe",
            "recent_runs", "run_hook", "status"]

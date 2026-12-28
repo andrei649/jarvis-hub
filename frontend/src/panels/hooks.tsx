@@ -22,11 +22,11 @@ export const HOOKS_PATH = '/api/hooks';
 type Hook = {
   id: string; name: string; event: string; command: string; matcher: string | null; guard: boolean;
   timeout_s: number; status: 'pending' | 'active' | 'disabled'; task_id: number | null;
-  binding_current: boolean | null; last_run: Run | null; pending_card: boolean;
+  binding_current: boolean | null; last_run: Run | null; pending_card: boolean; dropped?: number;
 };
 type Run = { at: number; hook: string; event: string; outcome: string; reason: string | null;
   blocked: boolean; fail_open: boolean; ignored: string | null; duration_ms: number; test: boolean };
-type EventSpec = { event: string; blocking: boolean; hermes: string; matcher: boolean; doc: string };
+type EventSpec = { event: string; effect: 'decide' | 'observe'; blocking: boolean; hermes: string; matcher: boolean; doc: string };
 type Listing = { hooks: Hook[]; events: EventSpec[]; runs: Run[];
   status: { ready: boolean; blockers: string[]; max_timeout_s: number } };
 
@@ -112,6 +112,7 @@ export function HooksPanel() {
               {h.matcher && <Tag>tools {h.matcher}</Tag>}
               {h.binding_current === false && <Tag c="var(--red)">files changed since approval · not running</Tag>}
               {h.pending_card && <Tag>card {h.task_id} waiting</Tag>}
+              {!!h.dropped && <Tag c="var(--amber)">too slow · {h.dropped} events lost</Tag>}
               <span style={{ marginLeft: 'auto', display: 'flex', gap: 4 }}>
                 {h.status === 'active' && <button className="tool-btn" onClick={() => test(h)}>test</button>}
                 {h.status === 'active' && <button className="tool-btn" onClick={() => disable(h)}>switch off</button>}
@@ -141,7 +142,9 @@ export function HooksPanel() {
           <input aria-label="timeout seconds" value={timeout} onChange={(e) => setTimeoutS(e.target.value)} style={{ ...inpS, width: 64 }} />
           {spec?.blocking && <label style={noteS}><input type="checkbox" checked={guard} onChange={(e) => setGuard(e.target.checked)} /> guard (block if it fails)</label>}
         </div>
-        {spec && <div style={{ ...noteS, color: 'var(--ink-2)' }}>{spec.doc} (Hermes: {spec.hermes})</div>}
+        {spec && <div style={{ ...noteS, color: 'var(--ink-2)' }}>
+          {spec.effect === 'decide' ? 'May stop it. ' : 'Only watches: its answer is not used. '}{spec.doc} (Hermes: {spec.hermes})
+        </div>}
         <div style={{ display: 'flex', gap: 4 }}>
           <input aria-label="command" placeholder="/usr/bin/python3 /home/me/hooks/guard.py" value={command}
             onChange={(e) => setCommand(e.target.value)} style={{ ...inpS, ...MONO, flex: 1 }} />

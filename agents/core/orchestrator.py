@@ -640,29 +640,23 @@ def _joined_metered(earlier: dict | None, last: dict) -> dict:
 
 
 def _owner_hook_turn_started(text, channel, session_id) -> dict:
-    """G17: tell the owner's ``message.received`` hooks a turn starts (the channel, the
-    session and the message's length; never its text). Fire and forget."""
-    turn = {"channel": str(channel or ""), "session_id": str(session_id or ""),
-            "started": time.monotonic(), "status": "error"}
-    try:
-        from .hooks.runner import observe
+    """G17, H567: tell whoever watches ``message.received`` that a turn starts (the channel, the
+    session, the turn's id and the message's length; never its text). Fire and forget."""
+    from .extensions.events import tell
 
-        observe("message.received", channel=turn["channel"], session_id=turn["session_id"],
-                chars=len(text) if isinstance(text, str) else 0)
-    except Exception:  # noqa: BLE001 — observation never breaks the turn
-        logger.debug("owner hook observation failed", exc_info=True)
+    turn = {"channel": str(channel or ""), "session_id": str(session_id or ""), "turn_id": TURN_MARK.get(),
+            "started": time.monotonic(), "status": "error"}
+    tell("message.received", channel=turn["channel"], session_id=turn["session_id"], turn_id=turn["turn_id"],
+         chars=len(text) if isinstance(text, str) else 0)
     return turn
 
 
 def _owner_hook_turn_ended(turn: dict) -> None:
-    """G17: tell the owner's ``turn.completed`` hooks how the turn ended."""
-    try:
-        from .hooks.runner import observe
+    """G17, H567: tell whoever watches ``turn.completed`` how the turn ended."""
+    from .extensions.events import tell
 
-        observe("turn.completed", channel=turn["channel"], session_id=turn["session_id"],
-                status=turn["status"], duration_ms=int((time.monotonic() - turn["started"]) * 1000))
-    except Exception:  # noqa: BLE001
-        logger.debug("owner hook observation failed", exc_info=True)
+    tell("turn.completed", channel=turn["channel"], session_id=turn["session_id"], turn_id=turn["turn_id"],
+         status=turn["status"], duration_ms=int((time.monotonic() - turn["started"]) * 1000))
 
 
 def _taint_attached_context() -> None:
@@ -4899,7 +4893,8 @@ class Orchestrator:
         project_token = project_context.bind()   # H594: begun once the session is known
         project_skills_token = project_skills.bind_turn()   # H343: with it
         awake = power.hold_for_turn(self)        # H182: off unless JARVIS_KEEP_AWAKE=1
-        hook_turn = _owner_hook_turn_started(text, channel, session_id)
+        # A messenger's turn names no session of its own: it is bound to the one of its chat.
+        hook_turn = _owner_hook_turn_started(text, channel, session_id or getattr(self, "session_id", None))
         usage = None
         try:
             from .turn_compaction import TurnCompaction, compaction_scope
@@ -9739,9 +9734,10 @@ class Orchestrator:
         """Wrapper around memory.new_session() that flushes the checkpoint first
         so the outgoing session is not lost before we switch context.
 
-        This is also the one place a session boundary is observable, so watching
-        extensions are told the old one ended and the new one began — ids only, in
-        that order, and after the checkpoint is safely on disk.
+        This is also where the web's and the terminal's session boundary is observable, so
+        whoever watches is told the old one ended and the new one began — ids only, in that
+        order, and after the checkpoint is safely on disk. A messenger chat has a boundary of
+        its own (``channels.session_lifecycle``).
         """
         # H426: one boundary at a time. The conversation that ends is closed behind its last
         # turn's records, and only then does the next one begin.
@@ -9750,7 +9746,7 @@ class Orchestrator:
 
     async def _cross_session_boundary(self, session_id: str | None) -> str:
         from . import after_turn
-        from .extensions.events import EXTENSION_EVENTS
+        from .extensions.events import tell_session_moved
         from .memory.persist_lane import SETTLE_BUDGET
 
         previous = self.session_id
@@ -9801,8 +9797,7 @@ class Orchestrator:
                     await kernels.close_session(str(previous))
                 except Exception:
                     logger.warning("session kernel cleanup failed", exc_info=True)
-            EXTENSION_EVENTS.emit("session.ended", session_id=str(previous))
-        EXTENSION_EVENTS.emit("session.started", session_id=str(sid))
+        tell_session_moved(previous, sid)
         return sid
 
     async def aclose(self):

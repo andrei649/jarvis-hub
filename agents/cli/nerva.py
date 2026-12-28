@@ -1064,9 +1064,8 @@ def build_parser() -> argparse.ArgumentParser:
     hooks_list.add_argument("--json", action="store_true")
     hooks_add = hooks_verbs.add_parser(
         "add", help="define a hook: queues an approval card showing the exact command; nothing runs until accepted")
-    hooks_add.add_argument("event", help="tool.before, tool.after, verify.before_stop, message.received, turn.completed, "
-                                         "session.started, session.ended, command.completed, "
-                                         "approval.requested or approval.decided")
+    hooks_add.add_argument("event", help="when it runs: tool.before, turn.completed, model.failed … "
+                                         "(`nerva hooks events` lists every one)")
     hooks_add.add_argument("argv", nargs="+",
                            help="the program (absolute path) and its fixed arguments; put -- before them")
     hooks_add.add_argument("--matcher", help="tool events only: a tool name or glob (terminal_*)")
@@ -1090,6 +1089,9 @@ def build_parser() -> argparse.ArgumentParser:
     hooks_test.add_argument("--payload-file", help="a JSON object used as the synthetic tool_input")
     hooks_test.add_argument("--json", action="store_true")
     hooks_verbs.add_parser("doctor", help="check every hook: files unchanged since approval, and the blockers")
+    hooks_events = hooks_verbs.add_parser(
+        "events", help="every event a hook can run on, what a hook may do there, and where Hermes's events are (H567)")
+    hooks_events.add_argument("--json", action="store_true")
     hooks_verbs.add_parser("review", help="go through the hooks that wait for approval: each is shown whole and "
                                           "gets its own answer (H021)")
 
@@ -11724,6 +11726,28 @@ def cmd_project(ns: argparse.Namespace, ctx: Context) -> int:
     return code if 0 <= code <= 255 and (code != 0 or result.get("ok") is True) else EXIT_FAILED
 
 
+def _hook_events(reply: Any, ns: argparse.Namespace, ctx: Context) -> int:
+    """``nerva hooks events``: the hub's own catalogue, and its map of Hermes's names."""
+    reply = reply if isinstance(reply, dict) else {}
+    events, upstream = reply.get("events"), reply.get("hermes_events")
+    if not isinstance(events, list) or not isinstance(upstream, list):
+        ctx.err.write("unexpected reply from the hub: no list of events in it\n")
+        return EXIT_FAILED
+    if ns.json:
+        ctx.dump({"events": events, "hermes_events": upstream})
+        return EXIT_OK
+    for effect, title in (("decide", "The hook may stop it:"), ("observe", "The hook is told, and its answer is not used:")):
+        ctx.say(title)
+        for row in events:
+            if row.get("effect") == effect:
+                ctx.say(f"  {row.get('event')}")
+                ctx.say(f"      {row.get('doc')}")
+    ctx.say("Hermes's events:")
+    for row in upstream:
+        ctx.say(f"  {row.get('hermes')}: {row.get('event') or 'none here'}" + (f" ({row['note']})" if row.get("note") else ""))
+    return EXIT_OK
+
+
 def cmd_hooks(ns: argparse.Namespace, ctx: Context) -> int:
     """G17 — the owner's event hooks, over the same admin routes as the HUD's Hooks panel
     (agents/core/routers/hooks.py). ``add`` and ``enable`` only queue an approval card;
@@ -11734,6 +11758,8 @@ def cmd_hooks(ns: argparse.Namespace, ctx: Context) -> int:
         return review_hooks(ns, ctx)
     client = ctx.client()
     action = {"ls": "list", "rm": "remove"}.get(ns.action, ns.action)
+    if action == "events":
+        return _hook_events(client.get("/api/hooks"), ns, ctx)
     if action in ("list", "doctor"):
         reply = client.get("/api/hooks")
         hooks = reply.get("hooks") if isinstance(reply, dict) else None
@@ -11767,6 +11793,8 @@ def cmd_hooks(ns: argparse.Namespace, ctx: Context) -> int:
             last = hook.get("last_run") if isinstance(hook.get("last_run"), dict) else None
             if last:
                 flags.append(f"last run {last.get('outcome')}")
+            if hook.get("dropped"):
+                flags.append(f"{hook['dropped']} events lost: it is too slow for them")
             ctx.say(f"{hook.get('id')}  {hook.get('event')}  {' · '.join(flags)}")
             ctx.say(f"    {hook.get('command')}")
         if action == "doctor":

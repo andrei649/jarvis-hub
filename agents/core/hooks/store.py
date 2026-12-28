@@ -69,66 +69,118 @@ DEFAULT_MAX_TIMEOUT_S = 30
 MATCHER_RE = re.compile(r"^[A-Za-z0-9_.*?\[\]-]{1,100}$")
 HOOK_ID_RE = re.compile(r"^hk-[0-9a-f]{10}$")
 
-#: The event catalogue. ``blocking`` events are awaited and a hook's answer may block the
-#: thing they precede; every other event is observed after the fact and nothing a hook
-#: prints is read. ``hermes`` names the Hermes event the same scripts subscribe to there
-#: (users copy hook scripts between agents). ``fields`` is exactly what the event carries
-#: in ``extra`` (besides the top-level ``tool_name`` / ``tool_input`` / ``session_id``).
+#: The two classes of event, and there is no third. ``decide``: the hub waits for the hook,
+#: whose answer may stop what the event precedes (never allow it, never change it).
+#: ``observe``: the hub does not wait, and nothing the hook answers is acted on.
+DECIDE, OBSERVE = "decide", "observe"
+
+#: The event catalogue. ``effect`` is the event's class. ``hermes`` names the Hermes event
+#: the same scripts subscribe to there (users copy hook scripts between agents; the whole
+#: map is ``hooks.upstream``). ``fields`` is exactly what the event carries in ``extra``
+#: (besides the top-level ``tool_name`` / ``tool_input`` / ``session_id``).
 EVENTS: dict[str, dict[str, Any]] = {
     "tool.before": {
-        "blocking": True, "hermes": "pre_tool_call", "matcher": True,
+        "effect": DECIDE, "hermes": "pre_tool_call", "matcher": True,
         "fields": ("tool_name", "tool_input", "agent_id", "session_id"),
         "doc": "Before a tool call runs, after the model asked for it and before approval or the "
                "kernel judge it. A hook may block the call (exit 2, or {\"action\": \"block\"}); "
                "it can never allow a call the policy, the approval queue or the kernel would refuse.",
     },
     "tool.after": {
-        "blocking": False, "hermes": "post_tool_call", "matcher": True,
+        "effect": OBSERVE, "hermes": "post_tool_call", "matcher": True,
         "fields": ("tool_name", "status"),
         "doc": "After a tool call finished or failed: its name and status (never its arguments or result).",
     },
     "verify.before_stop": {
-        "blocking": True, "hermes": "pre_verify", "matcher": False,
+        "effect": DECIDE, "hermes": "pre_verify", "matcher": False,
         "fields": ("session_id", "root", "status", "changed_paths", "changed_count", "attempt"),
         "doc": "The model wants to end a turn, and this conversation changed code that no such hook has let pass. "
                "A hook may hold the answer (exit 2, or {\"action\": \"block\"} or \"continue\" with a message) and the "
                "model gets its message, at most twice for the same changes. It never marks the code as checked.",
     },
     "message.received": {
-        "blocking": False, "hermes": "pre_llm_call", "matcher": False,
-        "fields": ("channel", "session_id", "chars"),
+        "effect": OBSERVE, "hermes": "pre_llm_call", "matcher": False,
+        "fields": ("channel", "session_id", "turn_id", "chars"),
         "doc": "A message arrived and a turn starts: the channel, the session and the message's length "
                "(never its text).",
     },
     "turn.completed": {
-        "blocking": False, "hermes": "post_llm_call", "matcher": False,
-        "fields": ("channel", "session_id", "status", "duration_ms"),
+        "effect": OBSERVE, "hermes": "post_llm_call", "matcher": False,
+        "fields": ("channel", "session_id", "turn_id", "status", "duration_ms"),
         "doc": "A turn ended: ok, refused or error, and how long it took.",
     },
     "session.started": {
-        "blocking": False, "hermes": "on_session_start", "matcher": False,
+        "effect": OBSERVE, "hermes": "on_session_start", "matcher": False,
         "fields": ("session_id",), "doc": "A conversation session started.",
     },
     "session.ended": {
-        "blocking": False, "hermes": "on_session_end", "matcher": False,
+        "effect": OBSERVE, "hermes": "on_session_end", "matcher": False,
         "fields": ("session_id",), "doc": "A conversation session ended (another one started).",
     },
     "command.completed": {
-        "blocking": False, "hermes": "pre_command", "matcher": False,
+        "effect": OBSERVE, "hermes": "pre_command", "matcher": False,
         "fields": ("command", "status"), "doc": "A slash command finished: its name and status.",
     },
     "approval.requested": {
-        "blocking": False, "hermes": "pre_approval_request", "matcher": False,
+        "effect": OBSERVE, "hermes": "pre_approval_request", "matcher": False,
         "fields": ("request_id", "surface", "command", "description"),
         "doc": "An approval was asked for a command (secrets in the excerpt are masked).",
     },
     "approval.decided": {
-        "blocking": False, "hermes": "post_approval_response", "matcher": False,
+        "effect": OBSERVE, "hermes": "post_approval_response", "matcher": False,
         "fields": ("request_id", "surface", "command", "description", "choice", "decided_by"),
         "doc": "That approval was decided.",
     },
+    "session.reset": {
+        "effect": OBSERVE, "hermes": "on_session_reset", "matcher": False,
+        "fields": ("session_id", "previous_session_id"),
+        "doc": "A chat moved on to a new conversation (/new, a reset by time, /undo, /branch): both ids.",
+    },
+    "model.requested": {
+        "effect": OBSERVE, "hermes": "pre_api_request", "matcher": False,
+        "fields": ("request_id", "turn_id", "session_id", "agent_id", "provider", "model"),
+        "doc": "A request for an answer leaves for a language model: who asks which model (never the prompt). "
+               "A turn can make several.",
+    },
+    "model.completed": {
+        "effect": OBSERVE, "hermes": "post_api_request", "matcher": False,
+        "fields": ("request_id", "turn_id", "session_id", "agent_id", "provider", "model", "http_status",
+                   "duration_ms"),
+        "doc": "That request was answered: how long it took (never the answer).",
+    },
+    "model.failed": {
+        "effect": OBSERVE, "hermes": "api_request_error", "matcher": False,
+        "fields": ("request_id", "turn_id", "session_id", "agent_id", "provider", "model", "reason", "http_status",
+                   "duration_ms"),
+        "doc": "That request ended without a whole answer: timeout, connection, http_error, stopped or error.",
+    },
+    "subagent.started": {
+        "effect": OBSERVE, "hermes": "subagent_start", "matcher": False,
+        "fields": ("subagent_id", "agent_id", "session_id", "child_session_id"),
+        "doc": "A sub-agent begins its work: its id, the agent it works as and the two conversations (never its task).",
+    },
+    "subagent.stopped": {
+        "effect": OBSERVE, "hermes": "subagent_stop", "matcher": False,
+        "fields": ("subagent_id", "agent_id", "session_id", "child_session_id", "status", "duration_ms"),
+        "doc": "A sub-agent ended: how, and after how long (never its answer).",
+    },
+    "task.claimed": {
+        "effect": OBSERVE, "hermes": "kanban_task_claimed", "matcher": False,
+        "fields": ("task_id", "board", "agent_id", "run_id"),
+        "doc": "A card of the board was taken for work in the hub: its id, board, agent and run (never its text).",
+    },
+    "task.completed": {
+        "effect": OBSERVE, "hermes": "kanban_task_completed", "matcher": False,
+        "fields": ("task_id", "board", "agent_id", "run_id"),
+        "doc": "A card of the board was completed in the hub.",
+    },
+    "task.blocked": {
+        "effect": OBSERVE, "hermes": "kanban_task_blocked", "matcher": False,
+        "fields": ("task_id", "board", "agent_id", "run_id"),
+        "doc": "A card of the board was blocked in the hub (never the reason's text).",
+    },
 }
-BLOCKING_EVENTS = frozenset(name for name, spec in EVENTS.items() if spec["blocking"])
+BLOCKING_EVENTS = frozenset(name for name, spec in EVENTS.items() if spec["effect"] == DECIDE)
 
 _LOCK = threading.RLock()
 
@@ -475,7 +527,7 @@ def public(row: dict) -> dict:
 
 
 def catalogue() -> list[dict]:
-    return [{"event": name, "blocking": spec["blocking"], "hermes": spec["hermes"],
+    return [{"event": name, "effect": spec["effect"], "blocking": name in BLOCKING_EVENTS, "hermes": spec["hermes"],
              "matcher": spec["matcher"], "fields": list(spec["fields"]), "doc": spec["doc"]}
             for name, spec in EVENTS.items()]
 
@@ -611,7 +663,9 @@ def validate_definition(*, event: Any, argv: Any, matcher: Any = None, guard: An
                         timeout_s: Any = None, name: Any = "") -> tuple[dict, list[Path]]:
     """The normalized definition and its bound files, or :class:`HookRefused`."""
     if event not in EVENTS:
-        raise HookRefused("unknown_event", "one of " + ", ".join(EVENTS))
+        from .upstream import hint
+
+        raise HookRefused("unknown_event", hint(event) or "one of " + ", ".join(EVENTS))
     spec = EVENTS[event]
     if type(guard) is not bool:
         raise HookRefused("invalid_guard")
@@ -763,7 +817,8 @@ def disable(orch: Any, ident: str, *, actor: str = "owner") -> dict:
         row.pop("requested_identities", None)
         row["disabled_at"] = time.time()
         _write(data)
-    _audit(orch, actor, "hook.disable", f"hook {ident} switched off", {"hook": ident})
+    _audit(orch, actor, "hook.disable", f"hook {ident} switched off",
+           {"hook": ident})
     return {"disabled": ident, "hook": public(row)}
 
 
@@ -906,7 +961,7 @@ def _audit(orch: Any, actor: str, action: str, why: str, metadata: dict) -> None
 
 
 __all__ = [
-    "APPROVAL_KIND", "BLOCKING_EVENTS", "EVENTS", "HookRefused", "active_for", "all_hooks",
+    "APPROVAL_KIND", "BLOCKING_EVENTS", "DECIDE", "EVENTS", "OBSERVE", "HookRefused", "active_for", "all_hooks",
     "apply_approved", "approval_verified", "binding_digest", "catalogue", "disable", "get", "inspect_argv",
     "is_store_path", "public", "StoreUnreadable",
     "receipt_matches", "remove", "request_define", "request_enable", "run_dir",

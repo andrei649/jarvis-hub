@@ -129,10 +129,22 @@ def _assert_not_delegated_child_mutation(path: str | Path | None = None) -> None
         require_scoped_path(path)
 
 
+#: H567: what the hub's own observers (an owner hook, an extension, a webhook) are told of a card.
+_TOLD = {"kanban_task_claimed": "task.claimed", "kanban_task_completed": "task.completed",
+         "kanban_task_blocked": "task.blocked"}
+
+
 def _fire_kanban_lifecycle_hook(event: str, task_id: str, **fields: Any) -> None:
     """Best-effort lifecycle hook. Call AFTER the write txn commits (plugins never
     run under the SQLite write lock, always see durable state); failures are
     swallowed so an observer can never break a transition."""
+    if event in _TOLD:
+        from agents.core.extensions.events import tell
+
+        # Ids only: a summary and a reason are the agent's words.
+        tell(_TOLD[event], task_id=str(task_id), board=fields.get("board"), agent_id=fields.get("assignee"),
+             run_id=fields.get("run_id"))
+        return
     try:
         from .compat import unresolved as invoke_hook
 

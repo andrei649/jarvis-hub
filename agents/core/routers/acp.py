@@ -120,6 +120,9 @@ async def _open_conversation(orch, session_id: str) -> None:
             conversation.current_session_id = previous
     if getattr(conversation, "persist", False):
         await asyncio.to_thread(conversation._save_snapshot, sid)
+    from agents.core.extensions.events import tell_session_moved
+
+    tell_session_moved(None, sid)
 
 
 _REAPER: asyncio.Task | None = None

@@ -60,16 +60,17 @@ def _unavailable():
 
 
 def _listing() -> dict:
-    from agents.core.hooks import runner, store
+    from agents.core.hooks import runner, store, upstream
 
     rows = store.all_hooks()
     hooks = []
     for row in rows:
         view = store.public(row)
         view["binding_current"] = runner.binding_current(row) if row["status"] != "pending" else None
+        view.update(runner.backlog(row["id"]))      # H622: events that wait for it, and those it lost
         view["last_run"] = next(iter(runner.recent_runs(1, hook=row["id"])), None)
         hooks.append(view)
-    return {"hooks": hooks, "events": store.catalogue(), "status": runner.status(),
+    return {"hooks": hooks, "events": store.catalogue(), "hermes_events": upstream.rows(), "status": runner.status(),
             "runs": runner.recent_runs(50)}
 
 
@@ -192,6 +193,12 @@ async def hooks_test(body: HookTestBody, hook_id: str = Path(pattern=HOOK_ID)):
     return nocache_json({"ok": True, "run": run})
 
 
+_MODEL_CALL = {"request_id": "hook-test", "turn_id": "0123456789abcdef", "session_id": "hook-test", "agent_id": "jarvis",
+               "provider": "ollama", "model": "example-model"}
+_SUBAGENT = {"subagent_id": "sub-test", "agent_id": "jarvis", "session_id": "hook-test", "child_session_id": "sub-test"}
+_CARD = {"task_id": "hook-test", "board": "default", "agent_id": "jarvis", "run_id": 1}
+
+
 def synthetic_fields(event: str, tool: str, tool_input: dict) -> dict:
     samples = {
         "tool.before": {"tool_name": tool, "tool_input": tool_input, "agent_id": "jarvis",
@@ -199,8 +206,9 @@ def synthetic_fields(event: str, tool: str, tool_input: dict) -> dict:
         "tool.after": {"tool_name": tool, "status": "ok"},
         "verify.before_stop": {"session_id": "hook-test", "root": "/path/of/the/project", "status": "unverified",
                                "changed_paths": ["/path/of/the/project/app.py"], "changed_count": 1, "attempt": 1},
-        "message.received": {"channel": "web", "session_id": "hook-test", "chars": 42},
-        "turn.completed": {"channel": "web", "session_id": "hook-test", "status": "ok", "duration_ms": 1200},
+        "message.received": {"channel": "web", "session_id": "hook-test", "turn_id": "0123456789abcdef", "chars": 42},
+        "turn.completed": {"channel": "web", "session_id": "hook-test", "turn_id": "0123456789abcdef", "status": "ok",
+                           "duration_ms": 1200},
         "session.started": {"session_id": "hook-test"},
         "session.ended": {"session_id": "hook-test"},
         "command.completed": {"command": "status", "status": "ok"},
@@ -208,5 +216,12 @@ def synthetic_fields(event: str, tool: str, tool_input: dict) -> dict:
                                "description": "list a folder"},
         "approval.decided": {"request_id": "hook-test", "surface": "smart", "command": "ls",
                              "description": "list a folder", "choice": "smart_approve", "decided_by": "aux_llm"},
+        "session.reset": {"session_id": "hook-test", "previous_session_id": "hook-test-before"},
+        "model.requested": _MODEL_CALL,
+        "model.completed": {**_MODEL_CALL, "http_status": 200, "duration_ms": 900},
+        "model.failed": {**_MODEL_CALL, "reason": "http_error", "http_status": 503, "duration_ms": 900},
+        "subagent.started": _SUBAGENT,
+        "subagent.stopped": {**_SUBAGENT, "status": "done", "duration_ms": 4000},
+        "task.claimed": _CARD, "task.completed": _CARD, "task.blocked": _CARD,
     }
     return dict(samples.get(event, {}))
