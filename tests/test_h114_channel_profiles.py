@@ -70,7 +70,10 @@ def booted(tmp_path_factory):
     (folder / "SKILL.md").write_text(
         f"---\nname: {SKILL}\ndescription: Write release notes.\nversion: 1.0.0\n---\n# Release notes\n\n{STEPS}\n",
         encoding="utf-8")
+    from agents import web  # before the variable: it keeps what it finds when it is loaded
+
     patch = pytest.MonkeyPatch()
+    patch.setattr(web, "ADMIN_TOKEN", ADMIN["X-Admin-Token"])
     patch.setenv("JARVIS_ADMIN_TOKEN", ADMIN["X-Admin-Token"])
     patch.setattr(loader, "_user_skills_dir", lambda: root / "skills")
     patch.setattr(telegram, "STREAM_EDIT_INTERVAL", 0.01)
