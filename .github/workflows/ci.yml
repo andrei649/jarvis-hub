@@ -81,9 +81,9 @@ jobs:
         # Ubuntu's default keeps an ordinary user out of a new namespace. The hub then refuses to start
         # a program that has to be held to a list of hosts or shut into a folder, and the tests that try
         # to break out of there are skipped. This runner allows it, and fails here if it still cannot,
-        # so those tests always run in this lane.
+        # so those tests always run in this lane. ffmpeg is for the tests that render a real video.
         run: |
-          sudo apt-get install -y --no-install-recommends bubblewrap || { sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap; }
+          sudo apt-get install -y --no-install-recommends bubblewrap ffmpeg || { sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap ffmpeg; }
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           python -c "from agents.core.security import child_network; from agents.core.codeintel.lsp import confine; raise SystemExit(0 if child_network.can_hold() and confine.isolation() == 'bwrap' else 'this runner cannot shut a program in')"
       - name: Test

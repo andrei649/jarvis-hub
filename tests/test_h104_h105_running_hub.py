@@ -162,7 +162,7 @@ def test_one_approved_reply_streams_only_after_the_decision_and_that_decision_co
 
     for shown in (1, 2):                                  # the first tap shows the whole request, the second approves
         with hub.changed:                                 # a card is pushed beside what asked for it, not before it answers
-            assert hub.changed.wait_for(lambda: len(cards()) >= shown, 20), hub.calls[start:]
+            assert hub.changed.wait_for(lambda wanted=shown: len(cards()) >= wanted, 20), hub.calls[start:]
         button = cards()[-1]["reply_markup"]["inline_keyboard"][0][0]
         assert to_guest() == []
         hub.send({"id": f"tap-{button['text']}", "data": button["callback_data"],
