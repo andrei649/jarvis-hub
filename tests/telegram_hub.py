@@ -83,6 +83,10 @@ class Telegram:
         self.changed = threading.Condition()
 
     async def __call__(self, request):
+        if request.url.host in ("localhost", "127.0.0.1"):
+            # No model server runs here. Answered as Telegram, the hub would take this for one that
+            # was started since, and use it in place of the stand-in model.
+            raise httpx.ConnectError("no server runs here", request=request)
         if request.url.path.startswith("/file/"):
             with self.changed:
                 self.calls.append(("download", {}, {}))

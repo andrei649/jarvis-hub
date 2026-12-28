@@ -21654,6 +21654,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/channels/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Channel Profiles
+         * @description What is in force on every channel, and in each chat and topic with a value of its own.
+         */
+        get: operations["channel_profiles_api_admin_channels_profiles_get"];
+        /** Channel Profiles Put */
+        put: operations["channel_profiles_put_api_admin_channels_profiles_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/channels/{channel_id}/test": {
         parameters: {
             query?: never;
@@ -28212,6 +28233,12 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** ProfileBody */
+        ProfileBody: {
+            /** Place */
+            place: string;
+            fields: components["schemas"]["ProfileFields"];
+        };
         /**
          * ProfileChange
          * @description The fields a change can take; each operation takes exactly its own.
@@ -28227,6 +28254,15 @@ export interface components {
             enabled?: boolean | null;
             /** Title */
             title?: string | null;
+        };
+        /** ProfileFields */
+        ProfileFields: {
+            /** Personality */
+            personality?: string | null;
+            /** Skills */
+            skills?: string[] | null;
+            /** Verbosity */
+            verbosity?: string | null;
         };
         /** ProjectBody */
         ProjectBody: {
@@ -64658,6 +64694,70 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["RuleBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    channel_profiles_api_admin_channels_profiles_get: {
+        parameters: {
+            query?: {
+                also?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    channel_profiles_put_api_admin_channels_profiles_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProfileBody"];
             };
         };
         responses: {
