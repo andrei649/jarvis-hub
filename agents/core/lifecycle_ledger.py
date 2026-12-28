@@ -170,6 +170,22 @@ def _stat(pid: int) -> list[str]:
         return []
 
 
+def _zombie(pid: int) -> bool:
+    """Whether *pid* has ended and only waits for its parent to read how: it runs nothing."""
+    if sys.platform.startswith("linux"):
+        return _stat(pid)[:1] == ["Z"]
+    try:
+        import psutil
+    except ImportError:
+        return False
+    try:
+        return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.ZombieProcess:
+        return True
+    except (psutil.Error, OSError):
+        return False
+
+
 def _process_start(pid: int) -> str:
     """When *pid* started, as the kernel counts it: a pid alone is reused (a container's
     hub is always the same one). Empty where it cannot be read."""
@@ -298,7 +314,7 @@ def _alive(record: dict, boot: str) -> bool:
     if record.get("boot_id") != boot or pid == os.getpid() or not _pid_alive(pid):
         return False
     known, now = record.get("proc_start"), _process_start(pid)
-    return not (known and now and known != now) and _stat(pid)[:1] != ["Z"]   # a zombie runs nothing
+    return not (known and now and known != now) and not _zombie(pid)
 
 
 def is_running(record: dict) -> bool | None:

@@ -16,6 +16,7 @@ import sys
 import time
 from contextlib import suppress
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -332,3 +333,12 @@ def test_a_hub_that_was_started_again_meanwhile_is_not_reported_as_stopped(owner
     finally:
         hub.kill()
         hub.wait(10)
+
+
+@pytest.mark.parametrize("status, dead", [("zombie", True), ("running", False)])
+def test_an_ended_process_nobody_has_read_yet_does_not_run_on_a_computer_without_proc(monkeypatch, status, dead):
+    """macOS keeps a killed child until its parent reads how it ended; it must not count as a hub that still runs."""
+    psutil = pytest.importorskip("psutil")
+    monkeypatch.setattr(ledger.sys, "platform", "darwin")
+    monkeypatch.setattr(psutil, "Process", lambda _pid: SimpleNamespace(status=lambda: status))
+    assert ledger._zombie(4242) is dead
