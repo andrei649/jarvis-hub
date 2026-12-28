@@ -26,8 +26,7 @@ from tests.test_h624_update_apply import _env, _packages, _run, _wheel
 
 REPO = Path(__file__).resolve().parents[1]
 #: Nerva's own code that the update, the repair and the start guard run.
-CODE = ("agents/*.py", "agents/_system/agents.yaml", "agents/cli/*.py", "agents/core/*.py",
-        *(f"agents/core/{name}/**/*.py" for name in ("autonomy", "extensions", "kanban", "persistence", "security", "skills")),
+CODE = ("agents/*.py", "agents/_system/agents.yaml", "agents/cli/*.py", "agents/core/**/*.py",
         "scripts/nerva.py", "scripts/bootstrap.py", "scripts/update_repair.py", "scripts/venv_ownership.py",
         "scripts/__init__.py", "scripts/doctor.py", "serve.py", ".gitignore", ".gitattributes")
 #: Stands for the start check of the new version (scripts/install_smoke.py boots the whole hub).
