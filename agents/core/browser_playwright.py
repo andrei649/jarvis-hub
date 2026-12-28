@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from agents.core import browser_scripts, outbound
+from agents.core import browser_scripts, outbound, wsl_paths
 from agents.core.browser_dialogs import DialogOpened, DialogRefused, DialogWatch
 from agents.core.browser_preview import MAX_TEXT
 from agents.core.browser_profile import create_owned_profile, remove_owned_profile
@@ -39,7 +39,8 @@ from agents.core.browser_transport import (
     PinnedResolver,
     is_private_host_literal,
 )
-from agents.core.env_config import env_str
+from agents.core.env_config import env_str, process_env
+from agents.core.environments import scrub_child_env
 from agents.core.security import program_door
 
 logger = logging.getLogger("jarvis.browser.playwright")
@@ -76,6 +77,15 @@ RECORDING_STOP_SECONDS = 15.0
 def playwright_installed() -> bool:
     """Whether the optional Python package is there; it is not loaded."""
     return importlib.util.find_spec("playwright") is not None
+
+
+#: Where a browser with a window finds the screen of this Linux.
+_SCREEN = frozenset({'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS'})
+
+
+def _with_fonts(configuration: str) -> dict[str, str]:
+    """The browser's environment under WSL, with the fonts of Windows (H217). It holds no key of the hub."""
+    return {**scrub_child_env(process_env, passthrough=_SCREEN.__contains__), 'FONTCONFIG_FILE': configuration}
 
 
 class PlaywrightDriverError(RuntimeError):
@@ -554,8 +564,10 @@ class PlaywrightBrowserDriver:
                 self._profile_dir, self._profile_identity = create_owned_profile()
                 if self._ownership_observer is not None:
                     await self._ownership_observer('profile', self._profile_dir, self._owned_child)
+                fonts = await asyncio.to_thread(wsl_paths.windows_fonts, self._profile_dir)
                 self._context = await browser_type.launch_persistent_context(
                     str(self._profile_dir),
+                    **({'env': _with_fonts(fonts)} if fonts else {}),
                     headless=self.headless,
                     args=[*launch_args, *([] if proxy else ['--no-proxy-server']), '--disable-background-networking',
                           '--disable-features=WebRTC'],

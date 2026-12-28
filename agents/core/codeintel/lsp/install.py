@@ -33,7 +33,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import sys
 import threading
 import time
@@ -41,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.core.env_config import env_str
+from agents.core.host_programs import ProgramRefused, which
 
 from . import confine
 from .registry import REGISTRIES, ServerSpec, spec
@@ -121,9 +121,9 @@ def _write_state(base: Path, rows: dict[str, dict]) -> None:
 
 def toolchain(kind: str) -> str | None:
     if kind == "npm":
-        return shutil.which("npm")
+        return which("npm")
     if kind == "go":
-        return shutil.which("go")
+        return which("go")
     if kind == "pip":
         # The real interpreter, not a venv's link to it: the new venv must not depend on a
         # path (the hub's own venv) the sandbox does not mount.
@@ -244,7 +244,7 @@ async def _run(argv: list[str], env: dict[str, str], base: Path) -> tuple[int, s
         proc, _network = await child_network.start(  # nosec B603 — fixed argv from the registry, no shell
             "lsp", wrapped, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT, cwd=str(base), env=env, **kwargs)
-    except child_network.ChildNetworkRefused as refusal:
+    except (child_network.ChildNetworkRefused, ProgramRefused) as refusal:
         return -1, refusal.detail
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), INSTALL_TIMEOUT_SECONDS)

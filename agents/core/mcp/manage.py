@@ -73,6 +73,17 @@ _WORDS: dict[str, tuple[str, str, str]] = {
                                "machine cannot hold a local server to that.",
                                "Add mcp: and the server's name to security.child_network_open, which lets it connect "
                                "anywhere, then connect again."),
+    # H217: what a name means on Windows and under WSL (agents/core/host_programs.py).
+    "windows_program_under_wsl": (CONFIGURATION, "The name of its program leads to a program of Windows, which cannot work here.",
+                                  "Install the program in this Linux, then connect again."),
+    "windows_program_not_held": (CONFIGURATION, "Its program is one of Windows, and you restrict where Nerva may connect: from this "
+                                 "Linux it cannot be held to that.", "Use a program of this Linux."),
+    "bash_not_installed": (CONFIGURATION, "It needs bash, and Git for Windows is not installed.",
+                           "Install Git for Windows, then connect again."),
+    "word_of_cmd_exe": (CONFIGURATION, "The command begins with a word of the Windows command line, not with a program.",
+                        "Edit the command: a program and its arguments."),
+    "unsafe_word_for_batch_file": (CONFIGURATION, "Its program is a Windows script (.cmd), and a word after it holds one of "
+                                   "& | < > ^ % ! \", which that would read as a command.", "Leave the sign out of the command."),
     "tls_config": (CONFIGURATION, "The certificate files for this server cannot be used.",
                    "Check the CA bundle and client certificate paths."),
     "tls_untrusted": (CONFIGURATION, "The server's certificate is not trusted here.",

@@ -391,6 +391,12 @@ def test_the_hub_validates_at_start_beside_the_other_boot_guards():
 # ── the anchor ───────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _the_public_roots_alone(monkeypatch):
+    """As off Windows: there the certificates of the system count too (tests/test_h217_windows_wsl_launch.py)."""
+    monkeypatch.setattr(tls_trust, "SYSTEM_STORE", False)
+
+
 def test_the_warning_names_the_variable_that_held_the_bad_value(monkeypatch, tmp_path, caplog):
     monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "gone.pem"))
     with caplog.at_level(logging.WARNING, logger="jarvis.tls_trust"):

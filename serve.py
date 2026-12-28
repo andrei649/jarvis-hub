@@ -715,7 +715,9 @@ def probe_bind(host: str, port: int) -> None:
 def main():
     try:
         from agents.core.env_provenance import load_hub_env
+        from agents.core.host_programs import hide_child_windows
 
+        hide_child_windows()   # H217: on Windows, a hub without a window opens none for each program it starts
         # H273: the .env files come first, so the server, the posture guards and the bind
         # guard see a value there (a token in .env is one); the lifespan's load is then a no-op.
         load_hub_env()
@@ -846,7 +848,11 @@ def _spawn_successor():
     """Start the next hub in its own console and process group (it outlives this one)."""
     import subprocess  # nosec B404 - this process's own command line, nothing from a request
 
-    flags = (getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
+    from agents.core.host_programs import has_window
+
+    # A hub that nobody sees (the desktop app's, the one of a sign-in task) gets a successor that nobody sees.
+    flags = ((getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010) if has_window()
+              else getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
              | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200))
     from agents.core.env_provenance import successor_environ
 

@@ -40,6 +40,7 @@ from typing import Any
 
 from agents.core.acp.client import ALLOW, REJECT, AgentHost, AgentRefused, Ask, Event, Outcome
 from agents.core.acp.jsonrpc import MAX_MESSAGE_BYTES
+from agents.core.host_programs import which
 from agents.core.paths import data_path
 from agents.core.persistence import JsonStore
 from agents.core.subagents import RUNTIME_KIND, SubAgentProviderError
@@ -95,7 +96,7 @@ def _checked_command(argv: object) -> list[str]:
     if (not isinstance(argv, list) or not 1 <= len(argv) <= MAX_WORDS or not all(isinstance(word, str) for word in argv)
             or sum(map(len, argv)) > MAX_COMMAND or any(not word.isprintable() for word in argv) or not argv[0].strip()):
         raise OutsideRefused("bad_command", f"a command is a program and its arguments, at most {MAX_WORDS} words on one line")
-    found = argv[0] if os.path.isabs(argv[0]) else shutil.which(argv[0])
+    found = argv[0] if os.path.isabs(argv[0]) else which(argv[0])
     if not found or not os.path.isfile(found) or not os.access(found, os.X_OK):
         raise OutsideRefused("no_such_program", f"there is no program {argv[0]} on this computer")
     return [os.path.abspath(found), *argv[1:]]

@@ -524,11 +524,13 @@ def _names_something(raw: str) -> str | None:
 def _folders_problem(raw: str) -> str | None:
     from pathlib import Path
 
+    from agents.core.wsl_paths import OtherDistribution, local_spelling
+
     # A relative folder would be read against wherever the hub was started: its own code, usually.
     def absolute(entry: str) -> bool:
         try:
-            return Path(entry).expanduser().is_absolute()
-        except RuntimeError:                       # "~nobody": there is no such home folder
+            return Path(local_spelling(entry)).expanduser().is_absolute()
+        except (RuntimeError, OtherDistribution):  # "~nobody": there is no such home folder
             return False
 
     problem = _bad_entries(raw, absolute)

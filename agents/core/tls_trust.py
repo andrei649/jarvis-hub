@@ -2,7 +2,8 @@
 
 One place decides what every outbound client verifies against:
 
-- **The anchor** (:func:`tls_verify`): the default store plus the owner's extra root
+- **The anchor** (:func:`tls_verify`): the default store (the public roots of certifi and, on Windows,
+  what Windows itself trusts) plus the owner's extra root
   (``JARVIS_CA_BUNDLE``, or ``SSL_CERT_FILE`` as the second spelling). It only ever
   adds; a path that is missing or will not load keeps the default store and says which
   variable held it.
@@ -42,6 +43,8 @@ INSECURE_TARGETS_ENV = "JARVIS_TLS_INSECURE_TARGETS"
 CA_FILE_VARIABLES = ("JARVIS_CA_BUNDLE", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
 CA_DIR_VARIABLE = "SSL_CERT_DIR"
 CERTIFI_MIN_BYTES = 1024
+#: H217: whether the certificates that this operating system trusts count without being named.
+SYSTEM_STORE = os.name == "nt"
 _PEM_CERTIFICATE = re.compile(
     rb"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.DOTALL)
 _TRUSTED_CERTIFICATE = re.compile(
@@ -105,26 +108,49 @@ def tls_verify():
     warning naming the variable that held it — the stricter side of the mistake, and a
     visible one.
     """
+    return _with_owners() or _with_system() or True
+
+
+def _roots() -> ssl.SSLContext:
+    """The system's own store and the public roots, before anything of the owner's."""
+    context = ssl.create_default_context()
+    try:
+        import certifi
+
+        context.load_verify_locations(cafile=certifi.where())
+    except Exception:   # pragma: no cover - certifi ships with httpx
+        logger.debug("certifi anchors unavailable; system store only")
+    return context
+
+
+def _with_owners() -> ssl.SSLContext | None:
+    """The default stores and the owner's anchor, or None without one that loads."""
     name, extra = _source()
     if not extra:
-        return True
+        return None
     if not Path(extra).is_file():
         logger.warning("%s does not name a readable file; keeping the default trust store", name)
-        return True
+        return None
     try:
-        context = ssl.create_default_context()
-        try:
-            import certifi
-
-            context.load_verify_locations(cafile=certifi.where())
-        except Exception:   # pragma: no cover - certifi ships with httpx
-            logger.debug("certifi anchors unavailable; system store only")
+        context = _roots()
         context.load_verify_locations(cafile=extra)
         return context
     except Exception as exc:
         logger.warning("%s could not be loaded (type=%s); keeping the default trust store",
                        name, type(exc).__name__)
-        return True
+        return None
+
+
+def _with_system() -> ssl.SSLContext | None:
+    """On Windows: what Windows trusts, beside the public roots. A company puts the root of its proxy
+    there, and every browser of the computer reads it. Elsewhere None: the public roots stand alone."""
+    if not SYSTEM_STORE:
+        return None
+    try:
+        return _roots()
+    except Exception as exc:
+        logger.warning("the certificates of Windows could not be read (type=%s); using the public ones", type(exc).__name__)
+        return None
 
 
 def trust_context() -> ssl.SSLContext:
@@ -157,7 +183,7 @@ BUNDLE_FILE = "ca-bundle.pem"
 def owners_file() -> Path | None:
     """The owner's extra certificates, or None without any that load."""
     _name, extra = _source()
-    return Path(extra) if extra and isinstance(tls_verify(), ssl.SSLContext) else None
+    return Path(extra) if extra and _with_owners() is not None else None
 
 
 def program_bundle() -> Path | None:

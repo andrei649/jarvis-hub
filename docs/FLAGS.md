@@ -1859,7 +1859,9 @@ password; they are shown nowhere. The guide, with what each kind of connection d
 **Default: unset** (`agents/core/tls_trust.py`, re-exported by `agents/core/http_client.py`).
 A PEM file of extra certificate authorities to trust for plugin **and model** egress, and for the
 programs the hub starts. No client reads a proxy or a certificate file from the environment on its own
-(`trust_env=False`), so without this each verifies against certifi alone. Behind a
+(`trust_env=False`), so without this each verifies against certifi, and on Windows also against what
+Windows itself trusts, where a company puts the root of its proxy (H217). WSL and Linux do not read
+that store: name the file here. Behind a
 TLS-inspecting proxy or a private CA that meant every outbound call failed, the search backend
 swallowed the error, and `web_search` answered `count: 0`: indistinguishable from "nothing
 found". Point this at the inspecting proxy's root and it works and stays verified. Since H504

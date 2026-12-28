@@ -26,7 +26,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from agents.core import worktrees
+from agents.core import host_programs, worktrees
 from agents.core.codeintel.lsp import confine
 
 #: Where the facts of the tree stand in the stored request, beside ``args``.
@@ -113,6 +113,7 @@ def shut_in(argv: Sequence[str], *, tree: Path, git_dir: Path, cwd: Path, path: 
     """The command that runs *argv* in *cwd* with *tree* as the only folder of this computer it can write.
 
     ``FileNotFoundError`` when its program is not there; ``ConfinementRefused`` when it cannot be shut in."""
+    argv, _env = host_programs.ready(argv, {"PATH": path}, cwd=cwd, held=True)
     entries = [Path(entry) for entry in path.split(os.pathsep) if entry and os.path.isabs(entry)][:_MAX_PATH]
     found = shutil.which(str(cwd / argv[0]) if os.path.dirname(argv[0]) else argv[0], path=os.pathsep.join(map(str, entries)))
     if found is None:

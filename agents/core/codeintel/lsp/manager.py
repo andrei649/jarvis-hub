@@ -26,12 +26,12 @@ import contextlib
 import hashlib
 import logging
 import os
-import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from agents.core.env_config import env_flag, env_float, env_int, env_list, env_str
+from agents.core.host_programs import which
 
 from . import confine
 from .client import LspClient, LspError, kill_group
@@ -156,12 +156,12 @@ class LspManager:
         """``(binary path, "nerva" | "path")`` or ``(None, None)``."""
         own = os.pathsep.join(str(d) for d in tool_bin_dirs(self.tools, row.id))
         for name in row.binaries:
-            found = shutil.which(name, path=own)
+            found = which(name, path=own)
             if found:
                 return found, "nerva"
         search = env_str("PATH", os.defpath) if self.search_path is None else self.search_path
         for name in row.binaries:
-            found = shutil.which(name, path=search) if search else None
+            found = which(name, path=search) if search else None
             if found:
                 return found, "path"
         return None, None
@@ -199,7 +199,7 @@ class LspManager:
         # wrapper, go for gopls), each through the same allowlist as the server itself.
         runtimes: list[Path] = []
         for name in RUNTIMES:
-            found = shutil.which(name, path=env.get("PATH", ""))
+            found = which(name, path=env.get("PATH", ""))
             if found:
                 runtimes += confine.runtime_dirs(found)
         argv, isolation = confine.wrap([binary, *row.args], root=root, state_dir=state,

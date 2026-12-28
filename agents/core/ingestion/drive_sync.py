@@ -22,6 +22,7 @@ import shutil
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
 
+from agents.core.host_programs import ProgramRefused
 from agents.core.paths import data_path
 
 logger = logging.getLogger("jarvis.ingestion.drive")
@@ -38,7 +39,7 @@ async def _default_runner(argv: list[str]) -> tuple[int, str, str]:
     try:
         proc, _network = await child_network.start(
             "drive-sync", argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    except child_network.ChildNetworkRefused as refusal:  # H645: the owner's network lists
+    except (child_network.ChildNetworkRefused, ProgramRefused) as refusal:  # H645: the owner's network lists
         return 126, "", refusal.detail
     out, err = await proc.communicate()
     return proc.returncode or 0, out.decode(errors="replace"), err.decode(errors="replace")

@@ -251,6 +251,14 @@ def _self_signed_ca(tmp_path):
     return path
 
 
+@pytest.fixture(autouse=True)
+def _the_public_roots_alone(monkeypatch):
+    """As off Windows: there the certificates of the system count too (tests/test_h217_windows_wsl_launch.py)."""
+    from agents.core import tls_trust
+
+    monkeypatch.setattr(tls_trust, "SYSTEM_STORE", False)
+
+
 def test_no_anchor_configured_keeps_the_default_trust_store(monkeypatch):
     from agents.core.http_client import CA_BUNDLE_ENV, tls_verify
 

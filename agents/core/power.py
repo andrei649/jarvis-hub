@@ -38,6 +38,8 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from agents.core import wsl_paths
+
 logger = logging.getLogger("jarvis.power")
 
 KEEP_AWAKE_ENV = "JARVIS_KEEP_AWAKE"
@@ -66,6 +68,8 @@ def backend_name(platform: str | None = None, which: Callable[[str], Any] = shut
     if plat == "darwin":
         return "caffeinate" if which("caffeinate") else ""
     if plat.startswith("linux"):
+        if wsl_paths.running_under_wsl():       # it would hold this Linux awake, and Windows would sleep all the same
+            return ""
         return "systemd-inhibit" if which("systemd-inhibit") else ""
     if plat == "win32":
         return "windows"

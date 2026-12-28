@@ -108,7 +108,8 @@ in most containers and on Ubuntu 23.10 and later with its default setting, a pro
 There the programs above are **not started** while you restrict something
 (`child_network_not_held`). The table above has the name to add. On Ubuntu,
 `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` allows it; this loosens a system
-protection, so decide that for yourself.
+protection, so decide that for yourself. Under WSL a program of Windows cannot be held either, because it
+runs outside the Linux: a command that names one is not started (`windows_program_not_held`).
 
 ## When `@diff` is not attached
 

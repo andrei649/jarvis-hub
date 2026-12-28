@@ -24,6 +24,7 @@ from pathlib import Path
 
 from agents.core.env_config import env_flag, env_int, env_str, is_recognized_bool, truthy
 from agents.core.paths import data_path
+from agents.core.wsl_paths import local_spelling
 
 logger = logging.getLogger("nerva.workspace.config")
 
@@ -149,7 +150,7 @@ def hub_roots_without_workspace(setting: str, roots: Sequence[str]) -> list[str]
     for raw in roots:
         text = str(raw or "").strip()
         try:
-            root = Path(text).expanduser().resolve() if text else None
+            root = Path(local_spelling(text)).expanduser().resolve() if text else None
         except (OSError, RuntimeError, ValueError):
             root = None
         relation = _relation(root, data) if root is not None else None

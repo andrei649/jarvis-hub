@@ -183,6 +183,7 @@ from agents.core.tool_rpc import (
     current_tool_actor,
     current_tool_turn,
 )
+from agents.core.wsl_paths import OtherDistribution, local_spelling
 
 logger = logging.getLogger("jarvis.file_tools")
 
@@ -357,7 +358,7 @@ SECRET_NAME_TOKENS = frozenset(
 )
 
 _SCOPE_REASONS = frozenset({
-    "bad_path", "outside_scope", "symlink_escape", "secret_path",
+    "bad_path", "outside_scope", "symlink_escape", "secret_path", "other_wsl_distro",
 })
 
 
@@ -647,6 +648,14 @@ def instruction_labels(*names: object) -> dict[str, Any] | None:
     }
 
 
+def _here(path: str) -> str:
+    """*path* as this system writes it: a person under WSL pastes ``C:\\x``, and one on Windows ``/mnt/c/x`` (H217)."""
+    try:
+        return local_spelling(path)
+    except OtherDistribution:
+        raise FileScopeError("other_wsl_distro") from None
+
+
 def _requested_name(raw_path: object) -> str:
     """The basename as the caller spelled it, *before* symlink resolution.
 
@@ -660,7 +669,7 @@ def _requested_name(raw_path: object) -> str:
     if not isinstance(raw_path, str) or not raw_path:
         return ""
     try:
-        return Path(raw_path).name
+        return Path(_here(raw_path)).name
     except (OSError, ValueError):  # pragma: no cover - defensive
         return ""
 
@@ -689,7 +698,7 @@ class FileScope:
             text = str(raw or "").strip()
             if not text:
                 continue
-            root = Path(text).expanduser()
+            root = Path(local_spelling(text)).expanduser()
             if not root.is_absolute():
                 raise ValueError("file roots must be absolute paths")
             resolved.append(root.resolve())
@@ -737,7 +746,7 @@ class FileScope:
             home_prefix = path.split("/", 1)[0].split("\\", 1)[0]
             if not Path(home_prefix).expanduser().is_dir():
                 raise FileScopeError("bad_path")
-        candidate = Path(path).expanduser()
+        candidate = Path(_here(path)).expanduser()
         if not candidate.is_absolute():
             candidate = self._roots[0] / candidate
         lexical = Path(os.path.normpath(str(candidate)))
@@ -2425,7 +2434,7 @@ class FileTools:
         # Stored as the absolute *spelling* (lexical, not symlink-followed): the name the
         # caller wrote still classes the card (H506), and the scope re-resolves it at
         # execution exactly as here.
-        spelled = Path(clean["path"]).expanduser()
+        spelled = Path(_here(clean["path"])).expanduser()
         if not spelled.is_absolute():
             spelled = scope.roots[0] / spelled
         clean["path"] = os.path.normpath(str(spelled))

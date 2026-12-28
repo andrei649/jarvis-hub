@@ -33,7 +33,7 @@ by number, and may not reach an address that a refused name has now, under any n
 message, in a plain tunnel only the first HTTP request, and of any other protocol nothing. It does
 not know the addresses of a refused site's other subdomains, nor of a pattern, nor those the
 machine's resolver does not tell. And a program may ask another that is not held, such as the
-Docker daemon, or change a file that is run later. A list of the only hosts closes the middle one.
+Docker daemon or, under WSL, a program of Windows, or change a file that is run later. A list of the only hosts closes the middle one.
 
 **A program with a list of its own** (:class:`Reach`, H421) is held always: whatever the owner restricts for
 all programs holds for it too, and its own list is not lifted by ``security.child_network_open``.
@@ -54,11 +54,11 @@ import sys
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any
 
-from agents.core import outbound, settings_db
+from agents.core import host_programs, outbound, settings_db
 from agents.core.env_config import env_int
 
 from . import website_policy
@@ -476,9 +476,12 @@ def _launch(ports: list[int], channel: socket.socket, argv: Sequence[str]) -> li
 def popen(label: str, argv: Sequence[str], *, env: Mapping[str, str] | None = None,
           **kwargs: Any) -> tuple[subprocess.Popen, ChildNetwork | None]:
     """:func:`start` for a caller outside an event loop: a ``subprocess.Popen`` and its gate."""
-    if not must_hold(label):
+    hold = must_hold(label)
+    if hold:
+        _holdable(label)
+    argv, env = host_programs.ready(argv, env, cwd=kwargs.get("cwd"), held=hold)
+    if not hold:
         return subprocess.Popen(argv, env=_way_out(env, label), **kwargs), None  # nosec B603 - the caller's argv, no shell
-    _holdable(label)
     ours, theirs = socket.socketpair()
     with ours:
         ours.settimeout(_START_TIMEOUT)
@@ -503,6 +506,7 @@ def popen_own(label: str, argv: Sequence[str], **kwargs: Any) -> subprocess.Pope
     the check of the repository's config)."""
     if restricted() and can_hold():
         return popen(label, argv, **kwargs)[0]
+    argv, kwargs["env"] = host_programs.ready(argv, kwargs.get("env"), cwd=kwargs.get("cwd"))
     return subprocess.Popen(argv, **kwargs)  # nosec B603 - the hub's own argv, no shell
 
 
@@ -511,7 +515,8 @@ def run(label: str, argv: Sequence[str], *, input: Any = None, timeout: float | 
     """``subprocess.run`` for the arguments its callers use (not ``check``), held when the owner
     restricts. Raises as :func:`start` does."""
     if not must_hold(label):
-        kwargs["env"] = _way_out(kwargs.get("env"), label)
+        argv, env = host_programs.ready(argv, kwargs.get("env"), cwd=kwargs.get("cwd"))
+        kwargs["env"] = _way_out(env, label)
         return subprocess.run(argv, input=input, timeout=timeout,  # nosec B603 - the caller's argv, no shell
                               capture_output=capture_output, **kwargs)
     if capture_output:
@@ -535,13 +540,17 @@ async def start(label: str, argv: Sequence[str], *, spawn: Callable[..., Any] | 
     """Start *argv* as ``asyncio.create_subprocess_exec`` does, held when the owner restricts, and always with *reach*.
 
     Returns the process and its gate (None when nothing restricts it, or the owner opened it).
-    Raises :class:`ChildNetworkRefused` when it should be held and cannot be; a program that
-    does not exist raises what a direct start raises. *forward* are ports of the hub's own,
+    Raises :class:`ChildNetworkRefused` when it should be held and cannot be, and on Windows and under WSL
+    :class:`~agents.core.host_programs.ProgramRefused` for a name that means another program there (H217); a
+    program that does not exist raises what a direct start raises. *forward* are ports of the hub's own,
     on this machine's loopback, that the program finds at the same address."""
     spawn = spawn or asyncio.create_subprocess_exec
-    if reach is None and not await asyncio.to_thread(must_hold, label):
+    hold = reach is not None or await asyncio.to_thread(must_hold, label)
+    if hold:
+        _holdable(label)
+    argv, env = await asyncio.to_thread(partial(host_programs.ready, argv, env, cwd=kwargs.get("cwd"), held=hold))
+    if not hold:
         return await spawn(*argv, env=await asyncio.to_thread(_way_out, env, label), **kwargs), None
-    _holdable(label)
     ports = [_PORT, *sorted(set(forward))]
     ours, theirs = socket.socketpair()
     try:

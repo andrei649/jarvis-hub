@@ -40,6 +40,8 @@ from typing import Any
 
 from agents.core.checkpoint_windows_write import stat_file_ids
 from agents.core.env_config import env_int, env_list
+from agents.core.host_programs import ProgramRefused
+from agents.core.wsl_paths import OtherDistribution, local_spelling
 
 from .output_limits import read_capped_stream, render_capped
 from .terminal_contract import (
@@ -154,7 +156,7 @@ class LocalHostTransport:
             text = str(root or "").strip()
             if not text:
                 raise ValueError("roots must not contain blank entries")
-            resolved.append(Path(text).expanduser().resolve())
+            resolved.append(Path(local_spelling(text)).expanduser().resolve())
         for label, value in (("default_timeout", default_timeout), ("max_timeout", max_timeout)):
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise ValueError(f"{label} must be a positive integer")
@@ -195,10 +197,10 @@ class LocalHostTransport:
 
     def resolve_cwd(self, cwd: str | Path | None) -> Path | None:
         """Return the resolved cwd when it sits inside a root, else ``None``."""
-        candidate = Path(str(cwd)).expanduser() if cwd else self._roots[0]
         try:
+            candidate = Path(local_spelling(str(cwd))).expanduser() if cwd else self._roots[0]
             resolved = candidate.resolve()
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, OtherDistribution):
             return None
         for root in self._roots:
             if resolved == root or root in resolved.parents:
@@ -286,6 +288,8 @@ class LocalHostTransport:
 
             try:
                 started = await asyncio.to_thread(self._shut_in, argv_list, workdir, env)
+            except ProgramRefused as refusal:
+                return {"ok": False, "reason": refusal.reason, "detail": refusal.detail, "argv_sha256": fingerprint}
             except FileNotFoundError:
                 return {"ok": False, "reason": "executable_not_found", "argv_sha256": fingerprint}
             except (ConfinementRefused, OSError, ValueError):
@@ -447,7 +451,7 @@ class LocalHostTransport:
                 env=env if background is None else {**env, MARK: mark},
                 **({"start_new_session": True} if process_group and os.name == "posix" else {}),
             )
-        except child_network.ChildNetworkRefused as refusal:
+        except (child_network.ChildNetworkRefused, ProgramRefused) as refusal:
             if checkpoint is not None:
                 await asyncio.to_thread(checkpoint_intent.history.mark_scope_no_process,
                                         checkpoint["id"], reason=refusal.reason,

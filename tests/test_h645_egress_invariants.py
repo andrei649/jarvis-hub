@@ -55,6 +55,7 @@ NOT_HELD = {
 BESIDE_THE_GATE = {
     "codeintel/lsp/client.py": 2,  # under bubblewrap without a network; Windows' own taskkill
     "environments/local_transport.py": 2,  # handed to the gate as the way to start; Windows' own taskkill
+    "host_programs.py": 1,  # the class whose defaults it sets on Windows; it starts nothing
     "environments/ssh_transport.py": 1,  # the ssh client, once refuse_elsewhere has let it through
     "hermes_runtime/process.py": 2,  # a type; the worker, once refuse_unless_open has let it through
     "memory/second_brain.py": 2,  # a type; the copilot, a program the owner chose

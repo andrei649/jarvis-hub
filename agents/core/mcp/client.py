@@ -65,6 +65,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from agents.core import host_programs
 from agents.core.automation_contracts import (
     ContractTemplate,
     contract_denial,
@@ -74,6 +75,7 @@ from agents.core.automation_contracts import (
 )
 from agents.core.env_alias import canonical
 from agents.core.env_config import env_flag, env_list, in_use, process_env, resolve_spellings
+from agents.core.host_programs import ProgramRefused
 from agents.core.mcp import declared_env, process_guard, protocol
 from agents.core.mcp.guard import config_findings, definition_digest, inspect_tool, split_command
 from agents.core.mcp.host_requests import (
@@ -618,7 +620,7 @@ def _permanent_refusal(reason: str | None) -> bool:
     text = str(reason or "")
     return text in {"unsafe_command", "missing_command", "oauth_required", "secret_missing",
                     "unauthorized", "access_denied", "reauth_required",
-                    "token_origin_mismatch", declared_env.REASON, RAW_REFUSED, child_network.NOT_HELD} or text.startswith(
+                    "token_origin_mismatch", declared_env.REASON, RAW_REFUSED, child_network.NOT_HELD, *host_programs.REASONS} or text.startswith(
         ("unsupported_transport", "transport_disabled", "config_refused", "tls_config"))
 
 
@@ -1214,7 +1216,7 @@ class MCPServer:
                     limit=STDIO_IDLE_LINE_LIMIT,
                     **group,
                 )
-            except child_network.ChildNetworkRefused as refusal:
+            except (child_network.ChildNetworkRefused, ProgramRefused) as refusal:
                 logger.warning("MCP server %s was not started: %s", self.name, refusal.detail)
                 self.last_error = refusal.reason
                 await self._teardown()
