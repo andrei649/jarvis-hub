@@ -139,9 +139,11 @@ asked at the same time, then one model writes the reply. Make presets in **Agent
   together get at most 60% of each, and what they leave is the writer's, over all its rounds with tools.
   Before a request goes, each model is told how much it may write, and a cloud request that could cost more
   than is left is not sent: with a limit in dollars, that includes every cloud model whose price is not
-  known. A model that said nothing about its tokens counts with the most it was allowed. When the writer has
-  nothing left there is no reply, and Nerva says which limit it was. The line under the reply shows what was
-  used of the budget, and **Tokens and cost** under a saved reply keeps who advised and who wrote. When a
+  known. A model that said nothing about its tokens counts with the most it was allowed. A ChatGPT plan
+  takes no such number: only its time is limited, and what it wrote is counted afterwards. If a server of
+  your own refuses a number above its context window, set a smaller `--max-output-tokens`, or 0. When the
+  writer has nothing left there is no reply, and Nerva says which limit it was. The line under the reply
+  shows what was used of the budget, and **Tokens and cost** under a saved reply keeps who advised and who wrote. When a
   preset is active for the whole hub, each agent that answers has the budget for itself. Your daily limit
   and the time for one answer hold beside it.
 - **Time.** Each model has the preset's limit (45 seconds unless you change it). An advisor that is

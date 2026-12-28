@@ -147,19 +147,33 @@ async def test_a_reply_that_the_budget_cut_says_which_limit_to_raise(door, hub):
     assert "budget of moa:brief" in notes["committee_cut_off"] and "reply_cut_off" not in notes
 
 
+@on_the_hub
+async def test_a_model_without_a_known_price_counts_with_the_tokens_it_reported(door, hub):  # noqa: F811
+    await PricedCloud("from the cloud").attach(hub.orch)
+    hub.set("llm", chat_cloud_models=True)
+    hub.orch.llm_router._gemini_model = "gemini-nobody-priced"
+    council("unpriced", proposers=TRIO[::2], aggregator="gemini", max_output_tokens=2000)
+    session = await conversation(door, "unpriced")
+    hub.lm.script = ["2.1 million"]
+    text = receipt(await door.say("/chat", "/moa unpriced how many?", session))
+    assert " 407 of 2,000 output tokens" in text and "up to" not in text      # 7, and 200 for each cloud request
+
+
 # ── over every round of the writer, and for each answer alone ────────────────
 
 
 class Rounds:
     """A writer that asks for a tool until it is stopped, over the hub's own LM Studio adapter."""
 
-    def __init__(self, tokens, *, hang_at=0):
-        self.tokens, self.hang_at, self.wire = tokens, hang_at, []
+    def __init__(self, tokens, *, hang_at=0, unloaded_at=0):
+        self.tokens, self.hang_at, self.unloaded_at, self.wire = tokens, hang_at, unloaded_at, []
 
     async def __call__(self, request):
         self.wire.append(json.loads(request.content))
         if len(self.wire) == self.hang_at:
             await asyncio.sleep(5)
+        if len(self.wire) == self.unloaded_at:
+            return httpx.Response(400, json={"error": "Model unloaded."})
         called = {"id": f"c{len(self.wire)}", "type": "function",
                   "function": {"name": "lookup", "arguments": json.dumps({"q": str(len(self.wire))})}}
         return httpx.Response(200, json={
@@ -206,6 +220,16 @@ async def test_every_round_of_the_writer_spends_the_same_tokens_until_none_are_l
     [entry] = moa.recent_runs()
     assert entry["budget"]["max_output_tokens"] == 1000 and entry["ok"] is False
     assert entry["aggregator"]["output_tokens"] == 500 and entry["budget"]["output_tokens"] == 1100
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_was_refused_and_sent_again_counts_once(monkeypatch, tmp_path):
+    rounds = Rounds(250, unloaded_at=1)
+    async with tool_loop(monkeypatch, tmp_path, rounds, max_output_tokens=1000) as run:
+        with pytest.raises(moa.CommitteeUnanswered, match="output tokens that the preset has for one answer are used up"):
+            await run()
+    # Both advisors, nobody counted them: 600. The first round at its most: 300. So 100 are left for the second.
+    assert [body["max_tokens"] for body in rounds.wire] == [300, 300, 100]
 
 
 @pytest.mark.asyncio

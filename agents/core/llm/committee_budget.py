@@ -6,10 +6,11 @@ get at most :data:`ADVISORS_SHARE` of each, so they cannot leave the writer with
 do not use is the writer's.
 
 Each limit holds before a request is sent. A model is told how much it may write, which is no more
-than the money for it buys, and is stopped at its time. A cloud request goes only when the most it can cost (``cloud_ledger``) fits beside what was
-spent and what is set aside for requests whose cost is not known yet, so a model without a known price
-does not go. A count that no provider gave is taken at the most it can be. Only a provider that writes
-more than it was allowed can pass a limit, and then the next request does not go.
+than the money for it buys, and is stopped at its time. A cloud request goes only when the most it can
+cost (``cloud_ledger``) fits beside what was spent and what is set aside for requests whose cost is not
+known yet, so a model without a known price does not go. A count that no provider gave is taken at the
+most it can be. Only a provider that writes more than it was allowed can pass a limit, and then the next
+request does not go: a ChatGPT plan takes no such number, so only time stops it.
 
 It is a limit of its own beside the daily one, the one of a sub-agent and the time of the answer:
 each can refuse what another lets through.
@@ -125,10 +126,12 @@ class CommitteeBudget:
     def wrote(self, part: Any, allowed: int, *, finished: bool, cut: bool) -> int:
         """Count what one model wrote. *part* is its own collector (``part_usage_scope``); *finished*:
         it answered; *cut*: it was stopped while it was still writing. Returns the tokens that the provider reported."""
-        known = part.known_totals()
-        whole = known["complete"] and known["model_calls"]
-        # A request that the provider answered with an error wrote nothing.
-        missing = 0 if whole or not (finished or cut) else max(0, allowed)
+        known, seen = part.known_totals(), part.snapshot()
+        # Only the tokens decide: a model without a known price reported them as well as any other.
+        whole = bool(seen["api_calls"]) and seen["output_tokens"] is not None
+        # A request that the provider answered with an error wrote nothing, also when it was then sent again:
+        # one that nobody counted and one that was counted come to what one request may write.
+        missing = 0 if whole or not (finished or cut) else max(0, allowed - known["output_tokens"])
         with self._lock:
             self.output_tokens += known["output_tokens"] + missing
             self.at_most = self.at_most or bool(missing)

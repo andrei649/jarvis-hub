@@ -27165,6 +27165,15 @@ export interface components {
              * @default false
              */
             redact_proposals: boolean;
+            /** Max Seconds */
+            max_seconds?: number | null;
+            /** Max Output Tokens */
+            max_output_tokens?: number | null;
+            /**
+             * Max Cost Usd
+             * @default 0
+             */
+            max_cost_usd: number;
         };
         /** MoARunBody */
         MoARunBody: {
