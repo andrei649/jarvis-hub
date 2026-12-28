@@ -56,3 +56,14 @@ it('says why a stop was refused and keeps the button', async () => {
   await waitFor(() => expect(within(list).getByRole('alert').textContent).toBe('Programul acela nu mai este al acestei conversații.'));
   expect(within(list).getByRole('button', { name: 'Oprește proc_aa11' })).toBeTruthy();
 });
+
+it('does not say that a program on a machine that does not answer has stopped', async () => {
+  const far = { ...program, elsewhere: true, target: 'far', unreachable: { since: 1700000100, code: 'ssh_error', why: 'x', stopping: 'you stopped it' } };
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init?: RequestInit) => (!String(path).includes('/api/processes')
+    ? Response.json({ items: [], more: false, current, scheduler_running: true })
+    : Response.json(init?.method === 'POST' ? { ok: true, ...far } : { processes: [program] }))));
+  const list = await open();
+  fireEvent.click(await within(list).findByRole('button', { name: 'Stop proc_aa11' }));
+  expect((await within(list).findByRole('alert')).textContent).toMatch(/^proc_aa11: Not known since .*the machine does not answer.*It is ended as soon as far answers\.$/);
+  expect(within(list).queryByText(/Stopped, with everything it started/)).toBeNull();
+});

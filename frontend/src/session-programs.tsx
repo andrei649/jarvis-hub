@@ -49,8 +49,10 @@ export function SessionPrograms({ lang, sessionId }: { lang: string; sessionId: 
   async function stop(program: Program) {
     setBusy(program.id); setSaid(null);
     try {
-      await apiPost(`/api/processes/${program.id}/stop?${of}`, {}, { admin: true });
-      if (here.current) setSaid({ bad: false, text: `${k.stopped} ${program.id}` });
+      const reply = await apiPost<Partial<Program>>(`/api/processes/${program.id}/stop?${of}`, {}, { admin: true });
+      const goesOn = reply?.status === 'running';          // its machine does not answer, or it does not end
+      if (here.current) setSaid({ bad: goesOn, text: goesOn
+        ? `${program.id}: ${programWords({ ...program, ...reply }, Date.now() / 1000, ro)}` : `${k.stopped} ${program.id}` });
     } catch (error) {
       if (here.current) setSaid({ bad: true, text: (error as { status?: number }).status === 404 ? k.gone : refusalReason(error) });
     }

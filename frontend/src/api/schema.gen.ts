@@ -859,7 +859,8 @@ export interface paths {
          * @description H224 — stop the caller's own running ``POST /chat`` turn (Ctrl+C in `nerva chat -i`).
          *
          *     Turns are found by the credential that started them, never by a name in the body:
-         *     another credential's turn is simply not found. The body names which of the caller's
+         *     another credential's turn is simply not found. The owner finds every one, so a reply
+         *     started on one device is stopped from another (H236). The body names which of the caller's
          *     turns (its session, or the turn id sent with ``POST /chat``); one naming neither is
          *     refused (422), so a client cannot stop every turn of a shared credential by accident. The stopped turn answers its own
          *     request with the interrupted reply and a ``turn_interrupted`` notice.
@@ -978,7 +979,9 @@ export interface paths {
          * @description H395 — deliver mid-turn guidance to the caller's own running chat turn.
          *
          *     Scoped to ``http_actor(request)`` plus ``session_id`` or ``turn_id``; another
-         *     credential's turn is never visible or steerable. Delivered messages are wrapped as
+         *     credential's turn is never visible or steerable, except to the owner, whose turns they
+         *     all are. With ``now`` the answer is redirected instead of guided at the next step, and
+         *     ``redirected`` says whether the model was stopped for it. Delivered messages are wrapped as
          *     out-of-band user guidance with ``can_approve=False`` so steering never grants an
          *     ``ActionKernel`` approval.
          */
@@ -19643,6 +19646,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/{session_id}/close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Close Session
+         * @description H236 — end what this conversation still runs, then put it away. ``ended`` counts what was ended: ``answers``,
+         *     ``tasks``, ``sub_agents``, ``programs``, ``recurring`` (a loop or a recurring instruction, paused) and
+         *     ``code_sessions``. Nothing that was said is deleted; a request that waits for a yes stays in Approvals.
+         */
+        post: operations["close_session_sessions__session_id__close_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}/unarchive": {
         parameters: {
             query?: never;
@@ -32732,6 +32757,12 @@ export interface components {
              * @description Steer the caller's running turn sent with this X-Nerva-Turn-Id header.
              */
             turn_id?: string | null;
+            /**
+             * Now
+             * @description Redirect: end the model's request in flight and go on with this message at once, in the same turn (H236). A tool that runs finishes first.
+             * @default false
+             */
+            now: boolean;
         };
         /** TurnToolAccounting */
         TurnToolAccounting: {
@@ -64630,6 +64661,37 @@ export interface operations {
             };
         };
     };
+    close_session_sessions__session_id__close_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     unarchive_session_sessions__session_id__unarchive_post: {
         parameters: {
             query?: never;
@@ -72618,6 +72680,8 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                session_id?: string | null;
+                running?: boolean;
             };
             header?: never;
             path?: never;
@@ -72681,7 +72745,9 @@ export interface operations {
     };
     stop_process_api_processes__process_id__stop_post: {
         parameters: {
-            query?: never;
+            query?: {
+                session_id?: string | null;
+            };
             header?: never;
             path: {
                 process_id: string;
