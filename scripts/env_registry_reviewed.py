@@ -184,6 +184,7 @@ DECLARED: dict[str, Default] = {
     "NERVA_NOUS_CLIENT_ID": _rule("text", "none: Nous sign-in is refused without one"),
     "NERVA_NOUS_INFERENCE_BASE_URL": _rule("url", "computed: the address your Nous account names"),
     "NERVA_NOUS_PORTAL_URL": Default("url", "https://portal.nousresearch.com"),
+    "NERVA_NOUS_TOOL_GATEWAY_URL": _rule("url", "computed: the tool gateway of the default Nous portal"),
     "NERVA_OIDC_CLIENT_ID": _rule("text", "none: sign-in with an identity provider is off"),
     "NERVA_OIDC_CLIENT_SECRET": _rule("credential", "none: the hub is a public client there, with PKCE alone"),
     "NERVA_OIDC_ISSUER": _rule("url", "none: sign-in with an identity provider is off"),
@@ -486,7 +487,7 @@ AREAS: tuple[Area, ...] = (
          "ANTHROPIC_API_KEY GEMINI_API_KEY OPENAI_API_KEY OPENROUTER_API_KEY XAI_API_KEY DEEPINFRA_API_KEY DEEPINFRA_BASE_URL "
          "OPENAI_BASE_URL OPENROUTER_BASE_URL RAMP_ROUTER_API_KEY ROUTER_API_KEY TOKENPLAN_API_KEY"),
     Area("Signed model-provider packages", "always", "NERVA_PROVIDER_PLUGINS"),
-    Area("Nous account", "you sign in to Nous", "NERVA_NOUS_CLIENT_ID NERVA_NOUS_PORTAL_URL NERVA_NOUS_INFERENCE_BASE_URL"),
+    Area("Nous account", "you sign in to Nous", "NERVA_NOUS_CLIENT_ID NERVA_NOUS_PORTAL_URL NERVA_NOUS_INFERENCE_BASE_URL NERVA_NOUS_TOOL_GATEWAY_URL"),
     Area("Nous account", "Nous is the vision provider", "NERVA_NOUS_ANTHROPIC_WIRE NERVA_ROLE_VISION_PROFILE"),
     Area("Vision", "Nerva reads an image or a screen",
          "NERVA_VLM_BACKEND NERVA_VLM_URL NERVA_VLM_MODEL NERVA_VLM_KEY NERVA_VLM_PRESET NERVA_ROLE_VISION_PROVIDER "

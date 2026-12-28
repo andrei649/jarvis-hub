@@ -815,7 +815,7 @@
     "set_in": "a .env file or the process environment"
    },
    "section": "The way out (only needed behind a proxy; docs/PROXY.md)",
-   "purpose": "A PEM of extra CA roots for plugin and model egress. Without it, behind a corporate MITM or an inspecting VPN, every outbound call fails and web_search answers \"0 results\" instead of saying why. It only ADDS trust.",
+   "purpose": "A PEM of extra CA roots for plugin and model egress. On Windows what Windows trusts counts without it.",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -2537,7 +2537,7 @@
     "set_in": "a .env file or the process environment"
    },
    "section": "",
-   "purpose": "Start a language server only inside the bubblewrap sandbox, which exists on Linux; elsewhere none starts until you set 0.",
+   "purpose": "Start a language server only inside the system's sandbox (bubblewrap, sandbox-exec or an AppContainer); elsewhere none starts until you set 0.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -3168,6 +3168,27 @@
    },
    "section": "Vision (VLM) ─ default OFF",
    "purpose": "Nous Portal address for account login (default https://portal.nousresearch.com).",
+   "required_when": "",
+   "doc": ".env.example"
+  },
+  "NERVA_NOUS_TOOL_GATEWAY_URL": {
+   "aliases": [
+    "JARVIS_NOUS_TOOL_GATEWAY_URL"
+   ],
+   "namespace": "hub",
+   "type": "url",
+   "default": null,
+   "default_rule": "computed: the tool gateway of the default Nous portal",
+   "default_varies": false,
+   "applies": {
+    "feature": "Nous account",
+    "when": "you sign in to Nous",
+    "platform": "any",
+    "takes_effect": "after a restart of the hub",
+    "set_in": "a .env file or the process environment"
+   },
+   "section": "Vision (VLM) ─ default OFF",
+   "purpose": "Address of the portal's tool gateway, for a portal other than the default one (default https://firecrawl-gateway.nousresearch.com); used only for a web tool the owner turned on.",
    "required_when": "",
    "doc": ".env.example"
   },
