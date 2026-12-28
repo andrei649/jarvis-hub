@@ -117,8 +117,13 @@ def why_off(target: TerminalTarget, sandbox: Any = None, *, switched_off: bool =
 
     if target.name in _RESERVED:
         return Off("reserved", (), "This name is reserved. No command can run there.")
-    needs = [TARGETS_FLAG, *({"local": [LOCAL_HOST_FLAG], "ssh": [SSH_HOST_FLAG]}.get(target.backend, []))]
-    off = tuple(_flag(name) for name in needs if not env_flag(name))
+    # Each flag is read by its own name, so that the check of the owner's switches can follow it.
+    missing = [] if env_flag(TARGETS_FLAG) else [TARGETS_FLAG]
+    if target.backend == "local" and not env_flag(LOCAL_HOST_FLAG):
+        missing.append(LOCAL_HOST_FLAG)
+    if target.backend == "ssh" and not env_flag(SSH_HOST_FLAG):
+        missing.append(SSH_HOST_FLAG)
+    off = tuple(_flag(name) for name in missing)
     if not kernel_enabled():
         off += (_flag("JARVIS_ACTION_KERNEL"),)
     if off:

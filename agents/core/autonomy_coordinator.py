@@ -2569,11 +2569,12 @@ class AutonomyCoordinator:
         Raises for one that no command can run on: the owner is not asked for a yes that would do nothing."""
         from .env_config import env_flag
         from .environments import target_config
+        from .environments.target_config import TARGETS_FLAG
         from .kanban.context import current_context
         from .tool_rpc import ToolRPCValidationError, current_tool_actor
 
         named = args.get("target")
-        if not env_flag(target_config.TARGETS_FLAG) or named is not None and not isinstance(named, str):
+        if not env_flag(TARGETS_FLAG) or named is not None and not isinstance(named, str):
             return args if named is not None else {**args, "target": target_config.UNCHOSEN}
         try:
             # Work with a folder of its own on this computer stays there, whatever the owner chose for the rest.
