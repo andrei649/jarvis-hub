@@ -65,8 +65,9 @@ Two consequences worth knowing before you start:
 3. **Restart** (`./start.sh` / `START.bat`). The boot log prints
    `[SECURITY] binding to non-loopback host … (authenticated)`.
 4. **On the phone**, on the same network:
-   - **Browser:** open `http://<box-LAN-IP>:8080/v2`. The first 401 prompts once for
-     `X-User-Token`; the HUD remembers it (`localStorage` key `hud.user_token`).
+   - **Browser:** open `http://<box-LAN-IP>:8080/v2`. The sign-in screen opens: press
+     **I have a guest token**, type the value from step 1 and press **USE TOKEN**. The HUD
+     remembers it (`localStorage` key `hud.user_token`).
      Text works this way, but the microphone does not: phone browsers hide it from a page
      opened over plain `http`, and the Voice button says *microphone needs HTTPS*. The steps
      are in [HTTPS for the microphone](#https-for-the-microphone).
@@ -89,8 +90,9 @@ execution. What its holder sees of your conversations depends on the second valu
   them. The setting `memory.guest_conversations` = `shared` lets the holder of the user token
   into yours again; it ships as `own`.
 
-To go back to loopback-only: unset `JARVIS_HOST` and restart. The token can stay; with
-a loopback bind it is simply not required from localhost.
+To go back to loopback-only: unset `JARVIS_HOST` and restart. The token can stay. While
+`JARVIS_USER_TOKEN` is set, the hub asks for it on its own computer too: the browser there
+asks once, in a small window, and remembers it. Unset it as well if you do not want that.
 
 ## HTTPS for the microphone
 

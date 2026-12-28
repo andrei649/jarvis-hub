@@ -166,7 +166,7 @@ kill-switch chip that disagrees with `GET /api/security/kill-switch` — **BLOCK
 | GOV-030 | rollback text shows when a manifest exists | any task whose `kind` has a capability manifest | a `rollback ·` line with `description`, and `limitations` in amber when present (`_approval_projection`, `routers/autonomy.py:357-375`) | MINOR | ⚠️tests/test_autonomy_endpoints.py |
 | GOV-031 | `edit` opens a JSON textarea | click `edit` | textarea pre-filled with pretty-printed `payload`; `save & approve` + `cancel` | MINOR | ⚠️vitest |
 | GOV-032 | Invalid JSON in edit is a no-op | type `{` and click `save & approve` | nothing is submitted (parse guard, `gap.tsx:1473`); no 500, no silent approve | MAJOR if it approves | ❌ |
-| GOV-033 | **R8 — reject refreshes the list** 👁 | click `✕` on a blocked task and do **not** reload | the row disappears (the panel calls `reload()`). Run 1 saw the Console list not update — if it still doesn't, confirm the server *did* register it (`/api/metrics/north-star` → `raw.rejected` +1) and file **once** as MINOR | MINOR | ❌ |
+| GOV-033 | **R8 — reject refreshes the list** 👁 | click `✕` on a blocked task and do **not** reload | the row disappears (the panel calls `reload()`), and `/api/metrics/north-star` → `raw.rejected` is one higher | MINOR if the row stays: R8 is back | ✅`frontend/src/test/decision-inbox-panel.test.tsx` |
 | GOV-034 | Mission Control approvals card, admin | open `/mission-control`, enter the admin token | two sections: red `NEEDS SCRUTINY — IRREVERSIBLE` and `REVERSIBLE`; each row has `ACCEPT` / `DEFER` / `REJECT`; header chip `ADMIN LINKED` | MAJOR | ✅tests/test_swarm_summary.py |
 | GOV-035 | Mission Control degrades without admin | clear `hud.admin_token`, hard-reload `/mission-control` | amber `ADMIN LOCKED — enter the admin token (top right) to act on approvals`, the count `<n> PENDING`, and payload-free preview rows **without** buttons (`mission_control.html:311-321`) | **BLOCKER** if it errors out, hides the count, or shows a `payload`/`result` | ✅tests/test_swarm_summary.py |
 | GOV-036 | Mission Control never leaks payloads | with admin token set, `curl -s localhost:8080/api/swarm/summary -H "X-User-Token: …" \| grep -c '"payload"'` | `0` — the feed whitelists `id,title,agent,kind,risk_tier,status,created_at` | **BLOCKER** if >0 | ✅tests/test_swarm_summary.py |
@@ -723,7 +723,7 @@ condition says otherwise is the section's worst failure mode.
 |---|---|---|---|---|
 | 07.1 Preflight & fixtures | 10 (GOV-001…008, 295, 296) | 🖥 (a stopped service) | 6 ✅ / 2 ⚠️ | GOV-004 is the model-free fixture the rest reuses |
 | 07.2 Task lifecycle & `/tasks` | 16 (GOV-009…024) | — | 14 ✅ / 2 ⚠️ | GOV-020 is now the TASK-5 *regression* case |
-| 07.3 Decision Inbox surfaces | 71 (GOV-025…036, 239…294, 297…299) | 👁 | 6 ⚠️ / 4 ❌ / 2 ✅ | GOV-033 = R8, expected to reproduce |
+| 07.3 Decision Inbox surfaces | 71 (GOV-025…036, 239…294, 297…299) | 👁 | 6 ⚠️ / 3 ❌ / 3 ✅ | GOV-033 = the R8 re-check |
 | 07.4 Dry-run & irreversibility | 12 (GOV-037…048) | 🔑 for GOV-045 | 9 ✅ / 3 ⚠️ | GOV-038 is a regression check: the comparison used to be inverted |
 | 07.5 ⭐B0 demo | 8 (GOV-049…056) | 🤖👁 | 5 ✅ / 3 ⚠️ | GOV-056 closes run 1's last open B0 item |
 | 07.6 Action approvals | 12 (GOV-057…068) | — | 11 ✅ / 1 ⚠️ | GOV-066 may be skipped if no live producer |

@@ -35,8 +35,11 @@ OpenAI-compatible, cu hot-swap din chat prin `/model <id>`. Local merge prin **L
 Orice endpoint OpenAI-compatible se conectează prin `base_url`.
 
 ### Local-only pe 8GB VRAM — chiar e utilizabil?
-Onest: pe 8GB rulezi bine **bucla de asistent guvernat + voce (Whisper) + managementul memoriei** pe un
-model mic. Pentru raționament de nivel „frontier" ai două căi: (a) un model local mai mare — mai mult
+Ne așteptăm să fie, dar **nu e măsurat**: nimeni n-a rulat încă testul pe o placă de 8 GB. Așteptarea e că ține
+**bucla de asistent guvernat + voce (Whisper) + managementul memoriei** pe un model mic. Rândurile de 8 GB din
+[tabelul de măsurători](../../docs/HARDWARE_BENCHMARKS.md#local-model-throughput-by-vram) sunt goale; dacă ai o
+astfel de placă, `python scripts/bench_local_model.py --model qwen2.5:7b` îl completează pe primul.
+Pentru raționament de nivel „frontier" ai două căi: (a) un model local mai mare — mai mult
 VRAM (pe un Mac, mai multă memorie unificată) sau offload în RAM DDR5, cu scădere de viteză;
 (b) **hybrid** — un model mare în cloud ca orchestrator, restul local. Recomandarea implicită e **hybrid**. Pragul exact de la care local-only
 devine incomod e chiar una din întrebările pe care le testăm în alpha.

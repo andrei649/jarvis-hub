@@ -101,8 +101,11 @@ publicul pentru care privatul-local contează.
 - **Windows 10?** Nu — EOL din oct. 2025. Matrice: Win 11 / Linux / macOS.
 - **OpenRouter / OpenAI-compatible / local?** Deja integrat (OpenRouter + `/model <id>`, LM Studio,
   Ollama, `base_url` custom).
-- **Local-only pe 8GB e utilizabil?** Da pentru bucla guvernată + voce + memorie; pentru raționament
-  frontier recomand **hybrid**. Pragul exact e ce testăm.
+- **Local-only pe 8GB e utilizabil?** Ne așteptăm să fie, pentru bucla guvernată + voce + memorie, dar
+  **nu e măsurat** pe nicio placă de 8 GB: rândurile din
+  [tabelul de măsurători](../../docs/HARDWARE_BENCHMARKS.md#local-model-throughput-by-vram) sunt goale. Dacă ai una,
+  `python scripts/bench_local_model.py --model qwen2.5:7b` îl completează pe primul. Pentru raționament frontier recomand
+  **hybrid**. Pragul exact e ce testăm.
 - **Cost?** Software gratuit/open-source; plătești doar curentul (local) sau consumul API (câțiva $/lună).
 
 ---

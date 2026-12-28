@@ -333,6 +333,46 @@ def test_a_text_that_is_pasted_makes_no_claim_known_to_be_untrue(rel):
     assert untrue == []
 
 
+_SCREEN_QUESTION = re.compile(r"\bscreen[- ](?:reflex|question)\b|\bask\w* about (?:your|the) screen|\bquestions? about (?:your|the) screen", re.I)
+_CAPTURE_OR_KEY_MISSING = re.compile(
+    r"screen[- ](?:grab|capture)[^.;|]*(?:gated|left|pending|missing|remain|permission|wiring)"
+    r"|(?:remain|left|pending|missing|gated)[^.;|]*screen[- ](?:grab|capture)"
+    r"|screen reflex(?: */ *| and )connectors\b[^.;|]*(?:cores? built|pending)"
+    r"|\b(?:a|no|the) (?:key|hotkey)\b(?![^.;|]*(?:outside the browser|every program))[^.;|]*(?:missing|left|pending|gated)", re.I)
+
+
+def _screen_key() -> str:
+    """The default key of the screen question, as displayChord in shortcuts.ts writes it on Windows and Linux."""
+    chord, = re.findall(r"id: 'session\.screen'[^}]*chord: '([^']+)'", _read(ROOT / "frontend/src/shortcuts.ts"))
+    return "+".join({"mod": "Ctrl"}.get(part, part.capitalize()) for part in chord.split("+"))
+
+
+def test_what_is_said_about_the_screen_question_names_its_key_and_calls_nothing_missing_that_is_there():
+    key, spoken = _screen_key(), {}
+    for rel in CURRENT:
+        for piece in _pieces(rel):
+            # The row about another product, and its column in a table, say nothing about Nerva.
+            if _SCREEN_QUESTION.search(piece) and not (piece.startswith("|") and "getjarvis.eu |" in piece[:20]):
+                spoken.setdefault(rel, []).append(piece)
+    assert {"marketing/proof/competitor-comparison.md", "marketing/proof/seo-landing.md"} <= set(spoken)
+    for rel, pieces in spoken.items():
+        for piece in pieces:
+            assert key in piece, (rel, piece[:200])
+            assert not _CAPTURE_OR_KEY_MISSING.search(piece), (rel, _CAPTURE_OR_KEY_MISSING.search(piece)[0])
+
+
+@pytest.mark.parametrize("sentence", [
+    "screen-grab + hotkey owner-gated",
+    "what remains is host wiring (screen-capture permission, OAuth setup)",
+    "screen capture and OAuth are the wiring that is left.",
+    "The screen reflex and connectors have cores built, host wiring pending",
+    'Screen reflex / connectors = "core built, host wiring pending,"',
+    "The hotkey is still missing.",
+])
+def test_each_of_the_old_sentences_about_the_screen_question_is_found(sentence):
+    assert _CAPTURE_OR_KEY_MISSING.search(sentence)
+
+
 COMPARISON = "marketing/proof/competitor-comparison.md"
 CHECKED = "2026-07-11"
 

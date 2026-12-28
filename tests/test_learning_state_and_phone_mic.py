@@ -247,6 +247,52 @@ def test_the_place_the_microphone_message_names_holds_the_https_steps():
         assert needed in section, needed
 
 
+PHONE_PAGES = ("docs/PHONE_ACCESS.md", "docs/MANUAL_TESTING.md", "docs/test-manual/13-scenarios-and-chaos.md")
+# A device other than the hub's computer never sees the browser's prompt: frontend/src/api/client.ts opens the sign-in
+# screen there. "the prompt" of a chat turn is another word, so only one that asks for the token counts.
+_TOKEN_PROMPT = re.compile(r"\btoken\b[^.;|]*\bat the (?:browser )?prompt\b|\bprompt(?:s|ed)?\b(?: \w+){0,3} for (?:the |its |your )?"
+                           r"`?(?:X-User-Token|(?:user |guest )?token)|\b401\b[^.;|]*\bprompts?\b", re.I)
+# On the hub's computer the token is asked for as well, as long as one is set (agents/web.py _authorize_user).
+_NO_TOKEN_ON_LOCALHOST = re.compile(r"not required (?:from|on) localhost|(?<!non-)localhost[^.;|]*\b(?:with(?:out)? (?:no |a |the |any )?token"
+                                    r"|needs? no token|no token (?:is )?(?:needed|required)|is exempt)", re.I)
+
+
+def _sent_wrong(text: str) -> list[str]:
+    """The sentences of *text* that say either; one that names an unset token is about another case."""
+    said = re.split(r"(?<=[.;|])\s", " ".join(text.replace("*", "").split()))
+    return [line for line in said if _TOKEN_PROMPT.search(line)
+            or (_NO_TOKEN_ON_LOCALHOST.search(line) and not re.search(r"\bunset\b|\bno `?JARVIS_USER_TOKEN", line))]
+
+
+def test_the_browser_step_names_the_buttons_that_the_sign_in_screen_draws():
+    screen = (ROOT / "frontend/src/owner-sign-in.tsx").read_text(encoding="utf-8")
+    choose, = re.findall(r"choose\('guest'\)\} style=\{link\}>([^<{]+)</button>", screen)
+    use, = re.findall(r"guest \? '([^']+)' : 'SIGN IN'", screen)
+    guide = (ROOT / "docs/PHONE_ACCESS.md").read_text(encoding="utf-8")
+    step = " ".join(guide.split("**Browser:**", 1)[1].split("**Mobile app**", 1)[0].split())
+    assert step.index("sign-in screen") < step.index(f"**{choose}**") < step.index(f"**{use}**")
+    row = next(line for line in (ROOT / PHONE_PAGES[2]).read_text(encoding="utf-8").splitlines() if "| JRN-061 |" in line)
+    checklist = (ROOT / PHONE_PAGES[1]).read_text(encoding="utf-8").split("**User-guarded endpoints (HF-1)**")[1].split("\n- [ ]")[0]
+    for text in (row, " ".join(checklist.split())):
+        assert f"**{choose}**" in text and f"**{use}**" in text
+
+
+@pytest.mark.parametrize("page", PHONE_PAGES)
+def test_no_page_sends_a_phone_to_a_prompt_or_frees_localhost_from_a_token_that_is_set(page):
+    assert _sent_wrong((ROOT / page).read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.parametrize("sentence", [
+    "The first 401 prompts once for\n`X-User-Token`; the HUD remembers it.",
+    "The token can stay; with a loopback bind it is simply not required from localhost.",
+    "Open the HUD from the phone, enter the token at the prompt, and confirm chat works.",
+    "Localhost still works with no token.",
+    "| JRN-061 | User token | Enter the user token at the prompt; send a chat turn |",
+])
+def test_each_of_the_sentences_that_were_wrong_is_found(sentence):
+    assert _sent_wrong(sentence)
+
+
 def test_the_link_beside_the_message_opens_that_section_in_the_hub(hub):
     link = (ROOT / "frontend/src/mic-secure.ts").read_text(encoding="utf-8")
     slug, anchor = re.search(r"/v2/console/docs\?doc=([a-z-]+)#([a-z-]+)'", link).groups()

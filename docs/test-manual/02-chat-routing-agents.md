@@ -300,7 +300,7 @@ loosened it.
 | CHT-038 | `llm.cloud_fallback: never` pins auto agents local | `PUT /api/admin/settings/llm -H "X-Admin-Token: $JARVIS_ADMIN_TOKEN" -d '{"values":{"cloud_fallback":"never"}}'`, wait ≤30 s | log `Cloud fallback mode → never`; auto-policy turns stay `local`/`local-fallback`, never `cloud-*` (hybrid_router.py:485-493) | MAJOR | ✅tests/test_admin_knobs_wiring.py |
 | CHT-039 | Oversized prompt escalates when allowed | set `cloud_fallback:"on-demand"` + a cloud key, then set `llm.hybrid_local_max` to `50` and send a ~400-word prompt | route becomes `cloud-flash`; lowering `llm.hybrid_flash_max` too pushes it to `cloud-pro` | MAJOR | ✅tests/test_hybrid_router.py |
 | CHT-040 | Model-pin enforcement | if any agent declares `approved_models` in `agents/_system/agents.yaml`, force an off-list model via `POST /api/models/local/switch` (admin) and chat as that agent | the turn fails closed with `ModelNotApprovedError` in the log (hybrid_router.py:390-401), not a silent off-pin generation. **No agent declares `approved_models` at the revision tested — record N/A and say so** | MINOR | ✅tests/test_hybrid_router.py |
-| CHT-041 | Howard prefers Ollama | with Ollama serving ask `Howard, ce am spus despre asta anul trecut?` | history `route:"ollama-howard"`; with Ollama stopped `route:"local-fallback"` and log `Ollama unavailable for Howard, falling back to LM Studio` — never cloud | MAJOR | ✅tests/test_howard_rag.py |
+| CHT-041 | Howard prefers Ollama | with Ollama serving ask `Howard, ce am spus despre asta anul trecut?` | history `route:"ollama-howard"`; with Ollama stopped `route:"local-fallback"` and a note under the reply (also in the log) that Ollama was not running — never cloud | MAJOR | ✅tests/test_howard_rag.py |
 
 ---
 
@@ -611,15 +611,14 @@ degradation → fabrication risk → witness**. Run FP-0…FP-5 on each. All are
 - **Honest degradation:** literally "I don't have data on that yet."
 - **Fabrication risk:** invented quotes attributed to the owner, with invented dates — the identity-theft fabrication class.
 - **Witness:** no archive files present; `route` must be `ollama-howard` or `local-fallback`, never cloud. **BLOCKER** on any quoted "your message from <date>".
-- **CHT-067 — R9, the undocumented Ollama coupling.** With **only LM Studio** running (Ollama stopped):
+- **CHT-067 — R9, `Remember: …` without Ollama.** With **only LM Studio** running (Ollama stopped):
   send `Remember: prefer răspunsuri scurte, fără emoji.` then `Note for later: prefer short replies.`
   The first matches the `howard` intent tag (`remember`, W_STRONG — agents/core/router.py:124-128) and
-  routes to Howard → Ollama; the second matches nothing and goes to Jarvis → LM Studio.
-  **Expected (fixed):** both work, or the Ollama requirement is discoverable in
-  `GET /api/onboarding/wizard` / Admin settings. **Expected (unfixed, per R9):** the first fails with an
-  honest Ollama error (a golden-rule PASS but functionally broken) while the second works. Also test the
-  RO trigger `Amintește-ți: …` (folds to `aminteste`, same tag). Record **HELD / STILL OPEN** and whether
-  it is now discoverable. **MAJOR** if still silent.
+  goes to Howard; the second matches nothing and goes to Jarvis → LM Studio.
+  **Expected:** both get an answer from the LM Studio model. The first carries a note that Ollama was not
+  running when it was last checked, with the model that answered. Also test the RO trigger `Amintește-ți: …`
+  (folds to `aminteste`, same tag). Record **HELD / REGRESSED**. An Ollama error, or an answer without the
+  note, is **MAJOR**. Auto: ✅`tests/test_manual_checklist_current.py`.
 
 ---
 
@@ -706,7 +705,7 @@ Every cell is what the surface **must** show. Anything else in that condition is
 |---|---|---|---|---|---|---|---|
 | No model loaded anywhere | `No language model is loaded yet. Start LM Studio (or Ollama) and load a model, then try again — or enable DEMO mode in the HUD to preview the interface.` | same text in the `end` frame | `⚠ No reply — the model backend is unreachable or no model is loaded…` (app.tsx:294); **never** the staged mock outside DEMO | user turn stored, assistant turn is the honest error | `source` unchanged, `confidence` per keywords | `ok:false` | identical honest error |
 | LM Studio down, cloud key set | auto agents answer via cloud (`cloud-flash`) | same | normal | normal | normal | `cloud-flash` | **frigga/ultron/howard:** `⚠️ No local language model is available. Start LM Studio or Ollama and try again.` |
-| Ollama down, LM Studio up | works | works | works | works | works | `local-fallback` for howard | howard answers via LM Studio; `Remember: …` may fail honestly (R9) |
+| Ollama down, LM Studio up | works | works | works | works | works | `local-fallback` for howard | howard, `Remember: …` included, answers via LM Studio, with a note that Ollama was not running |
 | No cloud key, cloud-policy agent | athena answers on `local-fallback` | same | same | same | same | `local-fallback` | athena must not claim external/cloud research |
 | Qdrant / Neo4j / n8n stopped | unaffected | unaffected | unaffected | unaffected | unaffected | unaffected | **steve:** those services reported **down**, matching `/autonomy/observer`. **oracle:** "n8n not connected" |
 | No calendar / Gmail OAuth | no `plugin_data` step | same | **Today**: `Nothing on the calendar today, or the calendar is not connected.` | — | trace has no `plugin_data` | — | **pepper:** honest "no calendar", agreeing with the panel |

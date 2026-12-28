@@ -325,8 +325,10 @@ Each needs a real token/account and a live round-trip (send → receive → repl
   (not localhost), hit `/chat`, `/api/memory/remember`, `/sandbox/execute` with
   **no** token: expect **403** when `JARVIS_USER_TOKEN` is unset, and **401**
   when it's set but the header is missing/wrong. Set `JARVIS_USER_TOKEN`, open
-  the HUD from the phone, enter the token at the prompt, and confirm chat +
-  memory work. Localhost still works with no token.
+  the HUD from the phone, press **I have a guest token** on the sign-in screen, type
+  the token, press **USE TOKEN**, and confirm chat + memory work. While the token is
+  set, the hub's own computer gets **401** without it too, and its browser asks for it
+  once; with `JARVIS_USER_TOKEN` unset it needs none.
 - [ ] **Sandbox (code execution)** ❌🔑 — Run a sandboxed snippet; confirm isolation
   limits (size cap H7.5, timeouts) hold.
 - [ ] **Sandbox tool authority (K0)** ❌🔑 — `POST /sandbox/execute` with
@@ -672,13 +674,12 @@ Record the result under [Phone clients](OWNER_TASKS.md#step-phone).
 - [ ] **R7 — Kill-Switch card reflects live API state** 👁 (fix #723 `gap.tsx` / `modes.tsx`). Nothing
   halted → "ARMED · operational", never a false red "ENGAGED". Engage → disengage and watch it follow
   `GET /api/security/kill-switch`.
-- [ ] **R8 — reject click refreshes the Console list** 👁 (**not fixed — expected to reproduce**). The
-  reject registers server-side (`GET /api/metrics/north-star` → `rejected`); the list just didn't
-  update. Confirm and file once.
-- [ ] **R9 — memory/recall without Ollama** (**not fixed — expected to reproduce**). With only LM
-  Studio running, "Remember: …" fails while "Note for later: …" works — recall intents route through
-  the `ollama-howard` half of `llm_backend`. Re-confirm, and note whether it is now discoverable in
-  onboarding/settings rather than only by hitting the failure.
+- [ ] **R8 — reject click refreshes the Console list** 👁 (repaired: the list is read again after every
+  decision). Reject a request and do not reload: its card leaves the list, and `GET /api/metrics/north-star`
+  counts one more under `rejected`. A card that stays is a regression.
+- [ ] **R9 — "Remember: …" without Ollama** 🤖 (repaired on 2026-12-24). With only LM Studio running,
+  "Remember: …" and "Note for later: …" both get an answer. The first goes to Howard: the LM Studio model
+  answers for him, and a note under the reply says that Ollama was not running. An error is a regression.
 - [ ] **Audit hash-chain verification** — never confirmed in run 1. `GET /api/security/audit/verify`
   → `{valid, first_invalid_id}`. This closes the last open item of the ⭐B0 demo.
 - [ ] **No "server unreachable" flash on a fresh tab** 👁 (cosmetic in run 1, from the first HUD shell). The running

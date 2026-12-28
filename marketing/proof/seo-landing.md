@@ -50,9 +50,12 @@ ownership, privacy-by-architecture, governance, and $0 cost.
    `NERVA_AUDIT_KEY`) + strict-local family agent.
    *(These three are ours alone — brief §4.)*
 4. **Remembers like a brain** — knowledge graph, with a nightly consolidation you switch on.
-5. **The last mile, closing** — one-hotkey screen reflex and SaaS connectors: **cores built** (offline,
-   tested); screen capture and OAuth are the wiring that is left. A hotkey opens the floating chat in the
-   desktop shell, which has no ready-made download yet. *(Describe honestly — do not show as live.)*
+5. **The last mile, closing** — ask about your screen: **Ctrl+Shift+X** on any page of the interface opens the browser's
+   screen picker, and a vision model on the computer that runs Nerva answers over the page. Not there yet: a key
+   that works outside the browser, and a recorded run with a real vision model. SaaS connectors: **cores built**
+   (offline, tested); OAuth is the wiring that is left. A hotkey opens the floating chat in the
+   desktop shell, which has no ready-made download yet. *(Describe honestly — do not show the connectors or
+   the desktop shell as live.)*
 6. **How it compares** — link to [`competitor-comparison.md`](competitor-comparison.md).
 7. **Get started** — one-click install; first screen guides you to load a local model.
 
@@ -84,8 +87,9 @@ Yes — one-click `install.sh` / `INSTALL.bat`; it's open and inspectable, so yo
 
 ## Honesty guardrails for whoever ships the page
 
-- Every capability shown as "live" must be shipped, not owner-gated. Screen reflex /
-  connectors = "core built, host wiring pending," never "available now."
+- Every capability shown as "live" must be shipped, not owner-gated. Connectors =
+  "core built, host wiring pending," never "available now." The screen question = "available in the browser with
+  **Ctrl+Shift+X**, with a vision model you load"; never a key that works in every program.
 - No proof-point number that isn't in `BACKLOG.md` / `DESIGN_BRIEF.md` §5, and no capability
   presented as working that sits on `docs/OWNER_TASKS.md` → "Production-verification checklist"
   (a ✅ in the backlog has meant *delivered*, not *proven*, since 2026-09-07).

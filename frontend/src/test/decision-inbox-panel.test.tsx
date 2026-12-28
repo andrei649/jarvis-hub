@@ -327,6 +327,24 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     ).toBe(true));
   });
 
+  it('takes a rejected request off the list without a reload of the page', async () => {
+    // The hub's queue: a rejected request is no longer blocked, so the next read leaves it out.
+    let waiting = [{ id: 21, title: 'Delete the old folder', kind: 'k', risk_tier: 3, status: 'blocked' },
+      { id: 22, title: 'Restart the service', kind: 'k', risk_tier: 1, status: 'blocked' }];
+    const fn = vi.fn(async (url, init) => {
+      const decided = init?.method === 'POST' && /^\/autonomy\/tasks\/(\d+)\/decision$/.exec(String(url));
+      if (decided) waiting = waiting.filter((task) => task.id !== Number(decided[1]));
+      return { ok: true, status: 200, json: async () => (decided ? { ok: true } : { tasks: waiting, total: waiting.length }) };
+    });
+    global.fetch = fn;
+    render(<DecisionInboxPanel />);
+    await screen.findByText('Delete the old folder');
+    fireEvent.click(screen.getAllByTitle('reject')[0]);
+    await waitFor(() => expect(screen.queryByText('Delete the old folder')).toBeNull());
+    expect(screen.getByText('Restart the service')).toBeTruthy();      // the other one still waits
+    expect(posts(fn).map(([url, init]) => [url, init.body])).toEqual([['/autonomy/tasks/21/decision', '{"action":"reject"}']]);
+  });
+
   it('shows the honest all-clear state when nothing is blocked', async () => {
     mockFetch({ tasks: [], total: 0 });
     render(<DecisionInboxPanel />);

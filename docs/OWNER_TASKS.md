@@ -583,7 +583,7 @@ It worked if it prints a table row and the name of a small JSON file, and does n
 
 To undo: `ollama rm <tag>` frees the disk space.
 
-Record: the row and the JSON file. They hold the card, driver, system, tag and quantisation, context length, both numbers and the GPU share, and no user name, computer name or folder. An agent enters the row in the table.
+Record: the row and the JSON file. They hold the card, driver, system, tag and quantisation, context length, both numbers and the GPU share, and no user name, computer name or folder. An agent enters the row in the table and, for an 8 GB card, corrects the answers for testers that say it is not measured.
 
 Unblocks: DRA-62 and an honest answer to "is 8 GB enough?". If no such card is available, write that the row waits for the first tester who has one.
 
@@ -1028,10 +1028,10 @@ Half a day, and it can be split. Why this is yours: it needs your card, your pho
 
 1. Run `.\START.bat doctor` and fix what it reports. Then start the hub.
 2. In a second window run `python scripts\qa_audit_probes.py`. It only reads. Each line says OPEN, CLOSED or N/A.
-3. Check the run of July 27 again. Paste the prompt of section 8a of [COWORK_QA_RUNBOOK.md](COWORK_QA_RUNBOOK.md) into a Claude session on this computer. It repeats the six findings S1 to S6 and goes through [chapter 15](test-manual/15-audit-gap-verification.md), most of which has never been run. Agree to the throwaway data folder it offers: section 15.2 deletes data. S5 still expects a refusal. Today `/chat` takes a `session_id`, so the answer is right when the two chats stay apart. Without such a session, do the six checks of section 3c of the runbook by hand.
+3. Check the run of July 27 again. Paste the prompt of section 8a of [COWORK_QA_RUNBOOK.md](COWORK_QA_RUNBOOK.md) into a Claude session on this computer. It repeats the six findings S1 to S6 and goes through [chapter 15](test-manual/15-audit-gap-verification.md), most of which has never been run. Agree to the throwaway data folder it offers: section 15.2 deletes data. Without such a session, do the six checks of section 3c of the runbook by hand.
 4. Open [MANUAL_TESTING.md](MANUAL_TESTING.md) and do the demo B0: a task of several steps where one cannot be undone, one card approved, one rejected, the record read, the emergency stop pressed and released. It sends a message, so do the [Telegram step](#step-telegram) first and send it only to a chat of your own.
 5. Two small checks for TASK-4, about two minutes. Type a short message and press Enter twice quickly: it must appear once. Then close the hub, set `$env:JARVIS_MIC_MUTED = "1"`, start it again and press **Voice** (**Voce** in Romanian): it must say `mic muted` (`microfon oprit`) and no microphone may start. Close that window afterwards.
-6. Go through the other sections. Skip section N, which you cleared on 2026-08-28. Section R still says that R8 and R9 are not fixed. Both are: a rejected card leaves the list, and Howard answers without Ollama. For the pages that delete data, start a hub on an empty folder: `$env:JARVIS_HOME = "C:\nerva-try"`.
+6. Go through the other sections. Skip section N, which you cleared on 2026-08-28. For the pages that delete data, start a hub on an empty folder: `$env:JARVIS_HOME = "C:\nerva-try"`.
 7. Fill in the record in section 0 and write every blocker in section K.
 
 It worked if section 0 has a date, a revision, a result on every line that applies and your sign-off, and section K has no open blocker.

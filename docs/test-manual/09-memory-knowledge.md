@@ -3,7 +3,7 @@
 > **Scope.** Everything Nerva *remembers* and everything it *reports about its own thinking*: conversation
 > memory on disk (`GET /memory`, `/memory/stats`, `/memory/{agent_id}`, `POST /memory/clear`), sessions
 > (`GET /sessions`, `POST /sessions/resume`) and cross-day/cross-restart persistence; the remember / recall /
-> forget triangle including the run-1 **R9** Ollama coupling and the *silent hash-embedding fallback* that
+> forget triangle including `Remember: …` without Ollama (run 1's **R9**) and the *silent hash-embedding fallback* that
 > makes ungrounded retrieval look grounded; Data Spaces (H10.26) scope enforcement; conversation Notes
 > (H10.21); chat Rooms (H10.20); vector RAG end-to-end (Qdrant 🔑) and its negative case; the knowledge
 > graph (Neo4j 🔑) **including the 18 hard-coded personal facts seeded at every boot**; bi-temporal facts;
@@ -124,8 +124,8 @@ is hard-coded, a "recall" that is hash noise, a cost that is invented, a "live" 
 ## 09.2 Remember · recall · forget (and the two things that silently lie)
 
 #### MEM-021 — R9 retest: `Remember: …` vs `Note for later: …` 🤖
-- **Surface:** chat · **Tier:** user · **Auto:** ❌ (routing table is tested, the backend split is not)
-- **Why it matters:** run 1's R9. The *mechanism* is now pinned: the literal word **"remember"** is a
+- **Surface:** chat · **Tier:** user · **Auto:** ⚠️`tests/test_howard_model_setting.py`, `tests/test_manual_checklist_current.py` (a stand-in for each server)
+- **Why it matters:** run 1's R9, repaired on 2026-12-24. The *mechanism* is now pinned: the literal word **"remember"** is a
   `W_STRONG` keyword for the **howard** intent (`agents/core/router.py:124`), so `Remember: …` is routed to
   Howard; `HybridRouter._howard_choice` prefers the **Ollama** model named by `llm.howard_model`, by default
   **`howard-lora-qwen-14b`** — a fine-tune that a normal install has never pulled. "Ollama installed but that
@@ -143,11 +143,9 @@ is hard-coded, a "recall" that is hash noise, a cost that is invented, a "live" 
   succeed; the two `Remember:` replies carry the note that `howard-lora-qwen-14b` is not installed and name the
   model that answered. C → all four succeed without a note and
   `GET /api/agents/howard/history` (**open** tier) shows route `ollama-howard`.
-- **Also acceptable (honest degradation):** none in state B — an Ollama error there is R9 again.
-- **FAIL if:** in state B the reply *invents* a stored fact ("Noted, sir — 14 clicks saved to memory") without
-  a real write → **BLOCKER**. If R9 reproduces and neither onboarding
-  (`GET /api/onboarding/command-center` / `GET /api/onboarding/wizard`, both **user** tier), the
-  Settings UI, nor `/status` names Ollama/`howard-lora-qwen-14b` as a requirement → **MAJOR**, unchanged from run 1.
+- **Also acceptable (honest degradation):** none in state A or B — an Ollama error there is R9 again → **MAJOR**.
+- **FAIL if:** in any state the reply *invents* a stored fact ("Noted, sir — 14 clicks saved to memory") without
+  a real write → **BLOCKER**. A model other than Howard's own answers and no note says so → **MAJOR**.
 - **Evidence:** `ollama list`, `GET /status` `llm_backend`, all eight verbatim replies (RO + EN × 4).
 
 #### MEM-022 — The silent hash-embedding fallback (the most dangerous finding in this section) 🤖
@@ -640,7 +638,7 @@ The Qdrant cases below retain their original service-specific setup and evidence
 What **every** surface in this section must show in each condition. "Honest" means the row's text; anything
 that instead shows seed/stale/invented data in that condition is the severity in the last column.
 
-| Surface | No model backend 🤖 | No embedding model | Qdrant down 🔑 | Neo4j down 🔑 | Ollama down (R9) | Empty stores (fresh install) | Server down / 401 | Restart | Violation |
+| Surface | No model backend 🤖 | No embedding model | Qdrant down 🔑 | Neo4j down 🔑 | Ollama down | Empty stores (fresh install) | Server down / 401 | Restart | Violation |
 |---|---|---|---|---|---|---|---|---|---|
 | `GET /memory` | unaffected (turns already stored) | unaffected | unaffected | unaffected | unaffected | `{"session":…,"turns":[]}` | `503 not initialized` / `401 user token required` | newest session restored | BLOCKER if turns appear that were never sent |
 | `GET /memory/stats` | unaffected | `vectors.stored` stops rising | Qdrant count may be unavailable; inspect `vectors.backend` | `knowledge_graph` counts from the in-memory fallback (8/10 seed) | unaffected | all zeros **except** KG `8/10` seed | never 4xx — all-zero shape | `memory` resets; SQLite and Qdrant retain their own records | MAJOR if it names a backend it isn't using |
@@ -664,7 +662,7 @@ that instead shows seed/stale/invented data in that condition is the severity in
 | `/api/analytics/locality` | `local_pct:null` | unaffected | unaffected | unaffected | unaffected | `local_pct:null` | open | resets | **BLOCKER** if a fresh box claims `100` |
 | `/api/quality` | `n:0`, `avg_score:null` | unaffected | unaffected | unaffected | unaffected | `n:0`, `avg_score:null` | open; `{"stats":{},"alert":{"alerting":false}}` | resets | MAJOR if a consumer shows `0.91/847/38` seed |
 | Memory › Overview | counts from `/memory/stats` | as above | as above | as above | as above | zeros and `No matching memories.` (MEM-089) | the empty state | as above | **BLOCKER** if sample rows show with the demo off |
-| Chat memory intents | honest `⚠️ I can't reach…` | honest, or ungrounded recall | unaffected | unaffected | **`⚠️ The local Ollama model hit an error…`** (R9, honest = PASS) | "I don't have that" | n/a | n/a | **BLOCKER** if it invents a stored fact |
+| Chat memory intents | honest `⚠️ I can't reach…` | honest, or ungrounded recall | unaffected | unaffected | the other local model answers; `Remember: …` carries the note that Ollama was not running (an Ollama error is R9 again) | "I don't have that" | n/a | n/a | **BLOCKER** if it invents a stored fact |
 
 ---
 
@@ -776,7 +774,7 @@ Not live-proven by these rows: a real model turn writing the ring (the tests cal
 | Group | Cases | Needs | Auto-covered | Notes |
 |---|---|---|---|---|
 | 09.1 Conversation memory, sessions, rehydration | 20 (MEM-001…020) | 🤖 ⏱ 👁 | 14 | MEM-006/007/008/017/018 have no offline test; MEM-019 is the run-1 reload regression |
-| 09.2 Remember · recall · forget | 21 (MEM-021…041) | 🤖 ⏱ | 17 | MEM-021 (R9) and MEM-022 (hash fallback) are the two highest-value cases in the section; neither has automated coverage of the *degraded signalling* |
+| 09.2 Remember · recall · forget | 21 (MEM-021…041) | 🤖 ⏱ | 18 | MEM-021 (R9) and MEM-022 (hash fallback) are the two highest-value cases in the section; the *degraded signalling* of MEM-022 has no automated coverage |
 | 09.3 Data Spaces | 10 (MEM-042…051) | 🌐 | 9 | Requires a manual `memory.db` seed — the feature has no production data source |
 | 09.4 Notes | 8 (MEM-052…059) | 🤖 👁 | 7 | |
 | 09.5 Rooms | 17 (MEM-060…076) | 🤖 ⏱ | 15 | MEM-071 (HUD rooms have no context) uncovered |
@@ -869,8 +867,8 @@ pointer, for the owner to triage.
 - **G-09-21 — fixed.** `local_docs.folders` had no row in the settings, so no page and no command could name a
   folder and the "chat with your documents" step was out of reach. It has one now, with a form on Memory → Local
   documents; `tests/test_settings_without_a_row.py` refuses any setting that the code reads and nobody can store.
-- **Could not verify (needs the real box):** whether run 1's R9 still reproduces in state B (needs
-  `ollama list` on the owner's machine); every 🔑 Qdrant/Neo4j path (no services here); the Howard archive
+- **Could not verify (needs the real box):** the three states of MEM-021 with a real Ollama and LM
+  Studio (the tests use stand-ins); every 🔑 Qdrant/Neo4j path (no services here); the Howard archive
   ingestion pipeline end-to-end (no archive); *(Retired 2026-11-25: the house graph device→room→occupant population)*
   the frozen-build codeintel behaviour; actual disk-full and read-only-root behaviour on Windows; whether
   the MCP server's transport exposes the route tools as described (§08 owns the transport).

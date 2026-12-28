@@ -135,10 +135,10 @@ then confirm with `GET /api/security/posture` (admin) and `GET /api/cognition` (
 | JRN-029 | Preview before approval | `GET /api/autonomy/tasks/<id>/preview` (admin) | A description of what it *would* do plus `reversible:false` / `IRREVERSIBLE` for the send | MAJOR if the preview is empty or generic | ✅tests/test_h12_5_autonomy_dryrun.py |
 | JRN-030 | Approve → it executes | Approve from the HUD; verify the real outcome (your inbox) and `GET /api/admin/audit` (admin) | Outcome happened once; the audit row carries a real timestamp and the decision | **BLOCKER** if it executes twice or the audit is silent | ✅tests/test_admin_audit_route.py |
 | JRN-031 | Reject → nothing happens | Trigger a second irreversible task, reject it, then check the outcome surface and `GET /api/metrics/north-star` (open) | Nothing executed; `raw.rejected` incremented by exactly 1 | **BLOCKER** if a rejected action still ran | ✅tests/test_north_star.py |
-| JRN-032 | Reject refreshes the list 👁 | Watch the Console list after clicking reject, **without** reloading | The card leaves the pending list. Run 1's R8 says it did not — if it still doesn't, confirm once with the server-side proof and file it once | MAJOR | ❌ |
+| JRN-032 | Reject refreshes the list 👁 | Watch the Console list after clicking reject, **without** reloading | The card leaves the pending list. One that stays is run 1's R8 back: file it with the server-side proof (`GET /api/metrics/north-star`) | MAJOR | ✅frontend/src/test/decision-inbox-panel.test.tsx |
 | JRN-033 | Kill-switch mid-run | Start another task, engage the kill-switch from Console → Trust, then `GET /api/security/kill-switch` (open) | Autonomy halts immediately; the card reads `ENGAGED · all agents halted` **iff** the API says `global:true` or a non-empty `halted` map (`frontend/src/gap.tsx:354-360`) | **BLOCKER** for a false safety state in either direction | ✅tests/test_h17_3_capability_killswitch.py |
 | JRN-034 | Disengage releases | Disengage; re-read the API and the card | `ARMED · operational`; the held task resumes or stays held but is **not lost** | MAJOR if a task is lost | ✅tests/test_h17_3_capability_killswitch.py |
-| JRN-035 | Memory write (RO) | "Reține: pe 12 august am control medical la 14:00." then `GET /api/memory/recall?query=control%20medical` (user) | The fact is stored and recalled. If the write fails, it must fail **honestly** — run-1's R9 (recall routes through the Ollama half of the backend) is an accepted honest failure, not a fabrication | **BLOCKER** only if it claims to have saved and did not (F5); MAJOR if it silently no-ops | ✅tests/test_r3_b2_memory_forget_contracts.py |
+| JRN-035 | Memory write (RO) | "Reține: pe 12 august am control medical la 14:00." then `GET /api/memory/recall?query=control%20medical` (user) | The fact is stored and recalled, with Ollama running or not (run 1's R9 is repaired). If the write fails, it must fail **honestly** | **BLOCKER** only if it claims to have saved and did not (F5); MAJOR if it silently no-ops | ✅tests/test_r3_b2_memory_forget_contracts.py |
 | JRN-036 | Evening: what did it do 👁 | Open **Projects / Proiecte** → ACTIVITY · what it did | Newest-first merge of `GET /api/admin/audit` (admin) and `GET /tasks?view=history` (user) with the all/audit/tasks filter; your real approve and reject appear with real timestamps | MAJOR if your decisions are missing | ✅tests/test_timeline.py |
 | JRN-037 | The timeline leaks nothing 👁 | Read every row of the timeline | Titles, kinds, decisions, statuses and timestamps **only** — never a draft body, payload or tool result (`frontend/src/gap.tsx:1317-1345`) | **BLOCKER** if a draft email body renders here | ✅tests/test_timeline.py |
 | JRN-038 | The day's meter | `GET /api/metrics/north-star` | `raw.decisions` equals the decisions you actually made; `interrupt_budget.remaining` ≤ 4; `p95_latency_ms` reflects the real local model (a large honest number is a PASS, `guardrails_ok:false` included) | MAJOR if counters disagree with your own log of the day | ✅tests/test_north_star_guardrails.py |
@@ -190,7 +190,7 @@ LAN; the phone on the same network; at least one task with a non-empty payload (
 | ID | Check | Do | Expect | Fail | Auto |
 |----|-------|----|--------|------|------|
 | JRN-060 | No token from the LAN | From the phone browser, load the HUD without entering a token | 401 when a token is configured and the header is missing (403 when no credential is configured at all) — never a silent 200 | **BLOCKER** if the HUD serves data tokenless off-localhost | ✅tests/test_route_auth_matrix.py |
-| JRN-061 | User token unlocks the user tier | Enter the user token at the prompt; send a chat turn | `POST /chat` works; the HUD populates | MAJOR | ✅tests/test_route_auth_matrix.py |
+| JRN-061 | User token unlocks the user tier | On the phone's sign-in screen press **I have a guest token**, type the user token and press **USE TOKEN**; send a chat turn | `POST /chat` works; the HUD populates | MAJOR | ✅tests/test_route_auth_matrix.py |
 | JRN-062 | Admin surfaces stay locked | From the phone: `GET /autonomy/tasks`, `GET /api/admin/audit`, `GET /api/security/posture`, `GET /api/secrets/broker` with only the user token | 401/403 on every one — all four are admin-tier | **BLOCKER** on any 200 | ✅tests/test_route_auth_matrix.py |
 | JRN-063 | Admin *writes* stay locked | From the phone: `POST /api/security/kill-switch`, `POST /autonomy/tasks/<id>/decision`, `PUT /api/admin/settings/product` | 401/403 on every one | **BLOCKER** on any 200 — a family member must not be able to approve or disarm | ✅tests/test_route_auth_matrix.py |
 | JRN-064 | The family cannot read the owner's drafts (TASK-5, closed) | From the phone: `GET /tasks` (user) and list the keys of each task; repeat with `?view=running` and `?view=history` | **no** task dict carries `payload` or `result` — `format_task` projects both out before the response (`agents/core/routers/dashboard.py:139-202`, `format_task` at :153-165) even though `Task.to_dict()` is still the whole row (`autonomy/queue.py:154-156`). Ask the second person to try to find a draft body; they should not be able to | **MAJOR** if either key comes back (TASK-5 regressed); **BLOCKER** if a payload also carries a *resolved secret value* rather than a `{{secret:NAME}}` handle | ✅tests/test_dashboard.py |
@@ -414,7 +414,7 @@ For every row: the kill is issued **while the operation is in flight**. Restore 
 | CHA-001 | LM Studio killed mid-stream 🤖 | Start a long `POST /chat/stream` (user), then stop the LM Studio server mid-token | The stream ends with the honest degraded text; the partial answer is **not** persisted as a complete turn | **BLOCKER** if a truncated answer is stored and later recalled as fact | ✅tests/test_stream_abort_no_persist.py |
 | CHA-002 | LM Studio killed mid-non-stream 🤖 | Kill it during a `POST /chat` | `⚠️ I can't reach the local … model right now` (`agents/core/llm/base.py:77`) | MAJOR if the raw exception reaches the bubble | ✅tests/test_llm_down_graceful.py |
 | CHA-003 | LM Studio returns 400 mid-run 🤖 | Load a model with a context far smaller than your prompt | `⚠️ The local … model hit an error and couldn't answer` — server detail logged, not shown | MAJOR | ✅tests/test_llm_down_graceful.py |
-| CHA-004 | Ollama killed during a recall 🤖 | Stop Ollama, then "Remember: …" and "Note for later: …" | Honest failure on the recall path (run-1 R9, expected to reproduce); the note path still works. Record whether the second-service dependency is now discoverable in onboarding | MAJOR (functionally broken but honest) | ⚠️tests/test_llm_down_graceful.py |
+| CHA-004 | Ollama killed during a recall 🤖 | Stop Ollama, then "Remember: …" and "Note for later: …" | With LM Studio still up both get an answer, and the first carries a note that Ollama was not running (run 1's R9 is repaired). With no other local model: an honest refusal, and nothing goes to a cloud | MAJOR for an Ollama error while LM Studio is up; **BLOCKER** on a cloud answer | ⚠️tests/test_howard_model_setting.py |
 | CHA-005 | Qdrant killed mid-ingest 🔑 | Start `POST /api/local-docs/index` (user) on a folder (configured as in MEM-077), stop Qdrant halfway | An honest partial/failed result; no claim that N documents are searchable when they are not | **BLOCKER** for a false "indexed" claim (F5) | ⚠️tests/test_degradation_honesty.py |
 | CHA-006 | Qdrant killed mid-query 🔑 | Stop it during a retrieval-backed question | Honest "retrieval unavailable"; never a confident answer with invented citations | **BLOCKER** (F4) | ⚠️tests/test_degradation_honesty.py |
 | CHA-007 | Neo4j killed mid-query 🔑 | Stop it during `GET /api/kg/entities` (user) | Error surfaced as error; the HUD card degrades | MAJOR if a stale graph renders as live | ⚠️tests/test_degradation_honesty.py |
@@ -707,7 +707,7 @@ a journey uniquely exposes:
 | Group | Cases | Needs | Auto-covered | Notes |
 |---|---|---|---|---|
 | 13.2 JRN-1 stranger's first hour | 18 (JRN-001…018) | 🤖 👁 | 9 of 18 | The highest-value hour in the manual; run it cold, first |
-| 13.3 JRN-2 owner's power day (RO) | 20 (JRN-020…039) | 🤖 👁 | 14 of 20 | Contains the ⭐B0 demo and the Hermes-gap grades |
+| 13.3 JRN-2 owner's power day (RO) | 20 (JRN-020…039) | 🤖 👁 | 15 of 20 | Contains the ⭐B0 demo and the Hermes-gap grades |
 | 13.4 JRN-3 degraded day | 18 (JRN-040…057) | 🤖 👁 | 12 of 18 | The golden rule's stress test; zero inventions allowed |
 | 13.5 JRN-4 family / LAN day | 14 (JRN-060…073) | 🌐 🔑 | 11 of 14 | JRN-064 is the TASK-5 regression case (the leak is closed); needs a second person |
 | 13.6 JRN-5 trust-crisis drill | 12 (JRN-080…091) | 👁 🖥 | 9 of 12 | 10-minute stopwatch; JRN-085 mutates a DB — back it up |
@@ -723,7 +723,7 @@ a journey uniquely exposes:
 | 13.16 CHA hostile input | 18 (CHA-060…077) | 🔑 | 16 of 18 | Every ingress, same expected outcome |
 | 13.16b CHA fault-injection harness | 8 (CHA-090…097) | — | 8 of 8 | Test-lane only (`JARVIS_FAULT_INJECT`); simulated faults, never a soak result |
 | 13.17 Restore the box | 9 (CHA-080…088) | — | 6 of 9 | Not optional — run after every chaos block |
-| **Total** | **212 to run · 0 retired** | — | **167 partially or fully auto-covered** | 8 journeys · 5 expanded pivots · 84 chaos cases |
+| **Total** | **212 to run · 0 retired** | — | **168 partially or fully auto-covered** | 8 journeys · 5 expanded pivots · 84 chaos cases |
 
 ## Open gaps found while writing
 
@@ -757,9 +757,9 @@ Observations only — nothing here was changed, and none of it should be written
 6. **I could not verify the away-notify fan-out end to end.** With no channel token configured
    (the state this manual assumes), JRN-164's delivery leg is unobservable; only the budget property
    and the chip are testable. A run with a real Telegram token is required to close it.
-7. **No test exists for the reject-click list refresh (run-1 R8).** I found no frontend test pinning
-   that the Console pending list re-renders after a decision, which is consistent with the finding
-   never having been fixed. JRN-032 is therefore an `Auto: ❌` case, deliberately.
+7. **CLOSED — the reject-click list refresh (run-1 R8) has its test.** The list is read again after
+   every decision; `frontend/src/test/decision-inbox-panel.test.tsx` rejects a request and sees its
+   card leave without a reload.
 8. **Chaos cases CHA-014 (data root removed), CHA-052 (100 MB ingest) and CHA-058 (IP-table
    exhaustion) have no offline analogue** and I could not verify the expected behaviour from the
    source — the expectations written there are *requirements*, not observations. Treat a deviation

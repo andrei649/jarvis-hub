@@ -261,3 +261,43 @@ def test_every_request_for_a_graphics_card_also_fits_a_mac_with_unified_memory()
             asks += 1
             assert re.search(r"memorie unificata|unified memory", _plain(block)), f"{rel}: {block[:90]!r}"
     assert asks >= 8, "the screening text was not found"
+
+
+# A page that answers "is 8 GB enough?": it names the size and says whether that works.
+_EIGHT_GB = re.compile(r"\b8 ?GB\b", re.I)
+_ANSWERS_WHETHER_IT_WORKS = re.compile(r"\butilizabil\w*|\brulezi bine\b|\be de ajuns\b|\busable\b|\bis enough\b|\bruns? (?:well|fine)\b", re.I)
+_NOT_MEASURED = re.compile(r"\bnu e(?:ste)? (?:inca )?masurat\b|\bnot (?:yet )?(?:been )?measured\b", re.I)
+
+
+def _answers_for_eight_gb() -> dict[str, list[str]]:
+    """Each current page for testers with the blocks of its answer about an 8 GB card: a heading takes its text with it."""
+    found = {}
+    pages = {*_marketing_pages(), *(p for p in APPLE_PAGES if p.startswith("docs/")), "README.md"}
+    for rel in sorted(pages):
+        blocks = _blocks(rel)
+        for at, block in enumerate(blocks):
+            if _EIGHT_GB.search(block) and _ANSWERS_WHETHER_IT_WORKS.search(_plain(block)):
+                found.setdefault(rel, []).append(" ".join(blocks[at:at + 2]) if block.startswith("#") else block)
+    return found
+
+
+def test_an_answer_for_an_8_gb_card_is_called_an_expectation_until_its_rows_are_filled() -> None:
+    answers = _answers_for_eight_gb()
+    assert {"marketing/alpha-testing/FAQ.md", "marketing/recruiting/2026-07-tester-call-ro.md"} <= set(answers)
+    waiting = "8 GB" in _tiers()[1]
+    for rel, said in answers.items():
+        for answer in said:
+            assert bool(_NOT_MEASURED.search(_plain(answer))) is waiting, (rel, answer)
+            if waiting:
+                assert "docs/HARDWARE_BENCHMARKS.md" in answer or "](HARDWARE_BENCHMARKS.md" in answer, (rel, answer)
+                assert "scripts/bench_local_model.py --model" in answer, (rel, answer)
+
+
+def test_the_second_table_marks_the_tiers_that_nobody_measured() -> None:
+    table = BENCH.read_text(encoding="utf-8").split("\n## Local vs hybrid, per tier\n")[1].split("\n## ")[0]
+    rows = re.findall(r"(?m)^\| (\d+)(?:\u2013(\d+))? GB\+?([^|]*)\|", table)
+    assert [row[0] for row in rows] == ["8", "12", "24"]
+    waiting = _tiers()[1]
+    for low, high, mark in rows:
+        unmeasured = bool({f"{low} GB", f"{high} GB"} & waiting)
+        assert ("expected, not measured" in mark) is unmeasured, (low, mark)

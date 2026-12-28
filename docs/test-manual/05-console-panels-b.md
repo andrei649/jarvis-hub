@@ -225,7 +225,7 @@ NL SCHEDULING · LEARNING · BENCH · SESSIONS · HEARTBEATS · TRANSCRIPT → T
 
 #### PNB-055 — DECISION INBOX: the ⭐B0 surface, end to end  👁
 - **Surface:** Console → Autonomy → **DECISION INBOX** · **Tier:** `GET /autonomy/tasks?status=blocked` **admin**, `GET /autonomy/interrupts` **admin**, `POST /autonomy/tasks/{task_id}/decision` **admin**, `GET /api/autonomy/tasks/{task_id}/preview` **admin** · **Auto:** ✅tests/test_autonomy_inbox.py, ✅tests/test_h12_5_autonomy_dryrun.py, ✅frontend/src/test/decision-inbox-panel.test.tsx
-- **Why it matters:** every governance promise in the product converges here. Run 1 passed the mechanics and failed the refresh (R8).
+- **Why it matters:** every governance promise in the product converges here. Run 1 passed the mechanics and failed the refresh (R8, repaired since).
 - **Prereq:** admin token in `localStorage` + reload. Two blocked tasks — one reversible, one irreversible. Create them with `POST /autonomy/tasks` (admin), e.g. `{"agent":"steve","kind":"restart_service","title":"Restart endpoint_test?","risk_tier":1}` and `{"agent":"steve","kind":"delete_file","title":"Delete prod db","risk_tier":3}`. **Note the pre-existing inbox count first** — R5's leaked fixtures may still be there.
 - **Steps:** 1) Read the card head. 2) Click **preview** on the reversible task. 3) Click **preview** on the irreversible one. 4) Click **preview** again on the same task (it is a toggle, `gap.tsx:1479`). 5) Click **✓** on the reversible one. 6) Click **✕** on the irreversible one and **watch the list without reloading**. 7) `curl -s localhost:8080/api/metrics/north-star`. 8) Reload the page.
 - **Expected — head:** sub reads `N awaiting you · U/P interrupts today` (the interrupt half only when `GET /autonomy/interrupts` supplied `per_day`, `gap.tsx:1488`).
@@ -234,7 +234,7 @@ NL SCHEDULING · LEARNING · BENCH · SESSIONS · HEARTBEATS · TRANSCRIPT → T
 - **Expected — preview (reversible):** summary `Would run 'restart_service'; reversible; auto-approvable.`; no `irreversible` chip.
 - **Expected — preview (irreversible):** summary `Would run 'delete_file'; IRREVERSIBLE; approval required.` plus a **red `irreversible` chip** (`gap.tsx:1516`), plus up to 4 effect chips showing effect **field names only** (`target`, `path`, `to`, …) — never their values.
 - **Expected — approve:** the task leaves the list on the auto-↻; `GET /api/metrics/north-star` `accepted` increments.
-- **Known regression R8 — reject:** `rejected` increments in `north-star` but the list may not visibly refresh. If it does not, that is R8 reproducing: **MAJOR**, file once with the north-star before/after as proof.
+- **Expected — reject:** the card leaves the list at once, without a reload, and `rejected` increments in `north-star`. A card that stays is R8 back: **MAJOR**, file it with the north-star before/after as proof.
 - **FAIL if:** the preview shows a task's `payload` values (body text, recipient, amount) anywhere in the card → **MAJOR**.
 - **FAIL if:** the `irreversible` chip is absent on `delete_file` / `payment` / `send`-class tasks → **BLOCKER**.
 - **FAIL if:** approving executes something the preview did not describe → **BLOCKER**.

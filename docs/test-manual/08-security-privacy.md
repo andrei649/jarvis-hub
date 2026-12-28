@@ -342,7 +342,7 @@ file `memory_logs/security/secrets.enc` with its `0600` key file (`agents/core/s
 | SEC-078 | ⏱ Persistence across restart | store a secret, restart, re-list | the name is still there (encrypted store, not the in-memory fallback) | MAJOR — if it vanishes, the broker silently fell back to `_DictStore` (`secret_broker.py:26`) and the panel count is a lie after every reboot | ⚠️`tests/test_secrets.py` |
 | SEC-079 | Panel count cross-check 👁 | Console → TRUST → SECRET BROKER `↻` after each of SEC-073/077 | the `sub` count equals `len(names)` from the API, every time | MAJOR | ⚠️`frontend/src/test/gap-panels.test.tsx` |
 | SEC-080 | 🌐 The panel without an admin token | from `$B` with only `hud.user_token` in localStorage, open Console → TRUST | the SECRET BROKER card shows `offline · GET /api/secrets/broker -> 401`, never a fabricated empty list; a store says `not stored · admin token required (401)` and keeps what was typed | MAJOR (it can read as "no secrets") | ✅`frontend/src/test/console-forms.test.tsx` (403) |
-| SEC-081 | Admin token is never prompted for | from `$B`, trigger a 401 on an admin card | the client prompts only for `X-User-Token` (`frontend/src/api/client.ts:45`) and prompts **once** per page load; admin cards stay honestly offline until `hud.admin_token` is set by hand | MINOR — document the workflow | ❌ |
+| SEC-081 | No browser prompt on another device | from `$B` with nothing in localStorage, open `/v2` and trigger a 401 | the sign-in screen opens, never a browser prompt: the owner signs in there, a guest presses **I have a guest token**. Only a browser on the hub's own computer prompts, for the user token and once per page load; the admin token is never prompted for | MINOR — document the workflow | ✅`frontend/src/test/owner-sign-in.test.tsx` |
 
 ---
 
@@ -767,7 +767,7 @@ Every cell is what the surface **must** show. "Green with stale data" is never a
 | 08.3 Rate limit, CORS, headers | 16 (SEC-032…047) | 🌐, a foreign origin | 9 of 16 | no automated cross-origin browser test |
 | 08.4 Token store | 12 (SEC-048…059) | 🔑 | 11 of 12 | SEC-058 is a deployment judgement |
 | 08.5 Guardrails | 14 (SEC-060…071, 071b, 072) | 🤖 | 9 of 13 | SEC-065, SEC-071, SEC-072 are the high-value ones |
-| 08.6 Secret broker | 9 (SEC-073…081) | 🔑, ⏱ for SEC-078 | 6 of 9 | SEC-080/081 are HUD-tier findings |
+| 08.6 Secret broker | 9 (SEC-073…081) | 🔑, ⏱ for SEC-078 | 7 of 9 | SEC-080/081 are HUD-tier findings |
 | 08.7 Audit chain + drills | 12 (SEC-082…093) | ⏱, disk write | 10 of 12 | SEC-087/088 close run 1's open item |
 | 08.8 Sandbox | 12 (SEC-094…105) | 🖥 Docker lane | 10 of 12 | SEC-100…103 need `RUN_SANDBOX_ISOLATION=1` |
 | 08.9 Local-only & egress | 9 (SEC-106…114) | 🤖, packet witness | 6 of 9 | SEC-114 needs a real capture |

@@ -70,10 +70,13 @@ The same script says whether a draft model helps (`--compare`) and whether Ollam
 
 ## Local vs hybrid, per tier
 
+A tier marked *expected, not measured* says what we think such a card does. Nobody has measured one yet: its rows in
+the [table above](#local-model-throughput-by-vram) are empty, and [the script](#how-to-measure-reproducible) fills them.
+
 | Tier | Local-only realistic use | When to enable hybrid (cloud opt-in, per-agent) |
 |------|--------------------------|--------------------------------------------------|
-| 8 GB | daily chat, brief, notes, single agent | heavy synthesis / long-context research → cloud-escalate the auto-policy agents |
-| 12–16 GB | most cabinet agents, one model slot | deep-think + parallel agents on the biggest tasks |
+| 8 GB (*expected, not measured*) | daily chat, brief, notes, single agent | heavy synthesis / long-context research → cloud-escalate the auto-policy agents |
+| 12–16 GB (*expected, not measured*) | most cabinet agents, one model slot | deep-think + parallel agents on the biggest tasks |
 | 24 GB+ | the full reference experience | rarely needed; cloud only for the very largest jobs |
 
 > Hybrid keeps the **local-first, key-stays-local** contract (see [`SECURITY.md`](../SECURITY.md)):

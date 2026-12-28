@@ -248,10 +248,10 @@ ultimately rests on it.
 - **Evidence:** the paired code excerpts and any third instance.
 
 #### ADV-013 — Owner-facing: what would an operator actually see?  👁
-- **Surface:** Console → Trust → audit/verify surfaces · `frontend/src/gap.tsx`
+- **Surface:** **Audit chain** in the running head of every page (`frontend/src/frame/RunningHead.tsx`) · Console → Trust → audit/verify surfaces
 - **Why it matters:** a break nobody can observe is worse than one that shows up somewhere.
 - **Steps:** with the forged temp DB *not* in play, walk the HUD's trust surfaces and write down every place the audit chain's health is displayed.
-- **Expected:** an inventory. For each, note whether it would have shown anything different after a rewrite.
+- **Expected:** an inventory that starts with the running head: `Intact · <n> sealed`, or `Broken at entry <n>`. For each, note whether it would have shown anything different after a rewrite.
 - **FAIL if:** the answer is "nothing anywhere would change" → record as a **gap**: there is no operator-visible integrity signal.
 - **CROSS:** the API bodies from ADV-009.
 - **Evidence:** screenshots of each surface plus your inventory.
@@ -1799,7 +1799,7 @@ does not prove it. They get triaged differently.
 | G01 | Chain-algorithm pinning: nothing asserts that a configured key implies a required row algorithm | BUG | `agents/core/security/audit.py` | High · CONFIRMED | ✅ | | §15.1 |
 | G02 | A full-table-rewrite regression test | GAP | `tests/test_audit_hardening.py` | High | ✅ | | ADV-014 |
 | G03 | Automatic transparency anchoring + a comparison against the chain tail | GAP | `agents/core/security/anchor.py` | — | — | | ADV-007 |
-| G04 | An operator-visible audit-integrity signal in the HUD | GAP | `frontend/src/gap.tsx` | — | — | | ADV-013 |
+| G04 | An operator-visible audit-integrity signal in the HUD: **Audit chain** in the running head | GAP | `frontend/src/frame/RunningHead.tsx` | — | ✅ | | ADV-013 |
 | G05 | Purge as a KEEP-allowlist instead of a PURGE-allowlist | BUG | `agents/core/data_purge.py` | High · CONFIRMED | ✅ | | §15.2 |
 | G06 | `clear()` as an abstract method on the store and graph base classes | GAP | `agents/core/memory/store.py`, `agents/core/memory/graph.py` | High | ✅ | | ADV-022 |
 | G07 | Any `clear()` implementation for a persistent vector or graph backend | GAP | `agents/core/memory/qdrant_store.py` | High | ✅ | | ADV-022, ADV-033 |

@@ -58,7 +58,7 @@ last checked on 2026-07-11.
 | Shape | Monetized consumer **cloud SaaS** + thin native overlay | **Self-hosted, local-first agentic OS** (single-user) |
 | Where your data lives | Uploaded to their EU cloud (GDPR, AES-256-GCM, no-train **claimed**) | On your own machine. No cloud model is used until you connect one; the family, security and digital-twin agents never use one (`LOCAL_ONLY_AGENTS`) |
 | Floating bar + global hotkey | ✅ shipped, signature UX | ◐ a global hotkey opens the floating chat in the **desktop shell** (`desktop/`), which you build yourself; no ready-made download |
-| One-hotkey screen reflex | ✅ shipped end-to-end | ◐ **capture→VLM→answer core built** (`screen_reflex.py`); screen-grab + hotkey owner-gated |
+| One-hotkey screen reflex | ✅ shipped end-to-end | ◐ **Ctrl+Shift+X** on any page of the interface opens the browser's screen picker, and a vision model on the computer that runs Nerva answers over the page (you load that model); a key that works outside the browser is missing, and so is a recorded run with a real vision model |
 | SaaS connectors | ✅ 30+ OAuth, live | ◐ **request-builders built** for Linear/Asana/Trello/Todoist/ClickUp/Sheets/M365 (`writeback_connectors.py`); owner OAuth setup gated |
 | Governed autonomy (approval queue) | ❌ | ✅ irreversible actions held for approval |
 | Hash-chained audit log | ❌ | ✅ tamper-evident once you set `NERVA_AUDIT_KEY` |
@@ -70,10 +70,12 @@ last checked on 2026-07-11.
 Legend: ✅ shipped/live · ◐ partial or core-built-but-host-gated · ❌ absent.
 
 **The honest line:** *"They productized the front door; we built the brain — and we're closing the
-last mile without giving up local-first."* The screen-reflex and connector **cores exist in the
-codebase** (offline, tested), and the desktop shell opens the floating chat with one hotkey; what remains is
-host wiring (screen-capture permission, OAuth setup) and a ready-made desktop download, not new
-invention.
+last mile without giving up local-first."* A question about the screen works in
+the browser: **Ctrl+Shift+X** on any page of the interface opens the browser's screen picker, and a vision model on
+the computer that runs Nerva answers over the page. The connector **cores exist in the codebase** (offline, tested),
+and the desktop shell opens the floating chat with one hotkey. What remains is a key for the screen question that
+works outside the browser, a recorded run of it with a real vision model, the connectors' OAuth setup and a
+ready-made desktop download.
 
 ---
 
@@ -121,9 +123,11 @@ The three **bold** rows are ours alone — lead with them. (Table mirrors `COMPE
 
 1. Don't claim to out-capability Google/Apple's models. Win on ownership + governance + cost.
 2. Don't claim "only X in the world" — use the defensible "no *shipping consumer* product, *local-first*" form.
-3. Don't imply owner/host-gated capabilities are live. The screen reflex and connectors
-   have **cores built, host wiring pending**, and the floating chat needs the desktop shell you build
-   yourself — say exactly that.
+3. Don't imply owner/host-gated capabilities are live. The connectors have
+   **cores built, host wiring pending**, and the floating chat needs the desktop shell you build
+   yourself — say exactly that. The screen question may be shown as available in the browser (**Ctrl+Shift+X**),
+   with a vision model that you load; say too that no key works outside the browser and that no run
+   with a real vision model is recorded yet.
 4. Don't publish a stat that isn't in `BACKLOG.md`, **and don't publish a capability as working
    if it is on the "Production-verification checklist" in `docs/OWNER_TASKS.md`** — since the
    2026-09-07 marker change a ✅ in the backlog means *delivered*, not *proven on real hardware*.

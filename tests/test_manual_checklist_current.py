@@ -20,6 +20,9 @@ from pathlib import Path
 import pytest
 
 from agents.core import product_posture, settings_db
+from agents.core.agent import Agent
+from tests.test_h276_endpoint_switch import Provider, hub  # noqa: F401
+from tests.test_settings_db import temp_db  # noqa: F401
 
 REPO = Path(__file__).resolve().parent.parent
 CHECKLIST = "docs/MANUAL_TESTING.md"
@@ -714,6 +717,123 @@ def test_every_file_a_manual_links_to_exists(name: str) -> None:
             if not (folder / target).exists():
                 missing.append(f"{name}:{number} {target}")
     assert not missing
+
+
+# --- findings of earlier runs that are repaired ----------------------------------------------------
+
+# R8: a rejected request stayed in the list. R9: "Remember: ..." needed Ollama. S5: POST /chat had no chat of its own.
+_REPAIRED = re.compile(r"\bR[89]\b|reject[- ]click|\bReject\b[^.|]*\blist\b|[\"\u201c`]Remember: |per-session `?/chat|session per chat"
+                       r"|/chat`?[^|]{0,60}`session_id`")
+_EXPECTED_TO_FAIL = re.compile(
+    r"expected to (?:reproduce|fail)|not (?:yet )?fixed|\bunfixed\b|never having been fixed|(?<!/ )still (?:open|expects|fails)|no per-session"
+    r"|may (?:not visibly|fail)|\bfails? (?:while|whenever)|(?:didn't|did not|doesn't) (?:just )?(?:update|refresh)"
+    r"|No test exists|accepted honest failure|functionally broken|\b422\b", re.I)
+
+
+def _steps(text: str) -> list[str]:
+    """What a tester takes as one step: a table row, or a list item or paragraph with all its lines, on one line."""
+    steps, open_ = [], False
+    for line in text.split("\n"):
+        starts = re.match(r"\s*(?:[-*] |\d+\. |\||#|\*\*)", line)
+        if not line.strip():
+            open_ = False
+        elif starts or not open_:
+            steps.append(line.strip())
+            open_ = True
+        else:
+            steps[-1] += " " + line.strip()
+    return steps
+
+
+def _asks_for_a_repaired_finding(step: str) -> bool:
+    # The second column of the runbook's tables tells the finding of that day; the later ones are the step.
+    cells = step.strip("|").split(" | ")
+    asked = " | ".join([cells[0], *cells[2:]]) if re.match(r"\| \*\*[RS]\d\*\* \|", step) else step
+    named = _REPAIRED.search(step)
+    return bool(named and _EXPECTED_TO_FAIL.search(asked))
+
+
+@pytest.mark.parametrize("name", DOCS)
+def test_no_active_step_expects_r8_r9_or_a_chat_of_its_own_to_fail(name: str) -> None:
+    assert [step[:200] for step in _steps(_active(name)) if _asks_for_a_repaired_finding(step)] == []
+
+
+@pytest.mark.parametrize("step", [
+    "| **R8** | **Reject click didn't update the list** | not fixed \u2014 **expected to reproduce** | Reject a card. | File it once. |",
+    "| **S5** | **`POST /chat` silently dropped `session_id`** | unknown keys now 422. | `POST /chat` with a `session_id` field | 422. |",
+    "Also still open from run 2 and **expected to reproduce**: no per-session `/chat` (a feature decision,\nnot a bug).",
+    "- [ ] **R9 \u2014 memory/recall without Ollama** (**not fixed \u2014 expected to reproduce**). With only LM\n  Studio running",
+    "- **Known regression R8 \u2014 reject:** the list may not visibly refresh.",
+    "| GOV-033 | **R8** | click reject | Run 1 saw the Console list not update \u2014 if it still doesn't update, file once | MINOR |",
+    "| Ollama down, LM Studio up | howard answers via LM Studio; `Remember: \u2026` may fail honestly (R9) |",
+    "| CHA-004 | Stop Ollama, then \"Remember: \u2026\" | Honest failure on the recall path (run-1 R9, expected to reproduce) |",
+    "7. **No test exists for the reject-click list refresh (run-1 R8).**",
+])
+def test_a_step_that_expects_one_of_them_is_found(step: str) -> None:
+    joined, = _steps(step)
+    assert _asks_for_a_repaired_finding(joined)
+
+
+def test_the_owner_step_of_the_manual_pass_no_longer_explains_old_expectations() -> None:
+    step = _read("docs/OWNER_TASKS.md").split('<a id="step-manual-pass"></a>')[1].split('\n<a id="')[0]
+    assert "COWORK_QA_RUNBOOK.md" in step and "MANUAL_TESTING.md" in step
+    assert not re.search(r"\bS5\b|\bR[89]\b", step)
+
+
+def test_the_gap_ledger_knows_the_audit_signal_that_the_running_head_shows() -> None:
+    row, = re.findall(r"(?m)^\| G04 \|.*$", _active("docs/test-manual/15-audit-gap-verification.md"))
+    cells = [cell.strip() for cell in row.strip("|").split("|")]
+    label, = re.findall(r"chainLabelLong: '(Audit [^']+)'", _read("frontend/src/signals/trust-signals.ts"))
+    head = _read("frontend/src/frame/RunningHead.tsx")
+    assert "= useAuditVerify(" in head and "frontend/src/frame/RunningHead.tsx" in cells[3]
+    assert f"**{label}**" in cells[1] and cells[5] == "\u2705", row
+
+
+@pytest.fixture
+async def lm_studio_alone(hub, monkeypatch):  # noqa: F811
+    """The hub with one local model server that is not Ollama, as the owner of the manual pass has it."""
+    server = Provider("lm-studio")
+    for name in ("JARVIS_DEEP_MODEL", "JARVIS_ROLE_DEEP_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("JARVIS_LM_STUDIO_URL", server.url.removesuffix("/v1"))
+    monkeypatch.setenv("JARVIS_OLLAMA_URL", "http://127.0.0.1:9")
+    for agent in ("jarvis", "howard"):
+        hub.orch.agents[agent] = Agent(agent, {}, hub.orch.llm_router)
+    try:
+        await hub.orch.llm_router.detect()
+        yield hub
+    finally:
+        server.stop()
+
+
+async def _say(hub, message: str, **more) -> dict:  # noqa: F811
+    answer = await hub.app.post("/chat", json={"message": message, **more})
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+async def test_s5_and_r9_of_the_runbook_hold_as_it_now_says(lm_studio_alone) -> None:
+    hub = lm_studio_alone  # noqa: F811
+    first, second = [(await _say(hub, "/new"))["session_id"] for _ in range(2)]
+    assert first != second
+    note = "Note for later: espresso grind 14 clicks."
+    remember = "Remember: my espresso grind is 14 clicks."
+    replies = {first: await _say(hub, note, session_id=first), second: await _say(hub, remember, session_id=second)}
+    for session, sent in ((first, note), (second, remember)):
+        reply = replies[session]
+        assert reply["session_id"] == session and reply["reply"] == "answer from lm-studio"
+        view = (await hub.app.get(f"/sessions/{session}/view")).json()
+        assert [turn["content"] for turn in view["turns"]] == [sent, "answer from lm-studio"]
+    # R9: the word goes to Howard, whose own model is Ollama's; the model at hand answers and the reply says so.
+    assert replies[first]["notices"] == []
+    told, = replies[second]["notices"]
+    assert "Ollama was not running" in told["text"] and "was used instead" in told["text"]
+    unknown = await hub.app.post("/chat", json={"message": note, "session_id": "no-such-chat"})
+    assert (unknown.status_code, unknown.json()["error"]) == (404, "session_not_found")
+
+    rows = {row[2:8]: row for row in _active(RUNBOOK).split("\n") if re.match(r"\| \*\*(?:S5|R9)\*\* \|", row)}
+    assert "422" not in rows["**S5**"] and "404 `session_not_found`" in rows["**S5**"]
+    assert "Ollama was not running" in rows["**R9**"]
 
 
 # --- the checklist ------------------------------------------------------------------------------
