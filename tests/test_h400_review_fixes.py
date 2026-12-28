@@ -388,9 +388,10 @@ async def test_a_thread_that_outlives_its_cancelled_child_keeps_the_slot(hub, fa
     hub.children = [_Backend([("slow_sync", {})], final="x")]
     _reply, backend = await hub.turn([_delegate(GOAL)])
     child = _payload(hub, backend)["result"]["children"][0]
-    assert child["error"] == "timeout"
+    # H416: the call is stopped when the child's time runs short, and the child ends with what it has
+    assert child["status"] == "done"
     record = hub.manager.list()[0]
-    assert record["status"] == "failed" and record["threads_running"] == 1
+    assert record["threads_running"] == 1 and marks == []
     assert hub.manager.stats()["active"] == 1                 # the thread still runs
     assert (await hub.manager.spawn("another"))["reason"] == "concurrency_cap"
     for _ in range(300):
