@@ -352,6 +352,11 @@ async def extension_consent(body: ExtensionConsentBody, request: Request):
         decision = store.grant(manifest, capabilities=body.capabilities)
     except ValueError as exc:
         return nocache_json({"ok": False, "reason": str(exc)}, status_code=422)
+    # H615: an event it is being told under what was agreed before ends now, if that changed.
+    _orch, acquisition, error = require_component("acquisition", "extension acquisition not available")
+    runtime = getattr(acquisition, "extension_runtime", None) if error is None else None
+    if callable(getattr(runtime, "stop_outdated_deliveries", None)):
+        runtime.stop_outdated_deliveries(manifest.id)
     return nocache_json({"ok": True, "revoked": False, **decision.as_dict()})
 
 

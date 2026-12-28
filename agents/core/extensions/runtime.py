@@ -39,6 +39,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import tempfile
 import uuid
 from dataclasses import dataclass
@@ -49,6 +50,8 @@ from .command_bindings import CommandBindingError, ExtensionCommandBindings
 from .consent import CHANGED, ExtensionConsentStore, granted_surface
 from .manifest import MAX_EXTENSIONS, ExtensionManifest, ManifestError, validate_registration
 from .manifest_catalog import ExtensionManifestCatalog
+
+logger = logging.getLogger("jarvis.extensions.runtime")
 
 RESULT_PREFIX = "NERVA_EXTENSION_RESULT:"
 # The in-sandbox refusal for a tool the extension does not declare. A rare code
@@ -265,6 +268,8 @@ class ExtensionRuntime:
         self.enabled = enabled
         self.max_input_bytes = max(1024, min(1024 * 1024, int(max_input_bytes)))
         self._active: dict[str, Activation] = {}
+        #: H615 — called with the id of an extension that may no longer be told of events.
+        self.on_retire: list = []
         self._activation_epochs: dict[str, int] = {}
         self._mutation_locks: dict[str, asyncio.Lock] = {}
         self.activation_hints = activation_hints
@@ -375,7 +380,9 @@ class ExtensionRuntime:
         delayed cleanup cannot retire a newer activation.
         """
         lock = self._mutation_locks.setdefault(extension_id, asyncio.Lock())
-        if expected_activation is not None:
+        if expected_activation is None:
+            self._stop_observing(extension_id)      # H615: at once, whatever holds the lock
+        else:
             async with lock:
                 if self._active.get(extension_id) is not expected_activation:
                     return False
@@ -393,10 +400,30 @@ class ExtensionRuntime:
             retired = await self._retire_activation(extension_id)
             return retired
 
+    def _stop_observing(self, extension_id: str) -> None:
+        """End the event delivery under way and drop those that wait. It waits for nothing:
+        a delivery may be reading what the caller's lock guards."""
+        for stop in tuple(self.on_retire):
+            try:
+                stop(extension_id)
+            except Exception:
+                logger.warning("the event deliveries of an extension could not be stopped", exc_info=True)
+
+    def stop_outdated_deliveries(self, extension_id: str) -> None:
+        """The owner agreed anew: what runs under an earlier agreement ends (H615)."""
+        activation = self._active.get(extension_id)
+        if activation is None:
+            return
+        try:
+            self._require_consent(activation.manifest, activation.grant_revision)
+        except ExtensionRuntimeError:
+            self._stop_observing(extension_id)
+
     async def _retire_activation(self, extension_id: str) -> bool:
         activation = self._active.pop(extension_id, None)
         if activation is None:
             return False
+        self._stop_observing(extension_id)
         self.command_bindings.remove(extension_id)
         if self.rpc is not None:
             for tool in activation.manifest.qualified_tools:

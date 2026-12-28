@@ -592,6 +592,7 @@ event below is only **watched**.
 | **Limited in time** | a delivery that takes longer than 60 seconds is stopped with its container, and the next one follows |
 | **Bounded** | what waits and what runs share 64 places (`MAX_PENDING`), of which one extension holds at most 32, taken before scheduling; more are dropped and counted — a wedged observer costs a counter, never the chat |
 | **Its failure is its own** | one that hangs fills its own 32 places and does not take the events of the others; `nerva extensions show` says how often it failed or was left out since the hub started |
+| **Ends with your consent** | withdrawing the consent, or agreeing to less, stops the container that is being told at once and drops what waits; so does stopping the hub |
 
 ### Events and exactly what they carry
 

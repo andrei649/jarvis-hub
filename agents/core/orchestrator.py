@@ -9811,6 +9811,10 @@ class Orchestrator:
         from agents.core.lifecycle_budget import CLOSE_STEP_BUDGET, TASK_CANCEL_BUDGET, bounded, wait_task
 
         await bounded(self._flush_checkpoint(), CLOSE_STEP_BUDGET, "checkpoint flush")
+        from .extensions.events import close_observers
+
+        # H615: no owner hook and no extension's container goes on without the hub that started it.
+        await bounded(close_observers(1.0), CLOSE_STEP_BUDGET, "lifecycle observers stop")
         # H459: whoever starts the hub for its next job is told the time once more.
         wake = getattr(getattr(self, "jobs", None), "wake", None)
         if wake is not None:
