@@ -439,6 +439,27 @@ its folder are kept, and compared again when it ends. That is `rm`, `rmdir`, `mv
 `truncate`, `dd`, `shred`, `sed -i` and `git checkout`, `restore`, `reset` and `clean`. What any other
 program changes is not kept. If the copy cannot be made, the command does not run.
 
+**On another machine (SSH).** The same holds for an approved command on a machine from
+`JARVIS_TERMINAL_SSH_HOSTS`: the files of the folder it runs in are copied to this computer first, and read
+again when it ended, failed, or its line broke. There, a command is also recognised behind `sudo` or `env`
+and inside `sh -c`, and so are `tee`, `unlink`, `patch`, `rsync`, `perl -i`, `find -delete`, `find -exec` and
+the other `git` commands that change files.
+
+- The list shows the folder as `ssh://NAME/folder`. A restore looks at the machine first, puts a file back
+  only where it still is what the command left, and names the others. Files, their modes, their owner where the
+  account may set it, and removed folders come back; new files and folders go. A restore has a checkpoint of
+  its own, so it can be undone too.
+- If the end of the command was not seen, the result says so. If the files could not be read afterwards, only
+  `--force` puts them back, because nobody can tell the command's changes from later ones.
+- If the line breaks during a restore, ask for the same restore again: it does what is missing.
+- The machine needs a POSIX shell with `find`, `tar` and `cmp`. On one without, such as Windows, or when the
+  folder cannot be read, the command does not run. Nor does one that removes or moves the folder it runs in.
+- Only that folder is kept. Paths a direct command names outside it, or that are left out below, are listed
+  in the result as `not_kept`; what a script or `sh -c` touches elsewhere is not. Links and hard-linked files
+  are not kept.
+- A restore needs `JARVIS_TERMINAL_SSH_HOST=1`, the machine still declared with the same address, account and
+  key, and your approval. The copies stay on this computer until you clear them.
+
 **What you can take back.** `/checkpoints list` in a chat, or `nerva checkpoints list`:
 
 - `file:N`, one change by a file tool;

@@ -379,6 +379,9 @@ class FileCheckpointHistory:
                 for column in ("branch", "tree_mark"):
                     if column not in present:
                         connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+            if "remote" not in {row[1] for row in connection.execute("PRAGMA table_info(groups)")}:
+                # H442: set for a folder of another machine; what it takes to put its files back.
+                connection.execute("ALTER TABLE groups ADD COLUMN remote TEXT")
             connection.commit()
             yield connection
         finally:
@@ -1196,9 +1199,6 @@ class FileCheckpointHistory:
         max_bytes = min(max(max_bytes, 1), 65536)
         if not self._db.exists():
             return {"ok": False, "reason": "unknown_checkpoint"}
-        from .security.log_redaction import SecretRedactionFilter
-        from .security.scanner import PIIScanner
-
         with _locked(self.snapshots.directory), self._connection() as db:
             row = self._group_row(db, group_id)
             if row is None or row["status"] not in {"finished", "restored", "partial"}:
@@ -1211,40 +1211,46 @@ class FileCheckpointHistory:
                     raise CheckpointRefusal("scope_changed")
             except (OSError, CheckpointRefusal):
                 return {"ok": False, "reason": "scope_changed"}
-            chunks = []
-            for item in self._group_targets(db, group_id):
-                snap = self.load_snapshot(item["pre_ref"]) if item["pre_ref"] else None
-                before = self._blob_bytes(snap.blob_sha, snap.size) if snap else b""
-                after = self._blob_bytes(item["post_sha"], item["post_size"])
-                if before is None or after is None:
-                    return {"ok": False, "reason": "snapshot_changed"}
-                if len(before) > max_bytes or len(after) > max_bytes:
-                    chunks.append(f"{item['path']}: diff_too_large\n")
-                    continue
-                try:
-                    old = before.decode("utf-8")
-                    new = after.decode("utf-8")
-                    if "\x00" in old or "\x00" in new:
-                        raise UnicodeError
-                except UnicodeError:
-                    chunks.append(f"{item['path']}: binary_change\n")
-                    continue
-                chunks.extend(difflib.unified_diff(
-                    old.splitlines(keepends=True), new.splitlines(keepends=True),
-                    fromfile=f"before/{item['path']}", tofile=f"after/{item['path']}",
-                ))
-                if sum(len(part.encode("utf-8")) for part in chunks) > 4 * max_bytes:
-                    break
+            return self._render_group_diff(db, row, max_bytes)
+
+    def _render_group_diff(self, db: sqlite3.Connection, row: Mapping, max_bytes: int) -> dict:
+        from .security.log_redaction import SecretRedactionFilter
+        from .security.scanner import PIIScanner
+
+        chunks = []
+        for item in self._group_targets(db, row["id"]):
+            snap = self.load_snapshot(item["pre_ref"]) if item["pre_ref"] else None
+            before = self._blob_bytes(snap.blob_sha, snap.size) if snap else b""
+            after = self._blob_bytes(item["post_sha"], item["post_size"])
+            if before is None or after is None:
+                return {"ok": False, "reason": "snapshot_changed"}
+            if len(before) > max_bytes or len(after) > max_bytes:
+                chunks.append(f"{item['path']}: diff_too_large\n")
+                continue
             try:
-                redacted = PIIScanner().redact(
-                    SecretRedactionFilter().redact_text("".join(chunks))
-                )
-            except Exception:
-                return {"ok": False, "reason": "redaction_failed"}
-            encoded = redacted.encode("utf-8")
-            return {"ok": True, "diff": encoded[:max_bytes].decode("utf-8", errors="ignore"),
-                    "truncated": len(encoded) > max_bytes,
-                    "excluded": row["excluded"]}
+                old = before.decode("utf-8")
+                new = after.decode("utf-8")
+                if "\x00" in old or "\x00" in new:
+                    raise UnicodeError
+            except UnicodeError:
+                chunks.append(f"{item['path']}: binary_change\n")
+                continue
+            chunks.extend(difflib.unified_diff(
+                old.splitlines(keepends=True), new.splitlines(keepends=True),
+                fromfile=f"before/{item['path']}", tofile=f"after/{item['path']}",
+            ))
+            if sum(len(part.encode("utf-8")) for part in chunks) > 4 * max_bytes:
+                break
+        try:
+            redacted = PIIScanner().redact(
+                SecretRedactionFilter().redact_text("".join(chunks))
+            )
+        except Exception:
+            return {"ok": False, "reason": "redaction_failed"}
+        encoded = redacted.encode("utf-8")
+        return {"ok": True, "diff": encoded[:max_bytes].decode("utf-8", errors="ignore"),
+                "truncated": len(encoded) > max_bytes,
+                "excluded": row["excluded"]}
 
     def restore_group(self, group_id: str, *,
                       paths: list[str] | tuple[str, ...] | None = None,

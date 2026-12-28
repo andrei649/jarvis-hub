@@ -258,8 +258,8 @@ PURPOSES = {
                         "(shipped as 1800).",
     "TASK_MEDIATION": "Whether a queued task needs a signed record to run: 'off' (default), 'hold' or 'enforce'; "
                       "'enforce' needs NERVA_ACTION_KERNEL=1. `nerva doctor` says whether it would work.",
-    "TERMINAL_CHECKPOINTS": "Before an approved command runs on this machine, save the project's files so its changes "
-                            "can be shown and undone.",
+    "TERMINAL_CHECKPOINTS": "Before an approved command that can delete or replace files runs here or on an SSH target, "
+                            "save the files of its folder so its changes can be shown and undone.",
     "TERMINAL_TARGETS": "Arms the gated terminal_run tool: after an approval, a command runs on a docker target, on "
                         "the local host when NERVA_TERMINAL_LOCAL_HOST is on, or on an SSH target when "
                         "NERVA_TERMINAL_SSH_HOST is on; the local host and SSH also need the Action Kernel "

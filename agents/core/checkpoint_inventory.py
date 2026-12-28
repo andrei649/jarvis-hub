@@ -34,14 +34,21 @@ _FILE_TERMINAL = {"restored"}
 _GROUP_TERMINAL = {"restored", "no_process"}
 _FILE_COMPLETE = {"applied", "restored"}
 _GROUP_COMPLETE = {"finished", "restored", "no_process"}
+#: The root states a restore can go to: a folder here, or one of a machine the owner declares (H442).
+RESTORABLE_ROOTS = frozenset({"live", "remote"})
 MAX_KEEP_LAST = 5_000
 MAX_RETENTION_BYTES = 1 << 40
 MAX_GC_CANDIDATES = 500
 
 
 def indexed_row(row: sqlite3.Row) -> dict:
-    """A row of the index. One from before H643 reads the same before and after the two columns are added."""
-    return {"branch": None, "tree_mark": None, **dict(row)}
+    """A row of the index. One from before H643 reads the same before and after the two columns are added.
+
+    ``remote`` (H442) is there only for a folder of another machine, so every other row reads as it did."""
+    item = {"branch": None, "tree_mark": None, **dict(row)}
+    if item.get("remote") is None:
+        item.pop("remote", None)
+    return item
 
 
 def stored_file_ids(dev: int, ino: int) -> tuple:
@@ -75,6 +82,10 @@ class CheckpointInventory:
             raise ValueError("invalid_limit")
         if project is None:
             return
+        from .remote_checkpoint import split_root
+
+        if split_root(project) is not None:
+            return
         if (type(project) is not str or not project or len(project) > 4096
                 or not os.path.isabs(project)
                 or os.path.normpath(project) != project
@@ -86,6 +97,10 @@ class CheckpointInventory:
         # Exact lexical matching is intentional: never resolve or probe a stored
         # path outside the owner's configured scope. A folder strictly inside a
         # configured root (a git worktree, the folder a command ran in) is in it.
+        if root.startswith("ssh://"):           # H442: a folder of another machine; nothing is asked of it here
+            from .remote_checkpoint import root_state
+
+            return root_state(root, dev)
         inside = root in {str(item) for item in self.scope.roots}
         if not inside:
             if (os.path.normpath(root) != root or not os.path.isabs(root)
@@ -325,6 +340,11 @@ class CheckpointInventory:
 
     @staticmethod
     def _complete_row(row: dict) -> bool:
+        if row.get("remote"):
+            from .remote_checkpoint import settled
+
+            if settled(row):
+                return True
         return row["status"] in (_FILE_COMPLETE if row["type"] == "file" else _GROUP_COMPLETE)
 
     @staticmethod
@@ -457,7 +477,8 @@ class CheckpointInventory:
         public = {key: row[key] for key in keys if key in row}
         if row["type"] == "group":
             # What was kept together, and how many files it changed.
-            public["covers"] = "file changes of one turn" if row.get("source_kind") == "file_turn" else "commands"
+            public["covers"] = {"file_turn": "file changes of one turn",
+                                "remote_restore": "a restore"}.get(row.get("source_kind"), "commands")
             public["files"] = sum(item.get("change_kind") in {"modified", "created", "deleted"}
                                   for item in row["_generation"].get("files", []))
         return public
@@ -567,11 +588,11 @@ class CheckpointInventory:
                 by_project.setdefault(identity, []).append(row)
             for project_rows in by_project.values():
                 complete = [row for row in project_rows if self._complete_row(row)]
-                live = [row for row in complete if row["root_state"] == "live"]
+                live = [row for row in complete if row["root_state"] in RESTORABLE_ROOTS]
                 # The inventory is newest-first; a retained newest complete row
                 # stays protected even when the requested byte cap is impossible.
                 logical = accounting.get("row_logical", {})
-                retained_live = [row for row in project_rows if row["root_state"] == "live"]
+                retained_live = [row for row in project_rows if row["root_state"] in RESTORABLE_ROOTS]
                 current_bytes = (sum(logical[row["id"]] for row in retained_live)
                                  if all(logical.get(row["id"]) is not None
                                         for row in retained_live) else None)
@@ -678,7 +699,7 @@ class CheckpointInventory:
         if max_bytes is not None and accounting.get("row_logical") is not None:
             totals: dict[tuple, int | None] = {}
             for row in remaining:
-                if row["root_state"] != "live":
+                if row["root_state"] not in RESTORABLE_ROOTS:
                     continue
                 identity = (row["root"], row["root_dev"], row["root_ino"])
                 size = accounting["row_logical"].get(row["id"])

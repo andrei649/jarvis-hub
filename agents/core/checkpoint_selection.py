@@ -15,7 +15,7 @@ import stat
 from contextlib import closing
 from pathlib import Path
 
-from .checkpoint_inventory import MAX_LIMIT, CheckpointInventory
+from .checkpoint_inventory import MAX_LIMIT, RESTORABLE_ROOTS, CheckpointInventory
 from .checkpoint_windows_write import is_reparse_or_link, sqlite_ro_uri
 from .commands import Principal
 from .file_checkpoint_history import FileCheckpointHistory
@@ -25,6 +25,7 @@ from .file_tools import (
     instruction_labels,
     looks_instruction_name,
 )
+from .remote_checkpoint import RemoteCheckpointHistory
 from .worktrees import checkout_label
 
 _FILE_ID = re.compile(r"file:[1-9][0-9]*\Z")
@@ -143,17 +144,19 @@ class CheckpointSelection:
             return None, None, "unknown_checkpoint"
         if project is not None and row["root"] != project:
             return None, None, "project_mismatch"
-        if row["root_state"] != "live":
+        if row["root_state"] not in RESTORABLE_ROOTS:
             return None, None, "root_untrusted"
         members = self._indexed_members(checkpoint_id)
         if members is None:
             return None, None, "index_incomplete"
-        try:
-            scope = FileScope([Path(row["root"])])
-            if scope.roots != (Path(row["root"]),):
+        scope = None
+        if row["root_state"] != "remote":
+            try:
+                scope = FileScope([Path(row["root"])])
+                if scope.roots != (Path(row["root"]),):
+                    return None, None, "root_untrusted"
+            except (OSError, ValueError):
                 return None, None, "root_untrusted"
-        except (OSError, ValueError):
-            return None, None, "root_untrusted"
         return row, {"inventory": inventory, "members": members, "scope": scope,
                      "view_signature": self._view_signature(rows)}, None
 
@@ -164,7 +167,7 @@ class CheckpointSelection:
                 or self._view_signature(view["rows"]) != context["view_signature"]):
             return False
         current = next((item for item in view["rows"] if item["id"] == row["id"]), None)
-        if current is None or current["root_state"] != "live":
+        if current is None or current["root_state"] not in RESTORABLE_ROOTS:
             return False
         members = self._indexed_members(row["id"])
         return (members is not None
@@ -190,9 +193,13 @@ class CheckpointSelection:
     def _metadata(row: dict, signature: str) -> dict:
         return {"checkpoint_id": row["id"], "root": row["root"],
                 "root_dev": row["root_dev"], "root_ino": row["root_ino"],
-                "branch": row.get("branch"), "branch_now": checkout_label(row["root"])[0],
+                "branch": row.get("branch"),
+                "branch_now": None if row.get("remote") else checkout_label(row["root"])[0],
                 "tree_mark": row.get("tree_mark"),
                 "indexed_signature": signature, "requires_authority": True}
+
+    def _history(self, scope: FileScope | None) -> FileCheckpointHistory:
+        return RemoteCheckpointHistory(self.snapshots) if scope is None else FileCheckpointHistory(self.snapshots, scope)
 
     def plan(self, principal: Principal, identifier: object, *,
              project: str | None = None, paths: list[str] | tuple[str, ...] | None = None,
@@ -205,7 +212,7 @@ class CheckpointSelection:
             return _refused(error)
         if row["type"] == "file" and paths is not None:
             return _refused("unsupported_paths")
-        history = FileCheckpointHistory(self.snapshots, context["scope"])
+        history = self._history(context["scope"])
         storage = (history.plan_restore(int(row["id"][5:]), force=force)
                    if row["type"] == "file" else
                    history.plan_group_restore(row["id"][6:], paths=paths, force=force))
@@ -231,7 +238,7 @@ class CheckpointSelection:
             return _refused(error)
         if path is not None:
             return _refused("unsupported_path_filter")
-        history = FileCheckpointHistory(self.snapshots, context["scope"])
+        history = self._history(context["scope"])
         storage = (history.diff(int(row["id"][5:]), max_bytes=max_bytes)
                    if row["type"] == "file" else
                    history.diff_group(row["id"][6:], max_bytes=max_bytes))

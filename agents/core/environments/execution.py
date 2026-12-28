@@ -56,6 +56,7 @@ from .targets import ALLOW, APPROVAL_REQUIRED, TargetDecision, TargetRegistry
 from .terminal_contract import (
     TERMINAL_EXEC_CONTRACT,
     TERMINAL_EXEC_KIND,
+    argv_fingerprint,
     hardline_match,
     terminal_exec_payload,
 )
@@ -734,43 +735,8 @@ class GovernedTargetRunner:
             if not HISTORY_SUPPORTED:
                 return {"ok": False, "reason": "terminal_checkpoint_unsupported", **base}
             history = FileCheckpointHistory(SnapshotStore(), FileScope([workdir]))
-            source_kind, source_key = "terminal_invocation", secrets.token_hex(16)
-            if approved_task_id is not None and self._checkpoint_origin_lookup is not None:
-                try:
-                    observed = self._checkpoint_origin_lookup(approved_task_id)
-                except Exception:
-                    observed = None
-                if (isinstance(observed, tuple) and len(observed) == 2
-                        and isinstance(observed[0], str)
-                        and 1 <= len(observed[0]) <= 128
-                        and observed[0] == observed[0].strip()
-                        and not any(ord(char) < 32 or ord(char) == 127
-                                    for char in observed[0])):
-                    try:
-                        birth = observed[0]
-                        turn = None
-                        if observed[1] is not None:
-                            if not isinstance(observed[1], str):
-                                raise ValueError("origin turn is not a string")
-                            parsed = uuid.UUID(observed[1])
-                            if parsed.version != 4 or str(parsed) != observed[1]:
-                                raise ValueError("origin turn is not a canonical UUID v4")
-                            turn = observed[1]
-                    except (ValueError, TypeError):
-                        pass
-                    else:
-                        source_kind = "terminal_turn" if turn else "terminal_task"
-                        source_key = turn or f"{approved_task_id}:{birth}"
-                        previous_current = checkpoint_current
-
-                        def checkpoint_current():
-                            try:
-                                return (previous_current() and
-                                        self._checkpoint_origin_lookup(approved_task_id)
-                                        == observed)
-                            except Exception:
-                                return False
-
+            source_kind, source_key, checkpoint_current = self._checkpoint_source(
+                approved_task_id, checkpoint_current)
             checkpoint_intent = TerminalCheckpointIntent(
                 history, tuple(argv), str(workdir), bounded, checkpoint_current,
                 source_kind, source_key, base["target"],
@@ -787,6 +753,48 @@ class GovernedTargetRunner:
             else:
                 result = await transport.run(argv, cwd=str(workdir), timeout=bounded)
         return {**result, **base, "approved_task_id": approved_task_id}
+
+    def _checkpoint_source(self, approved_task_id: int | None, current: Callable[[], bool],
+                           ) -> tuple[str, str, Callable[[], bool]]:
+        """The turn or task a command's checkpoint belongs to, and *current* with that still holding."""
+        still_current = current
+        source_kind, source_key = "terminal_invocation", secrets.token_hex(16)
+        if approved_task_id is not None and self._checkpoint_origin_lookup is not None:
+            try:
+                observed = self._checkpoint_origin_lookup(approved_task_id)
+            except Exception:
+                observed = None
+            if (isinstance(observed, tuple) and len(observed) == 2
+                    and isinstance(observed[0], str)
+                    and 1 <= len(observed[0]) <= 128
+                    and observed[0] == observed[0].strip()
+                    and not any(ord(char) < 32 or ord(char) == 127
+                                for char in observed[0])):
+                try:
+                    birth = observed[0]
+                    turn = None
+                    if observed[1] is not None:
+                        if not isinstance(observed[1], str):
+                            raise ValueError("origin turn is not a string")
+                        parsed = uuid.UUID(observed[1])
+                        if parsed.version != 4 or str(parsed) != observed[1]:
+                            raise ValueError("origin turn is not a canonical UUID v4")
+                        turn = observed[1]
+                except (ValueError, TypeError):
+                    pass
+                else:
+                    source_kind = "terminal_turn" if turn else "terminal_task"
+                    source_key = turn or f"{approved_task_id}:{birth}"
+
+                    def still_current():
+                        try:
+                            return (current() and
+                                    self._checkpoint_origin_lookup(approved_task_id)
+                                    == observed)
+                        except Exception:
+                            return False
+
+        return source_kind, source_key, still_current
 
     async def _run_ssh(
         self,
@@ -966,8 +974,35 @@ class GovernedTargetRunner:
             context = bind_legacy_terminal_dispatch(scope)
         else:
             context = nullcontext()
+
+            def current():
+                return (self._request_current(approved_task_id, request)
+                        and (approved_task_id is None or self._durable_approval(approved_task_id) is None)
+                        and expected_decision is not None
+                        and self._policy_current(expected_decision)
+                        and self._kernel_live() and env_flag(SSH_HOST_FLAG)
+                        and transport.host_for(host.target) == host
+                        and transport.resolve_cwd(host.target, cwd) == workdir)
+
+        def run():
+            return transport.run(argv, target=host.target, cwd=workdir, timeout=bounded)
+
+        dispatch = run
+        if env_flag("JARVIS_TERMINAL_CHECKPOINTS"):
+            from agents.core.file_checkpoint_history import HISTORY_SUPPORTED
+            from agents.core.remote_checkpoint import replaces_files, run_kept
+
+            if replaces_files(argv):        # H442: no copy of its files, no command
+                from .ssh_transport import SshTransport
+
+                if not HISTORY_SUPPORTED or type(transport) is not SshTransport:
+                    return {"ok": False, "reason": "terminal_checkpoint_unsupported", **base}
+                kind, key, still_current = self._checkpoint_source(approved_task_id, current)
+                dispatch = partial(run_kept, transport, host, argv, workdir, seconds=bounded,
+                                   argv_sha256=argv_fingerprint(argv), source=(kind, key),
+                                   current=still_current, run=run)
         with context:
-            result = await transport.run(argv, target=host.target, cwd=workdir, timeout=bounded)
+            result = await dispatch()
         return {**result, **base, "approved_task_id": approved_task_id}
 
     async def _kernel_grant(
