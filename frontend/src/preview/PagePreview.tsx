@@ -106,7 +106,7 @@ function PageWords({ page }: { page: PageView }) {
   return (
     <section aria-label="Words of the page" className="n-preview__words" tabIndex={0}>
       {problem ? <p role="alert">The words could not be read: {problem}</p>
-        : text ? <p className="n-preview__text">{text}</p> : <p>{next === null ? 'No words are on this page.' : 'Reading…'}</p>}
+        : text ? <p className="n-preview__text">{text}</p> : <p>{next === null ? 'No words were found on this page.' : 'Reading…'}</p>}
       {text && next !== null && <button type="button" className="n-btn n-btn--sm" onClick={() => load(next, text, () => true)}>Read on</button>}
       {cut && next === null && <p>The page has more words than are kept here.</p>}
     </section>
@@ -196,6 +196,11 @@ export function PagePreview({ reading, lang }: { reading: Polled<PreviewAnswer>;
   const pages = answer?.pages ?? [];
   const page = pages.find((row) => row.id === picked) ?? pages[0] ?? null;
   const picture = usePicture(page, answering, reading.checkedAt);
+  const gone = answering && !page && last ? last : null;
+  const restarted = !!gone?.hubRun && !!answer && gone.hubRun !== answer.hubRun;
+  const closed = !!gone && !restarted;
+  // After a restart the last picture stays, said to be old. One that the hub itself has dropped is dropped here too.
+  useEffect(() => { if (closed) picture.drop(); }, [closed]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!page || !answer) return;
@@ -231,22 +236,24 @@ export function PagePreview({ reading, lang }: { reading: Polled<PreviewAnswer>;
     setBusy(false);
   };
   const refusal = (status: number, body: unknown) => status < 500 && isRecord(body) && typeof body.reason === 'string';
+  const putAway = () => {
+    picture.drop();
+    setLast(null);
+    setReads(false);
+    remember({ page: null });
+  };
   const dismiss = () => {
     if (!page) return;
     void act(async () => {
       if (page.open) await apiPost(`/api/browser/sessions/${page.id}/close`, {}, { admin: true, accept: refusal });
       else await apiDelete(`/api/browser/preview/${page.id}`, { admin: true });
-      picture.drop();
-      setLast(null);
-      setReads(false);
-      remember({ page: null });
+      putAway();
     });
   };
 
   if (reading.state === 'refused') return <p className="n-preview__note" role="status">Only the owner sees what the browser shows. Sign in as the owner first.</p>;
   if (!answer && !answering && reading.reason === 'checking') return <p className="n-preview__note" role="status">Asking the hub…</p>;
 
-  const gone = answering && !page && last ? last : null;
   const shown = page ?? gone;
   const old = !answering || !page || !!page.ended;
   const waiting = busy || asked !== null;
@@ -255,12 +262,13 @@ export function PagePreview({ reading, lang }: { reading: Polled<PreviewAnswer>;
       {!answering && <p role="status" className="n-preview__note n-preview__note--warn">Nerva does not answer. The preview asks again by itself. {last || page ? 'This is what it showed last.' : ''}</p>}
       {gone && (
         <div role="status" className="n-preview__note n-preview__note--warn">
-          <p>{gone.hubRun && answer && gone.hubRun !== answer.hubRun
+          <p>{restarted
             ? 'Nerva was started again, and the page it had open was closed with it.'
             : 'This page is closed, and its picture is no longer kept.'}</p>
           {gone.address && (
             <button type="button" className="n-btn n-btn--sm" disabled={waiting || !answer?.available} onClick={() => open(gone.address)}>Ask to open it again</button>
-          )}
+          )}{' '}
+          <button type="button" className="n-btn n-btn--sm n-btn--quiet" onClick={putAway}>All right</button>
           {gone.address && gone.addressCut && <p>What followed the “?” in its address is not kept, so the page may look different.</p>}
         </div>
       )}

@@ -71,7 +71,7 @@ export function FilePreview({ target }: { target: FileTarget }) {
   const reading = usePolled<FileView>(`/api/files/read?${query(target)}`, { admin: true, intervalMs: FILE_MS, parse: parseFile });
   const file = reading.value;
   const answering = reading.state === 'live' || reading.state === 'stale';
-  const refused = reading.state === 'refused' || (reading.state === 'unknown' && reading.reason === 'http' && (reading.status ?? 500) < 500);
+  const refused = reading.state === 'refused' || (reading.state === 'unknown' && reading.reason === 'http' && (reading.status ?? 599) <= 500);
   if (refused) {
     return (
       <p role="status" className="n-preview__note n-preview__note--warn" data-file-state="refused">

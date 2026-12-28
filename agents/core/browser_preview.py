@@ -86,12 +86,23 @@ class PagePreviews:
         except Exception as exc:
             logger.debug('a page could not be pictured (%s)', type(exc).__name__)
             return
-        self._number += 1
-        self.pages.pop(page_id, None)           # the newest page stands last
-        self.pages[page_id] = PagePreview(
+        self._keep(PagePreview(
             page_id, kind, agent, title=' '.join(title.split())[:MAX_TITLE], address=address, address_cut=cut,
             picture=picture if len(picture) <= MAX_PICTURE_BYTES else b'', text=text[:MAX_TEXT],
-            text_cut=len(text) > MAX_TEXT, number=self._number, taken_at=time.time(), generation=generation())
+            text_cut=len(text) > MAX_TEXT, generation=generation()))
+
+    def stays_open(self, page_id: str, *, agent: str, url: str) -> None:
+        """A page that no picture could be taken of, for one because it asks something while it loads, has its place
+        too: the owner can answer it, hold it and close it."""
+        if page_id not in self.pages:
+            address, cut = shown_address(url)
+            self._keep(PagePreview(page_id, 'session', agent, address=address, address_cut=cut))
+
+    def _keep(self, page: PagePreview) -> None:
+        self._number += 1
+        page.number, page.taken_at = self._number, time.time()
+        self.pages.pop(page.id, None)           # the newest page stands last
+        self.pages[page.id] = page
         for ended in [page.id for page in self.pages.values() if page.ended][:max(0, len(self.pages) - MAX_PAGES)]:
             self.forget(ended)
 

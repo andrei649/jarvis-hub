@@ -251,6 +251,35 @@ async def test_a_dialog_is_shown_with_the_last_picture_of_its_page(hub):
     assert page['dialog'] is None and hub.page.dialogs[0].answered == ('dismiss',)
 
 
+async def test_a_page_that_asks_something_while_it_loads_is_there_to_be_answered_and_closed(hub):
+    async def goto(url, **_kwargs):
+        hub.page.url = url
+        await hub.page.asks('confirm', 'Accept?').closed.wait()
+
+    hub.page.goto = goto
+    started = await hub.run([OPEN, LOOK], mode='start')
+    [page] = await pages(hub)                               # no picture of it can be taken yet
+    assert (page['id'], page['picture'], page['ended']) == (started['session_id'], False, '')
+    assert (page['address'], page['address_cut'], page['dialog']['message']) == (ORIGIN + '/bills', True, 'Accept?')
+    assert (await hub.owner('GET', f"{PREVIEW}/{page['id']}/text"))['text'] == ''
+    answer = await ask(hub, page, {'action': 'dialog', 'kind': 'confirm', 'message': 'Accept?', 'answer': 'accept'}, LOOK)
+    assert (await (await hub.accept(answer.json()['task_id'])))['ok'] is True
+    [after] = await pages(hub)
+    assert after['picture'] is True and after['dialog'] is None and after['number'] > page['number']
+    assert (await hub.owner('POST', f"/api/browser/sessions/{page['id']}/close", {}))['closed'] is True
+    assert await pages(hub) == []
+
+
+async def test_a_page_that_stays_open_is_there_also_without_a_picture(hub):
+    async def broken(**_kwargs):
+        raise RuntimeError('no picture')
+
+    hub.page.screenshot = broken
+    started = await hub.run([OPEN, LOOK], mode='start')
+    [page] = await pages(hub)
+    assert (page['id'], page['picture'], len(page['refs'])) == (started['session_id'], False, 2)
+
+
 async def test_a_long_page_is_read_in_parts_and_a_cut_is_said(hub):
     hub.page.text = 'a' * 15_000 + 'ș' + 'z' * browser_preview.MAX_TEXT
     await hub.run([OPEN, LOOK], mode='start')

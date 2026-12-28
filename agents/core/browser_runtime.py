@@ -1526,6 +1526,8 @@ class BrowserRuntime:
                             raise BrowserPlanRefused('browser_cleanup_unverified')
                         return {'ok': True, 'session_id': request.session_id, 'closed': True}
                     result = await self._run_session_steps(session, task, args, request)
+                    self.previews.stays_open(session.id, agent=session.agent,
+                                             url=str(getattr(getattr(session.driver, '_page', None), 'url', '')))
                     self._ensure_reaper()
                     return result
                 finally:

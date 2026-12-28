@@ -90,6 +90,10 @@ describe('a file in the preview', () => {
     await later();
     expect(screen.getByText('The file is not there any more.')).toBeTruthy();
     expect(screen.queryByText('<b>Water: 120</b>')).toBeNull();
+    mode = 500;                                                       // it is there and cannot be read
+    await later();
+    expect(screen.getByText('The hub does not show this file.')).toBeTruthy();
+    expect(screen.queryByText(/Nerva does not answer/)).toBeNull();
   });
 
   it('is opened in Settings, Files, goes beside the conversation, and is put away there', async () => {

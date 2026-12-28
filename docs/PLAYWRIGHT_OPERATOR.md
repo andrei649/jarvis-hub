@@ -158,7 +158,8 @@ attached is on your own screen and is not shown here.
   asks. A page that stays open keeps to the site it was started on (`browser_session_other_site`).
 - **Use the page** lists the elements of the last reading: click one, type into it, scroll, go back or read again.
   Each raises a card with exactly that step, whichever agent opened the page, and the page is read again after it. A page
-  that changed since the picture is refused (`browser_session_changed`). A dialog of the page is answered here too.
+  that changed since the picture is refused (`browser_session_changed`). A dialog of the page is answered here too, also
+  one that opens while the page loads, when there is no picture yet.
 - **Pause the page** holds it until you go on. **Close the page** ends its browser and drops the picture and the words.
 - **After a restart** of Nerva its browser is closed. The pane says that the hub does not answer, asks again by
   itself, then says that the page was closed by the restart, and **Ask to open it again** raises a card for its address. What

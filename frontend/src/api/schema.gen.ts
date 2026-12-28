@@ -2943,6 +2943,84 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Browser Preview Pages
+         * @description The pages of the hub's own browser as their last approved step left them. Only what the hub holds in memory:
+         *     asking reaches no browser and does not keep a page open.
+         */
+        get: operations["browser_preview_pages_api_browser_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/preview/{page_id}/picture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Browser Preview Picture */
+        get: operations["browser_preview_picture_api_browser_preview__page_id__picture_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/preview/{page_id}/text": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Browser Preview Text
+         * @description The words of the page at its last picture, a part at a time. They are the page's own, so untrusted.
+         */
+        get: operations["browser_preview_text_api_browser_preview__page_id__text_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/preview/{page_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Browser Preview Forget
+         * @description Forget the last picture and words of a page that is closed. An open one is closed first.
+         */
+        delete: operations["browser_preview_forget_api_browser_preview__page_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/tasks/{task_id}": {
         parameters: {
             query?: never;
@@ -3032,6 +3110,27 @@ export interface paths {
         put?: never;
         /** Browser Session Handoff */
         post: operations["browser_session_handoff_api_browser_sessions__session_id__handoff_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/sessions/{session_id}/steps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Browser Session Ask
+         * @description Ask for steps on a page the owner looks at, whichever agent opened it. This only raises the card of the
+         *     ``browser_run`` tool: nothing is done before it is accepted. A page that changed since is refused.
+         */
+        post: operations["browser_session_ask_api_browser_sessions__session_id__steps_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -20547,6 +20646,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/files/media": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Files Media
+         * @description The bytes of a picture, sound or video, for the preview. As a document of its own it can do nothing.
+         */
+        get: operations["files_media_api_files_media_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/files/download": {
         parameters: {
             query?: never;
@@ -24196,6 +24315,15 @@ export interface components {
             source: "result" | "latest_summary";
             /** Sha256 */
             sha256: string;
+        };
+        /** BrowserAskBody */
+        BrowserAskBody: {
+            /** Steps */
+            steps: {
+                [key: string]: unknown;
+            }[];
+            /** Expected Generation */
+            expected_generation: number;
         };
         /** BrowserCheckBody */
         BrowserCheckBody: {
@@ -35203,6 +35331,122 @@ export interface operations {
             };
         };
     };
+    browser_preview_pages_api_browser_preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    browser_preview_picture_api_browser_preview__page_id__picture_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                page_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    browser_preview_text_api_browser_preview__page_id__text_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                page_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    browser_preview_forget_api_browser_preview__page_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                page_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     browser_task_status_api_browser_tasks__task_id__get: {
         parameters: {
             query?: never;
@@ -35359,6 +35603,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["BrowserHandoffBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    browser_session_ask_api_browser_sessions__session_id__steps_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowserAskBody"];
             };
         };
         responses: {
@@ -62172,6 +62451,38 @@ export interface operations {
         };
     };
     files_read_api_files_read_get: {
+        parameters: {
+            query: {
+                root: string;
+                path?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    files_media_api_files_media_get: {
         parameters: {
             query: {
                 root: string;

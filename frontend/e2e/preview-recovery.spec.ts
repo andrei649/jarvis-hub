@@ -47,8 +47,9 @@ let token = '';
 test.beforeAll(async () => { place = new Installation(); ({ token } = await place.ask('start')); });
 test.afterAll(async () => { await place?.discard(); });
 test.beforeEach(async ({ page }) => {
+  // Both: without a user token the page asks for one in a dialog of the browser, and that takes a key typed meanwhile.
   await page.addInitScript((value) => {
-    for (const [key, text] of [['hud.firstrun.dismissed', '1'], ['hud.seen', '1'], ['hud.lang', 'en'], ['hud.admin_token', value]]) localStorage.setItem(key, text);
+    for (const [key, text] of [['hud.firstrun.dismissed', '1'], ['hud.seen', '1'], ['hud.lang', 'en'], ['hud.admin_token', value], ['hud.user_token', value]]) localStorage.setItem(key, text);
   }, token);
 });
 

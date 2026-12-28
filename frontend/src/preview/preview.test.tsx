@@ -297,6 +297,11 @@ describe('after the hub was started again', () => {
     await later();
     expect(at.getByText(/This page is closed, and its picture is no longer kept/)).toBeTruthy();
     expect(at.queryByText(/started again/)).toBeNull();
+    await waitFor(() => expect(at.queryByRole('img')).toBeNull());      // nor is it kept here
+    expect(urls).toEqual(['']);
+    fireEvent.click(at.getByRole('button', { name: 'All right' }));
+    expect(at.queryByText(/This page is closed/)).toBeNull();
+    expect(sessionStorage.getItem('nerva.preview')).not.toContain('Water bill');
   });
 });
 
