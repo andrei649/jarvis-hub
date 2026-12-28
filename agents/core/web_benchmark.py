@@ -196,7 +196,8 @@ class FixtureWeb:
 
     def _duckduckgo(self, request: httpx.Request) -> httpx.Response:
         rows = "".join(
-            f'<div class="result"><h2 class="result__title"><a href="//duckduckgo.com/l/?uddg={quote(s["url"], safe="")}'
+            # A stand-in page for the benchmark: every value in it is quoted or escaped.
+            f'<div class="result"><h2 class="result__title"><a href="//duckduckgo.com/l/?uddg={quote(s["url"], safe="")}'  # nosemgrep: python.django.security.injection.raw-html-format.raw-html-format
             f'&amp;rut=0">{html.escape(s["title"])}</a></h2><a class="result__snippet">{html.escape(s["about"])}</a></div>'
             for s in self._hits(request.url.params["q"], MAX_RESULTS))
         return httpx.Response(200, html=f"<html><body>{rows}</body></html>")

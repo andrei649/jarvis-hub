@@ -623,8 +623,9 @@ def _owner_beside_a_stale_guest(request: Request) -> bool:
     """A live owner session came with a guest token the hub does not know: a browser keeps the token it was
     once given. The owner is not counted for it. A wrong owner secret beside the session is still a guess.
     Only the limiter asks this; every guard judges the header as before."""
-    return bool(request.headers.get("x-user-token")) and not request.headers.get("x-admin-token") \
-        and _owner_session_ok(request)
+    if not request.headers.get("x-user-token") or request.headers.get("x-admin-token"):
+        return False
+    return _owner_session_ok(request)
 
 
 def _rate_limited(ip: str, now: float) -> bool:
