@@ -311,6 +311,73 @@ async def test_a_folder_swapped_for_a_link_is_not_followed(away, monkeypatch, tm
 
 
 @pytest.mark.asyncio
+async def test_a_removed_folder_that_became_a_link_leaves_the_other_end_alone(away, monkeypatch, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    elsewhere.chmod(0o700)
+    await away.run("rm", "-r", "docs")
+    real = SshTransport.exchange
+
+    async def exchange(self, target, script, **kwargs):
+        if script[2] == remote_checkpoint._APPLY:
+            (away.root / "docs").symlink_to(elsewhere)
+        return await real(self, target, script, **kwargs)
+
+    monkeypatch.setattr(SshTransport, "exchange", exchange)
+    assert (await away.restore("1"))["filesystem"]["restored"] == 0
+    assert stat.S_IMODE(elsewhere.stat().st_mode) == 0o700 and not os.listdir(elsewhere)
+
+
+@pytest.mark.asyncio
+async def test_a_file_and_a_folder_that_took_each_others_name_come_back_at_once(away):
+    before = contents(away.root)
+    await away.run("sh", "-c", "rm -r docs notes.txt; echo x > docs; mkdir notes.txt; echo y > notes.txt/new")
+    back = await away.restore("1")
+    assert back["status"] == "ok" and "owner_not_restored" not in back["filesystem"], back
+    assert contents(away.root) == before
+
+
+@pytest.mark.asyncio
+async def test_odd_names_are_kept_and_one_with_a_backslash_only_named(away):
+    for name in ("-rf", " lead", "trail ", "q'\"$x", "*", "#h", "x" * 200):
+        (away.root / "docs" / name).write_text(name)
+    before = contents(away.root)
+    (away.root / "docs" / "a\\back").write_text("no list can show it")
+    (away.root / "docs" / "two\nlines").write_text("nor this")
+    kept = (await away.run("rm", "-r", "docs"))["checkpoint"]
+    assert (kept["deleted"], kept["excluded"], kept["not_kept"]) == (9, 2, ["docs"])
+    await away.restore("1")
+    assert contents(away.root) == before
+
+
+@pytest.mark.asyncio
+async def test_a_file_replaced_by_what_cannot_be_kept_is_named_with_a_way_back(away):
+    before = contents(away.root)
+    kept = (await away.run("sh", "-c", "rm notes.txt; ln -s keep.txt notes.txt"))["checkpoint"]
+    assert kept["not_read"] == ["notes.txt"]
+    for text in ("/rollback 1 --execute", "/rollback 1 --execute --force"):
+        assert "Move it away" in (await away.ask(text))["detail"]
+    (away.root / "notes.txt").unlink()                      # what the answer says to do
+    assert (await away.restore("1 --force"))["filesystem"]["restored"] == 1 and contents(away.root) == before
+
+
+@pytest.mark.asyncio
+async def test_a_command_that_would_take_the_folder_itself_does_not_run(away):
+    work, link = str(away.root), away.root.parent / "link"
+    link.symlink_to(work)
+    for argv in (["find", work, "-delete"], ["sh", "-c", f"rm -rf '{work}'"], ["sudo", "sh", "-c", "cd .. && rm -rf work"],
+                 ["sh", "-c", "if true; then sudo rm -r ../work/; fi"]):
+        assert "folder above" in (await away.run(*argv)).get("detail", ""), argv
+    assert "folder above" in (await away.run("rm", "-r", work, cwd=link)).get("detail", "")
+    for argv in (["find", work, "-name", "none", "-delete"], ["find", ".", "-name", "none", "-delete"],
+                 ["sh", "-c", "cd docs && rm -r ../docs/run.sh"]):
+        assert (await away.run(*argv))["checkpoint"]["status"] == "finished", argv
+    # What no reading of the text can tell: the answer does not promise a restore.
+    gone = (await away.run("sh", "-c", 'rm -r "$PWD"'))["checkpoint"]
+    assert not away.root.exists() and gone["status"] == "incomplete" and "--force" not in gone["detail"]
+
+
+@pytest.mark.asyncio
 async def test_the_result_names_what_has_no_copy(away, tmp_path):
     other = tmp_path / "far" / "other.txt"
     other.write_text("outside")
@@ -356,6 +423,7 @@ async def test_other_commands_and_the_switch_off_leave_the_wire_as_it_was(away, 
     ("sed -Ei s/a/b/ f", True), ("sed -n p f", False), ("perl -pi -e s/a/b/ f", True), ("find . -name x -delete", True),
     ("git -C sub reset --hard", True), ("git log reset", False), ("git status", False), ("sh -c 'cd x && rm a'", True),
     ("bash -c 'echo hi > a'", True), ("sh -c 'ls -l'", False), ("sudo sh -c 'rm a'", True), ("tee a", True), ("ls -la", False),
+    ("sh -c \"sudo sh -c 'rm a'\"", True), ("sudo " * 60 + "ls", False), ("sudo " * 60 + "rm a", True),
     ("systemctl status nginx", False), ("cat rm", False)])
 def test_which_commands_are_kept(text, replaces):
     assert remote_checkpoint.replaces_files(shlex.split(text)) is replaces

@@ -206,13 +206,19 @@ def _direct(argv: Sequence[str]) -> bool:
     return False
 
 
+def _among(words: Sequence[str]) -> bool:
+    """Whether such a command starts at any of *words*. The first shell reads all that follows it, so one is enough."""
+    shell = next((at for at, word in enumerate(words) if posixpath.basename(word) in _SHELLS), len(words))
+    return any(_direct(words[at:]) for at in range(len(words))) or replaces_files(words[shell:])
+
+
 def replaces_files(argv: Sequence[str]) -> bool:
     """``destructive_argv`` and its usual disguises: behind sudo or env, or inside ``sh -c``."""
     if _direct(argv):
         return True
     name = posixpath.basename(argv[0]) if argv else ""
     if name in _WRAPPERS:
-        return any(replaces_files(argv[at:]) for at in range(1, len(argv)) if not argv[at].startswith("-"))
+        return _among(argv[1:])
     if name in _SHELLS:
         for text in argv[1:]:
             if ">" in text:
@@ -221,7 +227,7 @@ def replaces_files(argv: Sequence[str]) -> bool:
                 words = list(shlex.shlex(text, posix=True, punctuation_chars=True))
             except ValueError:
                 return True         # not readable here: keep a copy rather than guess
-            if any(_direct(words[at:]) for at in range(len(words))):
+            if _among(words):
                 return True
     return False
 
@@ -267,15 +273,57 @@ def _place(cwd: str, name: str) -> str:
     return posixpath.normpath(posixpath.join(cwd, name))
 
 
+_LEADING = {"if", "then", "elif", "else", "while", "until", "do", "{", "!"}
+_FIND_EVERYTHING = {"-delete", "-depth", "-xdev", "-mount", "-H", "-L", "-P"}
+
+
+def _pieces(argv: Sequence[str], folder: str) -> list[tuple[str, Sequence[str]]]:
+    """The simple commands in *argv*, those of ``sh -c`` too, each with the folder it runs in as far as the text says."""
+    while argv and argv[0] in _LEADING:
+        argv = argv[1:]
+    if argv and posixpath.basename(argv[0]) in _WRAPPERS:
+        argv = next((argv[at:] for at in range(1, len(argv))
+                     if _direct(argv[at:]) or posixpath.basename(argv[at]) in _SHELLS), argv)
+    if not argv or posixpath.basename(argv[0]) not in _SHELLS:
+        return [(folder, argv)] if argv else []
+    found: list[tuple[str, Sequence[str]]] = []
+    for text in argv[1:]:
+        lexer = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=True)
+        lexer.whitespace_split, lexer.commenters = True, ""
+        at, words = folder, []
+        try:
+            for word in [*lexer, ";"]:
+                if word.strip("();<>|&"):
+                    words.append(word)
+                    continue
+                if words[:1] == ["cd"] and len(words) == 2:
+                    at = _place(at, words[1])
+                else:
+                    found += _pieces(words, at)
+                words = []
+        except ValueError:
+            continue                    # not readable here
+    return found
+
+
 def takes_the_folder(argv: Sequence[str], cwd: str) -> bool:
-    """Whether the command removes or moves the very folder that would be kept."""
-    argv = _bare(argv)
-    if posixpath.basename(argv[0]) not in {"rm", "rmdir", "mv"}:
-        return False
-    names = _named(argv)
-    if posixpath.basename(argv[0]) == "mv":
-        names = names[:-1]
-    return any((cwd + "/").startswith(_place(cwd, name).rstrip("/") + "/") for name in names)
+    """Whether the command, as it is written, removes or moves the very folder that would be kept."""
+    for folder, words in _pieces(argv, cwd):
+        name = posixpath.basename(words[0])
+        if name == "find":
+            options = {item for item in words[1:] if item.startswith("-")}
+            if "-delete" not in options or not options <= _FIND_EVERYTHING:
+                continue
+            # ``find .`` empties the folder it stands in and leaves the folder.
+            names = [item for item in words[1:] if not item.startswith("-")
+                     and (folder != cwd or posixpath.normpath(item) != ".")]
+        elif name in {"rm", "rmdir", "mv"}:
+            names = _named(words)[:-1 if name == "mv" else None]
+        else:
+            continue
+        if any((cwd + "/").startswith(_place(folder, item).rstrip("/") + "/") for item in names):
+            return True
+    return False
 
 
 # --- one look at a folder ---------------------------------------------------------------
@@ -321,12 +369,13 @@ p=$(pwd -P); i=$(ls -di . | { read -r a b; echo "$a"; })
 '''
 
 # One tar archive for each batch of names; ``find`` hands the names over, so none is ever parsed here.
+# GNU tar reads a backslash in a name as an escape, and no list can show one: such a file has no copy.
 _CAPTURE = _OPEN + r'''echo "$n root $i $(id -u) $(id -g) $p" >&2
 not='n=$1; shift; for f do printf "%s not %s\n" "$n" "$f" >&2; done'
 dirs='n=$1; shift; for f do
 printf "%s dir %s %s\n" "$n" "$(ls -ldn "$f" | { read -r a b c d e; echo "$a $c $d"; })" "$f" >&2
 [ -r "$f" ] && [ -x "$f" ] || printf "%s not %s\n" "$n" "$f" >&2; done'
-keep='n=$1; shift; for f do shift; if [ -r "$f" ]; then set -- "$@" "$f"; else printf "%s not %s\n" "$n" "$f" >&2; fi; done
+keep='n=$1; shift; for f do shift; if [ -r "$f" ] && case $f in *\\*) false ;; esac; then set -- "$@" "$f"; else printf "%s not %s\n" "$n" "$f" >&2; fi; done
 [ $# -gt 0 ] || exit 0; tar -cf - "$@" 2>/dev/null; [ $? -le 1 ] || printf "%s fail tar\n" "$n" >&2
 printf "%s kept %s\n" "$n" "$#" >&2'
 find . \( -type d -name '@STAGE@*' -prune \) \
@@ -361,7 +410,7 @@ t=./$f; why=
 real "$f" || { echo "$n left $k path_changed" >&2; continue; }
 case $op in
 mkdir) if none "$t"; then mkdir "$t" || why=not_writable; elif [ ! -d "$t" ] || [ -L "$t" ]; then why=path_changed; fi ;;
-mode) own "$who" "$t"; chmod "$now" "$t" ;;
+mode) if [ -d "$t" ] && [ ! -L "$t" ]; then own "$who" "$t"; chmod "$now" "$t"; fi ;;
 rmdir) rmdir "$t" 2>/dev/null ;;
 del) if same "$d/e$k" "$t" "$was"; then rm -f "$t" || why=not_writable; else why=changed_since_plan; fi ;;
 put) if same "$d/e$k" "$t" "$was"; then own "$who" "$d/p$k"
@@ -566,6 +615,7 @@ class RemoteCheckpointHistory(FileCheckpointHistory):
         ident, run_id = group["id"], group["run_id"]
         outside = before.excluded
         counts = {"modified": 0, "created": 0, "deleted": 0}
+        unread: list[str] = []
         if after.mark != before.mark:
             raise RemoteRefusal("root_changed")
         with _locked(self.snapshots.directory), self._connection() as db:
@@ -576,6 +626,7 @@ class RemoteCheckpointHistory(FileCheckpointHistory):
                 was = (True, *before.files[rel][:3]) if rel in before.files else _ABSENT
                 now = after.state(rel)
                 if now is None:             # it is there and was not read: known to nobody
+                    unread.append(rel)
                     db.execute("UPDATE group_files SET change_kind='unknown' WHERE group_id=? AND path=?", (ident, rel))
                     continue
                 kind = ("unchanged" if now == was else "deleted" if not now[0] else
@@ -599,6 +650,7 @@ class RemoteCheckpointHistory(FileCheckpointHistory):
             db.execute("UPDATE group_runs SET status='finished', finished_at=? WHERE id=?", (time.time(), run_id))
             db.commit()
         return {"id": ident, "status": "finished", **counts, "excluded": excluded,
+                **({"not_read": unread[:MAX_NAMED_SKIPS]} if unread else {}),
                 **({} if ended else {"end": "not_seen"})}
 
     # -- reading them back ---------------------------------------------------------------
@@ -750,10 +802,13 @@ class RemoteCheckpointHistory(FileCheckpointHistory):
         steps: list[tuple] = []
         contents: dict[str, bytes] = {}
         wanted: dict[str, tuple | None] = {}
-        for name in plan["folders_added"]:
-            steps.append(("mkdir", name, 0, 0, "-"))
-        for item in plan["paths"]:
-            if item["reason"] != "ready":
+        # What goes comes first: a file may have to come back where a folder is now, and the other way round.
+        ready = [item for item in plan["paths"] if item["reason"] == "ready"]
+        for item in [*(item for item in ready if item["change"] == "created"), None,
+                     *(item for item in ready if item["change"] != "created")]:
+            if item is None:
+                steps += [("rmdir", name, 0, 0, "-") for name in plan["folders_removed"]]
+                steps += [("mkdir", name, 0, 0, "-") for name in plan["folders_added"]]
                 continue
             rel, stored = item["path"], files.get(item["path"])
             snap = self.load_snapshot(stored["pre_ref"]) if stored and stored["pre_ref"] else None
@@ -772,7 +827,6 @@ class RemoteCheckpointHistory(FileCheckpointHistory):
         for name in reversed(plan["folders_added"]):
             kept = facts["folders"].get(name)
             steps.append(("mode", name, 0, kept[0] if kept else 0o700, owner(kept[1:]) if kept else "-"))
-        steps += [("rmdir", name, 0, 0, "-") for name in plan["folders_removed"]]
         return steps, contents, wanted
 
     def _begin_undo(self, row: dict, facts: dict, plan: dict, tree: RemoteTree,
@@ -914,11 +968,14 @@ async def run_kept(transport: Any, host: Any, argv: Sequence[str], cwd: str, *, 
     def refused(reason: str, detail: str, **more: Any) -> dict:
         return {"ok": False, "reason": reason, "detail": f"Nothing ran: {detail}", "argv_sha256": argv_sha256, **more}
 
+    own_folder = ("the command removes or moves the folder it runs in, so there would be no place to put the files back. "
+                  "Run it from the folder above.")
     if takes_the_folder(argv, cwd):
-        return refused("terminal_checkpoint_unavailable", "the command removes or moves the folder it runs in, so there would be "
-                       "no place to put the files back. Run it from the folder above.")
+        return refused("terminal_checkpoint_unavailable", own_folder)
     try:
         before = await capture(transport, host.target, cwd)
+        if takes_the_folder(argv, before.physical):         # *cwd* is a link, and the command names what it points to
+            return refused("terminal_checkpoint_unavailable", own_folder)
         history = RemoteCheckpointHistory(SnapshotStore(), transport)
         group = await asyncio.to_thread(
             history.begin, host, remote_root(host.target, cwd), before, source_kind=source[0], source_key=source[1],
@@ -965,9 +1022,11 @@ async def run_kept(transport: Any, host: Any, argv: Sequence[str], cwd: str, *, 
         raise
     except (CheckpointRefusal, OSError, sqlite3.Error) as exc:
         why = exc.why if isinstance(exc, RemoteRefusal) else getattr(exc, "reason", type(exc).__name__)
+        gone = getattr(exc, "reason", "") in {"folder_missing", "root_changed"}
         checkpoint = {**await close("postscan_failed", ran=True), "detail": (
-            f"The files are kept as they were before, but could not be read after the command: {why}. `restore ID` shows what "
-            "differs, and `restore ID --force` puts the kept files back.")}
+            f"The files are kept as they were before, but could not be read after the command: {why}. " + (
+                "A restore needs that same folder and is refused without it." if gone else
+                "`restore ID` shows what differs, and `restore ID --force` puts the kept files back."))}
     missing = [name for name in _named(argv) if not _kept(before, cwd, name)]
     if missing:
         checkpoint["not_kept"] = missing[:MAX_NAMED_SKIPS]

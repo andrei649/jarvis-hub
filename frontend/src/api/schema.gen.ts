@@ -19250,6 +19250,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/sessions/worktree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Worktree Session
+         * @description H474: ``nerva chat -w NAME``. The conversation that works in this git worktree of the project; both are
+         *     made when they are not there. The hub's current conversation stays where it is.
+         */
+        post: operations["worktree_session_sessions_worktree_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/continue": {
         parameters: {
             query?: never;
@@ -21978,7 +21999,8 @@ export interface paths {
         put?: never;
         /**
          * Gateways Update All
-         * @description Ask every saved hub, and this one, to update. Each queues its own approval card.
+         * @description Ask every saved hub, and this one, to update. Each queues its own approval card. The
+         *     kernel decides about each machine too, so one it refuses is not asked and the others are.
          */
         post: operations["gateways_update_all_api_gateways_updates_post"];
         delete?: never;
@@ -31049,6 +31071,20 @@ export interface components {
             project: {
                 [key: string]: unknown;
             };
+        };
+        /** WorktreeSessionRequest */
+        WorktreeSessionRequest: {
+            /** Name */
+            name: string;
+            /** Session Id */
+            session_id?: string | null;
+            /** Base */
+            base?: string | null;
+            /**
+             * Fetch
+             * @default false
+             */
+            fetch: boolean;
         };
         /** WriteBackBody */
         WriteBackBody: {
@@ -61521,6 +61557,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    worktree_session_sessions_worktree_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorktreeSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

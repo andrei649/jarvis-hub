@@ -453,10 +453,13 @@ the other `git` commands that change files.
   `--force` puts them back, because nobody can tell the command's changes from later ones.
 - If the line breaks during a restore, ask for the same restore again: it does what is missing.
 - The machine needs a POSIX shell with `find`, `tar` and `cmp`. On one without, such as Windows, or when the
-  folder cannot be read, the command does not run. Nor does one that removes or moves the folder it runs in.
+  folder cannot be read, the command does not run. Nor does one that is seen to remove or move the folder it
+  runs in. If that folder is gone all the same, for example by `sh -c 'rm -r "$PWD"'`, nothing can be put back.
+- A kept file whose place is taken by a link, a folder that is not read or a file over 16 MiB is named in the
+  result as `not_read`. It is not replaced, not even with `--force`: move what is there away first.
 - Only that folder is kept. Paths a direct command names outside it, or that are left out below, are listed
   in the result as `not_kept`; what a script or `sh -c` touches elsewhere is not. Links and hard-linked files
-  are not kept.
+  are not kept, nor is a file with a backslash in its name.
 - A restore needs `JARVIS_TERMINAL_SSH_HOST=1`, the machine still declared with the same address, account and
   key, and your approval. The copies stay on this computer until you clear them.
 

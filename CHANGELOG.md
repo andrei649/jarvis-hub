@@ -10,6 +10,7 @@
 - The audit log shows when a program on this computer tries a wrong token at the address where local MCP servers use their keys.
 
 - **Undo a command on another machine (H442).** With `NERVA_TERMINAL_CHECKPOINTS=1`, the files of the folder are kept before an approved SSH command that can delete or replace them, also when the command fails or the line breaks. `/rollback` shows what changed and, after your yes, puts back what nobody changed since and names the rest. If the files cannot be kept first, the command does not run.
+- **Undo a command on another machine (H442).** With `NERVA_TERMINAL_CHECKPOINTS=1`, the files of the folder are kept before an approved SSH command that is known to delete or replace files (`rm`, `mv`, `cp`, `sed -i`, `git reset` and others, listed in `docs/FLAGS.md`), also when the command fails or the line breaks. `/rollback` shows what changed and, after your yes, puts back what nobody changed since and names the rest. If the files cannot be kept first, the command does not run.
 - A ZIP with a folder around the skill installs and loads. Before, it was placed where Nerva never read it, and the next try said that another skill was in the way. Installing the ZIP again repairs such a copy.
 - A skill that you signed and then edited is listed under Pending Skills with the reason, as an approved one is. Before, the agents were no longer offered one without code, and nothing said so.
 - A skill source whose card you declined or let expire can be added again at once. It no longer stands on the list as waiting.

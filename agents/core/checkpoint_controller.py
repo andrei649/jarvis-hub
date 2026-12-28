@@ -43,6 +43,9 @@ _HELD_BACK = {
                                    "changes from later ones. Ask again with --force to put the kept files back all the same."),
     "overlapping_commands": ("Nothing was changed: another command ran in this folder at the same time, so its changes are in "
                              "here too. Ask again with --force to put the kept files back all the same."),
+    "cannot_be_read_now": ("Nothing was changed: what is there now cannot be kept first (a link, a folder, a file that is too "
+                           "large or may not be read), so it is not replaced. Move it away on that machine, then ask again "
+                           "with --force."),
     "new_since_checkpoint": ("Nothing was changed: these files were not there before the command, and it is not known who made "
                              "them. To remove one, ask again with --force and --path."),
 }
@@ -140,7 +143,8 @@ class CheckpointController:
                         # H643: nothing is left that this could take back without losing a later change.
                         reason = held_back[0]["reason"]
                         return {**_refused(reason, detail=_HELD_BACK.get(reason, "")
-                                           if not query["force"] or reason == "new_since_checkpoint" else ""),
+                                           if not query["force"] or reason in {"new_since_checkpoint", "cannot_be_read_now"}
+                                           else ""),
                                 "paths": [item["path"] for item in held_back[:MAX_NAMED_SKIPS]], "skipped": len(held_back)}
                     ticket_memory = self.orch.memory
                     ticket = await self._ticket(sid)
