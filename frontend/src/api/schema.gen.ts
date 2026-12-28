@@ -2995,6 +2995,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/artifacts/{artifact_id}/text": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Artifacts Text
+         * @description The text of a PDF by page, for a look without opening the file: plain text, nothing of it runs (H198).
+         */
+        get: operations["artifacts_text_api_artifacts__artifact_id__text_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/artifacts/{artifact_id}": {
         parameters: {
             query?: never;
@@ -21313,7 +21333,8 @@ export interface paths {
         };
         /**
          * Files Roots
-         * @description The approved folders the browser may show, and its limits.
+         * @description The approved folders the browser may show, and its limits. ``reveal`` says whether this very
+         *     browser can open one of them in the file manager (it runs on the hub's own computer).
          */
         get: operations["files_roots_api_files_roots_get"];
         put?: never;
@@ -21405,7 +21426,8 @@ export interface paths {
         get?: never;
         /**
          * Files Upload
-         * @description A new file from the raw request body; never replaces an existing name.
+         * @description A new file from the raw request body. It replaces a file only when *replace* is the mark of that very
+         *     file, which the 409 for the taken name gave out: the owner saw it and said yes.
          */
         put: operations["files_upload_api_files_upload_put"];
         post?: never;
@@ -21452,6 +21474,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/files/trash": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Files Trash
+         * @description Queue a move to the trash of the hub's computer for the owner's decision.
+         */
+        post: operations["files_trash_api_files_trash_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/files/reveal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Files Reveal
+         * @description Show the file in the file manager of the hub's own computer, to the person sitting at it.
+         */
+        post: operations["files_reveal_api_files_reveal_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/files/rename": {
         parameters: {
             query?: never;
@@ -21466,6 +21528,27 @@ export interface paths {
          * @description Queue a rename (same folder) for the owner's decision; nothing moves on this request.
          */
         post: operations["files_rename_api_files_rename_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/files/move": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Files Move
+         * @description Queue a move to another approved folder for the owner's decision; nothing moves on this request.
+         *     A taken name is a 409 that shows what is there, until ``on_conflict`` says what to do about it.
+         */
+        post: operations["files_move_api_files_move_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -27084,6 +27167,26 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** FilesMoveBody */
+        FilesMoveBody: {
+            /** Root */
+            root: string;
+            /** Path */
+            path: string;
+            /** To Root */
+            to_root: string;
+            /**
+             * To Path
+             * @default
+             */
+            to_path: string;
+            /**
+             * On Conflict
+             * @default ask
+             * @enum {string}
+             */
+            on_conflict: "ask" | "keep_both" | "replace";
+        };
         /** FilesRenameBody */
         FilesRenameBody: {
             /** Root */
@@ -27092,6 +27195,16 @@ export interface components {
             path: string;
             /** New Name */
             new_name: string;
+        };
+        /** FilesRevealBody */
+        FilesRevealBody: {
+            /** Root */
+            root: string;
+            /**
+             * Path
+             * @default
+             */
+            path: string;
         };
         /** FilesTargetBody */
         FilesTargetBody: {
@@ -37059,6 +37172,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    artifacts_text_api_artifacts__artifact_id__text_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Validation Error */
             422: {
@@ -65330,6 +65474,8 @@ export interface operations {
                 root: string;
                 path?: string;
                 name: string;
+                replace?: string | null;
+                keep_both?: boolean;
             };
             header?: never;
             path?: never;
@@ -65423,6 +65569,72 @@ export interface operations {
             };
         };
     };
+    files_trash_api_files_trash_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FilesTargetBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    files_reveal_api_files_reveal_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FilesRevealBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     files_rename_api_files_rename_post: {
         parameters: {
             query?: never;
@@ -65433,6 +65645,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["FilesRenameBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    files_move_api_files_move_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FilesMoveBody"];
             };
         };
         responses: {

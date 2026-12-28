@@ -172,7 +172,7 @@ def _kernel_may_replace(name: str) -> None:
     from agents.core.kernel.binding import make_action_kernel
 
     orch = get_orch()
-    if not kernel_enabled() or orch is None:
+    if not kernel_enabled():
         return
     try:
         decision = make_action_kernel(orch)(Action(

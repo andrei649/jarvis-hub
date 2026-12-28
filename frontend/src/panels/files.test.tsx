@@ -164,6 +164,32 @@ describe('Files panel', () => {
     expect(actionFailures()).toEqual([]);   // a question is not a failed action
   });
 
+  it('asks about a second taken name after the first, and leaves the folder the owner opened meanwhile', async () => {
+    const calls = hub((url, method) => {
+      const asked = new URL(url, 'http://x').searchParams;
+      if (url.includes('/roots')) return { status: 200, body: { ...ROOTS, roots: [...ROOTS.roots, { id: 'r2', label: 'other', path: '/srv/other' }] } };
+      if (url.includes('/list') && asked.get('root') === 'r2') return { status: 200, body: { path: '', hidden: 0, truncated: false, max_bytes: 1, entries: [{ name: 'two.txt', kind: 'file', size: 1, modified: 1 }] } };
+      if (method !== 'PUT') return standard(url, method);
+      return asked.get('keep_both') === 'true' ? { status: 201, body: { path: `kept ${asked.get('name')}`, size: 3 } } : { status: 409, body: TAKEN };
+    });
+    render(<FilesPanel />);
+    await screen.findByLabelText('open notes.txt');
+    const send = (name) => fireEvent.change(screen.getByLabelText('Upload'), { target: { files: [new File(['new'], name)] } });
+    send('a.txt');
+    await screen.findByText(/with the name a\.txt is already there/);
+    send('b.txt');
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PUT').length).toBe(2));
+    fireEvent.change(screen.getByLabelText('Folder'), { target: { value: 'r2' } });
+    await screen.findByLabelText('open two.txt');
+    fireEvent.click(screen.getByText(/^keep both/));
+    await screen.findByText(/with the name b\.txt is already there/);
+    fireEvent.click(screen.getByText(/^keep both/));
+    expect(await screen.findByText(/uploaded kept b\.txt/)).toBeTruthy();
+    expect(calls.filter((c) => c.url.includes('keep_both')).map((c) => new URL(c.url, 'http://x').searchParams.get('name'))).toEqual(['a.txt', 'b.txt']);
+    expect(calls.filter((c) => c.url.includes('/list')).pop().url).toContain('root=r2');
+    expect(screen.getByLabelText('open two.txt')).toBeTruthy();
+  });
+
   it('offers no replace when the hub cannot keep the file that is there', async () => {
     hub((url, method) => (method === 'PUT' ? { status: 409, body: { ...TAKEN, error: 'no_trash', can_replace: false, detail: 'no trash here' } } : standard(url, method)));
     render(<FilesPanel />);

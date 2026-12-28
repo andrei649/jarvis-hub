@@ -1,7 +1,7 @@
 /* The save dialog of the owner's own system, and reading a chosen or pasted file into the page (H184).
 
    `saveAs` asks where first, while the click still counts, and streams the file there: what arrives
-   short, or breaks off, is thrown away and the file that was there stays. A browser without that
+   short, or breaks off, is thrown away. A browser without that
    dialog (Firefox, Safari, an address without HTTPS) keeps its own download. `readDataUrl` is how a
    file becomes base64: one larger than the limit is refused before a byte of it is read. */
 

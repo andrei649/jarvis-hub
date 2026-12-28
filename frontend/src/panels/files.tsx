@@ -53,6 +53,9 @@ export function FilesPanel() {
   const [folder, setFolder] = useState('');
   const [moving, setMoving] = useState<Entry | null>(null);
   const [asked, setAsked] = useState<{ name: string; size?: number; taken: Taken; answer: (choice: Choice) => void } | null>(null);
+  const questions = useRef<Promise<unknown>>(Promise.resolve());
+  const shown = useRef({ root, path });
+  shown.current = { root, path };
   const fileInput = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => { if (!root && list.length) setRoot(list[0].id); }, [list, root]);
@@ -83,11 +86,15 @@ export function FilesPanel() {
       .then((done) => { if (done === 'saved') setNote(`saved ${e.name}`); })
       .catch((x: any) => setNote(`not downloaded · ${why(x)}`));
   };
-  // The owner answers in the page; the upload or the move waits for it.
-  const choose = (name: string, taken: Taken, size?: number) => new Promise<Choice>((resolve) => {
-    setNote(null);
-    setAsked({ name, size, taken, answer: (choice) => { setAsked(null); resolve(choice); } });
-  });
+  // The owner answers in the page; the upload or the move waits for it. A second question waits for the first.
+  const choose = (name: string, taken: Taken, size?: number) => {
+    const answered = questions.current.then(() => new Promise<Choice>((resolve) => {
+      setNote(null);
+      setAsked({ name, size, taken, answer: (choice) => { setAsked(null); resolve(choice); } });
+    }));
+    questions.current = answered;
+    return answered;
+  };
   // One file after another (a drop can carry several); each says how it went.
   const upload = async (files: FileList | File[] | null) => {
     const list = files ? Array.from(files) : [];
@@ -113,7 +120,9 @@ export function FilesPanel() {
       }
     }
     if (fileInput.current) fileInput.current.value = '';
-    if (said.length) { setNote(said.join(' · ')); load(); }
+    if (said.length) setNote(said.join(' · '));
+    // The owner may look at another folder by now: that one stays.
+    if (said.length && shown.current.root === root && shown.current.path === path) load();
   };
   const [dragging, setDragging] = useState(false);
   const mkdir = () => {

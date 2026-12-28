@@ -6,8 +6,10 @@ one is in the trash of the computer. Through the routes, a real task queue and t
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import stat
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import unquote
@@ -194,6 +196,37 @@ def test_the_emergency_stop_refuses_a_replace(env):
     assert _upload(env, "a.txt", b"new", replace=mark).status_code == 201
 
 
+@own_trash_folder
+@file_browser_posix
+def test_one_mark_is_one_yes_also_when_two_uploads_send_it_at_once(env):
+    (env.share / "a.txt").write_bytes(b"old")
+    mark = _upload(env, "a.txt", b"x").json()["existing"]["mark"]
+    trash, second = os_trash.trash, []
+
+    def trash_while_another_upload_runs(*args, **more):
+        if not second:
+            other = threading.Thread(target=lambda: second.append(_upload(env, "a.txt", b"second", replace=mark)))
+            second.append(other)
+            other.start()
+            other.join(0.4)
+        return trash(*args, **more)
+
+    env.patch.setattr(os_trash, "trash", trash_while_another_upload_runs)
+    first = _upload(env, "a.txt", b"first", replace=mark)
+    second[0].join()
+    assert (first.status_code, second[1].status_code) == (201, 409)
+    assert (env.share / "a.txt").read_bytes() == b"first" and _trashed(env) == {str(env.share / "a.txt"): b"old"}
+
+
+def test_a_replace_is_refused_when_the_kernel_cannot_be_asked(env):
+    from agents.core.routers import files as files_router
+
+    env.patch.setenv("JARVIS_ACTION_KERNEL", "1")
+    env.patch.setattr(files_router, "get_orch", lambda: None)
+    refused = _upload(env, "a.txt", b"new", replace="a" * 32)
+    assert refused.status_code == 403 and refused.json()["error"] == "stopped"
+
+
 # ── move ───────────────────────────────────────────────────────────────────────
 
 @file_browser_posix
@@ -322,6 +355,30 @@ def test_a_file_moves_to_another_disk_whole_and_the_original_goes_last(env):
     env.patch.setattr(fb.Upload, "write", lambda *_a: (_ for _ in ()).throw(fb.FileBrowserError("unwritable")))
     assert _accept(env, card) == {"status": "refused", "reason": "unwritable"}
     assert (env.share / "more.bin").read_bytes() == data and [p.name for p in env.archive.iterdir()] == ["big.bin"]
+
+
+@own_trash_folder
+@file_browser_posix
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_file_that_cannot_leave_its_folder_leaves_both_ends_as_they_were(env, taken):
+    """A folder this account may only read: a name can be added elsewhere, and the old one cannot go."""
+    folder = env.share / "read only"
+    folder.mkdir()
+    (folder / "a.txt").write_bytes(b"mine")
+    if taken:
+        (env.archive / "a.txt").write_bytes(b"theirs")
+    card = _move(env, "read only/a.txt", on_conflict="replace").json()["pending"]
+    unlink, only_read = os.unlink, folder.stat().st_ino
+
+    def refused_there(name, *, dir_fd=None):
+        if dir_fd is not None and os.fstat(dir_fd).st_ino == only_read:
+            raise PermissionError(errno.EACCES, "read only")
+        unlink(name, dir_fd=dir_fd)
+
+    env.patch.setattr(fb.os, "unlink", refused_there)
+    assert _accept(env, card) == {"status": "refused", "reason": "unwritable"}
+    assert (folder / "a.txt").read_bytes() == b"mine" and (folder / "a.txt").stat().st_nlink == 1
+    assert [p.read_bytes() for p in env.archive.iterdir()] == ([b"theirs"] if taken else []) and _trashed(env) == {}
 
 
 @own_trash_folder

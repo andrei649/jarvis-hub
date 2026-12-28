@@ -70,6 +70,7 @@ import logging
 import os
 import re
 import stat
+import threading
 import time
 import uuid
 from collections.abc import Iterator
@@ -92,6 +93,10 @@ MAX_REL_CHARS = 1024
 MAX_PARTS = 64
 MAX_NAME_CHARS = 255
 CHUNK = 64 * 1024
+
+#: One replace at a time in this hub: from the last look at the file that goes to the new one in its
+#: place. Two requests with the mark of one file are then one yes, not two.
+_replacing = threading.RLock()
 
 #: A move to another disk copies the file whatever its size: no request waits for it.
 MAX_MOVE_BYTES = 1 << 62
@@ -856,14 +861,18 @@ class Upload:
             self._win.flush()
         else:
             self._flush()
-        trashed = None
-        if self._replaces is not None:
-            trashed = _to_trash(self.root, (*self.parts, self.name), self._replaces)
-            self.kept = trashed.where
+        if self._replaces is None:
+            return self._publish()
+        with _replacing:
+            return self._replace(self._replaces)
+
+    def _replace(self, old: dict) -> dict:
+        trashed = _to_trash(self.root, (*self.parts, self.name), old)
+        self.kept = trashed.where
         try:
-            return {**self._publish(), **({"replaced_kept_in": self.kept} if self.kept else {})}
+            return {**self._publish(), "replaced_kept_in": self.kept}
         except FileBrowserError as exc:
-            if trashed is not None and not trashed.put_back():
+            if not trashed.put_back():
                 raise FileBrowserError(exc.reason, replaced_kept_in=trashed.where) from None
             self.kept = None
             raise
@@ -1173,6 +1182,13 @@ def _apply_move(payload: dict) -> dict:
             "to": f"{dest.label}/{'/'.join((*dest_parts, name))}"}
     if _folder_identity(dest, dest_parts)["dev"] != source["dev"]:
         return _move_to_other_disk(root, parts, dest, dest_parts, name, source, replaces, done)
+    with _replacing if replaces is not None else contextlib.nullcontext():
+        return _move_here(root, parts, dest, dest_parts, name, source, replaces, done)
+
+
+def _move_here(root: Root, parts: tuple[str, ...], dest: Root, dest_parts: tuple[str, ...], name: str,
+               source: dict, replaces: dict | None, done: dict) -> dict:
+    """Rename it into the other folder of the same disk; a file it replaces goes to the trash first."""
     trashed = _to_trash(dest, (*dest_parts, name), replaces) if replaces is not None else None
     try:
         if os.name == "nt":
@@ -1333,7 +1349,14 @@ def _rename_no_replace(sfd: int, name: str, dfd: int, new_name: str, st: os.stat
         except OSError:
             os.rename(name, new_name, src_dir_fd=sfd, dst_dir_fd=dfd)
         else:
-            os.unlink(name, dir_fd=sfd)
+            try:
+                os.unlink(name, dir_fd=sfd)
+            except OSError:
+                # A folder this account may only read keeps the old name: the new one goes again.
+                with contextlib.suppress(OSError):
+                    if os.stat(new_name, dir_fd=dfd, follow_symlinks=False).st_ino == st.st_ino:
+                        os.unlink(new_name, dir_fd=dfd)
+                raise
     else:
         # A folder (or a link) has no link-based no-replace: the absence of the new name
         # was checked inside this same directory fd just above; the residual race is only
