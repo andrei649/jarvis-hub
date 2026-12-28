@@ -17,6 +17,9 @@ on:
       - "agents/core/desktop_access.py"
       - "agents/core/desktop_setup.py"
       - "agents/core/desktop_drivers/**"
+      - "agents/core/desktop_operator.py"
+      - "agents/core/desktop_session.py"
+      - "scripts/desktop_acceptance*"
       - "tests/test_h043_h044_desktop_native.py"
       - ".github/workflows/desktop-native.yml"
   workflow_dispatch:
@@ -78,6 +81,11 @@ jobs:
           print(counts)
           assert counts == {'tests': 4, 'failures': 0, 'errors': 0, 'skipped': 2}
           PY
+
+      - name: Click, type, drag and take over on a real screen (H307, H539, H612)
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session --
+          .venv/bin/python scripts/desktop_acceptance.py --grant
 
   by-hand:
     if: github.event_name == 'workflow_dispatch'
