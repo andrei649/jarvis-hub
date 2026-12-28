@@ -83,7 +83,7 @@ it('finds a theme, shows what it is before keeping it, then installs, uses and r
   fireEvent.click(section().getByRole('button', { name: 'Use it' }));
   await waitFor(() => expect(card('Fjord').getAttribute('aria-pressed')).toBe('true'));
   // a theme for the dark is dark, also where the scheme chosen is light, and the page says why
-  expect([root.dataset.ownTheme, root.dataset.look, root.dataset.scheme]).toEqual([FJORD, 'ledger', 'dark']);
+  await waitFor(() => expect([root.dataset.ownTheme, root.dataset.look, root.dataset.scheme]).toEqual([FJORD, 'ledger', 'dark']));   // the page is restyled after the card says so
   expect(screen.getByText(/Fjord is designed in one scheme only\. The light scheme stays your choice/)).toBeTruthy();
 
   fireEvent.click(section().getByRole('button', { name: 'Remove Fjord' }));
@@ -91,7 +91,7 @@ it('finds a theme, shows what it is before keeping it, then installs, uses and r
   fireEvent.click(section().getByRole('button', { name: 'Remove it' }));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Fjord' })).toBeNull());
   expect(state.sent[state.sent.length - 1]).toBe(`DELETE ${THEMES}?id=${FJORD}`);
-  expect([root.dataset.ownTheme, root.dataset.look, root.dataset.scheme]).toEqual([undefined, 'atlas', 'light']);
+  await waitFor(() => expect([root.dataset.ownTheme, root.dataset.look, root.dataset.scheme]).toEqual([undefined, 'atlas', 'light']));   // the page is restyled after the card says so
   expect(localStorage.getItem('hud.appearance.v1:/')).not.toContain(FJORD);
 });
 
