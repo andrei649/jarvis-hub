@@ -1717,10 +1717,14 @@ class AutonomyCoordinator:
             from .environments.execution import _MAX_COMMAND_CHARS
             from .tool_rpc import ToolRPCValidationError, checking_a_card
 
-            if not checking_a_card():               # H402: what a sub-agent asks for is held to its own tree
+            if not checking_a_card():
+                args = self._with_target(args)      # H219: settled now, and read on the card
+                # H402: what a sub-agent asks for is held to its own tree
                 args = child_terminal.bind_request(
                     args, is_local=getattr(self._target_registry().snapshot(args.get("target")), "backend", "") == "local",
                     local_target=self._background_target())
+            elif not args.get("target"):            # changed on its card: nobody saw where it would run
+                raise ToolRPCValidationError("target_missing", detail="This request names no execution target. Nothing ran.")
             if len(str(args.get("command") or "")) > _MAX_COMMAND_CHARS:
                 # The runner refuses it even once approved, and reading it would hold the hub.
                 raise ToolRPCValidationError(
@@ -1765,7 +1769,8 @@ class AutonomyCoordinator:
             input_schema={
                 "type": "object",
                 "properties": {
-                    "target": {"type": "string", "maxLength": 64},
+                    "target": {"type": "string", "maxLength": 64,
+                               "description": "Where it runs. Leave it out for the target the owner chose."},
                     "command": {"type": "string", "maxLength": 4000},
                     "cwd": {"type": "string", "maxLength": 1024},
                     "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
@@ -1780,7 +1785,7 @@ class AutonomyCoordinator:
                         "type": "string", "maxLength": 201, "pattern": "^/[!-~]{0,200}$",
                         "description": "With ready_port: the page that answers once the program is ready (/ when absent)."},
                 },
-                "required": ["target", "command"],
+                "required": ["command"],
                 "additionalProperties": False,
             },
             capability_id="tool:terminal_run",
@@ -2559,6 +2564,32 @@ class AutonomyCoordinator:
         return next((name for name in registry.usable_names("jarvis", "terminal.exec")
                      if getattr(registry.snapshot(name), "backend", "") == "local"), "")
 
+    def _with_target(self, args: dict) -> dict:
+        """*args* of a ``terminal_run`` that is asked for, with the owner's target where it names none (H219).
+        Raises for one that no command can run on: the owner is not asked for a yes that would do nothing."""
+        from .env_config import env_flag
+        from .environments import target_config
+        from .kanban.context import current_context
+        from .tool_rpc import ToolRPCValidationError, current_tool_actor
+
+        named = args.get("target")
+        if not env_flag(target_config.TARGETS_FLAG) or named is not None and not isinstance(named, str):
+            return args if named is not None else {**args, "target": target_config.UNCHOSEN}
+        try:
+            # Work with a folder of its own on this computer stays there, whatever the owner chose for the rest.
+            board = getattr(current_context(), "task_id", None) is not None
+            bound = target_config.UNCHOSEN if board else self._background_target() if worktrees.bound_child_tree() else ""
+            target = named or bound or target_config.chosen_target()
+            refused = target_config.refusal(target, current_tool_actor(), sandbox=getattr(self._orch, "sandbox", None),
+                                            chosen=not named)
+        except Exception as exc:
+            logger.warning("the saved execution targets cannot be used", exc_info=True)
+            raise ToolRPCValidationError("target_config_unreadable", detail="Where commands run could not be read from the "
+                                                                            "settings, so nothing ran.") from exc
+        if refused is not None:
+            raise ToolRPCValidationError(refused.reason, detail=str(refused))
+        return {**args, "target": target}
+
     def _terminal_run_overrides(self) -> dict:
         """H296 — terminal_run names the targets its runner would run on (enabled, open to
         this agent, granting terminal.exec — the handler's own agent and capability), or
@@ -2574,6 +2605,12 @@ class AutonomyCoordinator:
             return {"description": "Run one bounded shell command on a named governed target. "
                                    "No target it can run on is enabled, so every call is refused."}
         offered = {"properties": {"target": {"enum": names[:64]}}}
+        try:
+            from .environments.target_config import chosen_target
+
+            offered["properties"]["target"]["description"] = f"Where it runs. Leave it out for {chosen_target()}, the owner's choice."
+        except Exception:
+            logger.debug("the chosen execution target is not named to the model", exc_info=True)
         child = worktrees.bound_child_tree()
         if child is not None and (own := self._background_target()):      # H402
             return {"description": "Run one bounded shell command in your own copy of the project. It can write only there, has no "
@@ -2597,7 +2634,8 @@ class AutonomyCoordinator:
         than executing without a verified chain.
         """
         if self._targets is None:
-            from .environments import TargetAuditChain, TargetRegistry, default_targets
+            from .environments import TargetAuditChain, TargetRegistry
+            from .environments.target_config import effective_targets
             from .paths import data_path
 
             try:
@@ -2608,7 +2646,7 @@ class AutonomyCoordinator:
                     exc_info=True,
                 )
                 audit = TargetAuditChain()
-            self._targets = TargetRegistry(default_targets(), audit=audit)
+            self._targets = TargetRegistry(audit=audit, source=effective_targets)
         return self._targets
 
     def _wire_url_monitor(self, executor):

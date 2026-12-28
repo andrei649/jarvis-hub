@@ -10,6 +10,8 @@ from . import settings_db
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}\Z")
 _MAX_COMMANDS = 128
 _MAX_TEXT = 2000
+#: Refusals of the terminal that say in words why nothing ran.
+_SAID = frozenset({"hardline_denied", "target_missing", "target_disabled", "docker_backend_unavailable", "target_config_unreadable"})
 
 
 def configuration_problem(value) -> str | None:
@@ -152,10 +154,11 @@ async def dispatch_quick(registry, name, args, *, text, orch, principal, seen, a
         return CommandOutcome(name, "refused", "Governed terminal execution is unavailable.")
     try:
         from .approval_outcomes import owners_own_request
+        from .environments.target_config import chosen_target
 
         with owners_own_request():
             result = await server.handle({"tool": "terminal_run", "args": {
-                "target": "local-host", "command": spec["command"],
+                "target": chosen_target(), "command": spec["command"],
             }}, actor="jarvis")
     except Exception:
         return CommandOutcome(name, "failed", "Governed quick-command intake failed.", own_words=True)
@@ -163,7 +166,7 @@ async def dispatch_quick(registry, name, args, *, text, orch, principal, seen, a
         return CommandOutcome(name, "failed", "Invalid governed terminal response.", own_words=True)
     if result.get("reason") == "approval_required" and type(result.get("task_id")) is int:
         return CommandOutcome(name, "queued", f"Quick command queued for approval: {result['task_id']}.")
-    if result.get("reason") == "hardline_denied" and isinstance(result.get("detail"), str):
+    if result.get("reason") in _SAID and isinstance(result.get("detail"), str):
         return CommandOutcome(name, "refused", result["detail"], own_words=True)
     if result.get("ok") is not True:
         return CommandOutcome(name, "refused", "Governed quick-command request refused; check the hub log.")

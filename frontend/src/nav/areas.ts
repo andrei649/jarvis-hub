@@ -273,6 +273,7 @@ const SPEC: readonly AreaSpec[] = [
         panel('browser-broker', 'Browser broker', 'Intermediar de browser', MORE),
         panel('screen-reflex', 'Screen reflex', 'Reflex de ecran', MORE),
         panel('terminal', 'Terminal', 'Terminal', { ...MORE, aliases: ['Shell', 'Command line', 'Linie de comandă'] }),
+        panel('execution-targets', 'Execution targets', 'Unde rulează comenzile', { ...MORE, aliases: ['Backends', 'Docker', 'SSH', 'Where commands run', 'Ținte de execuție'] }),
         panel('processes', 'Background programs', 'Programe în fundal', { aliases: ['Processes', 'Procese', 'Servers'] }),
         panel('sandbox', 'Sandbox', 'Mediu izolat', MORE),
       ] },

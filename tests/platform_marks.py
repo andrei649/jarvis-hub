@@ -91,6 +91,12 @@ desktop_app_posix = pytest.mark.skipif(
     reason="windows-lane helper-program-posix: the stand-in desktop app is an executable script (POSIX only)",
 )
 
+#: H219/H280 — so is the stand-in for ``docker``, whose containers are process groups.
+fake_docker_posix = pytest.mark.skipif(
+    os.name == "nt",
+    reason="windows-lane helper-program-posix: the stand-in docker is an executable script (POSIX only)",
+)
+
 #: ``agents/core/image_generation_runtime.py`` and ``activation_hints.py`` fsync parent
 #: directory descriptors only where ``DIR_FSYNC_SUPPORTED`` is True (POSIX).
 dir_fsync_posix = pytest.mark.skipif(

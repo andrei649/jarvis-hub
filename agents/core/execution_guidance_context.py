@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .env_config import env_flag, env_json_object, env_str
 from .environment_probe import _build_probe_line
-from .environments.targets import default_targets
+from .environments.target_config import effective_targets
 
 _toolchain_cache: dict[tuple[str, str, str], str | None] = {}
 _toolchain_lock = threading.Lock()
@@ -24,7 +24,7 @@ _MAX_FACT = 4096
 def _targets_for(coordinator) -> list:
     registry = getattr(coordinator, '_targets', None)
     if registry is None:
-        return list(default_targets())
+        return list(effective_targets())
     return [registry.snapshot(name) for name in registry.names()]
 
 

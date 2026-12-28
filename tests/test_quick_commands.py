@@ -14,7 +14,8 @@ GUEST = Principal(channel="web")
 
 
 def _orch(monkeypatch, commands, tool_rpc=None):
-    monkeypatch.setattr(settings_db, "get_value", lambda category, key, default=None: commands)
+    monkeypatch.setattr(settings_db, "get_value", lambda category, key, default=None: (
+        commands if (category, key) == ("commands", "quick_commands") else default))
     registry = build_default_registry()
     return SimpleNamespace(commands=registry, tool_rpc=tool_rpc), registry
 

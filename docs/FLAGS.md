@@ -501,6 +501,21 @@ A restore needs `NERVA_ACTION_KERNEL=1` and `NERVA_TASK_MEDIATION=enforce`.
 **Cost:** disk space, and a second or more before each such command in a large folder.
 **Revert:** unset + restart; the checkpoints that exist stay and can still be restored.
 
+### The execution target of a terminal command (H219)
+
+No variable: the owner chooses it under **Build → Execution targets**, and the settings `terminal.default_target` and
+`terminal.targets` keep it. A `terminal_run` that names no target, a quick command and `/verify` go to that target;
+until one is chosen, to `local-host`. The target is settled when the command is asked for and stands on the request,
+so a request that waits keeps its own. The variables below stay the outer switch: the page switches on no target that
+they hold off, and it names the one that is missing. A command for a container is refused when Docker does not answer;
+it never runs on this computer instead. `/verify` needs the project's folder, so it is refused while commands go to a
+container or another machine. What works with files of this computer names `local-host` whatever is chosen: the terminal of the
+app, scheduled scripts, the checks and programs of a goal, board workers and sub-agents.
+
+Only those routes write the two settings (`PUT /api/environments/chosen`, `PUT /api/environments/targets/{name}`): each
+change crosses the Action Kernel as `admin.execution_target` and is in the audit log before it is saved. Saved values that
+cannot be read or are not valid leave no target, so no command runs.
+
 ### `JARVIS_TERMINAL_LOCAL_HOST` · `JARVIS_TERMINAL_LOCAL_ROOTS` · `JARVIS_TERMINAL_TIMEOUT_S`
 
 **Defaults: OFF · `data_path('workspace')` (created on first use) · `60` (capped 600).**

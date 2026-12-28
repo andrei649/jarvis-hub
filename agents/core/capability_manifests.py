@@ -410,6 +410,19 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
         ),
         implementation="agents.core.routers._maintenance:refused_by_kernel",
     ),
+    # H219 — where approved commands run. The choice is a setting, so the one before is set again.
+    "admin.execution_target": _action(
+        "admin.execution_target",
+        "Choose the execution target of terminal commands, or switch one off or on.",
+        required=("op", "target"),
+        supports=("choose", "switch"),
+        rollback=RollbackContract(
+            mode="compensate",
+            description="Choose the target from before, or switch it the other way.",
+            limitations="A command that ran on another target meanwhile is not undone.",
+        ),
+        implementation="agents.core.routers.environments:_change",
+    ),
     "memory.forget": _action(
         "memory.forget",
         "Remove an owner-reviewed set of tracking and matching living memory records.",

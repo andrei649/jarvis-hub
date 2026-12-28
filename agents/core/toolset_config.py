@@ -43,7 +43,7 @@ _ABOUT: dict[str, _About] = {
                     pages=("files",)),
     "terminal": _About("Terminal", "Run one approved command on a target you allow.",
                        env=("JARVIS_TERMINAL_LOCAL_HOST", "JARVIS_TERMINAL_LOCAL_ROOTS", "JARVIS_TERMINAL_TARGETS",
-                            "JARVIS_TERMINAL_TIMEOUT_S")),
+                            "JARVIS_TERMINAL_TIMEOUT_S"), pages=("execution-targets", "terminal")),
     "video": _About("Video", "Describe a workspace video or a public video address with the configured model.",
                     integrations="video",
                     env=("JARVIS_VIDEO_ANALYSIS", "JARVIS_VIDEO_PROVIDER", "JARVIS_VIDEO_AUTO_PROXY")),

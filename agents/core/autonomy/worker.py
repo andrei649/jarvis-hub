@@ -363,6 +363,8 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     "admin.provider_key_pool": (),
     # admin.maintenance — H190's maintenance operations run only from admin routes.
     "admin.maintenance": (),
+    # admin.execution_target — H219's choice of where commands run is made only from admin routes.
+    "admin.execution_target": (),
     # skill.generation — H330's gate on every write of a skill's bytes runs inline in the
     # batch, proposal and loader paths (they answer ``kernel_denied`` themselves), never as
     # an autonomy task, so no handler here returns a refusal for it.

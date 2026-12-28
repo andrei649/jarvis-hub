@@ -93,6 +93,9 @@ ACTION_REGISTRY: dict[str, Mediation] = {
     # closing the open conversations, "forget me", a reset of the long-term memory and a
     # rebuild of the code index. Each asks through the same admin helper before it starts.
     "admin.maintenance": Mediation.KERNEL,
+    # H219 — where approved terminal commands run: choosing an execution target, or switching one
+    # off or on, crosses the kernel through the same admin helper before the setting is written.
+    "admin.execution_target": Mediation.KERNEL,
     # Wave 3/4b — externally-driven KG writes (the /api/kg/* mutating HTTP handlers) are
     # mediated with a MANDATORY capability token (kernel.TOKEN_MANDATORY_KINDS); the
     # high-frequency *internal* ingestion path (incremental.ingest from

@@ -26,6 +26,7 @@ import { DocsPanel, docHref, sectionIndex } from './panels/docs';
 import { AppearancePanel } from './panels/appearance';
 import { AuthProfilesPanel } from './panels/auth-profiles';
 import { AccountConnect, signInWord } from './panels/account-connect';
+import { ExecutionTargetsPanel } from './panels/execution-targets';
 import { ProcessesPanel } from './panels/processes';
 import { DeleteRoom } from './panels/room-delete';
 import { TerminalPanel } from './panels/terminal';
@@ -6880,6 +6881,7 @@ const PANEL_COMPONENTS = {
   ModelSetupPanel,
   IntegrationsPanel,
   DocsPanel,
+  ExecutionTargetsPanel,
   ProcessesPanel,
   TerminalPanel,
   WebhooksPanel,

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
@@ -16,6 +17,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+
+logger = logging.getLogger("jarvis.execution_targets")
 
 ALLOW = "allow"
 APPROVAL_REQUIRED = "approval_required"
@@ -235,35 +238,47 @@ class TargetRegistry:
         targets: Iterable[TerminalTarget] = (),
         *,
         audit: TargetAuditChain | None = None,
+        source: Callable[[], Iterable[TerminalTarget]] | None = None,
     ) -> None:
         self.audit = audit or TargetAuditChain()
+        #: Asked again at every question, so a target the owner switches off is off at once, for a
+        #: command that is on its way too (H219). One that cannot be asked has no target at all.
+        self._source = source
         self._targets: dict[str, TerminalTarget] = {}
         self._lock = threading.RLock()
         for target in targets:
             self.register(target)
 
+    def _now(self) -> dict[str, TerminalTarget]:
+        with self._lock:
+            rows = dict(self._targets)
+        if self._source is not None:
+            try:
+                rows.update((row.name, row) for row in self._source())
+            except Exception:
+                logger.warning("the saved execution targets cannot be used, so no command runs", exc_info=True)
+                return {}
+        return rows
+
     def names(self) -> list[str]:
         """The registered target names, sorted."""
-        with self._lock:
-            return sorted(self._targets)
+        return sorted(self._now())
 
     def snapshot(self, name: str) -> TerminalTarget | None:
         """Read immutable declared policy without auditing or opening a transport."""
         if not isinstance(name, str):
             return None
-        with self._lock:
-            return self._targets.get(name)
+        return self._now().get(name)
 
     def usable_names(self, agent: str, capability: str) -> list[str]:
         """The targets :meth:`authorize` would not deny *agent* for *capability*, sorted
         (H296: what terminal_run advertises). A read, not a decision: nothing is audited."""
-        with self._lock:
-            return sorted(
-                name for name, target in self._targets.items()
-                if target.enabled
-                and ("*" in target.allowed_agents or agent in target.allowed_agents)
-                and capability in target.capabilities
-            )
+        return sorted(
+            name for name, target in self._now().items()
+            if target.enabled
+            and ("*" in target.allowed_agents or agent in target.allowed_agents)
+            and capability in target.capabilities
+        )
 
     def register(self, target: TerminalTarget) -> None:
         if not isinstance(target, TerminalTarget):
@@ -288,8 +303,7 @@ class TargetRegistry:
             self._safe_token(correlation_id, "correlation_id")
             if correlation_id is not None else None
         )
-        with self._lock:
-            target_record = self._targets.get(target_name)
+        target_record = self._now().get(target_name)
 
         if target_record is None:
             decision = TargetDecision(

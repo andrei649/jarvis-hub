@@ -865,6 +865,9 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="retention", key="vacuum_after_prune",   value=True,  label="Compact a database (VACUUM) after a prune deleted rows from it", kind="toggle"),
     dict(category="retention", key="min_vacuum_interval_days", value=30, label="Compact the databases at most every (days, 0-365; 0 = after every deleting sweep)", kind="number"),
     # T-0.25 — the program each allowlisted app key opens on Windows (agents/core/desktop_launchers.py).
+    # H219: where terminal commands run. Written by its own route alone; the hub's flags stay the outer switch.
+    dict(category="terminal", key="default_target", value="", label="Execution target of a terminal command that names none (empty = this computer)", kind="text"),
+    dict(category="terminal", key="targets", value={}, label="What you set for each execution target, by its name", kind="json"),
     dict(category="desktop", key="app_launchers", value={}, label="Program each app key opens on Windows — JSON {\"editor\": [\"C:\\\\full\\\\path\\\\program.exe\", \"fixed argument\"]}; every launch still needs approval", kind="json"),
     # pets — H214 / H238 / H590 companion mascot, Hatch-a-Pet generator, and desktop/HUD overlay.
     dict(category="pets", key="enabled", value=True, label="Enable Nerva Petdex companion", kind="toggle"),
@@ -2120,6 +2123,8 @@ ROUTE_ONLY: dict[tuple[str, str], str] = {
     # leaves, asks for that acknowledgement and records it before anything is stored.
     ("llm", "auxiliary_routes"): "Console → Admin → Model Panel (PUT /api/model/auxiliary)",
     # H635 — a cloud row of these lists sends the same text, so it asks for the same consent.
+    ("terminal", "default_target"): "Console → Execution targets (PUT /api/environments/chosen)",
+    ("terminal", "targets"): "Console → Execution targets (PUT /api/environments/targets/{name})",
     ("llm", "auxiliary_fallbacks"): ("Console → Model Setup → Task models (PUT /api/admin/local-fallbacks), "
                                      "or nerva config fallbacks --task TASK"),
 }
@@ -2415,6 +2420,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             from .autonomy.mode import room_modes_problem
 
             err = room_modes_problem(value)    # H484: room id → auto|ask|off, bounded
+        if err is None and cat == "terminal":
+            from .environments.target_config import problem as target_problem
+
+            err = target_problem(key, value)
         if err is None and (cat, key) == ("commands", "quick_commands"):
             from .quick_commands import configuration_problem
 

@@ -40,7 +40,6 @@ logger = logging.getLogger("jarvis.verify.runner")
 
 PHASES = ("bootstrap", "build", "test")
 DEFAULT_PHASES = ("build", "test")
-DEFAULT_TARGET = "local-host"
 DEFAULT_TIMEOUT = 600
 
 
@@ -92,10 +91,26 @@ def preflight(session: str | None) -> str:
     return ""
 
 
+def place(target: str | None = None) -> tuple[str, str]:
+    """``(the target the project's commands go to, why they cannot)``: the owner's choice (H219) unless *target*
+    names one. A project is a folder of this computer, so a container or another machine does not have it, and
+    the commands do not run here instead."""
+    from agents.core.environments.target_config import chosen_target, on_this_computer
+
+    try:
+        name = target or chosen_target()
+        return name, "" if on_this_computer(name) else (
+            f"commands go to {name}, which does not have this project's folder; choose a target on this computer "
+            "under Build → Execution targets to check it")
+    except Exception:
+        logger.warning("the saved execution targets cannot be used", exc_info=True)
+        return "", "where commands run could not be read from the settings"
+
+
 BOOT_MINUTES = 60
 
 
-async def boot(tool_rpc, *, root: Path, recipe, session: str | None, target: str = DEFAULT_TARGET,
+async def boot(tool_rpc, *, root: Path, recipe, session: str | None, target: str | None = None,
                minutes: int = BOOT_MINUTES, actor: str | None = None) -> dict[str, Any]:
     """Ask for the recipe's start command in the background. ``{"status", "reason", "task_id"?}``."""
     from agents.core.environments.execution import parse_argv
@@ -109,6 +124,8 @@ async def boot(tool_rpc, *, root: Path, recipe, session: str | None, target: str
     _argv, problem = parse_argv(recipe.start, windows=False)
     blocked = (f"{recipe.start!r} needs a shell ({problem}); the governed path runs a plain command only" if problem
                else preflight(session))
+    target, elsewhere = place(target)
+    blocked = blocked or elsewhere
     if blocked:
         return {"status": "refused", "reason": blocked}
     if tool_rpc is None or not callable(getattr(tool_rpc, "handle", None)):
@@ -132,7 +149,7 @@ async def boot(tool_rpc, *, root: Path, recipe, session: str | None, target: str
 
 
 async def run(tool_rpc, *, root: Path, recipe, session: str | None, phases: tuple[str, ...] = DEFAULT_PHASES,
-              target: str = DEFAULT_TARGET, timeout: int = DEFAULT_TIMEOUT, actor: str | None = None,
+              target: str | None = None, timeout: int = DEFAULT_TIMEOUT, actor: str | None = None,
               resume: bool = True) -> RunReport:
     """Send the recipe's *phases* through ``terminal_run`` one command at a time. With
     *resume*, a build or test command the ledger shows passing since the project's last
@@ -147,7 +164,8 @@ async def run(tool_rpc, *, root: Path, recipe, session: str | None, phases: tupl
     if not steps:
         report.reason = "the recipe has no command for " + ", ".join(phases)
         return report
-    blocked = preflight(session)
+    target, elsewhere = place(target)
+    blocked = preflight(session) or elsewhere
     if blocked:
         report.status, report.reason = "refused", blocked
         return report
@@ -210,5 +228,5 @@ async def run(tool_rpc, *, root: Path, recipe, session: str | None, phases: tupl
     return report
 
 
-__all__ = ["BOOT_MINUTES", "DEFAULT_PHASES", "DEFAULT_TARGET", "PHASES", "RunReport", "Step", "boot", "plan", "preflight",
+__all__ = ["BOOT_MINUTES", "DEFAULT_PHASES", "PHASES", "RunReport", "Step", "boot", "plan", "preflight",
            "run"]

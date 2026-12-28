@@ -198,8 +198,8 @@ async def test_all_executable_capability_cases_pass_hermetically_without_flag_le
     assert {case.capability_id for case in ACTION_CAPABILITY_CASES if
             case.capability_id == "action:plugin.load"} == {"action:plugin.load"}
     assert any(case.capability_id == "action:memory.forget" for case in ACTION_CAPABILITY_CASES)
-    assert result["total"] == 103
-    assert result["passed"] == 103, rh.format_reality_failures(result)
+    assert result["total"] == 104
+    assert result["passed"] == 104, rh.format_reality_failures(result)
     assert result["skipped"] == 0
     assert result["promoted"] == []
     assert all(item["passed"] for item in result["results"]), rh.format_reality_failures(result)
@@ -343,14 +343,14 @@ def test_every_boot_registry_verification_ref_matches_one_real_case():
     assert ("reality-v1:action-provider-selection-kernel-halt", "action:provider.selection") in verification_pairs
     assert ("reality-v1:action-provider-custom_endpoint-owner-receipt-unavailable",
             "action:provider.custom_endpoint") in verification_pairs
-    assert len(ACTION_CAPABILITY_MANIFESTS) == 104
+    assert len(ACTION_CAPABILITY_MANIFESTS) == 105
     assert len(tool_records) == 2
     # + the three default-off cloud video providers, + channel_sms (G16), + hook.exec (G17),
     # + plugin:room-peers (H658), browser_broker, pets, and 47 DRA-59 task kinds; - osint_enrich (F25)
     # + skills.publish_target (H352), admin.provider_key_pool (H033), a2a.task (H246), session.board_wake (H472), hub.update_channel (H173),
     # + system.uninstall (H174), admin.maintenance (H190), ui_plugins.install (H211), git.action (H186),
-    # + files.move (H142), files.trash (H184) and room.discussion_turn (H656)
-    assert len(verification_pairs) == 104 + 2 + 80 == 186
+    # + files.move (H142), files.trash (H184), room.discussion_turn (H656) and admin.execution_target (H219)
+    assert len(verification_pairs) == 105 + 2 + 80 == 187
     for verification_ref, capability_id in verification_pairs:
         matches = [case for case in combined if case.ref == verification_ref]
         assert len(matches) == 1

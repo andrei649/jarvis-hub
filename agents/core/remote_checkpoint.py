@@ -146,13 +146,13 @@ def settled(row: Mapping) -> bool:
 
 def allowed_now(root: str, mark: object) -> bool:
     """The switch, the declared machine and the target's own row all still allow a command there."""
-    from .environments.targets import default_targets
+    from .environments.target_config import effective_targets
 
     place = split_root(root)
     return (place is not None and env_flag(SSH_FLAG) and env_flag("JARVIS_TERMINAL_TARGETS")
             and root_state(root, mark) == "remote"
             and any(row.name == place[0] and row.backend == "ssh" and row.enabled
-                    and "terminal.exec" in row.capabilities for row in default_targets()))
+                    and "terminal.exec" in row.capabilities for row in effective_targets()))
 
 
 def _pinned_keys(known_hosts: Path, host: Any) -> list[str]:

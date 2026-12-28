@@ -155,6 +155,7 @@ RULES = [
     ("/autonomy/", "autonomy"),
     ("/api/autonomy/", "autonomy"),
     ("/api/terminal/", "autonomy"),  # H138: Build → Automate → Terminal
+    ("/api/environments/", "autonomy"),  # H219: Build → Automate → Execution targets
     ("/api/processes", "autonomy"),  # H302: Build → Automate → Background programs
     ("/api/presence", "autonomy"),  # H34.2 owner desk-presence → away-notify control
     ("/api/actions", "autonomy"),

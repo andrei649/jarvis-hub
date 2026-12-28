@@ -3716,6 +3716,9 @@ from agents.core.routers.research_reports import router as _research_reports_rou
 app.include_router(_research_reports_router)
 from agents.core.routers.profile_bundles import router as _profile_bundles_router  # noqa: E402
 app.include_router(_profile_bundles_router)
+from agents.core.routers.environments import router as _environments_router  # noqa: E402
+
+app.include_router(_environments_router)
 from agents.core.routers.processes import router as _processes_router  # noqa: E402
 app.include_router(_processes_router)
 from agents.core.routers.terminal import router as _terminal_router  # noqa: E402
