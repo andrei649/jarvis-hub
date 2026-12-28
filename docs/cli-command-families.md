@@ -88,9 +88,11 @@ Hermes plugins can add families of their own (`hermes honcho`, `hermes meet`, `h
 | `estop` | engages and lifts the emergency stop |
 | `extensions` | checks, installs and activates extensions |
 | `goal` | proposes a goal for a work run |
+| `hub` | starts, stops and reads the hub that runs on this data folder, and shows its log |
 | `inspect` | shows what an agent can do right now |
 | `jobs` | manages scheduled jobs |
 | `kernel` | explains what the Action Kernel would decide |
+| `limits` | shows what one answer may spend: time, model turns, money, tries and sub-agents |
 | `outside` | gives a task to a coding agent that is not Nerva's, on a copy of the project |
 | `peers` | asks other agents, and decides what they ask of this hub |
 | `processes` | reads, stops and restarts the programs that an approved command left running |

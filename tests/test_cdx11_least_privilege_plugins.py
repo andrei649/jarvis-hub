@@ -95,6 +95,8 @@ def test_all_external_write_wildcards_are_restricted_under_hardening():
         "room-peers",
         # H345: encrypted settings and shared skills cross to the hubs the owner configured.
         "e2e-sync",
+        # H639: a signed event of this hub is sent to the addresses the owner subscribed.
+        "outbound-webhooks",
     }
     assert targets == expected
     for pid in targets:

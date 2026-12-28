@@ -32,7 +32,11 @@ async def test_registered_mutation_intake_gets_final_args_and_file_labels_withou
     server, root = _file_server(tmp_path, intake)
     instruction = await server.handle({
         "tool": "file_write", "gated_intake": "caller-chosen",
-        "args": {"path": "SOUL.md", "content": "new", "class": "ordinary"},
+        "args": {"path": "SOUL.md", "content": "new"},
+    }, actor="worker")
+    # A label of the caller's own is not an argument of the tool: the call is refused before any intake.
+    labelled = await server.handle({
+        "tool": "file_write", "args": {"path": "SOUL.md", "content": "new", "class": "ordinary"},
     }, actor="worker")
     code = await server.handle({
         "tool": "file_write", "args": {"path": "job.py", "content": "eval(x)\n"},
@@ -44,6 +48,7 @@ async def test_registered_mutation_intake_gets_final_args_and_file_labels_withou
     assert calls[0] == ("worker", "file_write", {"path": str(root / "SOUL.md"), "content": "new"}, {
         "class": "agent_instructions", "notice": "this file steers future runs", "steers_future_runs": True,
     })
+    assert (labelled["ok"], labelled["reason"], len(calls)) == (False, "bad_args", 3)
     assert code["task_id"] == 2
     assert code["code_warnings"] == "py-eval@1"
     assert code["code_warning_count"] == 1
