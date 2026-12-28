@@ -164,6 +164,16 @@ def test_a_folder_that_the_mac_compressed_installs_without_the_macs_own_files(sk
     assert sorted(tree(skills_hub.root / "water-plants")) == ["EXTERNAL_SOURCE", "SKILL.md", "references/a.md"]
 
 
+def test_a_second_manifest_name_is_refused_inside_the_folder_as_it_is_at_the_top(skills_hub):  # noqa: F811
+    """``skill.md`` beside ``SKILL.md`` is the same file on Windows and on a Mac, folder around it or not."""
+    for inside in ("", "water-plants/"):
+        body = _zip("1", inside=inside, more={f"{inside}skill.md": "---\nname: other\n---\n"})
+        said = skills_hub.post("/api/skills/marketplace/zip-preview", body, status=422)
+        assert "must be named SKILL.md" in said["error"], inside
+        assert "must be named SKILL.md" in _install(skills_hub, body, status=400)["error"], inside
+    assert list(skills_hub.root.iterdir()) == []
+
+
 # ── the advice after an edit ─────────────────────────────────────────────────
 
 def test_an_edited_skill_of_facts_is_not_told_that_no_step_checks_the_result(learning):  # noqa: F811
@@ -285,6 +295,10 @@ def test_the_import_command_names_it_too_and_its_way_out_works(dotfiles):
     skills = ("--skills-dir", str(dotfiles.home / "into"))
     code, out, err = _import("plan", *skills)
     assert code == 2 and "not read:" in err and "install detected that can be read" in err
+    assert ".claude.json" not in err
+    (dotfiles.home / ".claude.json").write_text("{}", encoding="utf-8")
+    code, out, err = _import("plan", *skills)
+    assert f"without {dotfiles.home / '.claude.json'}" in err, "the way out does not read what lies beside the link"
     way = err.split("--home ")[1].splitlines()[0]
     assert Path(way) == dotfiles.kept.parent
     code, out, err = _import("plan", "--home", way, *skills)

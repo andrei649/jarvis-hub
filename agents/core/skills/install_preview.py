@@ -118,7 +118,8 @@ def unpack(zip_bytes: bytes, package: Path) -> tuple[tuple[str, ...], bytes, str
         os.replace(package, wrapped)
         os.replace(wrapped.joinpath(*parts[:-1]), package)
         shutil.rmtree(wrapped, ignore_errors=True)
-        parts = parts[-1:]
+        # What is at the top now has to be named as strictly as what came at the top.
+        parts = SkillMarketplace._find_manifest([name[len(parts) - 1:] for name in written])
     manifest = package.joinpath(*parts).read_bytes()
     require_valid(manifest)
     return parts, manifest, declared_name(manifest) or ""

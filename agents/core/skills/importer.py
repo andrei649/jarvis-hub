@@ -1533,7 +1533,10 @@ def linked_reason(root: Path, target: Path, *, command: bool = False) -> str:
     ``nerva import`` can do about it."""
     way = "To bring things over, put the folder itself in the place of the link."
     if command and target.name == root.name:
-        way += f" Or name the folder it stands in: --home {target.parent}"
+        beside = root.parent / ".claude.json"      # read from the home folder, so the other one has to hold it
+        left = f", without {beside}" if (root.name == ".claude" and beside.is_file()
+                                        and not (target.parent / beside.name).exists()) else ""
+        way += f" Or name the folder it stands in{left}: --home {target.parent}"
     return f"{root} is a link to {target}, and Nerva does not follow a link in the place of an assistant's folder. {way}"
 
 

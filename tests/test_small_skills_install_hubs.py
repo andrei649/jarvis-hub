@@ -45,7 +45,8 @@ def test_no_second_hub_is_started_next_to_one_that_restarts_for_an_accepted_upda
         assert ask(hub, row).json()["update"]["phase"] == "waiting"
     # Accepted there, and gone: this hub's record still says that the card waits.
     if noticed:
-        assert when(hub, row, lambda u: u["trouble"])["trouble"]["code"] == "hub_not_running"
+        # A look that was under way while the hub went may first say that it stopped answering.
+        when(hub, row, lambda u: (u["trouble"] or {}).get("code") == "hub_not_running")
     assert state(hub, row)["phase"] == "waiting"
     for _press in range(2):
         said = hub.post(f"{GW}/{row['id']}/start")
@@ -57,6 +58,23 @@ def test_no_second_hub_is_started_next_to_one_that_restarts_for_an_accepted_upda
     time.sleep(0.1)
     hub.post(f"{GW}/{row['id']}/start")
     assert started == ["~/nerva"]
+
+
+@pytest.mark.skipif(bool(h176_ssh.missing()), reason=h176_ssh.missing() or "-")
+@pytest.mark.enable_socket
+def test_start_finds_a_hub_that_is_back_before_this_hub_looked_again(hub, sshd, started, monkeypatch):  # noqa: F811
+    from agents.core import hub_gateway_updates as updates
+
+    monkeypatch.setattr(updates, "LATER", 60.0)      # nobody looks again while this test runs
+    monkeypatch.setattr(updates, "SOON", 60.0)
+    with UpdatableHub().serve() as far:
+        row = passing(hub, kind="ssh", label="Main", ssh=sshd.gateway(far.port, hub_dir="~/nerva"))
+        assert ask(hub, row).json()["update"]["phase"] == "waiting"
+        away = {"code": "hub_not_running", "message": "", "since": time.time()}
+        updates._save({**updates.record_of(row["id"]), "trouble": away})
+        said = hub.post(f"{GW}/{row['id']}/start")
+    assert (said.status_code, said.json().get("state")) == (200, "running"), said.text
+    assert started == []
 
 
 @pytest.mark.parametrize("phase", ["backed_up", "fast_forwarded", "dependencies_installed"])

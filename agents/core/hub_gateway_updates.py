@@ -271,11 +271,11 @@ async def _away_since(record: dict) -> float:
     """Since when no hub listens where an update still waits, 0 when one does or when that cannot
     be told from here (then the start itself meets the same trouble and names it)."""
     known = record["trouble"] or {}
-    if known.get("code") == "hub_not_running":
-        return known["since"]
     try:
-        await _ask(record["gateway"], "GET", "/healthz")
+        await _ask(record["gateway"], "GET", "/healthz")      # also when it was away: it may be back
     except GatewayError as exc:
+        if known.get("code") == "hub_not_running":
+            return known["since"]
         if exc.code != "hub_not_running":
             return 0.0
         await asyncio.to_thread(_note_away, record, _trouble(exc))

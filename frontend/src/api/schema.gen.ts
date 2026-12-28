@@ -6182,8 +6182,8 @@ export interface paths {
          * @description CDX-8: skills awaiting owner review — quarantined, NOT yet executable: the generated and
          *     imported ones, and (H343) an installed one held because its files changed or are dangerous.
          *     SW-04: the folders of approved skills are read here, so an edit is listed at once, before a
-         *     message or a reload has held the skill (``changed_since_approval``). A held skill whose folder
-         *     is gone holds nothing to review.
+         *     message or a reload has held the skill (``changed_since_approval``); so is one that was signed
+         *     with the owner's key and edited since. A held skill whose folder is gone holds nothing to review.
          */
         get: operations["list_pending_skills_api_skills_pending_get"];
         put?: never;
