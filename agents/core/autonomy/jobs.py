@@ -86,7 +86,7 @@ class _ReadinessChanged(Exception):
 
 def tell_run(job_id: str, run_id: int, status: str, started_at: str, finished_at: str) -> None:
     """H408: a run of a job ended: tell the hooks, the extensions and the outbound webhooks which one and
-    how, never what it asked for or answered. A time that is not written in the usual way is left out."""
+    how, never what it asked for or answered. How long it took is left out when a time is not known."""
     from ..extensions.events import tell
 
     try:
@@ -1776,6 +1776,8 @@ class JobStore:
             except BaseException:
                 conn.rollback()
                 raise
+        for run_id, _owner in ids:
+            tell_run(job_id, run_id, "unknown", "", "")     # when it stopped is not known: no duration
         return len(ids)
 
     def recover_interrupted_direct(self) -> None:

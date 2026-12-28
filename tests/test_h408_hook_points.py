@@ -170,6 +170,24 @@ def test_a_job_that_fails_is_told_as_failed_and_one_that_is_skipped_is_not_told(
     assert type(fields["duration_ms"]) is int and "private" not in json.dumps(fields)
 
 
+def test_a_run_that_a_killed_hub_left_behind_is_told_as_unknown_once(hub, told):
+    jobs = hub.orch.jobs
+    job = jobs.create(name="Cut off", schedule_text="every day at 9", action={"type": "remind", "message": "x"})
+
+    async def starts_again():
+        jobs.store.recover_interrupted_direct()             # what every start of the hub does first
+
+    try:
+        left = jobs.store.start_direct_run(job.id, "2026-12-01T09:00:00+00:00")
+        assert told("job.completed") == []
+        hub.client.portal.call(starts_again)
+        hub.client.portal.call(starts_again)
+    finally:
+        jobs.store.delete(job.id)
+    # Nobody knows when it stopped, so no time is told.
+    assert told("job.completed") == [{"job_id": job.id, "run_id": left.id, "status": "unknown", "duration_ms": None}]
+
+
 def test_a_script_job_is_told_when_its_run_ends_and_not_while_it_waits(hub, told, monkeypatch):
     runtime = hub.orch.jobs._script_runtime
     store_ = hub.orch.jobs.store

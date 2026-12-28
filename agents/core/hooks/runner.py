@@ -416,8 +416,13 @@ def build_stdin(row: dict, event: str, fields: dict) -> bytes:
 
 # ── the answer ─────────────────────────────────────────────────────────────────
 
+def _written(text: str) -> str:
+    """*text* as it can be stored: no control characters, and "?" for half of an emoji that a program cut."""
+    return _CONTROL.sub(" ", text).encode("utf-8", "replace").decode("utf-8")
+
+
 def _clean(text: Any, limit: int) -> str:
-    return _CONTROL.sub(" ", str(text or ""))[:limit].strip()
+    return _written(str(text or ""))[:limit].strip()
 
 
 def _redacted(text: str, limit: int) -> str:
@@ -491,7 +496,7 @@ def evaluate(event: str, result: dict) -> dict:
     text = store.EVENTS[event]["text"]
     new = directive.get(text)
     if isinstance(new, str):
-        out["rewrite"] = _CONTROL.sub(" ", new)
+        out["rewrite"] = _written(new)
     else:
         out["error"] = f"rewrite_without_{text}"
     return out

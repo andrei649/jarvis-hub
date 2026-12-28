@@ -620,7 +620,7 @@ event below is only **watched**.
 | `task.completed` | `task_id`, `board`, `agent_id`, `run_id` | when the card is completed |
 | `task.blocked` | `task_id`, `board`, `agent_id`, `run_id` | when it is blocked; never the reason |
 | `approval.waiting` | `task_id`, `kind`, `agent_id`, `risk_tier` | when a request begins to wait in the decision inbox, also when it comes back to it; never what it asks for |
-| `job.completed` | `job_id`, `run_id`, `status`, `duration_ms` | when a run of a job ended: `ok`, `failed`, or `unknown` when the hub stopped in the middle; never what it wrote. A skipped run is not told |
+| `job.completed` | `job_id`, `run_id`, `status`, `duration_ms` | when a run of a job ended: `ok`, `failed`, or `unknown` when the hub stopped in the middle, without a time when it was cut off; never what it wrote. A skipped run is not told |
 | `context.compacted` | `session_id`, `kind`, `method`, `messages_left_out` | when older messages left what the model reads; never the summary |
 | `reaction.changed` | `channel`, `chat_kind`, `chat_ref`, `message_ref`, `sender_ref`, `added`, `removed` | when a person Nerva answers puts an emoji on a Telegram message or takes one away; the references mean nothing outside this hub and change when it restarts; never the message |
 

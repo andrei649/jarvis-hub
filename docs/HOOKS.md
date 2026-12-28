@@ -91,7 +91,7 @@ Each event is of one of two kinds, and there is no third:
 | `session.reset` | `on_session_reset` | watches | `previous_session_id`: a chat moved from that conversation to this one |
 | `command.completed` | `pre_command` | watches | `command`, `status` (a command that changes the conversation, such as `/new`, is told by the `session` events) |
 | `approval.waiting` | none | watches | `task_id`, `kind`, `agent_id`, `risk_tier`: a request began to wait in the decision inbox (never what it asks for) |
-| `job.completed` | none | watches | `job_id`, `run_id`, `status` (`ok`, `failed`, `unknown`), `duration_ms` in whole seconds (never what the job wrote) |
+| `job.completed` | none | watches | `job_id`, `run_id`, `status` (`ok`, `failed`, or `unknown` when the hub stopped in the middle), `duration_ms` in whole seconds, none when the hub was cut off (never what the job wrote) |
 | `context.compacted` | none | watches | `kind` (`turn`, `command`, `rolling`), `method`, `messages_left_out` (plus top-level `session_id`; never the summary) |
 | `reaction.changed` | `gateway_platform_event` | watches | `channel`, `chat_kind`, `chat_ref`, `message_ref`, `sender_ref`, `added`, `removed` (the emojis, with a space between them; never the message) |
 | `model.requested` | `pre_api_request` | watches | `request_id`, `turn_id`, `agent_id`, `provider`, `model` (never the prompt) |
@@ -211,7 +211,7 @@ lets the answer pass does not mark the code as checked. It does not run in plan 
 |---|---|---|
 | Asked | before a slash command runs, from any door: the app, the terminal, a messenger. Your fixed quick commands, `/new` and its like, and each skill or bundle loaded by its name are asked about too; an alias, as the command it ends at. A word that a terminal or a page handles itself, such as `/quit`, never comes to Nerva | before Nerva takes a message that came through a messenger, the voice of this computer or the website widget. What you write in the app or the terminal is not asked about |
 | Asked only after | the sender may run this command | the sender is paired, your rules for the channel let the message through, and it is under the rate limit |
-| Stop it | exit code 2, or `{"action": "block", "message": "…"}` (`deny` too) | exit code 2, or `{"action": "drop"}` (`skip`, `block` too). The sender is told nothing; the inbox keeps the message and says that a hook dropped it |
+| Stop it | exit code 2, or `{"action": "block", "message": "…"}` (`deny` too) | exit code 2, or `{"action": "drop"}` (`skip`, `block` too). The sender is told nothing (the website widget says `request failed`); the inbox keeps the message and says that a hook dropped it |
 | Answer for it | `{"action": "handled", "message": "…"}`, at most 4,000 characters | |
 | Replace the words | `{"action": "rewrite", "args": "…"}`, only for `/btw`, `/title`, `/learn`, `/refine` and the commands of an extension. The answer tells what the command read | `{"action": "rewrite", "text": "…"}`, at most 8,000 characters. The inbox shows both texts |
 

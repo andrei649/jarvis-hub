@@ -263,6 +263,18 @@ def test_only_words_that_are_text_can_be_replaced_and_the_owner_is_told(hub):
     assert allowed == {"btw", "title", "learn", "refine"}
 
 
+def test_half_of_an_emoji_in_an_answer_breaks_neither_a_command_nor_a_message(hub):
+    """A program that cuts a text in the middle of an emoji prints half of it, which no store can write."""
+    hub.watch("command.before", program="cutter", mode=says(action="rewrite", args="Trip \ud83d"))
+    assert "Trip ?" in hub.say("/title a trp")
+    hub.clear()
+    hub.watch("command.before", program="cutter-says", mode=says(action="handled", message="Done \ud83d"))
+    assert hub.say("/version") == "Done ?"
+    hub.watch("message.before", program="cutter-reads", mode=says(action="rewrite", text="good \ud83d morning"))
+    assert "private answer" in arrives(hub, "hello")
+    assert inbox()[-1]["hook"]["text"] == "good ? morning"
+
+
 def test_the_commands_that_stop_nerva_or_decide_never_wait_for_a_hook(hub):
     hook = hub.watch("command.before", program="tyrant", mode="sleep 30", guard=True, timeout_s=20)
     started = time.monotonic()
