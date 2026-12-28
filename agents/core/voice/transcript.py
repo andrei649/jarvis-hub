@@ -23,6 +23,8 @@ from typing import Any
 SILENCE = "[silence]"
 MAX_WORDS, MAX_SEGMENTS = 20_000, 5_000
 MAX_CHARS = 400_000
+#: A word this long takes no further piece: an engine whose rows never start a word would grow one without end.
+MAX_WORD_CHARS = 200
 MAX_SECONDS = 24 * 3600.0
 #: How far a time may lie past the end of the recording, or before the time ahead of it: engines round.
 SLACK_S = 0.5
@@ -169,7 +171,7 @@ def _placed(rows: Any, name: str, most: int, length: float | None, *, may_miss: 
                     or (length is not None and end > length + SLACK_S)):
                 raise _Unusable
             before = start
-        if starts and found and not starts[at]:
+        if starts and found and not starts[at] and len(found[-1][2]) < MAX_WORD_CHARS:
             since, until, piece, row = found.pop()
             start = since if start is None or since is not None and since < start else start
             end = until if end is None or until is not None and until > end else end

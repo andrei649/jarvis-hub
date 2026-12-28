@@ -17459,6 +17459,10 @@ export interface paths {
          *     Language falls back to the /admin `voice.stt_language` setting when the caller
          *     doesn't pass ?lang=. ``"stop": true`` says that a stop phrase was all that was said (H532): the
          *     client ends the conversation and sends no message.
+         *
+         *     ``?detail=1`` adds ``engine``, ``duration``, ``words``, ``segments`` (each with its ``speaker``),
+         *     ``speakers`` and ``problems``. A field is null when the engine does not give it: Whisper tells no
+         *     speakers apart. They hold the words as heard, before the dictation cleanup.
          */
         post: operations["stt_endpoint_api_voice_stt_post"];
         delete?: never;
@@ -60594,6 +60598,8 @@ export interface operations {
         parameters: {
             query?: {
                 lang?: string | null;
+                /** @description Also the time of each word and part, and the speaker */
+                detail?: boolean;
             };
             header?: never;
             path?: never;

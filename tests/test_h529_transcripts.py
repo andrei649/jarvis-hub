@@ -460,5 +460,12 @@ def test_a_long_transcript_does_not_hold_the_checks_up():
     found = transcript.read({"text": "word " * transcript.MAX_WORDS, "words": rows})
     one = transcript.read({"text": " " * 400_000 + "word", "words": [{**rows[0], "word": " word"}, *rows[1:]]})
     assert len(found.words) == transcript.MAX_WORDS and time.perf_counter() - before < 5
-    assert one.text == "word" and len(one.words) == 1
+    assert one.text == "word" and {len(word.text) for word in one.words} == {transcript.MAX_WORD_CHARS}
     assert transcribe_server.DEFAULT_MODEL == "whisper-1"
+
+
+def test_rows_that_never_start_a_word_do_not_grow_into_one_without_end():
+    rows = [{"word": " w", "start": 0, "end": 1}, *({"word": "a" * 150, "start": 0, "end": 1} for _ in range(300))]
+    heard = transcript.read({"text": "w", "words": rows})
+    assert max(len(word.text) for word in heard.words) <= 350
+    assert "".join(word.text for word in heard.words) == "w" + "a" * 150 * 300 and heard.problems == ()
