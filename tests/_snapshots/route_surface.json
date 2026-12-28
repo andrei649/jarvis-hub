@@ -179,6 +179,7 @@
   "GET /api/analytics/model-tiers",
   "GET /api/analytics/monitoring",
   "GET /api/analytics/session-usage",
+  "GET /api/analytics/turn-limits",
   "GET /api/arena/leaderboard",
   "GET /api/arena/match/{match_id}",
   "GET /api/artifacts",
