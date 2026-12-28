@@ -68,6 +68,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import transcript
+from .transcript import Heard
+
 logger = logging.getLogger("jarvis.voice.local")
 
 # ── limits ───────────────────────────────────────────────────────────────────────────
@@ -81,6 +84,7 @@ MAX_TEXT_BYTES = 64 * 1024               # text handed to a provider
 MAX_AUDIO_OUT_BYTES = 8 * 1024 * 1024    # channels/spoken_reply.MAX_AUDIO_BYTES
 MAX_AUDIO_IN_BYTES = 64 * 1024 * 1024    # audio handed to an STT command
 MAX_STREAM_BYTES = 64 * 1024             # stdout / stderr kept, each
+MAX_STT_OUT_BYTES = 4 * 1024 * 1024      # what an STT command prints: with word times it is long
 MAX_TRANSCRIPT_CHARS = 4000              # channels/inbound_voice.MAX_TRANSCRIPT_CHARS
 MAX_ARGV_ITEMS = 64
 MAX_ARG_CHARS = 4000
@@ -412,7 +416,7 @@ def _child_env(scrubbed: dict[str, str]) -> dict[str, str]:
 
 
 async def run_bounded(argv: list[str], *, cwd: Path, stdin_bytes: bytes | None, timeout: float,
-                      prepare: Any = None) -> dict[str, Any]:
+                      prepare: Any = None, most_out: int = MAX_STREAM_BYTES) -> dict[str, Any]:
     """Run *argv* (no shell) in *cwd* under one deadline; never raises for a process failure.
 
     *prepare*, when given, is awaited once the concurrency slot is held, right before the
@@ -466,7 +470,7 @@ async def run_bounded(argv: list[str], *, cwd: Path, stdin_bytes: bytes | None, 
 
         async def everything():
             out, err, _ = await asyncio.gather(
-                read_capped_stream(proc.stdout, max_content_bytes=MAX_STREAM_BYTES),
+                read_capped_stream(proc.stdout, max_content_bytes=most_out),
                 read_capped_stream(proc.stderr, max_content_bytes=MAX_STREAM_BYTES),
                 feed())
             await proc.wait()
@@ -481,7 +485,7 @@ async def run_bounded(argv: list[str], *, cwd: Path, stdin_bytes: bytes | None, 
         except asyncio.CancelledError:
             await _kill(proc)
             raise
-    stdout = out_head + out_tail if out_total <= MAX_STREAM_BYTES else out_head
+    stdout = out_head + out_tail if out_total <= most_out else out_head
     stderr_tail = (err_tail or err_head)[-2000:].decode("utf-8", errors="replace")
     code = proc.returncode if isinstance(proc.returncode, int) else -1
     return {**result, "ok": code == 0, "returncode": code, "stdout": stdout, "stderr_tail": stderr_tail,
@@ -1255,40 +1259,64 @@ def _transcript(stdout: bytes) -> str:
 async def transcribe_command(audio: Any, language: Any, *, temp_dir: Path, default_lang: str = "en",
                              provider_id: str | None = None, expected_revision: int | None = None) -> str:
     """Transcribe with the approved STT command: the text, or one of the STT sentinels."""
+    return (await hear_command(audio, language, temp_dir=temp_dir, default_lang=default_lang, provider_id=provider_id,
+                               expected_revision=expected_revision)).text
+
+
+def _heard(stdout: bytes) -> Heard:
+    """What the command printed: a transcript in JSON with times and speakers (:func:`transcript.read`), lines with
+    whisper.cpp's times, or plain text."""
+    engine = "your STT command"
+    printed = stdout.decode("utf-8", errors="replace").strip().removeprefix("\ufeff")
+    if printed.startswith("{"):
+        try:
+            heard = transcript.read(json.loads(printed), engine=engine)
+        except (ValueError, RecursionError):
+            if re.match(r'\{\s*"', printed):            # cut short, or not JSON after all: never read out as speech
+                return Heard("[STT error: the command's JSON cannot be read]", engine)
+            heard = None
+        if heard is not None:
+            return heard
+    return Heard(_transcript(stdout), engine, segments=transcript.stamped(printed))
+
+
+async def hear_command(audio: Any, language: Any, *, temp_dir: Path, default_lang: str = "en",
+                       provider_id: str | None = None, expected_revision: int | None = None) -> Heard:
+    """:func:`transcribe_command` with what the command says about times and speakers (H529)."""
     from agents.core.voice.hallucination import is_hallucination
 
     kwargs = {} if provider_id is None else {"provider_id": provider_id}
     ready = await asyncio.to_thread(command_ready, "stt", expected_revision=expected_revision, **kwargs)
     if not ready.ok:
         if ready.reason == CHANGED_BEFORE_SPAWN:
-            return f"[STT error: command {CHANGED_BEFORE_SPAWN}]"
-        return "[STT unavailable]"
+            return Heard(f"[STT error: command {CHANGED_BEFORE_SPAWN}]")
+        return Heard("[STT unavailable]")
     data = _read_audio(audio)
     if data is None:
-        return "[STT error: no audio]"
+        return Heard("[STT error: no audio]")
     async with private_workdir(temp_dir) as workdir:
         if workdir is None:
-            return "[STT unavailable]"
+            return Heard("[STT unavailable]")
         audio_path = workdir / f"audio{sniff_input_audio(data[:16])}"
         _write_private(audio_path, data)
         values = {"{audio}": str(audio_path), "{lang}": safe_lang(language, default_lang)}
-        run = await run_bounded(_substitute(ready, values), cwd=workdir, stdin_bytes=None,
+        run = await run_bounded(_substitute(ready, values), cwd=workdir, stdin_bytes=None, most_out=MAX_STT_OUT_BYTES,
                                 timeout=timeout_for(STT_TIMEOUT_S), prepare=_recheck("stt", ready, values, **kwargs))
     if run["timed_out"]:
-        return "[STT error: command timed out]"
+        return Heard("[STT error: command timed out]")
     if not run["ok"]:
         if run["returncode"] is None:
-            return f"[STT error: command {run['reason']}]"
-        return f"[STT error: command exited {run['returncode']}]"
-    text = _transcript(run["stdout"])
-    if not text or is_hallucination(text, audio_seconds=None):
-        return "[silence]"
-    return text
+            return Heard(f"[STT error: command {run['reason']}]")
+        return Heard(f"[STT error: command exited {run['returncode']}]")
+    heard = await asyncio.to_thread(_heard, run["stdout"])
+    if not heard.text or is_hallucination(heard.text, audio_seconds=None):
+        return Heard("[silence]")
+    return heard
 
 
 def stt_mode() -> str:
     value = _setting("stt_engine", "auto")
-    return value if value in ("auto", "whisper", "command") else "auto"
+    return value if value in ("auto", "whisper", "command", "server") else "auto"
 
 
 def selected_stt_provider() -> str | None:
@@ -1329,9 +1357,14 @@ def whisper_load_error() -> str | None:
 
 def stt_available(has_whisper: bool) -> bool:
     """Whether speech can be transcribed as ``voice.stt_engine`` asks: ``whisper`` only
-    Whisper, ``command`` only the approved command, ``auto`` either (a cheap probe: the
-    spawn checks the command again, digests included)."""
+    Whisper, ``command`` only the approved command, ``server`` only the owner's server,
+    ``auto`` Whisper or the command (a cheap probe: the spawn checks the command again,
+    digests included; nobody asks the server here)."""
     mode = stt_mode()
+    if mode == "server":
+        from . import transcribe_server
+
+        return transcribe_server.server() is not None
     if mode == "whisper":
         return bool(has_whisper)
     provider_id = selected_stt_provider()
@@ -1349,7 +1382,7 @@ def local_only() -> bool:
 __all__ = [
     "ARM_ENV", "MAX_AUDIO_OUT_BYTES", "MAX_BOUND_FILE_BYTES", "MAX_TEXT_BYTES", "Ready", "STT_TIMEOUT_S",
     "TIMEOUT_ENV", "TTS_TIMEOUT_S", "armed", "bound_files", "bound_identities", "claim_output", "command_ready",
-    "command_status", "exe_identity", "file_identity", "is_stt_sentinel", "list_piper_voices", "local_only",
+    "command_status", "exe_identity", "file_identity", "hear_command", "is_stt_sentinel", "list_piper_voices", "local_only",
     "model_lang", "pick_piper_model", "piper_backend", "piper_model_dir", "piper_status", "private_workdir",
     "resolve_piper_model", "run_bounded", "safe_lang", "shown_file", "sniff_audio", "speak_command",
     "speak_piper", "stored_command", "stt_available", "stt_mode", "transcribe_command", "trusted_program",

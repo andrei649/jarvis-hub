@@ -77,7 +77,8 @@ _ABOUT: dict[str, _About] = {
     "voice": _About("Voice", "Make a sound clip for you, or say one thing aloud on a room's speaker. A cloud voice "
                              "and a speaker wait for your approval.",
                     settings=("voice.tts_voice", "voice.speech_server_url", "voice.speech_server_model",
-                              "voice.speech_server_voice", "voice.stt_engine", "voice.stt_model_size", "voice.local_only"),
+                              "voice.speech_server_voice", "voice.stt_engine", "voice.stt_server_url",
+                              "voice.stt_server_model", "voice.stt_model_size", "voice.local_only"),
                     env=("JARVIS_MEDIA_DIRECTOR",), pages=("media-director",)),
     "notes": _About("Memory notes", "Keep and change the short notes an agent works with.",
                     settings=("memory.core_enabled", "memory.write_approval"), pages=("long-term-memory",)),

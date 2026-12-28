@@ -317,14 +317,14 @@ async def test_stt_whisper_handoff_cannot_retarget_named_provider(named, monkeyp
     await approve(named, "stt", "beta")
     settings_db.put_category("voice", {"stt_engine": "auto", "stt_command_provider": "alpha"})
     engine = stt_engine(model=object())
-    original = engine.transcribe
+    original = engine._hear_now
 
-    def delayed(audio, language):
+    def delayed(*recording):
         # The existing thread handoff reevaluates the engine choice. A change
         # may select a command, but must not borrow a different named identity.
         settings_db.put_category("voice", {"stt_engine": "command", "stt_command_provider": "beta"})
-        return original(audio, language)
+        return original(*recording)
 
-    monkeypatch.setattr(engine, "transcribe", delayed)
+    monkeypatch.setattr(engine, "_hear_now", delayed)
     assert await engine.transcribe_async(WAV, "en") == "alpha speech"
     assert len(_records(named.tmp)) == 1

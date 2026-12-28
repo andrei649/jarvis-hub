@@ -56,8 +56,8 @@ class Server:
     here: bool
 
 
-def _endpoint(address: str) -> tuple[str, str, bool]:
-    """``(the address to post to, host, OpenAI's own)`` of *address*, or ``ValueError`` with why not."""
+def endpoint_of(address: str, suffix: str = SUFFIX) -> tuple[str, str, bool]:
+    """``(the address to post to, host, OpenAI's own)`` of *address* for the call *suffix*, or ``ValueError`` with why not."""
     text = address.strip()
     try:
         parts = urlsplit(text)
@@ -77,7 +77,7 @@ def _endpoint(address: str) -> tuple[str, str, bool]:
         raise ValueError("the speech server must be on this computer, on your home network, or "
                          f"https://{OFFICIAL_HOST}/v1")
     path = parts.path.rstrip("/") or "/v1"
-    return f"{parts.scheme}://{parts.netloc}{path.removesuffix(SUFFIX)}{SUFFIX}", host, official
+    return f"{parts.scheme}://{parts.netloc}{path.removesuffix(suffix)}{suffix}", host, official
 
 
 def setting_problem(key: str, value: Any) -> str | None:
@@ -87,7 +87,7 @@ def setting_problem(key: str, value: Any) -> str | None:
         return None
     if key == "speech_server_url":
         try:
-            _endpoint(text)
+            endpoint_of(text)
         except ValueError as exc:
             return f"{key}: {exc}"
     elif not _NAME.fullmatch(text):
@@ -108,7 +108,7 @@ def server() -> Server | None:
     if not address:
         return None
     try:
-        endpoint, host, official = _endpoint(address)
+        endpoint, host, official = endpoint_of(address)
     except ValueError as exc:
         logger.warning("voice: the speech server is not used: %s", exc)
         return None
@@ -197,5 +197,5 @@ async def synthesize(text: str, voice: str, key: str = "") -> tuple[bytes, str] 
                             body={"model": found.model, "input": text, "voice": name, "response_format": "mp3"})
 
 
-__all__ = ["KEY_ENV", "KEY_PROVIDER", "MAX_AUDIO_BYTES", "OPENAI_VOICES", "Server", "available", "label", "post_audio",
+__all__ = ["KEY_ENV", "KEY_PROVIDER", "MAX_AUDIO_BYTES", "OPENAI_VOICES", "Server", "available", "endpoint_of", "label", "post_audio",
            "server", "setting_problem", "speaks_for_the_owner", "synthesize", "voice_name"]

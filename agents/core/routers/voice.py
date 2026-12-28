@@ -4,7 +4,8 @@ Covers the browser-facing voice loop's server side:
 - `POST /tts` — synthesize a whole reply to MP3 (edge-tts).
 - `POST /tts/stream` — H5.16 sentence-level streaming (opt-in `voice.sentence_streaming`,
   default off → 409); frames one sentence's audio at a time so playback starts after #1.
-- `POST /api/voice/stt` — transcribe a raw browser MediaRecorder blob via local Whisper.
+- `POST /api/voice/stt` — transcribe a raw browser MediaRecorder blob via local Whisper; `?detail=1` adds who said
+  what and when (H529).
 - `GET /api/voice/config` — H532: the stop phrases, tones, talk key and thresholds that every voice client uses.
 - `GET /api/voice/capabilities` — honest report of what the host's voice engines can do.
 - `GET /api/voice/listening` + `/stream` — H222: whether a mic path is open, read-only.
@@ -250,13 +251,18 @@ def whisper_load_error() -> Optional[str]:
 
 
 @router.post("/api/voice/stt", dependencies=[Depends(user_guard)])
-async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
+async def stt_endpoint(request: Request, lang: Optional[str] = Query(None),
+                       detail: bool = Query(False, description="Also the time of each word and part, and the speaker")):
     """Transcribe a raw audio body (browser MediaRecorder blob) via local Whisper.
 
     Raw body (not multipart) keeps this dependency-free — no python-multipart needed.
     Language falls back to the /admin `voice.stt_language` setting when the caller
     doesn't pass ?lang=. ``"stop": true`` says that a stop phrase was all that was said (H532): the
     client ends the conversation and sends no message.
+
+    ``?detail=1`` adds ``engine``, ``duration``, ``words``, ``segments`` (each with its ``speaker``),
+    ``speakers`` and ``problems``. A field is null when the engine does not give it: Whisper tells no
+    speakers apart. They hold the words as heard, before the dictation cleanup.
     """
     import tempfile
 
@@ -281,13 +287,17 @@ async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
         # Off the loop: the first call here loads Whisper onto the GPU.
         engine = await asyncio.to_thread(_stt_engine)
         if await asyncio.to_thread(engine._use_command):
-            # The command path copies the bytes into its own private run directory.
-            text = await engine.transcribe_async(data, language=lang)
+            # The command path copies the bytes into its own private run directory; the server is posted them.
+            text, more = await _heard(engine, data, lang, detail)
+            if local_providers.stt_mode() == "server" and text.startswith("[STT error: "):
+                # The owner chose this server and can start it: say so instead of "nothing was said".
+                why = text.removeprefix("[STT error: ").removesuffix("]")
+                return nocache_json({"error": f"Not transcribed: {why}."}, status_code=502)
         else:
             with tempfile.NamedTemporaryFile(suffix=".webm", delete=False) as f:
                 f.write(data)
                 tmp = f.name
-            text = await engine.transcribe_async(tmp, language=lang)
+            text, more = await _heard(engine, tmp, lang, detail)
             # The first recording is what loads the model (and what opens the CUDA libraries).
             failed = getattr(engine, "load_error", None)
             if isinstance(failed, str) and text != "[silence]" and local_providers.is_stt_sentinel(text):
@@ -299,8 +309,8 @@ async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
             from core.voice.dictation import clean_dictation
             cleaned = clean_dictation(text, lang=lang)
             return nocache_json({"text": cleaned["text"], "lang": lang, **_stop_flag(text, cleaned["text"]),
-                                 "dictation": {"cleaned": True, "removed": cleaned["removed"]}})
-        return nocache_json({"text": text, "lang": lang, **_stop_flag(text)})
+                                 "dictation": {"cleaned": True, "removed": cleaned["removed"]}, **more})
+        return nocache_json({"text": text, "lang": lang, **_stop_flag(text), **more})
     except Exception:
         logger.exception("STT error")
         return JSONResponse({"error": "internal error", "code": 500}, status_code=500)
@@ -308,6 +318,14 @@ async def stt_endpoint(request: Request, lang: Optional[str] = Query(None)):
         if tmp:
             with contextlib.suppress(OSError):
                 os.unlink(tmp)
+
+
+async def _heard(engine, audio, lang: str, detail: bool) -> tuple[str, dict]:
+    """The words, and with *detail* the fields that say when and by whom."""
+    if not detail:
+        return await engine.transcribe_async(audio, language=lang), {}
+    heard = await engine.hear(audio, lang, words=True, speakers=True)
+    return heard.text, heard.details()
 
 
 def _stop_flag(*heard: str) -> dict:
@@ -326,8 +344,17 @@ async def voice_client_config():
     return nocache_json(await asyncio.to_thread(client_config.read))
 
 
+#: ``voice.stt_engine`` is ``server`` and there is none to ask (H529).
+NO_SERVER = ("The speech engine is set to your own transcription server, and none can be used. Set voice.stt_server_url. "
+             "With voice.local_only or strict local mode it has to run on this computer.")
+
+
 def _no_stt(failed: Optional[str]) -> JSONResponse:
     """503: nothing here can transcribe, because the model did not load or nothing is installed."""
+    from agents.core.voice import local_providers
+
+    if local_providers.stt_mode() == "server":
+        return JSONResponse({"stt": False, "error": NO_SERVER, "stt_error": NO_SERVER}, status_code=503)
     body: dict = {"error": failed or "faster-whisper not installed. Run: pip install faster-whisper", "stt": False}
     if failed:
         body["stt_error"] = failed
@@ -422,7 +449,8 @@ async def voice_capabilities():
     return nocache_json({
         "stt": local["stt"],                           # as voice.stt_engine allows: Whisper and/or the command
         # why Whisper is not used although it is installed: its model did not load (known after the first try)
-        "stt_error": stt_error if local["stt_mode"] != "command" else None,
+        "stt_error": (NO_SERVER if not local["stt"] else None) if local["stt_mode"] == "server"
+                     else stt_error if local["stt_mode"] != "command" else None,
         "tts": tts,
         # an on-device TTS path exists (the command is not counted: its locality is not checked)
         "tts_local": bool(xtts or has_kokoro or piper["available"] or (server["speaks"] and server["here"])),
@@ -436,7 +464,8 @@ async def voice_capabilities():
         "configured_voice": local["configured_voice"],
         "last_consent_status": last_consent_fn() if callable(last_consent_fn) else None,
         "providers": {
-            "stt": ("faster-whisper" if has_whisper and local["stt_mode"] != "command"
+            "stt": local["stt_server"] if local["stt_mode"] == "server" else
+                   ("faster-whisper" if has_whisper and local["stt_mode"] != "command"
                     else (stt_selector if stt_command and local["stt_mode"] != "whisper" else None)),
             "xtts": xtts, "elevenlabs": eleven, "fish_audio": fish,
             "edge_tts": has_edge, "kokoro": has_kokoro, "speech_server": server,
@@ -478,14 +507,25 @@ def _local_providers_state(has_whisper: bool = False) -> dict:
         named = {side: [] for side in local_providers.SIDES}
         store_error = 'provider_store_unavailable'
     mode = local_providers.stt_mode()
-    stt = (local_providers.stt_available(has_whisper) if selected is None else
+    stt = (local_providers.stt_available(has_whisper) if selected is None or mode == "server" else
            bool((has_whisper and mode != 'command') or (selected_status['ready'] and mode != 'whisper')))
     return {'provider_store_error': store_error, 'named': named, 'selected_stt_provider': selected, 'selected_stt_ready': selected_status['ready'],
             "piper": local_providers.piper_status(),
             "command": {side: local_providers.command_status(side) for side in local_providers.SIDES},
             "configured_voice": _configured_voice(),
             "speech_server": _speech_server(),
+            "stt_server": _transcription_server() if mode == "server" else None,
             "local_only": local_providers.local_only(), "stt_mode": mode, "stt": stt}
+
+
+def _transcription_server() -> Optional[str]:
+    """The owner's transcription server (H529) in words. This read is open, so it names no address."""
+    from agents.core.voice import transcribe_server
+
+    found = transcribe_server.server()
+    if found is None:
+        return None
+    return f"your transcription server ({'this computer' if found.here else 'your network'})"
 
 
 def _speech_server() -> dict:

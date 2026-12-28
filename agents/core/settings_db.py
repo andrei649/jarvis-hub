@@ -454,7 +454,10 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="voice",   key="local_only",       value=False,                 label="Keep speech on this machine: only Piper, Kokoro, XTTS or a speech server on this computer speak; never a cloud voice, and never the TTS command (the hub cannot check where a command sends the text) (H613)", kind="toggle"),
     dict(category="voice",   key="piper_model_dir",  value="",                    label="Piper voice models directory (absolute path holding <name>.onnx + <name>.onnx.json; empty = <data>/voice/piper)", kind="text"),
     dict(category="voice",   key="stt_command_provider", value="", label="Named STT command provider (empty selects the legacy command)", kind="text"),
-    dict(category="voice",   key="stt_engine",       value="auto",                label="Speech-to-text engine (auto: faster-whisper, else the approved STT command)", kind="select", opts=["auto", "whisper", "command"]),
+    dict(category="voice",   key="stt_engine",       value="auto",                label="Speech-to-text engine (auto: faster-whisper, else the approved STT command; server: your own transcription server and nothing else)", kind="select", opts=["auto", "whisper", "command", "server"]),
+    # H529 — the engine "server": agents/core/voice/transcribe_server.py.
+    dict(category="voice",   key="stt_server_url",   value="",                    label="Transcription server with the OpenAI API, for the engine server: http://127.0.0.1:8000/v1 or one on your home network. What you say goes to it; no service of the internet is accepted", kind="text"),
+    dict(category="voice",   key="stt_server_model", value="",                    label="Model the transcription server is asked for (empty: whisper-1)", kind="text"),
     dict(category="voice",   key="tts_command",      value={},                    label="TTS command provider (an approved program; Console → Admin → Settings → Voice → Command providers)", kind="json"),
     dict(category="voice",   key="stt_command",      value={},                    label="STT command provider (an approved program; Console → Admin → Settings → Voice → Command providers)", kind="json"),
     # Nerva has the protocol and starts no server: these say where the owner's own one listens (GET /api/voice/wyoming).
@@ -2380,6 +2383,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             from .voice.openai_speech import setting_problem
 
             err = setting_problem(key, value)
+        if err is None and cat == "voice" and str(key).startswith("stt_server_"):
+            from .voice.transcribe_server import setting_problem as server_problem
+
+            err = server_problem(key, value)
         if err is None and cat == "voice":
             from .voice.client_config import setting_problem as steering_problem
 

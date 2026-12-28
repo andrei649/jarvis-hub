@@ -121,7 +121,7 @@ _lookups: dict[str, tuple[float, bool]] = {}
 _asking = ThreadPoolExecutor(4, "nerva-home-names")
 
 
-def _leads_home(host: str) -> bool:
+def leads_home(host: str) -> bool:
     """Every address this computer finds for *host* is at home. Waits for the lookup, for a while: where names of
     the internet cannot be looked up, a lookup can take longer than the request."""
     kept = _lookups.get(host)
@@ -193,7 +193,7 @@ class Policy:
         name = (host or "").strip().lower().strip("[]").rstrip(".")
         if at_home(name) or any(_matches(name, port, entry) for entry in self.straight):
             return ""
-        if look_up and _leads_home(name):
+        if look_up and leads_home(name):
             return ""
         if self.problem:
             raise InvalidProxy(self.problem)

@@ -385,6 +385,10 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         frozenset({"Neo4jGraph._check_connection", "Neo4jGraph._call_neo4j", "Neo4jGraph.clear"})),
     "agents/core/memory/qdrant_store.py": (
         "Qdrant vector database REST API", frozenset({"QdrantVectorStore.__init__"})),
+    "agents/core/voice/transcribe_server.py": (
+        "H529: a recording of speech to the owner's transcription server, on this computer or the home network "
+        "alone (a cloud address is refused before any send); not a model prompt",
+        frozenset({"_post", "transcribe"})),
     "agents/core/voice/openai_speech.py": (
         "the one POST of every speech service (TTSEngine: XTTS, ElevenLabs, Fish Audio, the owner's speech "
         "server): speech synthesis of reply text, not a model prompt; its cloud vendors are a "

@@ -216,6 +216,24 @@ describe('useVoice state machine', () => {
     await waitFor(() => expect(screen.getByTestId('error').textContent).toContain(why));
   });
 
+  it('says that the transcription server did not answer, and keeps the button', async () => {
+    installMediaMocks();
+    const states: any[] = [];
+    global.fetch = vi.fn(async (url: string) => {
+      const path = String(url);
+      if (path === '/api/voice/capabilities') return jsonResponse({ stt: true, tts: true });
+      if (path.startsWith('/api/voice/stt')) return jsonResponse({ error: 'Not transcribed: the transcription server did not answer.' }, { status: 502 });
+      throw new Error('unexpected fetch ' + path);
+    }) as any;
+    render(<VoiceHarness opts={{ mode: 'ptt', ttsSource: 'off', lang: 'en' }} onState={(s) => states.push(s)} />);
+
+    await waitFor(() => expect(states.at(-1).caps).toMatchObject({ stt: true }));
+    fireEvent.click(screen.getByText('start'));
+
+    await waitFor(() => expect(screen.getByTestId('error').textContent).toContain('the transcription server did not answer'));
+    expect(states.at(-1).caps).toMatchObject({ stt: true });
+  });
+
   it('drives one push-to-talk turn through listen, transcribe, onTurn, and back off', async () => {
     const media = installMediaMocks();
     const onTurn = vi.fn(async () => 'reply ignored because tts is off');

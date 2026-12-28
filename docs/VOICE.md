@@ -96,7 +96,7 @@ cases, `frontend/src/test/voice-control-cases.json`.
 
 | Endpoint | Purpose | Honest degradation |
 |----------|---------|--------------------|
-| `POST /api/voice/stt?lang=ro` | Raw audio body (browser `MediaRecorder` blob) → local Whisper transcript `{text, lang}`, with `stop: true` when a stop phrase was all that was said. Engine cached via `_stt_engine()`. | `503 {stt:false, error:"…pip install faster-whisper"}` when Whisper absent, `503 {stt:false, stt_error:"… did not load (<the error's name>)…"}` when it is installed and its model did not load — **never a fabricated transcript**. |
+| `POST /api/voice/stt?lang=ro` | Raw audio body (browser `MediaRecorder` blob) → local Whisper transcript `{text, lang}`, with `stop: true` when a stop phrase was all that was said. `detail=1` adds times and speakers ([below](#who-said-what-and-when-h529)). Engine cached via `_stt_engine()`. | `503 {stt:false, error:"…pip install faster-whisper"}` when Whisper absent, `503 {stt:false, stt_error:"… did not load (<the error's name>)…"}` when it is installed and its model did not load — **never a fabricated transcript**. |
 | `GET /api/voice/config` | The stop phrases, tones, talk key and thresholds for every client: `{talk_key, cues, stop_phrases, silence_ms, speech_level, max_utterance_ms, wait_speech_ms}`. | A setting that cannot be read or used gives its shipped value. |
 | `GET /api/voice/capabilities` | What this host can actually do: `{stt, stt_error, tts, tts_local, providers}`; `providers.kokoro_status` says why an installed Kokoro cannot speak. Drives the HUD's honest state. | Always returns real booleans; browser knows it always has a local `speechSynthesis` fallback. |
 | `POST /tts` | Text → audio (cloned voice). `TTSEngine.speak` fallback chain. | `503` when no engine is installed or set up, and when the only engine here does not speak the reply's language (`reason: "language_not_supported"`). |
@@ -374,6 +374,42 @@ from Hugging Face, so that one needs the network and is slow; later ones run on 
   has tried, so the row says `stt faster-whisper`. Read the hub log, fix the cause and restart the hub.
 - **PyAV.** faster-whisper 1.2.1 cannot open a recording with the PyAV that pip installs beside it
   (19.1.0, December 2026). Nerva then decodes the recording itself; nothing to pin.
+
+### Who said what, and when (H529)
+
+`voice.stt_engine` in **Settings → All settings → Voice** chooses who listens. What else than the words comes back
+depends on it:
+
+| Engine | Setting | Time of each part | Time of each word | Who speaks |
+|--------|---------|-------------------|-------------------|------------|
+| faster-whisper on this computer | `whisper`, `auto` | yes | yes | no |
+| your approved command | `command`; `auto` without Whisper | when it prints them | when it prints them | when it prints them |
+| your transcription server | `server` | when it answers them | when it answers them | when it answers them |
+
+**A command** can print plain text, lines with whisper.cpp's times (`[00:00:00.000 --> 00:00:02.500]  text`), or one
+JSON object as WhisperX and OpenAI write it: `text`, `segments` with `start`, `end`, `text` and `speaker`, and `words`
+with `word`, `start` and `end`. With a script around WhisperX or pyannote this is the way to tell people apart without
+a server.
+
+**A server** is one that answers `POST /v1/audio/transcriptions` as OpenAI does, for example LocalAI,
+Speaches, or whisper.cpp's server started with `--inference-path /v1/audio/transcriptions`. Start it, then set `voice.stt_server_url`, such as `http://127.0.0.1:8000/v1`,
+`voice.stt_server_model` when it wants a name other than `whisper-1`, and `voice.stt_engine` = `server`.
+
+- It has to be this computer or your home network. OpenAI and every other service of the internet is refused, because
+  a recording is made before anybody knows which agent it is for, and some agents never use a cloud. With
+  `voice.local_only` or strict local mode only a server on this computer listens. No key is sent.
+- `auto` never chooses it. When it does not answer, that is said and no other engine takes its place.
+- Nerva asks for word times and for the speakers (`diarize`). A server that refuses that is asked once more for the
+  words alone.
+
+`POST /api/voice/stt?detail=1` answers all of it: `engine`, `duration`, `words`, `segments`, `speakers` and `problems`.
+A field is null when the engine does not give it, so "one speaker" and "cannot tell" stay apart. Times that cannot be
+right (backwards, past the end, not a number) are left out and `problems` says so. Speakers are numbered in the order
+they speak; the names a program or a server gives them are not used. **Settings → Voice support → Words of a
+recording** shows it for a file. A voice note or an audio file on Telegram in which two or more people are told apart
+reaches the model as `Speaker 1: …`, `Speaker 2: …`.
+
+The tests use made-up times and a stand-in for each engine. No real model or server has been compared with them.
 
 ### An English voice offline: `kokoro-onnx`
 

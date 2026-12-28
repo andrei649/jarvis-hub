@@ -488,7 +488,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       setCaps((c) => ({ ...(c || {}), stt: false, stt_error: why || null }));
       throw new Error(why || 'local STT not installed (pip install faster-whisper)');
     }
-    if (!res.ok) throw new Error('stt ' + res.status);
+    if (!res.ok) throw new Error(await res.json().then((b) => b && b.error, () => null) || 'stt ' + res.status);   // 502: your transcription server
     const d = await res.json();
     const t = (d && d.text || '').trim();
     if (!t || isSttSentinel(t)) return { text: '', stop: !!(d && d.stop === true) };    // [silence] / [STT unavailable] / [STT error…] → nothing said

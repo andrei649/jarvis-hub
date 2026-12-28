@@ -249,10 +249,10 @@ def test_two_recordings_that_fail_together_load_one_cpu_model(host):
     gate, heard = threading.Barrier(4), []
     real = engine._heard
 
-    def together(model, audio, language):
+    def together(model, audio, language, words):
         if model.device == "cuda":
             gate.wait(5)
-        return real(model, audio, language)
+        return real(model, audio, language, words)
 
     engine._heard = together
     threads = [threading.Thread(target=lambda: heard.append(engine.transcribe(b"x", language="en"))) for _ in range(4)]

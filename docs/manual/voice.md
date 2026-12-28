@@ -2,9 +2,9 @@
 summary: Say what you want instead of typing it, and hear the answer.
 pages: /v2/chat, /v2/console/channels-config, /v2/console/support-voice
 commands: nerva channels test, nerva channels activate, nerva config set
-settings: voice.talk_over, voice.stop_phrases, voice.cues, voice.talk_key, voice.silence_ms, voice.stt_model_size, voice.stt_language, voice.tts_voice, voice.local_only, voice.dictation_cleanup, voice.mic_surfaces, voice.mic_cue, general.wake_words, voice.persona_voice_consent, llm.tool_loop_enabled
+settings: voice.talk_over, voice.stop_phrases, voice.cues, voice.talk_key, voice.silence_ms, voice.stt_model_size, voice.stt_engine, voice.stt_server_url, voice.stt_language, voice.tts_voice, voice.local_only, voice.dictation_cleanup, voice.mic_surfaces, voice.mic_cue, general.wake_words, voice.persona_voice_consent, llm.tool_loop_enabled
 variables: XTTS_SERVER_URL, NERVA_VOICE_COMMANDS
-tests: frontend/src/test/voice.test.tsx, frontend/src/test/voice-stream-speak.test.tsx, frontend/src/test/voice-early-speech.test.tsx, frontend/src/test/voice-talk-over.test.tsx, frontend/src/test/voice-controls.test.tsx, frontend/src/test/talk-key.test.tsx, tests/test_h532_voice_control.py, frontend/src/test/voice-barge-cancel.test.tsx, tests/test_h527_host_voice.py, tests/test_local_speech_packages.py, tests/test_voice_stt.py, tests/test_h613_piper_command_voice.py, tests/test_h247_mic_lease.py, tests/test_h222_cue_window.py, tests/test_h109_voice_round_trip.py, tests/test_learning_state_and_phone_mic.py, tests/test_h316_questions_as_shipped.py
+tests: frontend/src/test/voice.test.tsx, frontend/src/test/voice-stream-speak.test.tsx, frontend/src/test/voice-early-speech.test.tsx, frontend/src/test/voice-talk-over.test.tsx, frontend/src/test/voice-controls.test.tsx, frontend/src/test/talk-key.test.tsx, tests/test_h532_voice_control.py, frontend/src/test/voice-barge-cancel.test.tsx, tests/test_h527_host_voice.py, tests/test_local_speech_packages.py, tests/test_voice_stt.py, tests/test_h613_piper_command_voice.py, tests/test_h247_mic_lease.py, tests/test_h222_cue_window.py, tests/test_h109_voice_round_trip.py, tests/test_learning_state_and_phone_mic.py, tests/test_h316_questions_as_shipped.py, tests/test_h529_transcripts.py, frontend/src/panels/heard-recording.test.tsx
 ---
 # Voice
 
@@ -28,6 +28,7 @@ The **Voice** button under a chat turns what you say into a message and reads th
 - **Asks back aloud** when you spoke to that microphone and an agent that may use tools (`llm.tool_loop_enabled`) needs to know more. Your next words are the answer, without a wake word: say the choice, its number ("the second one" when the choices are numbers themselves), or something else. "Cancel" ends the question, unless it is one of the choices, and so do two silences or two minutes. "Stop" said to a question ends the conversation, unless it is one of the choices. No tone comes between the question and your answer.
 - **Shows who has the microphone.** Only one page or program uses a microphone at a time. **Voice settings…** names it, with **pause** and **stop**.
 - **Shows that a microphone is open, also when you see no page of Nerva.** The computer that Nerva runs on has a small sign with a red dot in front of every window. In a browser the title of the tab begins with "● mic open". The setting `voice.mic_cue` turns the sign off.
+- **Shows who says what in a recording, and when.** Under **Settings → Voice support**, **Words of a recording** takes an audio file. `faster-whisper` gives the times; to tell people apart you need a [speech program or server of your own](../VOICE.md#who-said-what-and-when-h529) that can.
 - **Answers voice notes** on [Telegram](telegram.md).
 
 ## Example
@@ -54,6 +55,13 @@ nerva config set voice.talk_key mod+shift+l
 ```
 
 `voice.cues` switches the tones off, and `voice.silence_ms` is the pause that ends what you say. An open page takes a new key when it is loaded again. In one browser, **TONES** in **Voice settings…** and the list of keys (**Ctrl+/**) have their own choice.
+
+To let a transcription server of your own listen instead of `faster-whisper`, on this computer or in your home network:
+
+```bash
+nerva config set voice.stt_server_url http://127.0.0.1:8000/v1
+nerva config set voice.stt_engine server
+```
 
 To let only programs on this computer speak for Nerva, and no service:
 

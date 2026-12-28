@@ -1,0 +1,325 @@
+{
+ "language": "en",
+ "segments": [
+  {
+   "start": 0.4,
+   "end": 2.1,
+   "text": " Good morning, is the boiler fixed?",
+   "speaker": "SPEAKER_01",
+   "words": [
+    {
+     "word": "Good",
+     "start": 0.4,
+     "end": 0.663,
+     "score": 0.9,
+     "speaker": "SPEAKER_01"
+    },
+    {
+     "word": "morning,",
+     "start": 0.683,
+     "end": 0.947,
+     "score": 0.9,
+     "speaker": "SPEAKER_01"
+    },
+    {
+     "word": "is",
+     "start": 0.967,
+     "end": 1.23,
+     "score": 0.9,
+     "speaker": "SPEAKER_01"
+    },
+    {
+     "word": "the",
+     "start": 1.25,
+     "end": 1.513,
+     "score": 0.9,
+     "speaker": "SPEAKER_01"
+    },
+    {
+     "word": "boiler",
+     "start": 1.533,
+     "end": 1.797,
+     "score": 0.9,
+     "speaker": "SPEAKER_01"
+    },
+    {
+     "word": "fixed?",
+     "start": 1.817,
+     "end": 2.08,
+     "score": 0.9,
+     "speaker": "SPEAKER_01"
+    }
+   ]
+  },
+  {
+   "start": 2.5,
+   "end": 4.3,
+   "text": " Yes, the plumber came at nine.",
+   "speaker": "SPEAKER_00",
+   "words": [
+    {
+     "word": "Yes,",
+     "start": 2.5,
+     "end": 2.78,
+     "score": 0.9,
+     "speaker": "SPEAKER_00"
+    },
+    {
+     "word": "the",
+     "start": 2.8,
+     "end": 3.08,
+     "score": 0.9,
+     "speaker": "SPEAKER_00"
+    },
+    {
+     "word": "plumber",
+     "start": 3.1,
+     "end": 3.38,
+     "score": 0.9,
+     "speaker": "SPEAKER_00"
+    },
+    {
+     "word": "came",
+     "start": 3.4,
+     "end": 3.68,
+     "score": 0.9,
+     "speaker": "SPEAKER_00"
+    },
+    {
+     "word": "at",
+     "start": 3.7,
+     "end": 3.98,
+     "score": 0.9,
+     "speaker": "SPEAKER_00"
+    },
+    {
+     "word": "nine.",
+     "start": 4.0,
+     "end": 4.28,
+     "score": 0.9,
+     "speaker": "SPEAKER_00"
+    }
+   ]
+  },
+  {
+   "start": 4.6,
+   "end": 5.7,
+   "text": " And the kitchen tap?",
+   "speaker": "SPEAKER_01",
+   "words": [
+    {
+     "word": "And",
+     "start": 4.6,
+     "end": 4.855,
+     "score": 0.9,
+     "speaker": "SPEAKER_01"
+    },
+    {
+     "word": "the",
+     "start": 4.875,
+     "end": 5.13,
+     "score": 0.9,
+     "speaker": "SPEAKER_01"
+    },
+    {
+     "word": "kitchen",
+     "start": 5.15,
+     "end": 5.405,
+     "score": 0.9,
+     "speaker": "SPEAKER_01"
+    },
+    {
+     "word": "tap?",
+     "start": 5.425,
+     "end": 5.68,
+     "score": 0.9,
+     "speaker": "SPEAKER_01"
+    }
+   ]
+  },
+  {
+   "start": 6.0,
+   "end": 7.6,
+   "text": " He will be back on Friday.",
+   "speaker": "SPEAKER_00",
+   "words": [
+    {
+     "word": "He",
+     "start": 6.0,
+     "end": 6.247,
+     "score": 0.9,
+     "speaker": "SPEAKER_00"
+    },
+    {
+     "word": "will",
+     "start": 6.267,
+     "end": 6.513,
+     "score": 0.9,
+     "speaker": "SPEAKER_00"
+    },
+    {
+     "word": "be",
+     "start": 6.533,
+     "end": 6.78,
+     "score": 0.9,
+     "speaker": "SPEAKER_00"
+    },
+    {
+     "word": "back",
+     "start": 6.8,
+     "end": 7.047,
+     "score": 0.9,
+     "speaker": "SPEAKER_00"
+    },
+    {
+     "word": "on",
+     "start": 7.067,
+     "end": 7.313,
+     "score": 0.9,
+     "speaker": "SPEAKER_00"
+    },
+    {
+     "word": "Friday.",
+     "start": 7.333,
+     "end": 7.58,
+     "score": 0.9,
+     "speaker": "SPEAKER_00"
+    }
+   ]
+  }
+ ],
+ "word_segments": [
+  {
+   "word": "Good",
+   "start": 0.4,
+   "end": 0.663,
+   "score": 0.9
+  },
+  {
+   "word": "morning,",
+   "start": 0.683,
+   "end": 0.947,
+   "score": 0.9
+  },
+  {
+   "word": "is",
+   "start": 0.967,
+   "end": 1.23,
+   "score": 0.9
+  },
+  {
+   "word": "the",
+   "start": 1.25,
+   "end": 1.513,
+   "score": 0.9
+  },
+  {
+   "word": "boiler",
+   "start": 1.533,
+   "end": 1.797,
+   "score": 0.9
+  },
+  {
+   "word": "fixed?",
+   "start": 1.817,
+   "end": 2.08,
+   "score": 0.9
+  },
+  {
+   "word": "Yes,",
+   "start": 2.5,
+   "end": 2.78,
+   "score": 0.9
+  },
+  {
+   "word": "the",
+   "start": 2.8,
+   "end": 3.08,
+   "score": 0.9
+  },
+  {
+   "word": "plumber",
+   "start": 3.1,
+   "end": 3.38,
+   "score": 0.9
+  },
+  {
+   "word": "came",
+   "start": 3.4,
+   "end": 3.68,
+   "score": 0.9
+  },
+  {
+   "word": "at",
+   "start": 3.7,
+   "end": 3.98,
+   "score": 0.9
+  },
+  {
+   "word": "nine.",
+   "start": 4.0,
+   "end": 4.28,
+   "score": 0.9
+  },
+  {
+   "word": "And",
+   "start": 4.6,
+   "end": 4.855,
+   "score": 0.9
+  },
+  {
+   "word": "the",
+   "start": 4.875,
+   "end": 5.13,
+   "score": 0.9
+  },
+  {
+   "word": "kitchen",
+   "start": 5.15,
+   "end": 5.405,
+   "score": 0.9
+  },
+  {
+   "word": "tap?",
+   "start": 5.425,
+   "end": 5.68,
+   "score": 0.9
+  },
+  {
+   "word": "He",
+   "start": 6.0,
+   "end": 6.247,
+   "score": 0.9
+  },
+  {
+   "word": "will",
+   "start": 6.267,
+   "end": 6.513,
+   "score": 0.9
+  },
+  {
+   "word": "be",
+   "start": 6.533,
+   "end": 6.78,
+   "score": 0.9
+  },
+  {
+   "word": "back",
+   "start": 6.8,
+   "end": 7.047,
+   "score": 0.9
+  },
+  {
+   "word": "on",
+   "start": 7.067,
+   "end": 7.313,
+   "score": 0.9
+  },
+  {
+   "word": "Friday.",
+   "start": 7.333,
+   "end": 7.58,
+   "score": 0.9
+  }
+ ]
+}
