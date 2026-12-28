@@ -17138,9 +17138,6 @@ export interface paths {
         /**
          * Mcp Server Rpc
          * @description JSON-RPC 2.0 entry point (HTTP transport). Disabled by default; LAN-only.
-         *
-         *     When ``mcp.oauth_required`` is set, requires an OAuth 2.1 bearer token bound to
-         *     this resource (RFC 8707) with the ``mcp`` scope.
          */
         post: operations["mcp_server_rpc_api_mcp_server_rpc_post"];
         delete?: never;

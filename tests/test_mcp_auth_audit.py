@@ -51,8 +51,8 @@ def rig(tmp_path, monkeypatch):
         _LOCALHOSTS={"127.0.0.1", "::1"},
         _build_mcp_server=lambda: Server(),
         _get_mcp_rs=lambda: SimpleNamespace(validate=lambda token, *_args, **_kwargs: (
-            {"ok": True, "claims": {"sub": "oauth-subject-secret"}} if token == "Bearer oauth-secret"
-            else {"ok": True, "claims": {"sub": ""}} if token == "Bearer blank-sub"
+            {"ok": True, "claims": {"sub": "oauth-subject-secret", "scope": "mcp"}} if token == "Bearer oauth-secret"
+            else {"ok": True, "claims": {"sub": "", "scope": "mcp"}} if token == "Bearer blank-sub"
             else {"ok": False, "error": "validation-error-secret"}
         )),
     )

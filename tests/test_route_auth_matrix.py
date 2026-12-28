@@ -476,9 +476,11 @@ IN_HANDLER_TIER_SITES = {
     "agents/web.py:_rate_limit": (
         "tests/test_rate_limit_hf2.py::test_middleware_returns_429_for_unauthed",
         "tests/test_rate_limit_hf2.py::test_valid_token_is_exempt_from_limit"),
-    "agents/core/routers/mcp.py:mcp_server_rpc": (
+    # H559: the RPC route asks this before it answers, and once more after a call that waited.
+    "agents/core/routers/mcp.py:_mcp_caller": (
         _INH + "test_in_handler_guard_refuses_without_credential[POST /api/mcp/server/rpc]",
-        _INH + "test_in_handler_guard_refuses_without_credential[POST /api/mcp/server/rpc [oauth]]"),
+        _INH + "test_in_handler_guard_refuses_without_credential[POST /api/mcp/server/rpc [oauth]]",
+        "tests/test_h559_owner_events.py::test_a_client_shut_out_while_it_waits_is_told_nothing_more"),
     "agents/web.py:_mcp_agent_identity_check": (
         "tests/test_h10_5_mcp_server.py::test_production_agent_guard_requires_owner_identity_for_model_lifecycle",),
     # H155: admits nobody; tells a direct local caller which kind of key this hub takes.
