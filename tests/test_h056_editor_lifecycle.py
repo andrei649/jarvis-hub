@@ -207,7 +207,12 @@ async def test_closing_rejects_the_cards_it_still_asks_about_and_says_when_the_h
         async def close_session(self, session_id):
             raise BackendRefused(0, "no hub answered")
 
-    for backend, answer in ((FakeBackend([_card()]), None), (Deaf([_card()]), "within five minutes")):
+    class Elsewhere(FakeBackend):                  # its lease ran out and another editor opened it
+        async def close_session(self, session_id):
+            raise BackendRefused(409, "not_holder")
+
+    for backend, answer in ((FakeBackend([_card()]), None), (Elsewhere([_card()]), None),
+                            (Deaf([_card()]), "within five minutes")):
         editor = Editor(answer="hang")
         _server, close = await _wire(backend, editor)
         try:
@@ -271,6 +276,19 @@ def test_the_line_beside_the_accept_key_says_what_is_asked():
     assert line("mcp__mail__send", {"to": "someone"}) == "#9 Tool 'mcp__mail__send' via RPC {\"to\": \"someone\"}"
     assert "/srv/shop/big.txt" in line("file_write", {"path": "/srv/shop/big.txt", "content": "x"})
     assert line("terminal_run", {"command": "rm a"}, reversible=False) == "IRREVERSIBLE \u00b7 `rm a` \u00b7 request #9"
+    # A name with two blanks is another name, and a hidden character is not nothing.
+    assert "`rm -r 'My\u2423\u2423Files'\ufffd`" in line("terminal_run", {"command": "rm -r 'My  Files'\u200b"})
+
+
+def test_a_command_is_shown_with_the_computer_and_the_folder_it_runs_in():
+    from agents.core.acp.render import card_tool_call
+
+    call = card_tool_call(_card(9, kind="toolrpc.terminal_run", payload={"tool": "terminal_run", "args": {
+        "command": "rm -rf build", "target": "web-server", "cwd": "/srv/shop", "background_minutes": 5}}))
+    assert call["title"] == ("`rm -rf build` \u00b7 target: web-server \u00b7 cwd: /srv/shop "
+                             "\u00b7 background_minutes: 5 \u00b7 request #9")
+    body = "\n".join(block["content"]["text"] for block in call["content"])
+    assert "target: web-server\ncwd: /srv/shop\nbackground_minutes: 5" in body
 
 
 def test_the_editors_list_names_a_conversation_as_the_hub_does(hub):

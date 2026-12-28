@@ -108,9 +108,10 @@ does what it always does: it queues an **approval card** and the turn stops. For
   the write replaces, against the exact bytes it would leave. If the editor has unsaved
   changes to that file, the card says so: they are not in the diff, and the write replaces
   the disk file;
-- a command shows the **exact command**; anything else shows its payload. The request's own line
-  says it as well (the command, the file or the arguments), because some editors show only that line
-  beside their Accept key; a line that was cut ends in `…`;
+- a command shows the **exact command**, with the target and the folder it runs in; anything else
+  shows its payload. The request's own line says it as well (the command, the file or the arguments),
+  because some editors show only that line beside their Accept key. In that line `⏎` is a new line, `⇥` a
+  tab, `␣␣` two blanks and `�` a hidden character; a line that was cut ends in `…`;
 - the card says its tier and whether it is **irreversible**. What you have to know before you answer
   (it cannot be undone, a risk, unsaved changes) also stands in the chat above the request.
 

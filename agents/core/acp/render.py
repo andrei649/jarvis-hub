@@ -15,12 +15,14 @@ Everything here is projection. Nothing decides, approves or runs anything.
 
 Text that came from the hub or the model is made safe for a UI first: control, format
 (bidi, zero-width), separator, surrogate and private-use characters are removed, so a
-card cannot reorder or hide what sits beside the Accept button.
+card cannot reorder or hide what sits beside the Accept button. The line of a command marks
+them instead (:func:`_command_line`).
 """
 
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -141,14 +143,31 @@ def patch_args(card: dict[str, Any]) -> dict[str, Any]:
     return _args(card)[1]
 
 
+#: What a ``terminal_run`` is asked with beside the command: where it runs, and for how long.
+_COMMAND_FACTS = ("target", "cwd", "timeout", "background_minutes", "ready_port", "ready_path")
+
+
+def _command_facts(args: dict[str, Any]) -> list[str]:
+    return [f"{name}: {safe_line(args[name], 1024)}" for name in _COMMAND_FACTS if args.get(name) is not None]
+
+
+def _command_line(command: str) -> str:
+    """A command on one line, with nothing smoothed over: a new line, a tab, more than one blank
+    and a hidden character each have a mark of their own."""
+    marks = {"\n": " ⏎ ", "\t": "⇥"}
+    line = "".join(marks.get(ch) or ("\ufffd" if unicodedata.category(ch) in _UNSAFE else ch)
+                   for ch in re.sub(" {2,}", lambda blanks: "␣" * len(blanks[0]),
+                                    command.replace("\r\n", "\n").replace("\r", "\n")))
+    return line if len(line) <= MAX_COMMAND_CHARS else line[: MAX_COMMAND_CHARS - 1] + "…"
+
+
 def _request_title(card: dict[str, Any], tool: str, args: dict[str, Any], irreversible: bool) -> str:
     """One line that says what is asked: the command, the file or the arguments themselves.
     A cut ends in ``…``; the whole text is in the request's body."""
     number, flag = f"#{card.get('id')}", "IRREVERSIBLE · " if irreversible else ""
     command = _command_text(args)
     if tool == "terminal_run" and command:
-        lines = " ⏎ ".join(command.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
-        return f"{flag}`{safe_line(lines, MAX_COMMAND_CHARS)}` · request {number}"
+        return " · ".join([f"{flag}`{_command_line(command)}`", *_command_facts(args), f"request {number}"])
     path = card_target(card)[1]
     if path is not None:
         return safe_line(f"{flag}{number} {tool_title(tool)} {path}", MAX_REQUEST_CHARS)
@@ -229,6 +248,8 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
             content.append(text_block("```\n" + "\n".join(f"{name}: {text}" for name, text in plan) + "\n```"))
         elif command is not None:
             content.append(text_block("```\n" + safe_block(command) + "\n```"))
+            if tool == "terminal_run" and (facts := _command_facts(args)):
+                content.append(text_block("\n".join(facts)))
         elif args:
             try:
                 shown = json.dumps(args, ensure_ascii=False, indent=2, sort_keys=True, default=str)

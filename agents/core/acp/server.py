@@ -208,6 +208,11 @@ class AcpServer:
         session.closed = True
         try:
             await self.backend.close_session(session.hub)
+        except BackendRefused as exc:
+            if exc.status in (404, 409, 410):       # let go already; another editor may have it now
+                return True
+            logger.warning("ACP session %s could not be closed on the hub", session.id)
+            return False
         except Exception:  # noqa: BLE001 - teardown is best effort, and logged
             logger.warning("ACP session %s could not be closed on the hub", session.id)
             return False
@@ -220,7 +225,7 @@ class AcpServer:
         self.sessions.pop(session.id, None)
         await self._reject_open(session, "the editor closed the conversation")
         if not await self._close(session):
-            raise RpcError(INTERNAL_ERROR, "the hub did not answer; it lets the conversation go by itself "
+            raise RpcError(INTERNAL_ERROR, "the hub did not take this; it lets the conversation go by itself "
                                            "within five minutes")
         return {}
 
