@@ -49,8 +49,25 @@ permissions:
 
 jobs:
   e2e:
+    # One job per browser. As a single job the scheduled soak (4 browsers x 3 repeats: 7,140
+    # tests on one worker) needs about 90 minutes, so the 45-minute limit cancelled it every
+    # night: Chromium finished, Firefox was cut off shortly before its end, WebKit and the
+    # phone emulation never started, and no night printed a failure summary. Measured on the
+    # 2026-12-19 run: Chromium x3 took 23 minutes and Firefox x3 had run 21 minutes at the cut.
+    # Each browser now gets its own job, limit, summary and artifact, and one browser's
+    # failure no longer hides the others. Push and the default dispatch are one Chromium job,
+    # as before.
+    name: e2e (${{ matrix.project }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Per browser. WebKit and the phone emulation have never run to the end, so the limit
+    # leaves room above the 23 minutes measured for Chromium.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # `project` is the Playwright project (playwright.config.ts), `browser` the engine it
+        # needs installed. `inputs` is null on schedule/push, so `inputs.x` is falsy there.
+        include: ${{ fromJSON((github.event_name == 'schedule' || inputs.browsers == 'matrix') && '[{"project":"chromium","browser":"chromium"},{"project":"firefox","browser":"firefox"},{"project":"webkit","browser":"webkit"},{"project":"mobile-chrome","browser":"chromium"}]' || '[{"project":"chromium","browser":"chromium"}]') }}
     env:
       # Push stays lightweight (Chromium x1). Scheduled runs are the M2.2 soak:
       # Chromium + Firefox + WebKit + mobile emulation, with every spec repeated.
@@ -59,7 +76,8 @@ jobs:
       # `||` fallback supplies the old value unchanged.
       E2E_BROWSER_MATRIX: ${{ (github.event_name == 'schedule' || inputs.browsers == 'matrix') && '1' || '0' }}
       E2E_SOAK_ITERATIONS: ${{ github.event_name == 'schedule' && '3' || inputs.iterations || '1' }}
-      PLAYWRIGHT_BROWSERS: ${{ (github.event_name == 'schedule' || inputs.browsers == 'matrix') && 'chromium firefox webkit' || 'chromium' }}
+      E2E_PROJECT: ${{ matrix.project }}
+      PLAYWRIGHT_BROWSERS: ${{ matrix.browser }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -87,28 +105,30 @@ jobs:
           {
             echo "## HUD E2E soak"
             echo "- Browser matrix: $E2E_BROWSER_MATRIX"
+            echo "- This job's project: $E2E_PROJECT"
             echo "- Repeat count: $E2E_SOAK_ITERATIONS"
             echo "- Installed browsers: $PLAYWRIGHT_BROWSERS"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: E2E (boots serve.py, drives /v2)
-        run: npm run e2e
+        run: npm run e2e -- --project="$E2E_PROJECT"
         working-directory: frontend
         env:
           E2E_PYTHON: python   # CI installs deps into the system python, not a venv
 
       # Nerva Workspace journey (docs/business/WORKSPACE_PILOT_SPEC.md §1): the real hub
       # through its sealed launcher, the fake OpenAI-compatible model and the SMTP sink,
-      # Chromium only (playwright.workspace.config.ts); it runs even when the HUD lane failed.
+      # Chromium only (playwright.workspace.config.ts), so it runs once, in the Chromium job;
+      # it runs even when the HUD lane failed.
       - name: Workspace journey E2E (real hub, fake model, SMTP sink)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.project == 'chromium' }}
         run: npx playwright test -c playwright.workspace.config.ts
         working-directory: frontend
         env:
           E2E_PYTHON: python
 
       - name: Upload workspace screenshots
-        if: ${{ failure() }}
+        if: ${{ failure() && matrix.project == 'chromium' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: workspace-e2e-screens
@@ -120,7 +140,9 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: hud-e2e-artifacts
+          # An artifact name is unique within a run. Chromium keeps the documented name;
+          # the other browsers add their project.
+          name: ${{ matrix.project == 'chromium' && 'hud-e2e-artifacts' || format('hud-e2e-artifacts-{0}', matrix.project) }}
           path: |
             frontend/e2e/artifacts/
             frontend/e2e/.results/

@@ -23,6 +23,10 @@ send with the same key is suppressed while an earlier one is sent, in flight or 
 it may try again only after a definite failure, at most ``MAX_ATTEMPTS`` times within
 the 24-hour key window. Keyed callers must use ``attempting_checked()`` and withhold
 transport on a failed claim; the old ``attempting()`` remains a best-effort unkeyed API.
+Keyed callers include the restart notice, Telegram attachments (per chat, turn and file)
+and governed ``channel.reply`` tasks, whose key ``ChannelReplyBroker`` derives from the
+queue task, so the worker running the same task again (also after a restart) is
+recognised. The text of an ordinary turn reply is still sent unkeyed.
 
 **No message bodies.** A row keeps the channel, the target (the chat id the reply was
 addressed to — the same identity ``channel_inbox`` already keeps), the length, the caller's

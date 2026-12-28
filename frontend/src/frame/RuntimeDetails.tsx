@@ -94,11 +94,15 @@ export function RuntimeDetails({ hub, lang, demo }: { hub: HubSnapshot; lang: La
     : fmt(pick(RUNFOOT_STRINGS, lang).version, { version: hub.chrome.version });
   const known = (value: string | null | undefined) => value || words.unknown;
   const active = !demo && hub.serverUp && state === 'ready' ? runtime?.profile : null;
+  const differs = !!(uiMismatch || backendMismatch);
+  // The accessible name starts with the words the button shows (WCAG 2.5.3 Label in Name), so a
+  // voice command that reads the footer finds it; what the button opens follows.
+  const shown = `${active ? `${active} · ` : ''}${label}${differs ? ` ⚠ ${words.mismatch}` : ''}`;
   return <Disclosure align="end" contain className="n-runfoot__runtime" buttonClassName="n-runfoot__runtime-button"
-    panelClassName="n-runfoot__runtime-panel" ariaLabel={`${words.title}, ${label}${active ? `, ${words.profile} ${active}` : ''}`} label={<span>
+    panelClassName="n-runfoot__runtime-panel" ariaLabel={`${shown}, ${words.title}${active ? `, ${words.profile} ${active}` : ''}`} label={<span>
       {active && <><strong className="n-runfoot__profile" title={active}>{active}</strong> · </>}
       {demo || !hub.chrome.version ? label : <span data-chrome="version">{label}</span>}
-      {(uiMismatch || backendMismatch) && <span className="n-runfoot__runtime-alert" role="status" aria-label={words.mismatch}> ⚠ {words.mismatch}</span>}
+      {differs && <span className="n-runfoot__runtime-alert" role="status" aria-label={words.mismatch}> ⚠ {words.mismatch}</span>}
     </span>}>
     <strong>{words.title}</strong>
     {demo ? <p>{words.demo}</p> : <>

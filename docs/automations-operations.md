@@ -415,6 +415,18 @@ including `self`, while preserving external sources and named notes. Previous
 output carries guidance to continue without repeating it; all source content
 remains fenced untrusted data.
 
+A run whose prompt includes another job's output is also authorized as untrusted,
+like a conversation that read untrusted text, because that output may repeat a page
+or a script's output written by someone else. While its model works, a tool that
+would send or publish something without asking (an email, a message, an HTTP post)
+waits for your approval instead, and with the Action Kernel on, any action the
+kernel would have run at once waits for approval too. Web access is limited: the
+run can open only pages that a web search returned, and it cannot start a new web
+search (a script or monitor job's model turn, already handled like an inbound
+message, keeps that rule's search allowance). The job's own previous output and its
+named notes do not limit it this way. If a chained job has to search the web, let
+the source job search and have the destination analyse what it publishes.
+
 Approval requests, queued-task receipts, suppressed replies, failures and unknown
 attempts do not replace a source's latest useful result. Older legacy summaries
 are not fabricated into cross-job output. Each saved result holds at most 8,000
@@ -435,3 +447,34 @@ The CLI and admin API expose incident acknowledgement, named notes and global
 historical runs. The current web Jobs panel retains its diagnostic view and
 legacy note editor; dedicated controls for these operations and cross-job source
 selection remain open.
+
+## When nobody is there to approve
+
+A job runs at its scheduled time whether or not you are there to answer. Nerva
+decides in advance what a request from each scheduled door becomes. The
+definition lives in one place in the Action Kernel,
+`agents/core/kernel/unattended.py`, and applies with the kernel switch off.
+
+| Request from | Becomes |
+| --- | --- |
+| A job's task action | A card in the Decision Inbox |
+| A scheduled script's run | A card in the Decision Inbox |
+| A URL monitor's request | A card in the Decision Inbox |
+| Anything else that claims to come from the scheduler | A refusal. Nothing is queued, and the audit log records `autonomy.unattended.refused` |
+
+The risk policy, the autonomy mode and the level a job asks for cannot approve a
+card from these doors, and no worker pass runs it unapproved. The card waits for
+your decision, with one exception you control: if you switch on Smart approvals
+(`JARVIS_SMART_APPROVALS`), the approval judge can approve a terminal command
+card from these doors, such as a scheduled script's run, while nobody is there.
+A card with a deadline expires as a denial. An approval you gave for that exact
+task still lets it run. A request that claims a scheduler label naming no door
+is refused even when it arrives during a webhook or chat turn.
+
+A scheduled job's own model turn is offered no approval-bound tool by default.
+If you switch on `llm.internal_actuation`, each such call becomes a card as well.
+A webhook delivery's model turn is never offered one.
+
+You cannot yet change a door from a card to a refusal. Webhook, API and room
+requests carry the same inbound label as your own Telegram chats, so this table
+cannot name them.

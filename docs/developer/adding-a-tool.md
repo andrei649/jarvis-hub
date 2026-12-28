@@ -96,8 +96,23 @@ Then, depending on what the tool is:
   picks its description or schema from a host setting (as `execute_code` does when session
   kernels are composed) needs its other shape pinned as well: add the settings to `VARIANTS`
   and the file to `HOST_CHOSEN_SURFACES` in that test, or it fails.
+- **What its schema costs.** The advertised tool surface is a token budget (H664).
+  `tests/test_h664_tool_offer_budget.py` measures every registered tool and fails when one
+  tool's spec costs more than 1,638 tokens at characters / 4 (the deferred-tool listing a
+  32K model is allowed), or when the tools a default posture sends a 32K local model,
+  counted the way the tool loop charges them against its context budget, take more than
+  three quarters of that budget (12,288 of 16,384 tokens; the last quarter is the system
+  prompt's and the conversation's). The owner at the HUD already takes most of that room
+  (36 tools and the tool-search bridge, about 10,900 tokens). See what a tool costs with
+  `python -m pytest tests/test_h664_tool_offer_budget.py -rP`: it prints every tool's cost,
+  heaviest first, and what each posture's offer costs against the ceiling, and a failure
+  names the tool or the posture that is over. `nerva prompt-size` does not count tool
+  schemas (it does not boot a registry). Prefer one tool with an `action` argument to a
+  family of one-verb tools.
 - **A per-agent narrowing.** An agent's `tools:` list in `agents.yaml` (names or
-  globs) narrows the posture further; it never widens it.
+  globs) narrows the posture further; it never widens it. So does the list the owner
+  gives a channel in `llm.channel_tools` (H301). Both may name `@` toolsets
+  (`docs/FLAGS.md`).
 
 ## The registration contract
 
@@ -115,8 +130,30 @@ Then, depending on what the tool is:
 | `max_result_bytes` | How much of the context window one result may take before it is spilled to a file the model can page back with `file_read` (`agents/core/tool_result_store.py`). |
 | `parallel_safe` | `False` makes every call a barrier the loop runs alone (a writer two concurrent calls could interleave on). Undeclared stays concurrent for an ungated tool and fails closed (barrier) for a gated one. |
 | `schema_overrides` | A zero-argument hook that narrows the advertised schema to what this install can do now (registered targets, rooms with a speaker). The handler still checks every call. |
-| `visible` | A zero-argument predicate (G11): when given, the tool is left out of the offer and refused at `handle` unless it answers `True`. The model bridge uses it to offer an editor's session-only MCP server to that conversation's turns only. An approved card still runs through `execute`. |
+| `visible` | A zero-argument predicate (G11): when given, the tool is left out of the offer and refused at `handle` unless it answers `True`. The model bridge uses it to offer an editor's session-only MCP server to that conversation's turns only. An approved card still runs through `execute`. It is also how a tool says "not available right now" (a backend that is not configured yet): a check that raises counts as no, and a `visible` that is not callable refuses the whole registration (H294). |
+| `replace` | Whether this registration may take over a name that is already registered (H294). Left out, a registered name is refused with `ValueError` and the standing registration is untouched. `replace=True` swaps the whole registration and is logged. See "One name, one registration" below. |
 | `classifier`, `gated_intake`, `gated_review`, `trusted_execution`, `consent_revision` | Gated-tool refinements: label a class of call on the approval card, or take over intake for a trusted tool. Read the docstring before using them; `register_tool` refuses inconsistent combinations. |
+
+**One name, one registration.** A tool name belongs to whoever registered it first on
+that server. A second `register_tool` call with the same name fails with
+`ValueError: tool name already registered: <name>` and changes nothing: the first
+handler still answers, a gated tool stays gated, and a tool hidden by its `visible`
+check stays hidden. Before H294 the second call won without a word, so one stray
+registration could turn an approval-gated tool into one that runs inline.
+
+If you hit that error:
+
+- you ran the same registrar helper twice on one server: wire it once;
+- two tools want the same name: rename one of them;
+- you do mean to swap a live tool: take the old one off first with
+  `await server.unregister_tool(name)` and register again (the MCP bridge, acquired
+  packages and extensions all work this way), or pass `replace=True`.
+
+`replace=True` must be a real `True`, not a truthy value. It replaces everything about the
+old registration (its gate, its `visible` check and its declared `risk` are not carried
+over, so declare them again), it is still refused with `RuntimeError` while a call to the
+tool is running, and it writes a warning to the log naming the tool. The built-in wiring
+never uses it.
 
 **The handler.** `async def handler(args: dict) -> dict` (a sync function runs on a
 worker thread). Return a JSON-able dict; the server wraps it as
@@ -149,7 +186,9 @@ with a scripted backend that returns a `ToolTurn` carrying your `ToolCall`, as
 
 - `nerva inspect jarvis --section tools` — is it offered, to whom, gated or not, and
   which names were withheld for that principal (`--as guest`, `--as inbound`, ...).
-- `nerva prompt-size` — what its schema costs every call.
+- `nerva prompt-size` — the fixed floor every call pays before the conversation: one
+  agent's soul plus the identity, host facts and per-turn scaffold every call shares. It
+  does not count tool schemas; the schema-cost check above does.
 - `nerva chat "use the <name> tool to ..."` with `llm.tool_loop_enabled` on, then
   `nerva tools -n 20` for the loop's trail (requested, started, result or failed).
 - `nerva approvals list` for a gated tool's pending card.

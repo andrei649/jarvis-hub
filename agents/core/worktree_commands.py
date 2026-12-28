@@ -101,8 +101,13 @@ def _row(row: dict, repo: Path) -> str:
         shown = row["path"]
     removed = " — removed" if row.get("removed") else ""
     archive = f" (scratch archived to {row['archive']})" if row.get("archive") else ""
+    planned = ""
+    if row.get("verdict") == "removable" and row.get("reason") == "scratch_only" and not row.get("removed"):
+        # H053: the preview says what --apply would keep: these files go to an archive first.
+        planned = f" — {row.get('untracked')} untracked file(s) would be archived first"
     return (f"- {shown} [{row.get('branch') or 'detached'}] age {_age(row.get('age_seconds'))}, "
-            f"{_size(row.get('size_bytes'))}: {row.get('verdict')} ({row.get('reason')}){removed}{archive}")
+            f"{_size(row.get('size_bytes'))}: {row.get('verdict')} ({row.get('reason')}){removed}{archive}"
+            f"{planned}")
 
 
 async def worktree_command(ctx: Any) -> str:

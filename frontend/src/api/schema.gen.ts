@@ -5463,6 +5463,7 @@ export interface paths {
          * @description H227 — what *agent* can do right now as *view* sees it: status, the tools its
          *     profile offers, the skills its prompt names, the MCP servers and the resolved prompt
          *     (secrets masked, 64 KB at most). Read-only; ``section`` narrows it (repeatable).
+         *     H030: a human view may name a channel, ``inbound-owner@whatsapp``.
          */
         get: operations["admin_inspector_api_admin_inspector_get"];
         put?: never;
@@ -20192,6 +20193,8 @@ export interface components {
              * @default false
              */
             preview: boolean;
+            /** Capabilities */
+            capabilities?: string[] | null;
         };
         /**
          * ExtensionInstallBody

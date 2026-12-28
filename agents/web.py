@@ -566,6 +566,20 @@ def _telegram_allowed_user_ids() -> list[int]:
     return ids
 
 
+def _log_known_compromised_releases() -> None:
+    """H500: log each unacknowledged known-compromised release installed in this interpreter,
+    at every start (each restart) until the owner acknowledges it. Offline and read-only. A
+    check that cannot run, its module failing to import included (it needs ``packaging``),
+    says so in the log and never stops the start."""
+    try:
+        from agents.core.security import dep_audit
+
+        dep_audit.log_startup_advisories()
+    except Exception as exc:
+        logging.getLogger("jarvis.security.advisories").warning(
+            "security advisory: the known-compromised release check could not run (%s)", type(exc).__name__)
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     global orch, gateway
@@ -615,6 +629,10 @@ async def lifespan(application: FastAPI):
     # sshd passwords, a container's data root not on a volume). Read-only, never blocks.
     from agents.core import host_posture
     await asyncio.to_thread(host_posture.log_startup)
+    # H500: a known-compromised release installed in this interpreter is logged at every
+    # start (each restart) until the owner acknowledges it. Offline, read-only, never blocks,
+    # even when the check itself cannot load.
+    await asyncio.to_thread(_log_known_compromised_releases)
     from agents.core import safe_mode
     if safe_mode.enabled():
         logger.warning(
@@ -951,7 +969,10 @@ async def _no_store_for_polling(request: Request, call_next):
                 response.headers[profile_endpoint.HEADER] = current
             response.headers["Cache-Control"] = "no-store"
             return response
-        if not current or expected != [current]:
+        # H510: under a Host this box does not answer to, no run ID matches. A match
+        # told a page on a rebound name whether the default profile is the one running.
+        if (not current or expected != [current]
+                or getattr(request.state, "untrusted_host", True)):
             return JSONResponse({"error": "profile_changed"}, status_code=409,
                                 headers={"Cache-Control": "no-store"})
     response = await call_next(request)
@@ -1015,11 +1036,15 @@ async def _rate_limit(request: Request, call_next):
 # with Starlette's last-added-runs-first order, it runs BEFORE the limiter and every
 # route (a refused request never touches a rate bucket) and INSIDE _security_headers
 # and _golden_signals, so the 400 still carries the headers and is counted.
-# @app.middleware("http") does not cover WebSocket scopes. Kanban's event
-# upgrade calls connection_host_accepted() and the admin guard explicitly in its router.
-# The probe paths (_PROBE_PATHS, including the unauthenticated /metrics scrape) are
-# exempt by design so a monitor reaching the box by any name keeps working; a
-# rebound page can therefore still read the golden-signal counters.
+# @app.middleware("http") does not cover WebSocket scopes. Each upgrade route (the
+# Kanban events, the Hermes runtime) calls connection_host_accepted() and the admin
+# guard explicitly in its router, before it accepts the socket.
+# H510: /healthz and /readyz (_HOST_EXEMPT_PROBES) answer any name, so a monitor that
+# polls by an unlisted one keeps working, but such a name gets the bare verdict only
+# (routers/ops.py) and never a profile match (_no_store_for_polling). /metrics is
+# refused like every other route unless JARVIS_METRICS_ALLOW_ANY_HOST opts a monitor
+# in. tests/test_h510_rebound_host_probes_and_upgrades.py holds each probe and each
+# upgrade route to this.
 _HOST_REFUSAL_LOG_FIRST = 10   # log every one of the first refusals …
 _HOST_REFUSAL_LOG_EVERY = 100  # … then one in this many, so a flood cannot fill the log
 _host_refusals = 0

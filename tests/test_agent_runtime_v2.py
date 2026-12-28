@@ -2618,7 +2618,7 @@ def test_h399_tool_rpc_records_the_parallel_safety_declaration_outside_the_offer
     with pytest.raises(ValueError):
         server.register_tool("bad", handler, parallel_safe="yes")
     # Re-registering without the declaration clears it.
-    server.register_tool("writer", handler)
+    server.register_tool("writer", handler, replace=True)
     assert server.declares_parallel_safe("writer") is None
 
 

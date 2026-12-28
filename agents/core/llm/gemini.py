@@ -280,7 +280,9 @@ class GeminiBackend(AdmittedClientMixin, LLMBackend):
             # whole hold and fail over, as on a 429.
             self.auth_pool.report_failure(binding.lease.profile_id, cooldown=exc.retry_in)
         elif is_rotatable_status(exc.response.status_code):
-            self.auth_pool.report_failure(binding.lease.profile_id)
+            # H596 — the status sets the rest: a billing refusal rests an hour.
+            self.auth_pool.report_failure(
+                binding.lease.profile_id, status=exc.response.status_code)
         else:
             return None
         if attempt + 1 >= attempts:

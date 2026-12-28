@@ -16,9 +16,9 @@
    "default": false,
    "default_varies": false,
    "section": "Admin / Security",
-   "purpose": "Agent-to-Agent (A2A, H16.2). A network surface — OFF unless enabled. Peers are allowlisted with a shared secret and sign every request; inbound tasks land in an approval inbox and never auto-execute.",
+   "purpose": "Expose the Agent-to-Agent surface (/.well-known/agent-card and POST /api/a2a/task); inbound tasks land in an approval inbox and never auto-execute.",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_A2A_KEY": {
    "aliases": [
@@ -29,7 +29,7 @@
    "default": null,
    "default_varies": false,
    "section": "Admin / Security",
-   "purpose": "Agent-to-Agent (A2A, H16.2). A network surface — OFF unless enabled. Peers are allowlisted with a shared secret and sign every request; inbound tasks land in an approval inbox and never auto-execute.",
+   "purpose": "Secret that HMAC-signs the hub's advertised A2A Agent Card; without it the card is advisory.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -42,7 +42,7 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "- JARVIS_ACP_PERMISSION_TIMEOUT: default 300 seconds (agents/cli/nerva.py cmd_acp; --permission-timeout overrides it, 1–86400). It is how long an editor has to answer one permission request. No answer is a reject of the approval card.",
+   "purpose": "Trust tier of an editor-supplied, session-only MCP server; full offers its mutating tools as approval cards",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -55,7 +55,7 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "- JARVIS_ACP_PERMISSION_TIMEOUT: default 300 seconds (agents/cli/nerva.py cmd_acp; --permission-timeout overrides it, 1–86400). It is how long an editor has to answer one permission request. No answer is a reject of the approval card.",
+   "purpose": "Seconds an ACP editor has to answer one permission request (default 300); no answer rejects the approval card.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -81,7 +81,7 @@
    "default": false,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "set 1 for owner-authorized LM Studio/Ollama lifecycle autonomy",
+   "purpose": "The Action Kernel (default off): privileged actions cross kernel.authorize, and a GRANT lets a broker task run instead of waiting in your decision inbox (money, taint and owner floors still ask).",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -122,7 +122,7 @@
    "section": "",
    "purpose": "Acknowledge a non-loopback bind the boot guard would refuse (agents/core/boot_guards.py); loopback is always allowed.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_ALLOW_INSECURE_SIGNIN": {
    "aliases": [
@@ -135,7 +135,7 @@
    "section": "",
    "purpose": "Allow owner sign-in cookies over plain HTTP on non-loopback development setups.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_ANALYTICS_MAX_EVENTS": {
    "aliases": [
@@ -185,7 +185,7 @@
    "default": true,
    "default_varies": false,
    "section": "LLM Model Tiering (fast vs heavy)",
-   "purpose": "H7.5: complexity-based escalation — light requests use the fast VRAM model, heavy ones (long context or reasoning cues) use the deep slot (DDR5 spillover). Set NERVA_AUTO_DEEP=0 to disable escalation;",
+   "purpose": "Complexity-based escalation: heavy requests (long context or reasoning cues) go to the deep model slot; 0 keeps every request on the fast model.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -198,7 +198,7 @@
    "default": null,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Acquisition captures its model once for both JSON attempts.",
+   "purpose": "Local model for governed capability generation in acquisition (unset: the active local model); captured once for both JSON attempts.",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -211,7 +211,7 @@
    "default": null,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Acquisition captures its model once for both JSON attempts.",
+   "purpose": "Local model that drafts grounded acquisition plans (unset: the active local model); captured once for both JSON attempts.",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -224,7 +224,7 @@
    "default": null,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Optional independent models on the existing local backend (H277). Blank preserves the active local model and each task's existing fallback. These model IDs do not select providers or activate the auxiliary features.",
+   "purpose": "Local model that writes the context-compression summary (unset: the active local model, then qwen3:7b).",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -237,7 +237,7 @@
    "default": null,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Optional independent models on the existing local backend (H277). Blank preserves the active local model and each task's existing fallback. These model IDs do not select providers or activate the auxiliary features.",
+   "purpose": "Local model for run_oneshot side calls such as /btw and the plugin LLM facade (unset: the active local model, then qwen3:7b).",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -250,7 +250,7 @@
    "default": null,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Optional independent models on the existing local backend (H277). Blank preserves the active local model and each task's existing fallback. These model IDs do not select providers or activate the auxiliary features.",
+   "purpose": "Local model that rewrites recall queries (unset: the active local model, then qwen3:7b).",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -263,7 +263,7 @@
    "default": null,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Optional independent models on the existing local backend (H277). Blank preserves the active local model and each task's existing fallback. These model IDs do not select providers or activate the auxiliary features.",
+   "purpose": "Local model for the background or on-demand conversation review (unset: the active local model, then google/gemma-4-31b-a4b).",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -276,7 +276,7 @@
    "default": null,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Optional independent models on the existing local backend (H277). Blank preserves the active local model and each task's existing fallback. These model IDs do not select providers or activate the auxiliary features.",
+   "purpose": "Local model that generates session titles (unset: a dedicated qwen3:7b; an unavailable model keeps the instant title).",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -289,7 +289,7 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "Local SOUL description proposal",
+   "purpose": "Local model that proposes an assistant's one-line description from its SOUL persona (unset: the active local model, then qwen3:7b); never a cloud call.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -302,7 +302,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Encrypts backups AND the pre-forget archive. If unset, one is generated under $NERVA_KEY_DIR (default ~/.config/jarvis) — outside the data root, so a stolen archive never ships its own key.",
+   "purpose": "Key that encrypts backups and the pre-forget archive (else NERVA_SECRET_KEY, else a key generated under NERVA_KEY_DIR, outside the data root).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -315,7 +315,7 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "default 68719476736 (64 GiB) uncompressed",
+   "purpose": "Archive-bomb cap: the most uncompressed bytes a backup may unpack during a verify drill or restore (default 64 GiB).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -328,7 +328,7 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Archive-bomb caps when a backup is unpacked (verify drill + restore). A backup over either cap — or over the free space on the destination, counting the files an in-place --force restore replaces — fails loudly instead of filling the disk.",
+   "purpose": "Archive-bomb cap: the most members (files and folders) a backup may hold when a verify drill or restore unpacks it (default 1000000).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -395,7 +395,7 @@
    "section": "",
    "purpose": "Permit loopback HTTP URLs for the remote browser broker during local testing.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_BUDGET_MAX_DEPTH": {
    "aliases": [
@@ -458,7 +458,7 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "- JARVIS_WRITEBACK_LIVE (agents/core/writeback.py live_rail_enabled): ON, WriteBackBroker constructs HttpWriteBackClient, so an APPROVED writeback.* or mapped create_task task performs the real Notion / GitHub / Calendar / Linear / Asana /…",
+   "purpose": "Live phone-call rail: approved calls are really dialled through Twilio or Telnyx within the interrupt budget (needs NERVA_CALL_CONFIG); off, a Null client defers them.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -523,7 +523,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Inbound pairing is ON by default: a sender the bot does not know is held until you pair them (HUD Pairing card or the t.me/<bot>?start=<token> link).",
+   "purpose": "Acknowledge an open chat bot (pairing off, no allowlist) so the hub starts anyway, with a [SECURITY] line in the boot log.",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -536,7 +536,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Inbound pairing is ON by default: a sender the bot does not know is held until you pair them (HUD Pairing card or the t.me/<bot>?start=<token> link).",
+   "purpose": "Inbound pairing (default on): a sender the bot does not know is held until you pair them; 0 admits every sender.",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -679,7 +679,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM Model Tiering (fast vs heavy)",
-   "purpose": "H7.5: complexity-based escalation — light requests use the fast VRAM model, heavy ones (long context or reasoning cues) use the deep slot (DDR5 spillover). Set NERVA_AUTO_DEEP=0 to disable escalation;",
+   "purpose": "Model name of the deep slot that heavy requests escalate to (NERVA_ROLE_DEEP_MODEL wins when set).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -694,7 +694,7 @@
    "section": "",
    "purpose": "Enable host desktop automation primitives behind the governed desktop allowlist.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_DESKTOP_ISOLATED": {
    "aliases": [
@@ -707,7 +707,7 @@
    "section": "",
    "purpose": "Run desktop operator actions inside an isolated display/VM session.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_DEVICE_ID": {
    "aliases": [
@@ -746,7 +746,7 @@
    "section": "",
    "purpose": "Disable Content-Security-Policy headers (development debugging only).",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_DRIVE_AI_DEST": {
    "aliases": [
@@ -757,7 +757,7 @@
    "default": "",
    "default_varies": false,
    "section": "Personal Drive import (PRIVATE personalization — rclone)",
-   "purpose": "override local dest (default: memory_logs/drive_ai)",
+   "purpose": "Local folder the personal Drive import writes into (default <data root>/drive_ai); keep it out of git.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -770,7 +770,7 @@
    "default": "",
    "default_varies": false,
    "section": "Personal Drive import (PRIVATE personalization — rclone)",
-   "purpose": "extra rclone flags, space-separated",
+   "purpose": "Flags the personal Drive import passes to rclone, space-separated; set, they replace the defaults --fast-list --drive-acknowledge-abuse.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -783,7 +783,7 @@
    "default": true,
    "default_varies": false,
    "section": "Personal Drive import (PRIVATE personalization — rclone)",
-   "purpose": "1 = also ingest into memory after sync (0 = sync only)",
+   "purpose": "After the Drive import a hub start runs, also index the imported files into memory (default on; 0 imports the files only).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -796,7 +796,7 @@
    "default": "copy",
    "default_varies": false,
    "section": "Personal Drive import (PRIVATE personalization — rclone)",
-   "purpose": "copy (non-destructive) | sync (mirror)",
+   "purpose": "How the personal Drive import runs rclone: copy (the default, never deletes) or sync (a mirror that deletes local files the Drive folder no longer has); any other value means copy.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -809,7 +809,7 @@
    "default": "",
    "default_varies": false,
    "section": "Personal Drive import (PRIVATE personalization — rclone)",
-   "purpose": "Fast-import an owner-configured Google Drive folder (e.g. the root \"AI\" folder) into a GITIGNORED local dir, then ingest it into memory (local-docs indexer).",
+   "purpose": "The rclone remote:folder the personal Drive import copies from (for example gdrive:AI; empty turns the import off); the Drive sign-in stays in your own rclone.conf.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -822,7 +822,7 @@
    "default": false,
    "default_varies": false,
    "section": "Personal Drive import (PRIVATE personalization — rclone)",
-   "purpose": "1 = sync at startup (fire-and-forget)",
+   "purpose": "Run the personal Drive import in the background at every hub start (default off; needs NERVA_DRIVE_AI_REMOTE and rclone on PATH).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -837,7 +837,7 @@
    "section": "",
    "purpose": "Enable end-to-end encrypted device synchronization.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_E2E_SYNC_DIR": {
    "aliases": [
@@ -900,7 +900,7 @@
    "default": false,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "H23.4 live eval fidelity gate (owner box; all opt-in). With NERVA_EVAL_LIVE=1 the companion eval gate also runs the golden suite through your real local backend and fails closed if the lane cannot run.",
+   "purpose": "Also run the golden eval suite through your real local backend in the companion eval gate; it fails closed if the lane cannot run.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -913,7 +913,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "H23.4 live eval fidelity gate (owner box; all opt-in). With NERVA_EVAL_LIVE=1 the companion eval gate also runs the golden suite through your real local backend and fails closed if the lane cannot run.",
+   "purpose": "Score floor of the live eval lane; 0.0 gates on regressions only.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -926,7 +926,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "H23.4 live eval fidelity gate (owner box; all opt-in). With NERVA_EVAL_LIVE=1 the companion eval gate also runs the golden suite through your real local backend and fails closed if the lane cannot run.",
+   "purpose": "Model id the live eval lane runs (no default on purpose: the recorded baseline is per model).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -939,7 +939,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "LM Studio; Ollama: http://127.0.0.1:11434/v1",
+   "purpose": "OpenAI-compatible base URL the live eval lane sends chat completions to (default http://127.0.0.1:1234/v1, LM Studio; Ollama is http://127.0.0.1:11434/v1).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -1017,7 +1017,7 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "OFF: register_file_tools is a no-op — no file tool exists on the ToolRPC allowlist at all.",
+   "purpose": "Largest file in bytes the file tools read or write (default 2000000, minimum 1).",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -1030,7 +1030,7 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "OFF: register_file_tools is a no-op — no file tool exists on the ToolRPC allowlist at all.",
+   "purpose": "Comma-separated absolute roots the file tools may touch (default <data root>/workspace); a root that overlaps the Workspace's company data is dropped.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -1043,7 +1043,7 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "OFF: register_file_tools is a no-op — no file tool exists on the ToolRPC allowlist at all.",
+   "purpose": "Register the file tools: file_read, file_list and file_search inside NERVA_FILE_ROOTS, plus approval-gated file_write and file_delete (default off).",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -1069,7 +1069,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "'Forget me' archives (POST /api/admin/forget). The archive is a complete copy of everything you asked to delete, so it is encrypted, kept outside the data root, and pruned. Default keeps only the newest. default: a sibling of the data root",
+   "purpose": "Folder for the encrypted 'forget me' archives and a permanent delete's session backups (default: a folder beside the data root, never inside it).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -1082,7 +1082,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "0 = keep none",
+   "purpose": "How many encrypted 'forget me' archives are kept (default 1, the newest; 0 keeps none).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -1095,9 +1095,9 @@
    "default": false,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "1 = design-partner/hardened preset (see below)",
+   "purpose": "Hardened preset for design-partner boxes (default off): forces strict egress and plugin least-privilege, keeps mutating MCP tools off, defaults guardrails to REDACT and refuses to start without NERVA_AUDIT_KEY.",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_HERMES_BRIDGE_TOKEN": {
    "aliases": [
@@ -1136,7 +1136,7 @@
    "section": "Governance & hardening (all default OFF; ADV-117)",
    "purpose": "Optional pinned Hermes runtime; provision with python scripts/hermes_runtime.py install. Admin runtime control additionally requires the enabled/bound Action Kernel.",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_HERMES_GENERATION": {
    "aliases": [
@@ -1175,7 +1175,7 @@
    "section": "",
    "purpose": "Enable owner-approved lifecycle event hooks (tool.before, turn.after, etc.).",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_HOOKS_MAX_TIMEOUT_S": {
    "aliases": [
@@ -1277,7 +1277,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Encrypts backups AND the pre-forget archive. If unset, one is generated under $NERVA_KEY_DIR (default ~/.config/jarvis) — outside the data root, so a stolen archive never ships its own key.",
+   "purpose": "Directory for generated keys such as the backup key and the Workspace audit key; keep it outside the data root (default ~/.config/jarvis).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -1461,7 +1461,7 @@
    "section": "",
    "purpose": "Secret and PII redaction mode applied to emitted log lines.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_LSP": {
    "aliases": [
@@ -1474,7 +1474,7 @@
    "section": "",
    "purpose": "Enable Language Server Protocol post-edit diagnostics on governed file writes.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_LSP_DISABLED": {
    "aliases": [
@@ -1526,7 +1526,7 @@
    "section": "",
    "purpose": "Require OS sandbox isolation before spawning any language server.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_LSP_TIMEOUT_SECONDS": {
    "aliases": [
@@ -1602,7 +1602,7 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "off (web.py lifespan → MCPManager.start)",
+   "purpose": "Every saved MCP server is connected in the background at boot, in parallel (4 at a time, 30 s each); the reconnect supervisor runs either way",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -1615,7 +1615,7 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "- JARVIS_MCP_HTTP_CLIENT: ON, MCPServer.connect() speaks Streamable HTTP for transport: streamable-http configs and the tool-call contract widens to stdio + streamable-http via client.active_tool_call_contract() (re-read per call, so unsett…",
+   "purpose": "Let MCP servers configured with transport streamable-http connect over HTTP (default off: connect refuses them); unsetting it revokes a saved HTTP server at its next call.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -1630,7 +1630,7 @@
    "section": "",
    "purpose": "Allow governed execution of mutating tools exposed by connected MCP servers.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_MCP_ROUTE_TOOLS": {
    "aliases": [
@@ -1643,7 +1643,7 @@
    "section": "",
    "purpose": "Expose allowlisted Nerva HTTP routes as internal MCP tools.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_MCP_SAMPLING_DAILY_TOKENS": {
    "aliases": [
@@ -1654,7 +1654,7 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "20000 (mcp/host_requests.py DAILY_TOKENS_ENV)",
+   "purpose": "The daily allowance for completions MCP servers request (only servers whose sampling is ask or auto)",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -1667,7 +1667,7 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "- JARVIS_MCP_HTTP_CLIENT: ON, MCPServer.connect() speaks Streamable HTTP for transport: streamable-http configs and the tool-call contract widens to stdio + streamable-http via client.active_tool_call_contract() (re-read per call, so unsett…",
+   "purpose": "Comma-separated host variable names stdio MCP servers may keep inheriting on top of the allow-list; a listed name passes through even if it looks like a credential",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -1680,7 +1680,7 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "- JARVIS_MCP_HTTP_CLIENT: ON, MCPServer.connect() speaks Streamable HTTP for transport: streamable-http configs and the tool-call contract widens to stdio + streamable-http via client.active_tool_call_contract() (re-read per call, so unsett…",
+   "purpose": "Hand stdio MCP servers only a baseline of host variables (plus NERVA_MCP_STDIO_ALLOWED_ENV and the server's own env), never the hub's API keys, tokens or proxies (default on; 0 hands them the full environment).",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -1734,7 +1734,7 @@
    "section": "",
    "purpose": "Enable the governed Media Director capability facade.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_MEDIA_DRIVERS": {
    "aliases": [
@@ -1812,7 +1812,7 @@
    "section": "",
    "purpose": "Allow Prometheus /metrics scrapes with an unlisted Host header (off by default).",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_MIC_MUTED": {
    "aliases": [
@@ -1888,7 +1888,7 @@
    "default": null,
    "default_varies": false,
    "section": "Vision (VLM) ─ default OFF",
-   "purpose": "Nous account authentication. Login alone does not select a vision provider or model. Set a registered public OAuth client ID; no Nerva client registration is assumed.",
+   "purpose": "Registered public OAuth client ID for Nous account login (nerva auth nous login); no Nerva client registration is assumed.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -1901,7 +1901,7 @@
    "default": null,
    "default_varies": false,
    "section": "Vision (VLM) ─ default OFF",
-   "purpose": "The account owns its inference endpoint; this is an explicit account override.",
+   "purpose": "Nous inference address that replaces the one your Nous account names (an invalid URL is refused as a configuration error).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -1914,7 +1914,7 @@
    "default": null,
    "default_varies": false,
    "section": "Vision (VLM) ─ default OFF",
-   "purpose": "Nous account authentication. Login alone does not select a vision provider or model. Set a registered public OAuth client ID; no Nerva client registration is assumed.",
+   "purpose": "Nous Portal address for account login (default https://portal.nousresearch.com).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -1942,7 +1942,7 @@
    "section": "Oracle GitHub watcher (dev/dogfooding — OFF by default)",
    "purpose": "The Oracle bridge can poll a GitHub repo every 30s to auto-pull + test commits from parallel agent sessions. OFF by default — a privacy-first local app should not make unsolicited outbound calls. Set to 1 to enable on a dev box;",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_OS_ALLOW_HARDLINKS": {
    "aliases": [
@@ -1953,9 +1953,9 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
+   "purpose": "Index vault files that have more than one hard link in the /os interface (off by default; useful for folders synced by Google Drive).",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_OS_INBOX_SUBDIR": {
    "aliases": [
@@ -1966,7 +1966,7 @@
    "default": "",
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
+   "purpose": "Vault folder that receives notes captured in the /os interface (wins over NERVA_OS_VAULT_INBOX; default '08 Inbox').",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -1979,7 +1979,7 @@
    "default": "",
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
+   "purpose": "SQLite file of the /os vault index (in the hub, default <data root>/vault_os_index.sqlite).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -1992,7 +1992,7 @@
    "default": false,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
+   "purpose": "Hide the vault's and the checkout's absolute paths in /os answers (only a folder name is shown).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -2005,7 +2005,7 @@
    "default": false,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
+   "purpose": "Read project records from the vault's compact project index in the /os interface (default off).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -2018,7 +2018,7 @@
    "default": "",
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
+   "purpose": "Vault-relative path of the compact project index (default Projects/index.json).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -2031,7 +2031,7 @@
    "default": "",
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
+   "purpose": "Schema id the vault's project index must declare (default project-index/v1).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -2044,7 +2044,7 @@
    "default": "",
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
+   "purpose": "Vault-relative folder of the project register notes (default Projects/Register).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -2070,7 +2070,7 @@
    "default": "",
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
+   "purpose": "Semicolon-separated vault-relative folders the /os index leaves out.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -2096,7 +2096,7 @@
    "default": "",
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
+   "purpose": "Semicolon-separated vault-relative folders the /os index is limited to (empty: the whole vault).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -2109,7 +2109,7 @@
    "default": "",
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
+   "purpose": "Vault-relative path of an optional JSON map that places notes in /os galaxy zones; it must declare NERVA_OS_VAULT_MAP_SCHEMA.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -2122,7 +2122,7 @@
    "default": "",
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
+   "purpose": "Schema id the /os vault map must declare; a map with any other schema is refused.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -2135,7 +2135,7 @@
    "default": "",
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional local Obsidian integration. Use absolute paths in the ignored .env. Scope lists use semicolon-separated paths relative to the vault.",
+   "purpose": "Obsidian or Markdown vault the /os interface indexes (unset: auto-detected); setting it also counts as a configured second-brain source.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -2150,7 +2150,7 @@
    "section": "",
    "purpose": "Master switch for opt-in passive clipboard/context capture into the Capture Inbox.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_PERMISSION_LEDGER": {
    "aliases": [
@@ -2241,7 +2241,7 @@
    "section": "",
    "purpose": "Enforce per-agent plugin permission allowlists before plugin gather calls.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_PORT": {
    "aliases": [
@@ -2291,7 +2291,7 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "Package installation does not select a model or call a provider. The package-status field selects_model: false describes that installation operation.",
+   "purpose": "Signed model-provider package installation (default off): on, the owner may stage, review, promote or revoke a signed provider package (promotion also needs the Action Kernel); off, every lifecycle call is refused.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -2330,9 +2330,9 @@
    "default": false,
    "default_varies": false,
    "section": "Admin / Security",
-   "purpose": "Skills supply chain (H12.12, anti-ClawHub). Installs are always zip-slip-safe; these add opt-in enforcement on top of the metadata the HUD already surfaces: - NERVA_REQUIRE_REVIEWED_SKILLS=1 → only marketplace skills moderated to 'approved'…",
+   "purpose": "Install only marketplace skills moderated to 'approved' (publish, then pending, then your approval).",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_REQUIRE_SIGNED_SKILLS": {
    "aliases": [
@@ -2343,9 +2343,9 @@
    "default": false,
    "default_varies": false,
    "section": "Admin / Security",
-   "purpose": "Skills supply chain (H12.12, anti-ClawHub). Installs are always zip-slip-safe; these add opt-in enforcement on top of the metadata the HUD already surfaces: - NERVA_REQUIRE_REVIEWED_SKILLS=1 → only marketplace skills moderated to 'approved'…",
+   "purpose": "Refuse installing or loading an unsigned or tampered skill package; without NERVA_SKILL_SIGNING_KEY the gate fails closed.",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_RESTART_PREDECESSOR_WAIT_SECONDS": {
    "aliases": [
@@ -2356,7 +2356,7 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "NERVA_SERVICE_WRAPPER=nssm is set by install-service.ps1; only that value is read.",
+   "purpose": "Seconds a self-restart's successor waits for the old hub process to exit in an interactive Windows session (default 60).",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -2423,7 +2423,7 @@
    "section": "",
    "purpose": "Configured LAN peer endpoints participating in shared rooms.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_ROOM_PEERS_ALLOW_HTTP": {
    "aliases": [
@@ -2436,7 +2436,7 @@
    "section": "",
    "purpose": "Allow plain HTTP transport to trusted LAN room peers.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_ROOT_PATH": {
    "aliases": [
@@ -2566,7 +2566,7 @@
    "section": "",
    "purpose": "Safe mode (H275/H490): the hub starts with owner jobs and loosened settings left out.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_SCANNER_EXTRA_PATTERNS": {
    "aliases": [
@@ -2668,7 +2668,7 @@
    "default": null,
    "default_varies": false,
    "section": "Admin / Security",
-   "purpose": "Skills supply chain (H12.12, anti-ClawHub). Installs are always zip-slip-safe; these add opt-in enforcement on top of the metadata the HUD already surfaces: - NERVA_REQUIRE_REVIEWED_SKILLS=1 → only marketplace skills moderated to 'approved'…",
+   "purpose": "HMAC key for skill package signatures (without it a signature is a plain content hash); keep it off the published machine.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -2681,9 +2681,9 @@
    "default": null,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Optional smart guardian for terminal_run tasks only (default OFF). Requires the dedicated approval judge above and the existing signed task authority. APPROVE permits one exact operation; DENY/ESCALATE keep the owner decision card.",
+   "purpose": "Smart guardian for terminal_run tasks (default off): the approval judge may approve one exact operation; DENY or ESCALATE keeps the owner's card.",
    "required_when": "",
-   "doc": ".env.example"
+   "doc": ".env.example, docs/FLAGS.md"
   },
   "NERVA_SMART_APPROVAL_DENY": {
    "aliases": [
@@ -2694,7 +2694,7 @@
    "default": null,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Optional smart guardian for terminal_run tasks only (default OFF). Requires the dedicated approval judge above and the existing signed task authority. APPROVE permits one exact operation; DENY/ESCALATE keep the owner decision card.",
+   "purpose": "JSON list of terminal command globs that are always denied, even with smart approvals off; a malformed list refuses execution.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -2707,7 +2707,7 @@
    "default": null,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Optional smart guardian for terminal_run tasks only (default OFF). Requires the dedicated approval judge above and the existing signed task authority. APPROVE permits one exact operation; DENY/ESCALATE keep the owner decision card.",
+   "purpose": "Owner-written review rules (free text, at most 4 KB) added to the smart guardian's prompt as trusted rules; never supplied by a task or a model.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -2733,7 +2733,7 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "- JARVIS_WRITEBACK_LIVE (agents/core/writeback.py live_rail_enabled): ON, WriteBackBroker constructs HttpWriteBackClient, so an APPROVED writeback.* or mapped create_task task performs the real Notion / GitHub / Calendar / Linear / Asana /…",
+   "purpose": "Live social rail: approved posts, replies and DMs on X are really sent (needs the x_api_token secret); off, a Null client defers them.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -2761,7 +2761,7 @@
    "section": "",
    "purpose": "Strict egress (default on): outbound calls are limited to the egress allow-list; NERVA_HARDENED forces it on.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_STRICT_LOCAL": {
    "aliases": [
@@ -2774,7 +2774,7 @@
    "section": "",
    "purpose": "Keep model calls on local backends: a cloud model or judge is refused while it is on.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_STRICT_MODELS": {
    "aliases": [
@@ -2787,7 +2787,7 @@
    "section": "",
    "purpose": "Refuse a model outside an agent's approved_models (default on; 0 only logs the violation).",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_STT_BEAM_SIZE": {
    "aliases": [
@@ -2889,7 +2889,7 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "OFF: the local-host inventory row is absent and LocalHostTransport is not constructed — the refusal is the byte-identical local_transport_not_implemented.",
+   "purpose": "Make the local host a terminal_run target: argv-only, working directory jailed to NERVA_TERMINAL_LOCAL_ROOTS, output capped, killed on timeout (default off).",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -2902,7 +2902,7 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "OFF: the local-host inventory row is absent and LocalHostTransport is not constructed — the refusal is the byte-identical local_transport_not_implemented.",
+   "purpose": "Directories the local-host terminal target may use as its working directory (default <data root>/workspace); absolute paths in an approved command are not jailed.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -2915,7 +2915,7 @@
    "default": false,
    "default_varies": false,
    "section": "",
-   "purpose": "off (checked in the terminal_run tool handler)",
+   "purpose": "Arms the gated terminal_run tool: after an approval, a command runs on a docker target, on the local host when NERVA_TERMINAL_LOCAL_HOST is on, or on an SSH target when NERVA_TERMINAL_SSH_HOST is on; the local host and SSH also need the Action Kernel (default off).",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -2928,7 +2928,7 @@
    "default": "(computed)",
    "default_varies": false,
    "section": "",
-   "purpose": "OFF: the local-host inventory row is absent and LocalHostTransport is not constructed — the refusal is the byte-identical local_transport_not_implemented.",
+   "purpose": "Default timeout in seconds of a terminal_run command on the local host or an SSH target (60, capped at 600).",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -3032,7 +3032,7 @@
    "default": 3,
    "default_varies": false,
    "section": "",
-   "purpose": "3",
+   "purpose": "How many starts of an unverified update serve.py allows before it rolls the checkout back without the new code.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -3045,7 +3045,7 @@
    "default": 180,
    "default_varies": false,
    "section": "",
-   "purpose": "180 (minimum 10)",
+   "purpose": "How long the restarted hub waits for its own /readyz, the target commit and the target version before it rolls the update back.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -3084,7 +3084,7 @@
    "default": false,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Video understanding is separate from video generation and inbound attachments. Gemini uses inline_data with the declared container MIME; Matroska is refused. Its serialized request must be below 20,000,000 bytes, including prompt/base64.",
+   "purpose": "Register the video_analyze tool (default off): each run needs owner approval and signed task mediation (NERVA_TASK_MEDIATION=enforce); remote video models also need role opt-in, per-call allow_remote and the Video analysis consent.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3110,7 +3110,7 @@
    "default": null,
    "default_varies": false,
    "section": "Video generation (the video_generate tool; adopted from Hermes, docs/hermes/ADOPT_LANE.md)",
-   "purpose": "Off until a provider's key is set AND the provider is chosen. Choose it in the HUD (Console → Start → Integrations → \"use for videos\", with a consent card) or here. Every video is still one approval card that shows its upper-bound cost.",
+   "purpose": "Video provider of the video_generate tool (for example fal), normally set by the HUD's consented choice; off until chosen and its key is set.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3123,7 +3123,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "H613 voice command providers (owner box; opt-in). With NERVA_VOICE_COMMANDS=1 the TTS/STT command a human approved in Console -> Admin -> Settings -> Voice -> Command providers may run (argv only, never a shell).",
+   "purpose": "Let the TTS/STT command provider a human approved under Settings, Voice, Command providers run (argv only, never a shell).",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -3136,7 +3136,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "H613 voice command providers (owner box; opt-in). With NERVA_VOICE_COMMANDS=1 the TTS/STT command a human approved in Console -> Admin -> Settings -> Voice -> Command providers may run (argv only, never a shell).",
+   "purpose": "Timeout in seconds for an approved voice command provider, clamped to 1-600 (defaults: 30 s TTS, 120 s STT).",
    "required_when": "",
    "doc": ".env.example, docs/FLAGS.md"
   },
@@ -3190,7 +3190,7 @@
    "section": "",
    "purpose": "Preferred web search provider ('searxng', 'tavily', 'brave', 'ddg').",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_WEB_BLOCKED_DOMAINS": {
    "aliases": [
@@ -3203,7 +3203,7 @@
    "section": "",
    "purpose": "Comma-separated domains excluded from web search and page extraction.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_WEB_PROVIDER_TIER": {
    "aliases": [
@@ -3216,7 +3216,7 @@
    "section": "",
    "purpose": "Allowed cost/privacy tier for web search backends ('local', 'free', 'paid').",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_WEB_RESCUE": {
    "aliases": [
@@ -3229,7 +3229,7 @@
    "section": "",
    "purpose": "Fallback web extraction rescue mode when primary reader parsing fails.",
    "required_when": "",
-   "doc": "scripts/gen_env_registry.py"
+   "doc": "docs/FLAGS.md"
   },
   "NERVA_WORKFLOW_PERSIST": {
    "aliases": [
@@ -3253,7 +3253,7 @@
    "default": null,
    "default_varies": false,
    "section": "",
-   "purpose": "- JARVIS_WRITEBACK_LIVE (agents/core/writeback.py live_rail_enabled): ON, WriteBackBroker constructs HttpWriteBackClient, so an APPROVED writeback.* or mapped create_task task performs the real Notion / GitHub / Calendar / Linear / Asana /…",
+   "purpose": "Live write-back rail: an approved writeback.* task really writes to Notion, GitHub, Calendar and the other connectors; off, a Null client defers it.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
@@ -3264,7 +3264,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "ai-gateway (Vercel)",
+   "purpose": "Cloud model provider key read by the Hermes provider profile ai-gateway (Vercel AI Gateway); such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3275,7 +3275,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "alibaba-coding-plan (and -cn)",
+   "purpose": "Cloud model provider key read by the Hermes provider profiles alibaba-coding-plan, alibaba-coding-plan-cn; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3286,7 +3286,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "alibaba-coding-plan-cn",
+   "purpose": "Cloud model provider key read by the Hermes provider profile alibaba-coding-plan-cn; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3297,7 +3297,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "alibaba-token-plan (and -cn)",
+   "purpose": "Cloud model provider key read by the Hermes provider profiles alibaba-token-plan, alibaba-token-plan-cn; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3308,7 +3308,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "alibaba-token-plan-cn",
+   "purpose": "Cloud model provider key read by the Hermes provider profile alibaba-token-plan-cn; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3319,7 +3319,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "Tiered routing (S0.1): heavy agents (Vision, Steve) → Claude API, light agents → local 7B Claude API for heavy reasoning agents (0 VRAM), falls back to Gemini/cloud if missing",
+   "purpose": "Anthropic API key: Claude for heavy agents in the hybrid router (unset, they fall back) and the Anthropic provider profile.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3330,7 +3330,7 @@
    "default": null,
    "default_varies": false,
    "section": "LAN Bridges",
-   "purpose": "URLs for local bridge services on your network",
+   "purpose": "Address of the Apple Health bridge on your LAN that the health plugin reads.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3341,7 +3341,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "arcee",
+   "purpose": "Cloud model provider key read by the Hermes provider profile arcee (Arcee AI); such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3352,7 +3352,7 @@
    "default": null,
    "default_varies": false,
    "section": "Web search (the model's web_search / web_extract tools, and research tasks)",
-   "purpose": "Optional search backends adopted from Hermes Agent (docs/hermes/ADOPT_LANE.md); each is off until its key is set. Brave's free tier allows 2,000 queries a month.",
+   "purpose": "Brave Search API key: adds Brave as a web search backend adopted from Hermes (free tier 2,000 queries a month); off until set.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3363,7 +3363,7 @@
    "default": null,
    "default_varies": false,
    "section": "Dev agent / Superpowers privacy opt-outs",
-   "purpose": "These are for local coding-agent harnesses (Claude Code, Codex/OpenCode, etc.), not Jarvis runtime behavior. Keep them true by default on privacy-sensitive machines when using external agent methodology plugins.",
+   "purpose": "Stops Claude Code's non-essential traffic when it runs here as a local coding agent; the hub does not read it.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3374,7 +3374,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "commandcode",
+   "purpose": "Cloud model provider key read by the Hermes provider profile commandcode; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3385,7 +3385,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "alibaba, alibaba-cn (and a fallback for the coding plans)",
+   "purpose": "Cloud model provider key read by the Hermes provider profiles alibaba (Alibaba Cloud DashScope), alibaba-cn, alibaba-coding-plan, alibaba-coding-plan-cn; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3396,7 +3396,7 @@
    "default": null,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Auto is opt-in: the image composer tries OpenRouter's dedicated :free vision model, then a logged-in Nous account, then DeepInfra's served vision catalog. It has no selected main conversation route today, so that candidate is absent.",
+   "purpose": "DeepInfra API key for its vision role, video generation and provider profile; the ambient key is sent only to https://api.deepinfra.com.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3407,7 +3407,7 @@
    "default": null,
    "default_varies": false,
    "section": "Model roles (H277) ─ separate models for separate jobs",
-   "purpose": "Auto is opt-in: the image composer tries OpenRouter's dedicated :free vision model, then a logged-in Nous account, then DeepInfra's served vision catalog. It has no selected main conversation route today, so that candidate is absent.",
+   "purpose": "Custom DeepInfra API address; a vision role on it needs NERVA_ROLE_VISION_KEY (the ambient DeepInfra key is not sent there).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3418,7 +3418,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "deepseek",
+   "purpose": "Cloud model provider key read by the Hermes provider profile deepseek; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3429,7 +3429,7 @@
    "default": null,
    "default_varies": false,
    "section": "Dev agent / Superpowers privacy opt-outs",
-   "purpose": "These are for local coding-agent harnesses (Claude Code, Codex/OpenCode, etc.), not Jarvis runtime behavior. Keep them true by default on privacy-sensitive machines when using external agent methodology plugins.",
+   "purpose": "Generic telemetry opt-out honoured by local coding-agent harnesses; the hub does not read it.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3440,7 +3440,7 @@
    "default": null,
    "default_varies": false,
    "section": "Recall Embeddings (long-term memory)",
-   "purpose": "H8.4 — Recommended quality model: mxbai-embed-large Load \"mxbai-embed-large\" in LM Studio (Models tab) for best retrieval quality. It uses the same /v1/embeddings interface as the default nomic model.",
+   "purpose": "Engine that turns text into recall vectors: lmstudio (the default; LM Studio /v1/embeddings at EMBED_BASE_URL) or ollama (a dedicated Ollama embedding model).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3451,7 +3451,7 @@
    "default": null,
    "default_varies": false,
    "section": "Recall Embeddings (long-term memory)",
-   "purpose": "Recommended quality model (H8.4): mxbai-embed-large loaded in LM Studio",
+   "purpose": "Address of the embedding server for recall (default http://localhost:1234, LM Studio).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3473,7 +3473,7 @@
    "default": null,
    "default_varies": false,
    "section": "Recall Embeddings (long-term memory)",
-   "purpose": "Recommended quality model (H8.4): mxbai-embed-large loaded in LM Studio",
+   "purpose": "Embedding model that turns text into recall vectors (keep its output at 768 dimensions or set VECTOR_DIMENSION).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3484,7 +3484,7 @@
    "default": null,
    "default_varies": false,
    "section": "Web search (the model's web_search / web_extract tools, and research tasks)",
-   "purpose": "Optional search backends adopted from Hermes Agent (docs/hermes/ADOPT_LANE.md); each is off until its key is set. Brave's free tier allows 2,000 queries a month.",
+   "purpose": "Exa API key: adds Exa as a web search backend adopted from Hermes; off until set.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3495,7 +3495,7 @@
    "default": null,
    "default_varies": false,
    "section": "Video generation (the video_generate tool; adopted from Hermes, docs/hermes/ADOPT_LANE.md)",
-   "purpose": "Off until a provider's key is set AND the provider is chosen. Choose it in the HUD (Console → Start → Integrations → \"use for videos\", with a consent card) or here. Every video is still one approval card that shows its upper-bound cost.",
+   "purpose": "FAL API key for the video_generate tool, used once FAL is the chosen video provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3506,7 +3506,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "fireworks",
+   "purpose": "Cloud model provider key read by the Hermes provider profile fireworks; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3528,7 +3528,7 @@
    "default": null,
    "default_varies": false,
    "section": "Google APIs",
-   "purpose": "OAuth 2.0 access tokens for Google services (auto-refreshed if GOOGLE_CLIENT_* are set)",
+   "purpose": "OAuth 2.0 access token for Gmail (refreshed automatically when GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are set).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3539,7 +3539,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "gmi",
+   "purpose": "Cloud model provider key read by the Hermes provider profile gmi; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3550,7 +3550,7 @@
    "default": null,
    "default_varies": false,
    "section": "Google APIs",
-   "purpose": "OAuth 2.0 access tokens for Google services (auto-refreshed if GOOGLE_CLIENT_* are set)",
+   "purpose": "OAuth 2.0 access token for Google Calendar (refreshed automatically when GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are set).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3561,7 +3561,7 @@
    "default": null,
    "default_varies": false,
    "section": "Google APIs",
-   "purpose": "OAuth 2.0 credentials (create project at https://console.cloud.google.com/apis/credentials)",
+   "purpose": "OAuth 2.0 client ID of your Google Cloud project, used to authorize and refresh Gmail and Calendar access.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3572,7 +3572,7 @@
    "default": null,
    "default_varies": false,
    "section": "Google APIs",
-   "purpose": "OAuth 2.0 credentials (create project at https://console.cloud.google.com/apis/credentials)",
+   "purpose": "OAuth 2.0 client secret of your Google Cloud project, paired with GOOGLE_CLIENT_ID.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3583,7 +3583,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "huggingface",
+   "purpose": "Cloud model provider key read by the Hermes provider profile huggingface; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3594,7 +3594,7 @@
    "default": null,
    "default_varies": false,
    "section": "LAN Bridges",
-   "purpose": "URLs for local bridge services on your network",
+   "purpose": "API token for the Homebridge server at HOMEBRIDGE_URL.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3605,7 +3605,7 @@
    "default": null,
    "default_varies": false,
    "section": "LAN Bridges",
-   "purpose": "URLs for local bridge services on your network",
+   "purpose": "Address of the Homebridge server on your LAN that the home-control plugin talks to.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3616,7 +3616,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "kilocode",
+   "purpose": "Cloud model provider key read by the Hermes provider profile kilocode (Kilo Code); such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3627,7 +3627,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "kimi-coding (also KIMI_CODING_API_KEY)",
+   "purpose": "Cloud model provider key read by the Hermes provider profile kimi-coding (Kimi Moonshot); such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3638,7 +3638,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "kimi-coding-cn",
+   "purpose": "Cloud model provider key read by the Hermes provider profile kimi-coding-cn (Kimi Moonshot, China); such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3649,7 +3649,7 @@
    "default": null,
    "default_varies": false,
    "section": "Knowledge Graph (Neo4j — optional)",
-   "purpose": "Set KNOWLEDGE_GRAPH_BACKEND=neo4j to use Neo4j, or \"memory\" for in-memory fallback.",
+   "purpose": "Knowledge graph store: memory (in-process, the default) or neo4j (the server at NEO4J_URL).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3671,7 +3671,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "nebius-token-factory (also NEBIUS_TOKEN_FACTORY_API_KEY)",
+   "purpose": "Cloud model provider key read by the Hermes provider profile nebius-token-factory; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3682,7 +3682,7 @@
    "default": null,
    "default_varies": false,
    "section": "Knowledge Graph (Neo4j — optional)",
-   "purpose": "Set KNOWLEDGE_GRAPH_BACKEND=neo4j to use Neo4j, or \"memory\" for in-memory fallback.",
+   "purpose": "Password of the Neo4j user NEO4J_USER for the knowledge graph.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3693,7 +3693,7 @@
    "default": null,
    "default_varies": false,
    "section": "Knowledge Graph (Neo4j — optional)",
-   "purpose": "Set KNOWLEDGE_GRAPH_BACKEND=neo4j to use Neo4j, or \"memory\" for in-memory fallback.",
+   "purpose": "Address of the Neo4j server the knowledge graph uses when KNOWLEDGE_GRAPH_BACKEND=neo4j (point it at a database Nerva owns).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3704,7 +3704,7 @@
    "default": null,
    "default_varies": false,
    "section": "Knowledge Graph (Neo4j — optional)",
-   "purpose": "Set KNOWLEDGE_GRAPH_BACKEND=neo4j to use Neo4j, or \"memory\" for in-memory fallback.",
+   "purpose": "User name the knowledge graph signs in to Neo4j with.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3715,7 +3715,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "purpose": "Path of the AI knowledge-base FTS5 database the second-brain search reads read-only.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3726,7 +3726,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "purpose": "Start the local memory copilot when it is not running (only for the URL http://127.0.0.1:8765 or localhost:8765).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3737,7 +3737,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional external generators. The hub maintains its own incremental index independently.",
+   "purpose": "Rebuild the verified vault full-text database with the external builder when the vault changes (default off).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3748,7 +3748,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "purpose": "Path to the memory_copilot_server.py that autostart launches (default: next to NERVA_SECOND_BRAIN_MCP_SCRIPT).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3759,7 +3759,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "purpose": "Service name the memory copilot must report on /api/health before the hub counts it as connected.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3770,7 +3770,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "purpose": "Bearer token for the local memory copilot; when set, the copilot must report that it enforces auth.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3781,7 +3781,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "purpose": "Loopback address (http://127.0.0.1:<port>) of the local read-only memory copilot; any other address is refused.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3803,7 +3803,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "purpose": "Path to the local memory_mcp_server.py the second-brain search runs (any other file name is refused).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3814,7 +3814,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "purpose": "Python interpreter for the second-brain scripts and the vault index builder (default: the hub's own).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3825,7 +3825,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional external generators. The hub maintains its own incremental index independently.",
+   "purpose": "Setting name through which the external vault builder receives the vault root (default VAULT_ROOT).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3836,7 +3836,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional external generators. The hub maintains its own incremental index independently.",
+   "purpose": "Semicolon-separated vault-relative folders the vault index watches as the external builder's sources.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3847,7 +3847,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional external generators. The hub maintains its own incremental index independently.",
+   "purpose": "Path to the external builder that writes the verified vault full-text database (nothing is built without it).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3858,7 +3858,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Local read-only memory search. Credentials belong only in the ignored .env.",
+   "purpose": "Path of an external vault full-text database; the hub only reports it as configured and never searches it.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3869,7 +3869,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional external generators. The hub maintains its own incremental index independently.",
+   "purpose": "Node.js executable that runs NERVA_VAULT_PROJECTS_SCRIPT before a vault index build.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3880,7 +3880,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Optional external generators. The hub maintains its own incremental index independently.",
+   "purpose": "Path to the external project-index generator run with NERVA_VAULT_NODE before a vault index build.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3891,7 +3891,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "novita",
+   "purpose": "Cloud model provider key read by the Hermes provider profile novita; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3902,7 +3902,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "nvidia",
+   "purpose": "Cloud model provider key read by the Hermes provider profile nvidia; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3913,7 +3913,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "ollama-cloud",
+   "purpose": "Cloud model provider key read by the Hermes provider profile ollama-cloud (Ollama Cloud); such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3924,7 +3924,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "Tiered routing (S0.1): heavy agents (Vision, Steve) → Claude API, light agents → local 7B Claude API for heavy reasoning agents (0 VRAM), falls back to Gemini/cloud if missing",
+   "purpose": "OpenAI API key for the OpenAI provider profiles and the hybrid router's OpenAI Responses route.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3935,7 +3935,7 @@
    "default": null,
    "default_varies": false,
    "section": "Web search (the model's web_search / web_extract tools, and research tasks)",
-   "purpose": "Optional search backends adopted from Hermes Agent (docs/hermes/ADOPT_LANE.md); each is off until its key is set. Brave's free tier allows 2,000 queries a month.",
+   "purpose": "Parallel API key: adds Parallel as a web search backend adopted from Hermes; off until set.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3946,7 +3946,7 @@
    "default": null,
    "default_varies": false,
    "section": "Search memory (optional)",
-   "purpose": "Used when memory.vector_backend is \"environment\". Choose memory (temporary), sqlite (stores indexed text and vectors in this profile), off, or qdrant (separate service). Restart after changes. Switching does not move or erase data.",
+   "purpose": "Address of the Qdrant service used when the vector backend is qdrant (default http://localhost:6333).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3957,7 +3957,7 @@
    "default": null,
    "default_varies": false,
    "section": "Web search (the model's web_search / web_extract tools, and research tasks)",
-   "purpose": "Nothing is required: with both empty the search falls back to DuckDuckGo's HTML endpoint, which needs the optional `beautifulsoup4` package (requirements-beta.txt) — without it the tool answers websearch_unavailable, never a fake \"nothing f…",
+   "purpose": "Address of a SearXNG instance for web search (self-hosted keeps queries on the LAN).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3968,7 +3968,7 @@
    "default": null,
    "default_varies": false,
    "section": "Spotify",
-   "purpose": "Spotify Developer app credentials + OAuth tokens",
+   "purpose": "Spotify OAuth access token (else the one stored by the Spotify sign-in).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3979,7 +3979,7 @@
    "default": null,
    "default_varies": false,
    "section": "Spotify",
-   "purpose": "Spotify Developer app credentials + OAuth tokens",
+   "purpose": "Client ID of your Spotify Developer app.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -3990,7 +3990,7 @@
    "default": null,
    "default_varies": false,
    "section": "Spotify",
-   "purpose": "Spotify Developer app credentials + OAuth tokens",
+   "purpose": "Client secret of your Spotify Developer app.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -4001,7 +4001,7 @@
    "default": null,
    "default_varies": false,
    "section": "Spotify",
-   "purpose": "Spotify Developer app credentials + OAuth tokens",
+   "purpose": "Spotify OAuth refresh token that renews the access token (else the stored one).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -4012,7 +4012,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "stepfun",
+   "purpose": "Cloud model provider key read by the Hermes provider profile stepfun (StepFun); such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -4023,7 +4023,7 @@
    "default": null,
    "default_varies": false,
    "section": "Dev agent / Superpowers privacy opt-outs",
-   "purpose": "These are for local coding-agent harnesses (Claude Code, Codex/OpenCode, etc.), not Jarvis runtime behavior. Keep them true by default on privacy-sensitive machines when using external agent methodology plugins.",
+   "purpose": "Turns off telemetry of the Superpowers methodology plugin in local coding-agent harnesses; the hub does not read it.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -4034,7 +4034,7 @@
    "default": null,
    "default_varies": false,
    "section": "Web search (the model's web_search / web_extract tools, and research tasks)",
-   "purpose": "Nothing is required: with both empty the search falls back to DuckDuckGo's HTML endpoint, which needs the optional `beautifulsoup4` package (requirements-beta.txt) — without it the tool answers websearch_unavailable, never a fake \"nothing f…",
+   "purpose": "Tavily API key: web search through Tavily instead of the DuckDuckGo fallback.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -4045,7 +4045,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Group gating (Hermes absorption 0.4). In a group the bot answers only when it is @mentioned or replied to (TELEGRAM_GROUP_REQUIRE_MENTION=1, the default).",
+   "purpose": "Groups the Telegram bot answers in: comma-separated chat ids, or chat_id:thread_id for one forum topic (empty: any group it is in).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -4078,7 +4078,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Group gating (Hermes absorption 0.4). In a group the bot answers only when it is @mentioned or replied to (TELEGRAM_GROUP_REQUIRE_MENTION=1, the default).",
+   "purpose": "Record unaddressed messages in allowed Telegram groups as context without answering (1), or drop them (0).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -4089,7 +4089,7 @@
    "default": null,
    "default_varies": false,
    "section": "Governance & hardening (all default OFF; ADV-117)",
-   "purpose": "Group gating (Hermes absorption 0.4). In a group the bot answers only when it is @mentioned or replied to (TELEGRAM_GROUP_REQUIRE_MENTION=1, the default).",
+   "purpose": "In a Telegram group, answer only when @mentioned or replied to (1, the default).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -4100,7 +4100,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "upstage",
+   "purpose": "Cloud model provider key read by the Hermes provider profile upstage; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -4111,7 +4111,7 @@
    "default": null,
    "default_varies": false,
    "section": "Search memory (optional)",
-   "purpose": "Used when memory.vector_backend is \"environment\". Choose memory (temporary), sqlite (stores indexed text and vectors in this profile), off, or qdrant (separate service). Restart after changes. Switching does not move or erase data.",
+   "purpose": "Search-memory vector store when memory.vector_backend is environment: memory, sqlite, off or qdrant (restart after a change).",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -4122,7 +4122,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "xiaomi",
+   "purpose": "Cloud model provider key read by the Hermes provider profile xiaomi (Xiaomi MiMo); such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   },
@@ -4133,7 +4133,7 @@
    "default": null,
    "default_varies": false,
    "section": "LLM",
-   "purpose": "zai (also GLM_API_KEY, Z_AI_API_KEY)",
+   "purpose": "Cloud model provider key read by the Hermes provider profile zai; such a provider stays off until a key is set and it is chosen with llm.compatible_provider.",
    "required_when": "",
    "doc": ".env.example"
   }

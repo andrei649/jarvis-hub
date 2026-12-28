@@ -151,7 +151,10 @@ def workspace_scope(cwd: Path, *, still_current: Callable[[], bool],
 class _WorkerFileTools(FileTools):
     def __init__(self, base: FileTools, binding: WorkspaceBinding):
         self.binding = binding
-        super().__init__(binding.file_scope(), snapshots=base.snapshots, max_bytes=base.max_bytes,
+        # H505 — the owner's write roots (JARVIS_FILE_WRITE_ROOTS) are carried into the
+        # card's workspace: a narrower scope for reads never lifts where writes may land.
+        super().__init__(binding.file_scope(), write_scope=base.write_scope,
+                         snapshots=base.snapshots, max_bytes=base.max_bytes,
                          authorizer=base._authorizer, audit=base._audit,
                          agent=binding.context.profile, spill_dirs=base._spill_dirs)
         # H444 — one handler is built per call, so it shares the owner's parsed-
@@ -172,13 +175,16 @@ class _WorkerFileTools(FileTools):
 class _TreeFileTools(FileTools):
     """G18: file tools confined to one git worktree — a delegated child's own tree
     (H402) or the tree an owner's session moved into with ``/worktree new`` (H474).
-    The tree must also lie inside the owner's file roots: it only ever narrows."""
+    The tree must also lie inside the owner's file roots: it only ever narrows. The
+    owner's write roots (``JARVIS_FILE_WRITE_ROOTS``) are carried into it (H505), so a
+    tree outside them can be read and not written."""
 
     def __init__(self, base: FileTools, tree: Path):
         owner = base.scope
         if owner.root_for(tree) is None:
             raise FileScopeError("outside_scope")
-        super().__init__(FileScope([tree]), snapshots=base.snapshots, max_bytes=base.max_bytes,
+        super().__init__(FileScope([tree]), write_scope=base.write_scope,
+                         snapshots=base.snapshots, max_bytes=base.max_bytes,
                          authorizer=base._authorizer, audit=base._audit, agent=base.agent,
                          spill_dirs=base._spill_dirs)
         self._documents = base._documents

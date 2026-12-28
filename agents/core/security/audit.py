@@ -17,6 +17,7 @@ from typing import Optional
 from agents.core.paths import data_path
 from agents.core.persistence.migrations import apply_migrations
 
+from .log_redaction import scrub_credentials
 from .types import ScanFinding, SecurityEvent, SecurityEventType, ThreatLevel
 
 logger = logging.getLogger(__name__)
@@ -128,6 +129,10 @@ class AuditLogger:
         # SEC-071: the preview is redacted BEFORE the chain hash so the stored
         # value verifies — same write-time discipline as findings above.
         preview = self._redact_preview(event.content_preview)
+        # H495: the action is free text too (a route path, an outcome, an agent's name),
+        # and it is hashed below. Credentials only: its labels and ids stay as written.
+        # A text the scrub could not check is stored as "[redaction-unavailable]".
+        action_taken = scrub_credentials(event.action_taken)
 
         algo = "hmac-sha256" if self._key else "sha256"
         with self._lock:
@@ -137,12 +142,12 @@ class AuditLogger:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
                 prev_hash = self._tail_hash_unlocked()
-                hash_input = f"{prev_hash}|{event.timestamp}|{event.event_type.value}|{findings_json}|{preview}|{event.action_taken}"
+                hash_input = f"{prev_hash}|{event.timestamp}|{event.event_type.value}|{findings_json}|{preview}|{action_taken}"
                 row_hash = self._digest(algo, hash_input)
 
                 self._conn.execute(
                     "INSERT INTO security_events (timestamp, event_type, findings_json, content_preview, action_taken, row_hash, prev_hash, hash_algo) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (event.timestamp, event.event_type.value, findings_json, preview, event.action_taken, row_hash, prev_hash, algo),
+                    (event.timestamp, event.event_type.value, findings_json, preview, action_taken, row_hash, prev_hash, algo),
                 )
                 self._conn.commit()
             except Exception:
@@ -159,8 +164,11 @@ class AuditLogger:
         if not preview:
             return preview
         try:
+            # H495: the audit rows' credential scrub first — a credential the hub holds
+            # has no shape the scanners know, so only an exact match finds it — then the
+            # scanners' shapes, the high-entropy rule and the PII.
             return self._preview_pii_scanner.redact(
-                self._preview_secret_scanner.redact(preview)
+                self._preview_secret_scanner.redact(scrub_credentials(preview))
             )
         except Exception:
             # Fail closed for a durable write: an unscannable preview is

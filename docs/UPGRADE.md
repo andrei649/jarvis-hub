@@ -110,6 +110,33 @@ Stop the running server and start the new one. Shutdown is **graceful** (H23.11)
 / `systemctl stop` / closing the `START.bat` window drains in-flight requests and flushes
 checkpoints before exiting, bounded by `JARVIS_SHUTDOWN_TIMEOUT`.
 
+### Restart from the HUD while a stop is engaged (H084)
+
+Console → Restart / Update restarts a hub that `serve.py` started. While a stop is engaged
+it does not: the panel says **not restarted** and names the stop. These are the stops that
+also hold a `/restart` approval card from chat:
+
+- the emergency stop: `/pause` in chat, `nerva estop engage`, or "Pause new autonomous
+  work…" in Admin;
+- the kill switch, when it halts every agent ("Stop all agents") or the owner's actions. A
+  halt of one other agent does not hold a restart.
+
+A stop that cannot be read counts as engaged. A hub that has no live kill switch (it is
+still starting, or that part did not load) reads the kill switch's file (`kill_switch.json`
+in the data root) instead: a missing file is no halt, and a file that cannot be read or is
+damaged holds the restart. The stops are read again just before the hub
+stops, so a stop engaged in the half second after the panel accepted the restart still
+holds it: the hub keeps running, and the action's log
+(`GET /api/admin/ops/actions/<id>`) says `not restarted`. There are two ways forward:
+
+1. Restart Nerva the way it was started (the service manager, `START.bat`,
+   `python serve.py`). The stop is still engaged after that restart.
+2. Lift the stop, then restart from the HUD. The emergency stop: `/resume` in chat,
+   `nerva estop resume`, or "Resume autonomy" in Admin. The kill switch: resume in
+   Trust › Emergency stop. Work that the stop was holding runs again once it is lifted.
+
+Each refusal is written to the audit log (`ops_restart_refused`).
+
 ## Rollback
 
 After an update made by Nerva: `nerva update rollback` (an approval card; `--restore-data yes|no`

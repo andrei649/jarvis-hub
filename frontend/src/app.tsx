@@ -468,8 +468,11 @@ function App({ floating = false }: {
     const samePrincipal = () => recipientPrincipal() === principal;
     return watchChat(activeSessionId, () => {
       if (sessionId.current !== activeSessionId || !samePrincipal()) return;
+      // The chat opened for recovery can retire too. Its recovery copies are the only record of
+      // the refused messages, so the new warning keeps them.
       setMissingChat(previous => previous?.session === activeSessionId && !previous.recovered
-        ? previous : {session: activeSessionId, samePrincipal, drafts: [], early: true});
+        ? previous : {session: activeSessionId, samePrincipal, early: true,
+          drafts: previous?.session === activeSessionId && previous.samePrincipal() ? previous.drafts : []});
     }, instance => {
       if (sessionId.current === activeSessionId && samePrincipal() && sessionInstance.current &&
           instance !== sessionInstance.current) warnReplacement();

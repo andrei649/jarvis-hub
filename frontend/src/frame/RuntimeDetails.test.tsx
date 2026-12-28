@@ -43,6 +43,27 @@ it('shows loaded and served UI plus backend drift with safe manual recovery and 
   expect(within(panel).queryByRole('button', { name: /reload|restart/i })).toBeNull();
 });
 
+it('names the button with the words it shows, in every state the footer can be in', async () => {
+  // WCAG 2.5.3: what a sighted owner reads on the button must be part of its accessible name.
+  const said = (text: string | null | undefined) => (text || '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
+  const named = () => {
+    const button = document.querySelector('.n-runfoot__runtime-button') as HTMLElement;
+    expect(said(button.textContent)).not.toBe('');
+    expect(said(button.getAttribute('aria-label')).startsWith(said(button.textContent))).toBe(true);
+    return button;
+  };
+  apiGet.mockResolvedValue(runtime);
+  const view = render(<RuntimeDetails hub={hub()} lang="en" demo={false} />);
+  expect(named().textContent).toBe('Nerva');                                   // before the first reading
+  await screen.findByRole('status', { name: 'Versions differ' });
+  expect(named().textContent).toBe('work · Nerva ⚠ Versions differ');          // profile and drift shown
+  expect(named().getAttribute('aria-label')).toMatch(/Runtime details, Data profile work$/);
+  view.rerender(<RuntimeDetails hub={{ ...hub(), chrome: { ...hub().chrome, version: '1.1.0' } }} lang="ro" demo={false} />);
+  expect(named().textContent).toBe('work · Nerva 1.1.0 ⚠ Versiuni diferite');  // the hub's own version, Romanian
+  view.rerender(<RuntimeDetails hub={initialHubSnapshot(true)} lang="en" demo />);
+  expect(named().textContent).toBe('Nerva');                                   // the demo sample
+});
+
 it('keeps absent or malformed facts unknown and refreshes once after focus without a request storm', async () => {
   const now = vi.spyOn(Date, 'now').mockReturnValue(100_000);
   apiGet.mockResolvedValue({ startup_revision: 'C:/secret', checkout_revision: null,

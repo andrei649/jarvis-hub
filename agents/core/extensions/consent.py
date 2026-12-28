@@ -21,11 +21,17 @@ Three rules hold everywhere below:
 * **Consent is not authority.** A grant says the owner saw these declarations. It
   does not run anything, does not verify a signature and does not admit a package;
   the runtime still requires an isolated registration that matches.
+
+H570 adds review by capability: the owner may grant some declared capabilities and
+leave the rest off. Such a row pins two digests, the whole document the owner reviewed
+(``reviewed_digest``) and the part they agreed to (``declared_digest``), so a hub that
+predates partial grants compares unequal and activates nothing.
 """
 
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import json
 import os
@@ -35,7 +41,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .manifest import MAX_EXTENSIONS, ExtensionManifest
+from .manifest import CAPABILITIES, MAX_EXTENSIONS, ExtensionManifest
 from .store_lock import StoreLockError, locked_store
 
 CONSENT_VERSION = 1
@@ -45,6 +51,8 @@ NOT_GRANTED = "not_granted"
 CHANGED = "changed"
 _REVISION_RE = re.compile(r"[0-9a-f]{64}\Z")
 _LEGACY_REVISION_DOMAIN = b"nerva-extension-consent-legacy-revision-v1\0"
+# A grant keeps its revision only while all three are unchanged.
+_GRANT_KEYS = ("declared_digest", "reviewed_digest", "granted_capabilities")
 
 
 def declared_digest(manifest: ExtensionManifest) -> str:
@@ -69,6 +77,45 @@ def declared_digest(manifest: ExtensionManifest) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def granted_surface(manifest: ExtensionManifest, capabilities) -> ExtensionManifest:
+    """H570 — the part of a declaration the owner granted, which is all the host exposes.
+
+    Each capability owns its declarations, so leaving one off empties exactly those
+    (``commands`` takes ``command_requires_args`` with it). The sandbox still has to
+    register the whole manifest: this narrows what is reachable, not what is proved.
+    """
+    granted = frozenset(capabilities)
+    return dataclasses.replace(
+        manifest,
+        capabilities=tuple(name for name in manifest.capabilities if name in granted),
+        tools=manifest.tools if "tools" in granted else (),
+        commands=manifest.commands if "commands" in granted else (),
+        command_requires_args=manifest.command_requires_args if "commands" in granted else (),
+        events=manifest.events if "events.observe" in granted else (),
+    )
+
+
+def _grant_set(manifest: ExtensionManifest, capabilities) -> frozenset[str]:
+    """Which declared capabilities a grant covers: all of them unless the owner chose."""
+    if capabilities is None:
+        return frozenset(manifest.capabilities)
+    if (not isinstance(capabilities, (list, tuple)) or not capabilities
+            or any(not isinstance(name, str) or name not in manifest.capabilities for name in capabilities)
+            or len(set(capabilities)) != len(capabilities)):
+        raise ValueError("invalid_capability_grant")
+    return frozenset(capabilities)
+
+
+def _partial_row_valid(row: dict) -> bool:
+    """A partial grant carries both digests and an explicit revision, or grants nothing."""
+    granted, reviewed = row.get("granted_capabilities"), row.get("reviewed_digest")
+    return (isinstance(granted, list) and bool(granted)
+            and all(isinstance(name, str) and name in CAPABILITIES for name in granted)
+            and granted == sorted(set(granted))
+            and isinstance(reviewed, str) and _REVISION_RE.fullmatch(reviewed) is not None
+            and "grant_revision" in row)
+
+
 @dataclass(frozen=True, slots=True)
 class ConsentDecision:
     state: str
@@ -79,16 +126,21 @@ class ConsentDecision:
     # Private lifecycle fence. Deliberately omitted from as_dict() so existing
     # HTTP/CLI payloads remain stable.
     grant_revision: str | None = None
+    # H570: the declared capabilities a partial grant covers; None is all of them.
+    granted_capabilities: tuple[str, ...] | None = None
 
     @property
     def allowed(self) -> bool:
         return self.state == GRANTED
 
     def as_dict(self) -> dict:
-        return {"consent": self.state, "declared_digest": self.digest,
-                "granted_digest": self.granted_digest,
-                "added_declarations": list(self.added),
-                "removed_declarations": list(self.removed)}
+        value = {"consent": self.state, "declared_digest": self.digest,
+                 "granted_digest": self.granted_digest,
+                 "added_declarations": list(self.added),
+                 "removed_declarations": list(self.removed)}
+        if self.granted_capabilities is not None:
+            value["granted_capabilities"] = list(self.granted_capabilities)
+        return value
 
 
 def _surface(manifest: ExtensionManifest) -> set[str]:
@@ -139,6 +191,9 @@ class ExtensionConsentStore:
                     not isinstance(row["grant_revision"], str)
                     or _REVISION_RE.fullmatch(row["grant_revision"]) is None):
                 continue
+            if (("granted_capabilities" in row or "reviewed_digest" in row)
+                    and not _partial_row_valid(row)):
+                continue
             valid[name] = row
         return valid
 
@@ -171,12 +226,20 @@ class ExtensionConsentStore:
         row = self._read().get(manifest.id)
         if row is None:
             return ConsentDecision(NOT_GRANTED, digest)
-        if row["declared_digest"] == digest:
+        granted = row.get("granted_capabilities")
+        reviewed = row["declared_digest"] if granted is None else row["reviewed_digest"]
+        if reviewed == digest:
+            if granted is not None and (
+                    not set(granted) <= set(manifest.capabilities)
+                    or row["declared_digest"] != declared_digest(granted_surface(manifest, granted))):
+                # It claims this document was reviewed, but the grant does not fit it.
+                return ConsentDecision(NOT_GRANTED, digest)
             revision = row.get("grant_revision")
             if revision is None:
                 revision = self._legacy_revision(row)
             return ConsentDecision(GRANTED, digest, row["declared_digest"],
-                                   grant_revision=revision)
+                                   grant_revision=revision,
+                                   granted_capabilities=None if granted is None else tuple(granted))
         # The owner agreed to something; this is not it. Say what moved rather than
         # re-asking for a blanket yes.
         previous = set(row.get("declarations") or ())
@@ -185,8 +248,13 @@ class ExtensionConsentStore:
                                tuple(sorted(current - previous)),
                                tuple(sorted(previous - current)))
 
-    def grant(self, manifest: ExtensionManifest) -> ConsentDecision:
-        """Record consent for exactly these declarations. Idempotent for the same set."""
+    def grant(self, manifest: ExtensionManifest, capabilities=None) -> ConsentDecision:
+        """Record consent for exactly these declarations. Idempotent for the same set.
+
+        ``capabilities`` names the declared capabilities to grant (H570); the others
+        stay off. ``None`` grants every declared capability, as before.
+        """
+        granted = _grant_set(manifest, capabilities)
         # Both owner paths persist pins before consent becomes durable.
         from .manifest_catalog import ExtensionManifestCatalog
 
@@ -208,8 +276,13 @@ class ExtensionConsentStore:
                 digest = declared_digest(manifest)
                 row = {"declared_digest": digest, "version": manifest.version,
                        "declarations": sorted(_surface(manifest))}
+                partial = granted != frozenset(manifest.capabilities)
+                if partial:
+                    # Agreed to the granted part, after reviewing the whole document.
+                    row.update(declared_digest=declared_digest(granted_surface(manifest, granted)),
+                               reviewed_digest=digest, granted_capabilities=sorted(granted))
                 previous = grants.get(manifest.id)
-                if previous is not None and previous.get("declared_digest") == digest:
+                if previous is not None and all(previous.get(key) == row.get(key) for key in _GRANT_KEYS):
                     revision = previous.get("grant_revision")
                     if revision is None:
                         # Explicitly approving a legacy row creates a new durable epoch.
@@ -221,7 +294,8 @@ class ExtensionConsentStore:
                     row["granted_at"] = float(self._clock())
                 grants[manifest.id] = row
                 self._write(grants)
-                return ConsentDecision(GRANTED, digest, digest, grant_revision=revision)
+                return ConsentDecision(GRANTED, digest, row["declared_digest"], grant_revision=revision,
+                                       granted_capabilities=tuple(sorted(granted)) if partial else None)
         except StoreLockError:
             raise ValueError("consent_unavailable") from None
 
@@ -242,4 +316,4 @@ class ExtensionConsentStore:
 
 
 __all__ = ["CHANGED", "CONSENT_VERSION", "GRANTED", "NOT_GRANTED", "ConsentDecision",
-           "ExtensionConsentStore", "declared_digest"]
+           "ExtensionConsentStore", "declared_digest", "granted_surface"]

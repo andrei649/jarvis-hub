@@ -420,13 +420,14 @@ async def admin_inspector(agent: str = "jarvis", view: str = "owner",
                           section: Annotated[list[str] | None, Query()] = None):
     """H227 — what *agent* can do right now as *view* sees it: status, the tools its
     profile offers, the skills its prompt names, the MCP servers and the resolved prompt
-    (secrets masked, 64 KB at most). Read-only; ``section`` narrows it (repeatable)."""
-    from agents.core.inspector import SECTIONS, VIEWS, build_inspector
+    (secrets masked, 64 KB at most). Read-only; ``section`` narrows it (repeatable).
+    H030: a human view may name a channel, ``inbound-owner@whatsapp``."""
+    from agents.core.inspector import SECTIONS, VIEWS, build_inspector, known_view
 
     orch = get_orch()
     if not orch:
         return nocache_json({"error": "not initialized"}, status_code=503)
-    if view not in VIEWS:
+    if not known_view(view):
         return nocache_json({"error": "unknown_view", "views": list(VIEWS)}, status_code=400)
     if section and any(name not in SECTIONS for name in section):
         return nocache_json({"error": "unknown_section", "sections": list(SECTIONS)}, status_code=400)

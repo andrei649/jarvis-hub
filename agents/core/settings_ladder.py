@@ -23,12 +23,22 @@ An unstamped store is version 0: every build before H258. The ladder holds no st
 nothing in the repo has been renamed, re-shaped or retired since the stamp was introduced;
 a future build adds its step here with its target version and bumps :data:`STORE_VERSION`.
 The report never carries a value: setting and variable names only.
+
+After the steps, each **entry check** (:data:`ENTRY_CHECKS`) re-reads a list setting once
+per store, as its reader reads it: ``mcp.servers`` entry by entry, as the MCP loader does.
+A definition spelled the old way (``"HTTP"``, ``"readonly"``) is rewritten as this build
+writes it; an entry the loader skips, shadows or can never connect (no name, an earlier
+entry of a repeated name, the deprecated ``sse`` transport, no command or URL) is kept aside in
+``settings_retired`` and named in the report — never dropped, and ``nerva config retired
+--restore ID`` puts one back. All of it is one transaction with the stamp: a run that
+fails before its commit leaves the store exactly as it was.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -89,6 +99,128 @@ class Step:
 
 #: The ladder, in order. Empty at version 1 (see the module docstring).
 STEPS: tuple[Step, ...] = ()
+
+
+# ── entry checks: a list setting re-read once per store, after the steps ──────────────────
+
+#: Judged entries: ``(kept, in order; kept aside as (label, why, entry); labels rewritten)``.
+Judged = tuple[list[Any], list[tuple[str, str, Any]], list[str]]
+
+
+@dataclass(frozen=True)
+class EntryCheck:
+    """A list setting whose entries are judged once per store as its reader reads them (a
+    marker named *name* in ``settings_migrations`` records the run). *judge*: the stored
+    value → :data:`Judged`, or None when it is not a list (then the whole value is kept
+    aside and the setting takes its declared default)."""
+
+    name: str
+    setting: tuple[str, str]
+    why: str
+    judge: Callable[[Any], Judged | None]
+
+
+#: The transport and trust-tier spellings the MCP loader reads, as it reads them: copies of
+#: ``http_transport._TRANSPORT_ALIASES`` / ``SUPPORTED_TRANSPORTS`` and
+#: ``client._TRUST_ALIASES``, pinned equal by tests/test_h258_settings_ladder.py (the ladder
+#: runs inside settings init, which must not import the MCP client).
+_MCP_TRANSPORTS = {
+    "stdio": "stdio",
+    "streamable-http": "streamable-http",
+    "streamable_http": "streamable-http",
+    "streamablehttp": "streamable-http",
+    "http": "streamable-http",
+}
+_MCP_SUPPORTED = ("stdio", "streamable-http")
+_MCP_TRUST = {
+    "read-only": "read-only", "readonly": "read-only", "read_only": "read-only", "ro": "read-only",
+    "full": "full", "read-write": "full", "rw": "full",
+}
+#: A name or transport is shown in the report only when it is short, plain text that does
+#: not look like a credential (the report never carries a value).
+_SHOWN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]{0,39}")
+
+
+def _mcp_transport(value: Any) -> str:
+    """The transport the loader reads *value* as (``http_transport.normalize_transport``)."""
+    key = str(value or "stdio").strip().lower()
+    return _MCP_TRANSPORTS.get(key, key)
+
+
+def _mcp_trust(value: Any) -> str | None:
+    """The trust tier the loader reads *value* as, or None (``client.normalize_trust``)."""
+    return _MCP_TRUST.get(str(value or "").strip().lower())
+
+
+def _shown(text: Any) -> str | None:
+    if isinstance(text, str) and _SHOWN.fullmatch(text) and not _sdb()._looks_like_credential(text):
+        return text
+    return None
+
+
+def _entry_label(n: int, entry: Any) -> str:
+    """``entry 3 'files'``: the entry's place in the list, and its name when it is shown."""
+    name = _shown(entry.get("name")) if isinstance(entry, dict) else None
+    return f"entry {n + 1}" + (f" '{name}'" if name else "")
+
+
+def _judge_mcp_servers(value: Any) -> Judged | None:
+    """``mcp.servers`` as ``MCPManager.load_from_config`` reads it. Kept aside: an entry the
+    loader skips (not an object, no name), one it never uses (an earlier entry of a name a
+    later entry repeats: the loader keeps the last) and one it registers but can never
+    connect in any environment (a transport this build does not speak, e.g. the deprecated
+    ``sse``; a stdio entry with no command; a streamable-http entry with no URL). Every
+    other entry is kept, in order, with a transport or trust tier spelled as an alias
+    rewritten to the name the loader reads it as and nothing else touched — so a server
+    that works today keeps working, and one that was not live is never made live."""
+    if not isinstance(value, list):
+        return None
+    last = {entry["name"]: n for n, entry in enumerate(value)
+            if isinstance(entry, dict) and isinstance(entry.get("name"), str) and entry["name"].strip()}
+    kept: list[Any] = []
+    aside: list[tuple[str, str, Any]] = []
+    rewritten: list[str] = []
+    for n, entry in enumerate(value):
+        label = _entry_label(n, entry)
+        if not isinstance(entry, dict):
+            aside.append((label, "not a server object: the loader skips it", entry))
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not name.strip():
+            aside.append((label, "no name: the loader skips it", entry))
+            continue
+        if last[name] != n:
+            aside.append((label, f"the same name as entry {last[name] + 1}, which replaces it when the list "
+                                 "is loaded", entry))
+            continue
+        transport = _mcp_transport(entry.get("transport"))
+        if transport not in _MCP_SUPPORTED:
+            shown = _shown(transport)
+            aside.append((label, f"its transport {repr(shown) + ' ' if shown else ''}is not one this build "
+                                 f"speaks ({', '.join(_MCP_SUPPORTED)}): it never connects", entry))
+            continue
+        if transport == "stdio" and not entry.get("command"):
+            aside.append((label, "no command to start: it never connects", entry))
+            continue
+        if transport == "streamable-http" and not str(entry.get("url") or "").strip():
+            aside.append((label, "no URL: it never connects", entry))
+            continue
+        upgraded = dict(entry)
+        if "transport" in entry and entry["transport"] != transport:
+            upgraded["transport"] = transport
+        trust = _mcp_trust(entry.get("trust"))
+        if isinstance(entry.get("trust"), str) and trust is not None and trust != entry["trust"]:
+            upgraded["trust"] = trust
+        if upgraded != entry:
+            rewritten.append(label)
+        kept.append(upgraded)
+    return kept, aside, rewritten
+
+
+MCP_SERVERS = EntryCheck("mcp.servers:entries:1", ("mcp", "servers"),
+                         "each saved MCP server re-read as the loader reads it", _judge_mcp_servers)
+#: The entry checks, run in order after the ladder's steps.
+ENTRY_CHECKS: tuple[EntryCheck, ...] = (MCP_SERVERS,)
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
@@ -175,8 +307,8 @@ def _retired_value(raw: str, secret: bool) -> str:
     return json.dumps(_ENC_PREFIX + _sdb()._get_field_cipher().encrypt_value(raw))
 
 
-def _retire(conn: sqlite3.Connection, category: str, key: str, raw: str, kind: str, step: Step, why: str,
-            *, secret: bool = False) -> None:
+def _retire(conn: sqlite3.Connection, category: str, key: str, raw: str, kind: str, step: Step | EntryCheck,
+            why: str, *, secret: bool = False) -> None:
     conn.execute("INSERT INTO settings_retired (category, key, value, kind, step, why, retired_at) "
                  "VALUES (?,?,?,?,?,?,?)",
                  (category, key, _retired_value(raw, secret), kind, step.name, why, time.time()))
@@ -283,6 +415,85 @@ def _apply(conn: sqlite3.Connection, step: Step, spec: Mapping[tuple[str, str], 
     return line
 
 
+def _holds_credential(value: Any) -> bool:
+    """A kept-aside entry with anything credential-shaped in it (a header, an env value, a
+    key pasted into a field) is encrypted whole in ``settings_retired``."""
+    sdb = _sdb()
+    return sdb.masked_leaves(value) != value or sdb._looks_like_credential(value)
+
+
+def _run_entry_check(conn: sqlite3.Connection, check: EntryCheck,
+                     spec: Mapping[tuple[str, str], Mapping[str, Any]]) -> dict[str, Any] | None:
+    """Run *check* once per store inside the caller's transaction; its report line (labels
+    and reasons, never a value), or None when it had already run or changed nothing. A
+    judge that raises changes nothing and records no marker: it runs again next start."""
+    category, key = check.setting
+    try:
+        if conn.execute("SELECT 1 FROM settings_migrations WHERE name=?", (check.name,)).fetchone():
+            return None
+    except sqlite3.OperationalError:            # no marker table yet: the next init has one
+        return None
+    line: dict[str, Any] = {"step": check.name, "kind": "entries", "setting": f"{category}.{key}",
+                            "why": check.why}
+    row = conn.execute("SELECT value, kind FROM settings WHERE category=? AND key=?", (category, key)).fetchone()
+    judged: Judged | None = ([], [], [])
+    if row is not None:
+        try:
+            judged = check.judge(json.loads(row[0]))
+        except Exception as exc:  # noqa: BLE001 — a check that cannot judge changes nothing
+            line.update(carried=False, problem=f"not checked ({type(exc).__name__}): nothing was changed, "
+                                               "the check runs again on the next start")
+            return line
+    if judged is None:
+        why = "not a list: the loader reads none of it, so it was kept aside whole and the setting set to its default"
+        _retire(conn, category, key, str(row[0]), str(row[1]), check, why,
+                secret=_holds_credential(json.loads(row[0])))
+        conn.execute("UPDATE settings SET value=? WHERE category=? AND key=?",
+                     (json.dumps((spec.get(check.setting) or {}).get("value", [])), category, key))
+        line.update(carried=True, why=f"{check.why}: the whole value kept aside", rewritten=[],
+                    kept_aside=[{"entry": "the whole value", "why": why}], kept_in="settings_retired")
+    else:
+        kept, aside, rewritten = judged
+        for label, why, entry in aside:
+            _retire(conn, category, key, json.dumps(entry), "entry", check, f"{label}: {why}",
+                    secret=_holds_credential(entry))
+        if rewritten or aside:
+            conn.execute("UPDATE settings SET value=? WHERE category=? AND key=?", (json.dumps(kept), category, key))
+            line.update(carried=True, why=f"{check.why}: {len(rewritten)} rewritten, {len(aside)} kept aside",
+                        rewritten=list(rewritten), kept_aside=[{"entry": label, "why": why} for label, why, _ in aside])
+            if aside:
+                line["kept_in"] = "settings_retired"
+    conn.execute("INSERT OR IGNORE INTO settings_migrations (name, applied_at) VALUES (?, ?)", (check.name, time.time()))
+    return line if "carried" in line else None
+
+
+def kept_entry(conn: sqlite3.Connection, row_id: int) -> tuple[str, Any]:
+    """``(label, the entry as it was saved)`` for an entry an entry check kept aside, a kept
+    credential decrypted — for ``nerva config retired --restore``. Raises ``LookupError``
+    with the sentence to show when *row_id* is not such an entry or cannot be decrypted."""
+    try:
+        row = conn.execute("SELECT category, key, kind, why, value FROM settings_retired WHERE id=?",
+                           (int(row_id),)).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    if row is None:
+        raise LookupError(f"nothing kept aside has id {row_id}")
+    category, key, kind, why, raw = row
+    if not any(check.setting == (category, key) for check in ENTRY_CHECKS):
+        raise LookupError(f"#{row_id} was kept aside from {category}.{key}, which is not a list of entries: "
+                          "only an entry of a checked list can be put back")
+    if kind != "entry":
+        raise LookupError(f"#{row_id} is the whole setting {category}.{key}, kept aside because it was not a "
+                          f"list: `nerva config set {category}.{key}` writes a list")
+    value = json.loads(raw)
+    if isinstance(value, str) and value.startswith(_ENC_PREFIX):
+        plain = _sdb()._decrypt_if_secret(value)
+        if plain == "":
+            raise LookupError(f"#{row_id} could not be decrypted (a lost key): it cannot be put back")
+        value = json.loads(plain)
+    return str(why).split(":", 1)[0], value
+
+
 def _is_default(raw: str, declared: Mapping[str, Any]) -> bool:
     try:
         return json.loads(raw) == declared.get("value")
@@ -310,6 +521,10 @@ def run(conn: sqlite3.Connection, *, spec: Mapping[tuple[str, str], Mapping[str,
     else:
         for step in pending(version, steps, current=current):
             line = _apply(conn, step, spec, validate)
+            if line is not None:
+                report["steps"].append(line)
+        for check in ENTRY_CHECKS:          # once per store, after the steps; a refused store gets none
+            line = _run_entry_check(conn, check, spec)
             if line is not None:
                 report["steps"].append(line)
         if version != current:
@@ -388,6 +603,6 @@ def purge_retired(conn: sqlite3.Connection, ids: Iterable[int] | None = None) ->
         return 0
 
 
-__all__ = ["KINDS", "STEPS", "STORE_VERSION", "SUPPORT_FLOOR", "Step", "ensure_schema", "pending",
-           "purge_retired", "read_report", "refusal_text", "retired", "run",
-           "store_verdict", "stamped_version", "verdict"]
+__all__ = ["ENTRY_CHECKS", "KINDS", "MCP_SERVERS", "STEPS", "STORE_VERSION", "SUPPORT_FLOOR", "EntryCheck",
+           "Step", "ensure_schema", "kept_entry", "pending", "purge_retired", "read_report", "refusal_text",
+           "retired", "run", "store_verdict", "stamped_version", "verdict"]

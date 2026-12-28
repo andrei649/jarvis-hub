@@ -32,6 +32,8 @@ SQLite keeps indexed text, metadata and vectors as plaintext in this profile und
 
 Check automatic turn indexing (`MEMORY_EMBED_TURNS` and product posture) separately from including recalled text in prompts (`memory.recall_enabled`). Saving one reviewed fact for search does not turn either on.
 
+With automatic turn indexing on, each turn is indexed in the background after it is saved. When you stop the hub, the turns still waiting get at most 5 seconds to reach the search store. If the embedding service is slow or stuck, the rest are dropped and the hub log says how many, for example `shutdown: 2 of 3 queued turn embedding(s) did not land within 5.0s`. A turn that finishes while the hub is stopping is not indexed, and the log says `turn embedding refused`. These turns stay in the chat history. Only search recall misses them. One record that was already being written can still land.
+
 In **Memory → Consolidate**, a blank SQLite preview shows recent indexed records without asking the embedding model. Similarity search uses the configured embedding service. Use neutral search terms because the query also appears in the request URL and may appear in logs. The preview is bounded, so it is not a full inventory. Review a record before editing or deleting it. SQLite checks the displayed revision and applies the change to that indexed record. A stale result calls for a fresh preview. These edits do not rewrite the original chat, document or other memory stores. Users can view the preview. Only an administrator can apply changes, and safe mode blocks them. This workflow is available on desktop only. A session delete also removes that session's SQLite vectors even while SQLite is not the active backend. Copies in backups or other stores may remain.
 
 ## Try it with disposable facts
@@ -53,6 +55,16 @@ In **Memory → Consolidate**, a blank SQLite preview shows recent indexed recor
 
 Direct edits you explicitly make in the saved-fact editor retain their existing confirmation. This switch does not control every storage operation. In particular, conversation history, automatic turn indexing, document ingestion, skill changes and vault visualization have separate controls. Native mobile is unchanged.
 
+## What a background review may do
+
+A background review can do only what the turn it reviews could do. An agent's own `tools:` list in `agents.yaml` also limits reviews of that agent's turns. Without `memory` in the list, the review never writes facts by itself. It holds them for your approval, and its note beside a later reply says the turn was not offered the memory tool. Without `skill_propose`, the review proposes no skill. When several agents answered one turn, the review gets only what every one of them had. A list only narrows what the turn was offered, so it never restores a tool the channel, the signed-in person or a limited job tool set withheld. If reading an agent's list fails, Nerva skips the review of that turn. `/refine` is not tied to one agent, so agent lists do not apply to it.
+
+## Nightly reflection
+
+At night Nerva reviews the conversation it last had open. It saves short dated lessons to **Agent notes** and adds names and relations to the knowledge graph. It does this without asking only when that conversation is clean. Clean means Nerva watched it from the first message and nothing untrusted entered it. Untrusted input includes channel messages, guests, web pages, attached files and flagged search results. A Telegram chat, a chat a guest joined and one that started before Nerva could watch it are therefore not clean.
+
+For any other conversation the lessons wait as one proposal in **Long-Term Memory**, whatever the switch says. The approval card shows counts only, and `/memory pending` lists the proposal too. Approve it to save the lessons once. Reject it to save nothing. A pending proposal survives a restart. Names and relations from that conversation are not added to the knowledge graph and are not offered for review. If Nerva cannot keep the proposal, it saves nothing.
+
 ## Decisions, failures and privacy
 
 The local proposal ledger retains private text and metadata, including recent decisions. Backups can contain it. The general approval card carries counts and an ID. Open **Long-Term Memory** for the full proposal before deciding. A rejected proposal leaves the original conversation and any independent copies intact.
@@ -60,6 +72,10 @@ The local proposal ledger retains private text and metadata, including recent de
 In an owner conversation use `/memory pending`, `/memory approve <id>` or `/memory reject <id>`. The bulk approve command skips direct requests. Remote command previews omit direct fact text. Turning approval off leaves pending requests waiting. Review or reject them before downgrading.
 
 If the result says **stale**, inspect the current facts or destination and submit a fresh request. If it says **uncertain**, check the store first. The hub may have stopped between writing and recording a receipt, or the store may have failed to confirm a write. It will not replay an attempted direct write automatically. A rejected or unavailable write must never be treated as saved.
+
+## Background review summaries
+
+With the per-turn review on (`cognition.review_enabled`), a review that finishes after a reply leaves a one-line summary such as `Background review: User profile updated (+1)`. It appears beside your next owner reply in the HUD or in a direct chat. Summaries not shown yet are kept in the profile's data folder (`learning/review_notices.json`), so restarting the hub does not lose them. A saved line holds at most 4,000 characters. A longer one, such as a verbose summary of many long facts, is kept cut short and ends in `…`. Each summary is shown once, including after a restart. `display.memory_notifications` still decides the line: `off` drops the waiting summaries, and `verbose` adds short fact previews. A summary from a turn nobody signed in to stays counts only. The file can hold short previews of facts a review wrote or held, and backups can include it. Forgetting memory clears it. If the file cannot be saved, the log says so, and the summary lasts only until the hub stops. A review still running when the hub stops leaves no summary. Nothing is pushed when a review finishes: the summary still waits for your next message.
 
 ## Client compatibility
 

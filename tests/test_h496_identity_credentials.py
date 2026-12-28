@@ -474,3 +474,226 @@ def test_review_unshare_the_audit_cannot_record_changes_nothing():
     with pytest.raises(RuntimeError):
         cs.unshare(cs.KIND_MCP, "github", audit=_Audit(fail=True))
     assert cs.is_shared(cs.KIND_MCP, "github")
+
+
+# ── isolation across guests: a share can name one guest ──────────────────────
+#
+# A share made for every guest covers every guest at once. The owner can instead share an
+# integration with one guest, named the way the guest's channel names it (``/whoami``:
+# channel and sender id). That grant is resolved per principal: no other guest — another
+# sender on the same channel, the same sender id on another channel, a guest the channel
+# names no one for — can use it.
+
+TELEGRAM_OTHER = Principal(channel="telegram", sender="8", admin=False)
+DISCORD_SAME_ID = Principal(channel="discord", sender="7", admin=False)
+HUD_GUEST = Principal(channel="web", sender=None, admin=False)
+API_KEY_A = Principal(channel="openai_api", sender="apikey:key_aaaaaaaaaaaa", admin=False)
+API_KEY_B = Principal(channel="openai_api", sender="apikey:key_bbbbbbbbbbbb", admin=False)
+OTHER_GUESTS = (TELEGRAM_OTHER, DISCORD_SAME_ID, HUD_GUEST, GUEST_WEB, API_GUEST, API_KEY_B)
+
+
+def test_each_guest_has_its_own_identity_key_owner_and_system_have_none():
+    assert cs.turn_identity(TELEGRAM_GUEST, "inbound").guest == "telegram:7"
+    assert cs.turn_identity(API_KEY_A, "inbound").guest == "openai_api:apikey:key_aaaaaaaaaaaa"
+    assert cs.turn_identity(Principal(channel="Telegram", sender="7"), "inbound").guest == "telegram:7"
+    # The HUD's user tokens and the widget name no sender: no key of their own.
+    assert cs.turn_identity(HUD_GUEST, "generated").guest is None
+    assert cs.turn_identity(Principal(channel="widget"), "inbound").guest is None
+    # The owner and the system principal are not guests.
+    for principal, origin in ((OWNER_WEB, "generated"), (TELEGRAM_OWNER, "inbound"),
+                              (Principal(), "generated")):
+        assert cs.turn_identity(principal, origin).guest is None
+    # A sender the grant notation cannot name exactly cannot be granted on its own.
+    assert cs.turn_identity(Principal(channel="telegram", sender="a b"), "inbound").guest is None
+
+
+def test_grant_notation_names_one_guest_or_every_guest():
+    assert cs.parse_grant("mcp:github") == ("mcp", "github", None)
+    assert cs.parse_grant("provider:openai@openai_api:apikey:key_1a2b3c4d5e6f") == (
+        "provider", "openai", "openai_api:apikey:key_1a2b3c4d5e6f")
+    assert cs.parse_grant("web_search:tavily@room_peer:roommember:r1:m1@hub-a") == (
+        "web_search", "tavily", "room_peer:roommember:r1:m1@hub-a")
+    for bad in ("mcp:github@", "mcp:github@telegram", "mcp:github@telegram:",
+                "mcp:github@Telegram:7", "mcp:github@telegram:a b", "mcp:github@:7",
+                "nokind@telegram:7", "mcp:@telegram:7", "mcp:github@telegram:" + "x" * 200):
+        with pytest.raises(ValueError):
+            cs.parse_grant(bad)
+    for bad_guest in ("telegram", "telegram:", "telegram:a b", ""):
+        with pytest.raises(ValueError):
+            cs.share(cs.KIND_MCP, "github", guest=bad_guest)
+    assert cs.list_shares() == []
+
+
+def test_a_share_for_one_guest_is_refused_to_every_other_guest():
+    audit = _Audit()
+    cs.share(cs.KIND_MCP, "github", guest="telegram:7", by="owner", note="issues", audit=audit)
+    cs.check(cs.KIND_MCP, "github", principal=TELEGRAM_GUEST, origin="inbound")
+    for other in OTHER_GUESTS:
+        with pytest.raises(cs.CredentialNotShared):
+            cs.check(cs.KIND_MCP, "github", principal=other, origin="inbound")
+    # It shares nothing else with that guest.
+    with pytest.raises(cs.CredentialNotShared):
+        cs.check(cs.KIND_MCP, "gmail", principal=TELEGRAM_GUEST, origin="inbound")
+    with pytest.raises(cs.CredentialNotShared):
+        cs.check(cs.KIND_PROVIDER, "github", principal=TELEGRAM_GUEST, origin="inbound")
+    # The owner, also on Telegram, and the system principal never needed it.
+    cs.check(cs.KIND_MCP, "github", principal=TELEGRAM_OWNER, origin="inbound")
+    cs.check(cs.KIND_MCP, "github", principal=Principal(), origin="generated")
+    # Listed under its grant text, with who and when; the audit names the one guest.
+    rows = cs.list_shares()
+    assert [(r["integration"], r["guest"]) for r in rows] == [("mcp:github@telegram:7", "telegram:7")]
+    assert rows[0]["by"] == "owner" and rows[0]["note"] == "issues" and rows[0]["at"] > 0
+    assert len(audit.events) == 1 and "mcp:github@telegram:7" in audit.events[0].content_preview
+    assert not cs.is_shared(cs.KIND_MCP, "github")
+    assert cs.is_shared(cs.KIND_MCP, "github", guest="telegram:7")
+    # A share for every guest and a share for one guest are separate grants.
+    cs.share(cs.KIND_MCP, "github", audit=audit)
+    for other in OTHER_GUESTS:
+        cs.check(cs.KIND_MCP, "github", principal=other, origin="inbound")
+    assert cs.unshare(cs.KIND_MCP, "github", audit=audit)["changed"] is True
+    for other in OTHER_GUESTS:
+        with pytest.raises(cs.CredentialNotShared):
+            cs.check(cs.KIND_MCP, "github", principal=other, origin="inbound")
+    cs.check(cs.KIND_MCP, "github", principal=TELEGRAM_GUEST, origin="inbound")
+    assert cs.unshare(cs.KIND_MCP, "github", guest="telegram:7", audit=audit) == {
+        "integration": "mcp:github@telegram:7", "shared": False, "changed": True}
+    with pytest.raises(cs.CredentialNotShared):
+        cs.check(cs.KIND_MCP, "github", principal=TELEGRAM_GUEST, origin="inbound")
+    assert cs.list_shares() == [] and len(audit.events) == 4
+
+
+def test_a_share_moved_to_another_guest_outside_the_hub_shares_nothing():
+    cs.share(cs.KIND_PROVIDER, "openai", guest="telegram:7")
+    path = cs.ledger_path()
+    raw = json.loads(path.read_text())
+    raw["shares"]["provider:openai@telegram:8"] = raw["shares"].pop("provider:openai@telegram:7")
+    path.write_text(json.dumps(raw))
+    for guest in (TELEGRAM_GUEST, TELEGRAM_OTHER):
+        assert not cs.allowed(cs.KIND_PROVIDER, "openai", principal=guest, origin="inbound")
+
+
+def test_cloud_provider_shared_with_one_api_key_is_refused_to_another(monkeypatch):
+    from agents.core.llm import data_handling as dh
+
+    monkeypatch.setattr(dh, "_read_ack", lambda: ({}, True))
+    monkeypatch.setattr(dh, "resolve", lambda *a, **k: _resolved("no-training"))
+    backend = SimpleNamespace()
+    cs.share(cs.KIND_PROVIDER, "openai", guest="openai_api:apikey:key_aaaaaaaaaaaa")
+    assert dh.authorize(None, backend, "m", principal=API_KEY_A, origin="inbound",
+                        actual_use=False)["provider"] == "openai"
+    for other in (API_KEY_B, TELEGRAM_GUEST, HUD_GUEST):
+        with pytest.raises(dh.DataHandlingRefused, match="credential_not_shared"):
+            dh.authorize(None, backend, "m", principal=other, origin="inbound", actual_use=False)
+
+
+def test_mcp_server_shared_with_one_guest_is_refused_to_another():
+    from agents.core.mcp.model_bridge import MCPBridgeError, MCPModelBridge
+
+    manager = _Manager()
+    handler = MCPModelBridge(rpc=None, manager=lambda: manager)._handler(
+        "mcp__github__issues", "github")
+    cs.share(cs.KIND_MCP, "github", guest="telegram:7")
+    with _as(TELEGRAM_GUEST):
+        asyncio.run(handler({}))
+    for other in OTHER_GUESTS:
+        with _as(other), pytest.raises(MCPBridgeError, match="credential_not_shared"):
+            asyncio.run(handler({}))
+    assert manager.calls == ["mcp__github__issues"]
+
+
+def test_keyed_search_shared_with_one_guest_never_answers_another_not_even_from_cache():
+    from agents.core.plugins import web_providers
+    from agents.core.plugins.websearch import WebSearchPlugin
+
+    keyed = _Provider("tavily")
+    plugin = WebSearchPlugin.__new__(WebSearchPlugin)
+    plugin._client = object()
+    plugin._view = lambda: SimpleNamespace()
+    plugin._search_cache = {}
+    plugin._clock = lambda: 100.0
+    plugin.selection = lambda **kw: web_providers.Selection("auto", "any", keyed)
+    cs.share(cs.KIND_WEB_SEARCH, "tavily", guest="telegram:7")
+    with _as(TELEGRAM_GUEST):
+        assert asyncio.run(plugin.search_detailed("q", 3)).rows
+    assert keyed.calls == 1
+    for other in (TELEGRAM_OTHER, DISCORD_SAME_ID, HUD_GUEST):
+        with _as(other):
+            out = asyncio.run(plugin.search_detailed("q", 3))
+        assert out.rows == [] and out.reason == "policy_blocked"
+    assert keyed.calls == 1
+    with _as(TELEGRAM_GUEST):
+        assert asyncio.run(plugin.search_detailed("q", 3)).cached
+
+
+def test_skill_secret_and_cloud_voice_shared_with_one_guest_are_refused_to_another(
+        monkeypatch, tmp_path):
+    from agents.core import integration_keys
+    from agents.core.security.secret_broker import SecretBroker
+    from agents.core.skills import skill_secrets
+    from agents.core.skills.loader import Skill
+    from agents.core.voice import tts
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(integration_keys, "_store_path", lambda: tmp_path / "secrets.enc")
+    monkeypatch.delenv("H496_TOOL_KEY", raising=False)
+    seen = []
+
+    async def handle(command, args, context):
+        seen.append(dict(context.get("skill_env") or {}))
+        return "ran"
+
+    skill = Skill("weather-tool", None, {"name": "weather-tool", "required_environment_variables": [
+        {"name": "H496_TOOL_KEY", "prompt": "key"}]})
+    skill.module = SimpleNamespace(handle=handle)
+    skill_secrets.set_value(skill, "H496_TOOL_KEY", "sk-owner-value-0123456789")
+    broker = SecretBroker()
+    broker.put("github_token", "ghp_owner_value_0123456789")
+    for kind, name in ((cs.KIND_SKILL, "weather-tool"), (cs.KIND_SECRET, "github_token"),
+                       (cs.KIND_PROVIDER, "elevenlabs")):
+        cs.share(kind, name, guest="telegram:7")
+    with _as(TELEGRAM_GUEST):
+        assert asyncio.run(skill.execute("go", "", {"channel": "telegram"})) == "ran"
+        assert broker.inject("{{secret:github_token}}", approved=True)["injected"] == ["github_token"]
+        assert tts._credential_allowed("elevenlabs") is True
+    assert seen == [{"H496_TOOL_KEY": "sk-owner-value-0123456789"}]
+    with _as(TELEGRAM_OTHER):
+        assert "not shared with guests" in asyncio.run(skill.execute("go", "", {"channel": "telegram"}))
+        out = broker.inject("{{secret:github_token}}", approved=True)
+        assert "ghp_owner" not in out["text"] and out["blocked"] == ["github_token"]
+        assert tts._credential_allowed("elevenlabs") is False
+    assert len(seen) == 1
+
+
+def test_share_route_takes_one_guest_in_the_grant_text(monkeypatch):
+    """The HUD panel posts ``<kind>:<name>`` from what the owner typed, so ``github@telegram:7``
+    typed as the name shares with that one guest; the posture lists the grant text, which is
+    what the panel's "stop sharing" posts back."""
+    from fastapi.testclient import TestClient
+
+    import agents.web as web
+    from agents.core.routers.security import _credential_shares_posture
+
+    audit = _Audit()
+    monkeypatch.setattr(web, "orch", SimpleNamespace(audit=audit))
+    monkeypatch.setattr(web, "ADMIN_TOKEN", "owner-test")
+    client = TestClient(web.app)
+    admin = {"X-Admin-Token": "owner-test"}
+    body = {"integration": "mcp:github@telegram:7", "shared": True}
+    assert client.post("/api/security/credential-shares", json=body).status_code in (401, 403)
+    ok = client.post("/api/security/credential-shares", json=body, headers=admin)
+    assert ok.status_code == 200
+    assert ok.json()["integration"] == "mcp:github@telegram:7" and ok.json()["guest"] == "telegram:7"
+    listed = _credential_shares_posture()["shares"]
+    assert [(r["integration"], r["guest"]) for r in listed] == [("mcp:github@telegram:7", "telegram:7")]
+    assert cs.allowed(cs.KIND_MCP, "github", principal=TELEGRAM_GUEST, origin="inbound")
+    assert not cs.allowed(cs.KIND_MCP, "github", principal=TELEGRAM_OTHER, origin="inbound")
+    for bad in ("mcp:github@nobody", "mcp:github@telegram:a b", "mcp:github@"):
+        assert client.post("/api/security/credential-shares", headers=admin,
+                           json={"integration": bad, "shared": True}).status_code == 422
+    off = client.post("/api/security/credential-shares", headers=admin,
+                      json={"integration": listed[0]["integration"], "shared": False})
+    assert off.json() == {"integration": "mcp:github@telegram:7", "shared": False, "changed": True}
+    assert cs.list_shares() == []
+    assert [e.action_taken for e in audit.events
+            if e.action_taken.startswith("credential_")] == ["credential_shared_with_guests",
+                                                             "credential_unshared"]

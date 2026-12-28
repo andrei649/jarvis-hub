@@ -28,8 +28,19 @@ this surface, for this principal*. :func:`build_inspector` does, from the code a
 
 **Views** name the five postures of ``tool_profiles``: the owner on the HUD (``owner``), a
 guest on the HUD (``guest``), the owner and a stranger on an external channel
-(``inbound-owner``, ``inbound`` — Telegram stands for every external channel) and no human
-at all (``internal``: a job, a heartbeat).
+(``inbound-owner``, ``inbound`` — Telegram stands for every external channel, except one that
+``llm.channel_tools`` gives a list of its own, H301) and no human at all (``internal``: a job,
+a heartbeat). **H030:** a human view may name the channel the look binds instead,
+``<view>@<channel>`` (``inbound-owner@whatsapp``, ``inbound@email``, ``owner@voice``): the
+offer is then that channel's, its own list in ``llm.channel_tools`` included. ``internal``
+names no channel, and neither may a name no turn is bound with (``unknown``).
+
+**Why a tool is withheld (H030).** The tools section gives each withheld tool the code of
+the rule that kept it out (``tool_profiles.WITHHELD_REASONS``), recorded by the one
+resolution that decides the offer (``AgentToolRuntime._resolve_offer`` with a ``reasons``
+sink), so the two cannot disagree; ``setup`` says when an offered web tool has no backend to
+answer with. When that pass cannot say why (its profile failed closed, or the recording
+failed), the offer stands as resolved and ``reasons_error`` says so; no reason is made up.
 
 **No side effects.** The work runs in a task of its own, so the principal and origin it
 binds — and the turn offer the runtime notes — end with it. The core-memory block is shown
@@ -39,6 +50,7 @@ cache, and a look must not be what fixes the day's snapshot.
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any
@@ -61,6 +73,14 @@ VIEWS: dict[str, tuple[Principal, str]] = {
     "internal": (Principal(), DEFAULT_ACTION_ORIGIN),
 }
 SECTIONS = ("status", "tools", "skills", "mcp", "system_prompt")
+#: H030 — the views a channel may be named with (``<view>@<channel>``): a human in the turn.
+CHANNEL_VIEWS = ("owner", "guest", "inbound-owner", "inbound")
+CHANNEL_SEPARATOR = "@"
+#: H030 — what an offered web tool needs before it can answer (see :func:`_setup_notes`).
+WEB_PLUGIN_NOTE = ("the websearch plugin is not loaded on this hub, so web_search and "
+                   "web_extract answer that they are unavailable")
+SEARCH_BACKEND_NOTE = ("no search backend of yours is set up: add a search key (`nerva config "
+                       "env --credentials` lists them) or choose one with JARVIS_WEB_BACKEND")
 PROMPT_CAP_BYTES = 64 * 1024
 DESCRIPTION_CHARS = 160
 MAX_MCP_TOOL_NAMES = 50
@@ -95,6 +115,32 @@ def _wanted(sections: Iterable[str] | None) -> tuple[str, ...]:
     return tuple(s for s in SECTIONS if s in asked)
 
 
+def view_binding(view: str) -> tuple[Principal, str]:
+    """The principal a look under *view* binds and the action origin, as a real turn from
+    that door binds them. ``<view>@<channel>`` (H030) binds *channel* in place of the
+    view's own; raises ``ValueError`` for a view or a channel it cannot place."""
+    from agents.core.tool_profiles import valid_channel
+
+    if not isinstance(view, str):
+        raise ValueError("unknown view")
+    if view in VIEWS:
+        return VIEWS[view]
+    base, separator, channel = view.partition(CHANNEL_SEPARATOR)
+    if not separator or base not in CHANNEL_VIEWS or not valid_channel(channel):
+        raise ValueError(f"unknown view: {view[:80]}")
+    principal, origin = VIEWS[base]
+    return Principal(channel=channel, admin=principal.admin), origin
+
+
+def known_view(view: str) -> bool:
+    """H030 — whether :func:`build_inspector` can answer for *view*."""
+    try:
+        view_binding(view)
+    except ValueError:
+        return False
+    return True
+
+
 def _setting(orch, key: str, default: Any) -> Any:
     getter = getattr(orch, "get_setting", None)
     if not callable(getter):
@@ -114,8 +160,7 @@ async def build_inspector(orch, agent_id: str, *, view: str = "owner",
     the orchestrator does not have. *inventory* is the local-model inventory reader; the
     status section says ``unknown`` without one.
     """
-    if view not in VIEWS:
-        raise ValueError(f"unknown view: {view}")
+    view_binding(view)                  # raises ValueError for a view it cannot place
     wanted = _wanted(sections)
     agents = getattr(orch, "agents", None) or {}
     if agent_id not in agents:
@@ -130,16 +175,16 @@ async def _inspect(orch, agent_id, agent, view, wanted, inventory) -> dict:
     from agents.core.orchestrator import bind_turn_principal
     from agents.core.tool_profiles import classify_turn
 
-    principal, origin = VIEWS[view]
+    principal, origin = view_binding(view)
     bind_turn_principal(principal)
     bind_action_origin(origin)          # what a real turn from that door binds
-    out: dict[str, Any] = {"agent": agent_id, "view": view,
-                           "posture": classify_turn(principal, origin).key}
+    posture = classify_turn(principal, origin)
+    out: dict[str, Any] = {"agent": agent_id, "view": view, "posture": posture.key}
     for name in wanted:
         if name == "status":
             out[name] = await _status(orch, inventory)
         elif name == "tools":
-            out[name] = _tools(orch, agent_id)
+            out[name] = _tools(orch, agent_id, posture.channel)
         elif name == "skills":
             out[name] = _skills(orch, agent)
         elif name == "mcp":
@@ -191,7 +236,73 @@ def _tool_row(tool: dict) -> dict:
     }
 
 
-def _tools(orch, agent_id: str) -> dict:
+def _channel_list(orch, channel: str) -> tuple[list[str] | None, str | None]:
+    """H030 — the channel's own entries in ``llm.channel_tools`` (None: it has none), and
+    ``"unreadable"`` when the table cannot be read (the resolver then offers nothing)."""
+    from agents.core.tool_profiles import CHANNEL_TOOLS_SETTING, validate_channel_tools
+
+    if not channel:
+        return None, None
+    try:
+        getter = getattr(orch, "get_setting", None)
+        table = validate_channel_tools(getter(CHANNEL_TOOLS_SETTING, {}) if callable(getter) else {})
+    except Exception:
+        return None, "unreadable"
+    entries = table.get(channel)
+    return (list(entries) if entries is not None else None), None
+
+
+def _unmatched(orch, entries: list[str], registry: list[str]) -> list[str]:
+    """H030 — the entries of a channel's list that reach no tool registered on this hub:
+    a name the hub does not register (a switch or a backend is missing) or a toolset that
+    cannot be resolved. They offer nothing, so the owner should hear about them."""
+    from agents.core.tool_profiles import (
+        TOOLSET_REF,
+        ToolsetError,
+        custom_toolsets,
+        resolve_toolset,
+    )
+
+    getter = getattr(orch, "get_setting", None)
+    custom = custom_toolsets(getter) if callable(getter) else {}
+    out: list[str] = []
+    for entry in entries:
+        if entry.startswith(TOOLSET_REF):
+            try:
+                patterns: tuple[str, ...] = resolve_toolset(entry[len(TOOLSET_REF):], custom)
+            except ToolsetError:
+                out.append(entry)
+                continue
+        else:
+            patterns = (entry,)
+        if not any(fnmatch.fnmatchcase(name, pattern) for name in registry for pattern in patterns):
+            out.append(entry)
+    return out
+
+
+def _setup_notes(orch, offered: Iterable[str]) -> dict[str, str]:
+    """H030 — an offered web tool whose backend cannot answer, and what to set up."""
+    names = set(offered) & {"web_search", "web_extract"}
+    if not names:
+        return {}
+    plugin = (getattr(orch, "plugins", None) or {}).get("websearch")
+    if plugin is None:
+        return dict.fromkeys(sorted(names), WEB_PLUGIN_NOTE)
+    notes: dict[str, str] = {}
+    if "web_extract" in names and not (callable(getattr(plugin, "read_page", None))
+                                       or callable(getattr(plugin, "fetch_page", None))):
+        notes["web_extract"] = WEB_PLUGIN_NOTE
+    if "web_search" in names:
+        try:
+            ready = callable(getattr(plugin, "available", None)) and plugin.available() is True
+        except Exception:
+            ready = False
+        if not ready:
+            notes["web_search"] = SEARCH_BACKEND_NOTE
+    return notes
+
+
+def _tools(orch, agent_id: str, channel: str = "") -> dict:
     enabled = _setting(orch, "llm.tool_loop_enabled", False) is True
     server = getattr(orch, "tool_rpc", None)
     runtime = getattr(orch, "agent_tool_runtime", None)
@@ -199,16 +310,38 @@ def _tools(orch, agent_id: str) -> dict:
         return {"loop_enabled": enabled, "wired": False, "offered": [], "withheld": [], "registry": 0}
     registry = [str(t.get("name") or "") for t in server.tools()]
     out: dict[str, Any] = {"loop_enabled": enabled, "wired": True}
+    recorded: dict[str, str] = {}
     try:
         # The runtime's own resolution: registry (or the capability registry's view of it),
-        # job toolset, then the profile under the bound principal. Fails closed.
-        offered = [_tool_row(t) for t in runtime._resolve_offer(agent_id)]
+        # job toolset, then the profile under the bound principal. Fails closed. H030: the
+        # same pass records why it left out each other registered tool.
+        offered = [_tool_row(t) for t in runtime._resolve_offer(agent_id, reasons=recorded)]
     except Exception:
         logger.warning("the inspector could not resolve the tool offer", exc_info=True)
         offered = []
         out["error"] = "unavailable"
     names = {row["name"] for row in offered}
-    out.update(offered=offered, withheld=[n for n in registry if n not in names], registry=len(registry))
+    withheld = [n for n in registry if n not in names]
+    out.update(offered=offered, withheld=withheld, registry=len(registry))
+    # H030 — the channel the look binds, its own list, why each withheld tool is withheld
+    # and what an offered tool still needs. The offer above stands whatever happens here.
+    out["channel"] = channel or None
+    out["channel_list"], problem = _channel_list(orch, channel)
+    if problem:
+        out["channel_list_error"] = problem
+    if isinstance(out["channel_list"], list):
+        out["channel_unmatched"] = _unmatched(orch, out["channel_list"], registry)
+    if "error" in out:
+        reasons = dict.fromkeys(withheld, "unavailable")
+    elif all(name in recorded for name in withheld):
+        reasons = {name: recorded[name] for name in withheld}
+    else:
+        # The pass could not say why (its profile failed closed, or the recording failed):
+        # no reason is made up, and the offer above stands.
+        reasons = {}
+        out["reasons_error"] = "unavailable"
+    out["reasons"] = reasons
+    out["setup"] = _setup_notes(orch, names)
     return out
 
 
@@ -294,4 +427,5 @@ async def _prompt(orch, agent_id: str, agent) -> dict:
             "cap": PROMPT_CAP_BYTES, "truncated": total > PROMPT_CAP_BYTES, "withheld": False, **route_info}
 
 
-__all__ = ["DESCRIPTION_CHARS", "PROMPT_CAP_BYTES", "SECTIONS", "VIEWS", "build_inspector"]
+__all__ = ["CHANNEL_VIEWS", "DESCRIPTION_CHARS", "PROMPT_CAP_BYTES", "SECTIONS", "VIEWS",
+           "build_inspector", "known_view", "view_binding"]

@@ -199,3 +199,18 @@ skill that later takes the same name does not get it, and removing the skill cle
 skill with a required value missing refuses to run and says which. Managed provider keys and
 control names (`PATH`, `JARVIS_*` …) cannot be set for a skill; the panel says only that they are
 reserved, not whether the hub has them.
+
+**Credential files.** A skill may also declare files it needs (`required_credential_files`: an
+OAuth token, a client secret). Nerva looks for each one only in that skill's own folder inside the
+hub's credential directory: `security/skill-credentials/<skill>/` under the hub's data folder
+(`credential_folder` in the setup view gives the full path). You put the file there yourself; the
+hub never writes, moves or deletes one, and removing the skill leaves your files in place. A file
+counts only as a regular, non-empty file, with no link or junction on the way, and the hub never
+opens it: the check is presence only, and the content goes nowhere. A declared path that could
+point outside the skill's folder (an absolute path, a drive, `..`, a backslash, `~`) is refused
+and never looked up, so that skill cannot run until its author fixes the path. While a declared
+file is missing, the setup view lists it under `missing` and `credential_files` and says the skill
+is not ready, `skill_view` tells the assistant which file is missing, and a runnable skill refuses
+to run, naming the file and the folder (a refused path is only counted, not repeated). A guest
+turn does not run such a skill unless you shared it, as for setup values. Nothing yet runs a
+skill's own scripts in an isolated sandbox, so no file or setup value is handed to one.

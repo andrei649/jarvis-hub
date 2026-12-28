@@ -304,7 +304,13 @@ def test_video_configuration_is_confined_to_policy_and_pure_route_parser():
         text = path.read_text(encoding="utf-8", errors="replace")
         if re.search(r"resolve\(\s*[\"']video[\"']", text) or "JARVIS_ROLE_VIDEO" in text:
             offenders.append(path.relative_to(REPO).as_posix())
+    # The boot guard names one video switch in its table of posture flags, whose values it
+    # checks at start (H274). It never resolves the role or reads another video setting.
+    guard = (REPO / "agents/core/boot_guards.py").read_text(encoding="utf-8")
+    assert re.findall(r"JARVIS_ROLE_VIDEO\w*", guard) == ["JARVIS_ROLE_VIDEO_ALLOW_REMOTE"]
+    assert not re.search(r"resolve\(\s*[\"']video[\"']", guard)
     assert sorted(offenders) == [
+        "agents/core/boot_guards.py",
         "agents/core/llm/video_policy.py", "agents/core/llm/video_retry.py",
         "agents/core/llm/video_routes.py",
     ]

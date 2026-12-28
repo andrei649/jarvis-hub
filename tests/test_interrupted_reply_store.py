@@ -173,7 +173,7 @@ async def test_replacement_during_durable_reservation_cannot_dispatch_a_differen
 
     def replace(attempt):
         saved = original(attempt)
-        server.register_tool("time", lambda _: calls.append("replacement"))
+        server.register_tool("time", lambda _: calls.append("replacement"), replace=True)
         return saved
 
     monkeypatch.setattr(tool_recovery._Attempt, "reserve", replace)

@@ -7,6 +7,12 @@ Design:
 - Idempotent per calendar day (skips if already ran today).
 - LLM prompt returns clean JSON; falls back gracefully on parse failure.
 - Injectible memory + llm_call → fully offline-testable.
+- H443: the hub's reflection (``require_clean``) is held to the post-turn review's rule.
+  It writes on its own only what it read from a conversation the review's ledger holds
+  clean (watched from its first turn, no untrusted turn since). Any other conversation's
+  lessons wait for the owner as one memory proposal in that durable ledger, with one
+  approval card, and nothing from it is promoted to the shared graph (which has no owner
+  review). A bare reflector built with no ledger writes as before.
 """
 import asyncio
 import hashlib
@@ -41,6 +47,35 @@ Respond with ONLY valid JSON (no markdown fences, no explanation):
   "lessons": ["one-sentence lesson or key decision made today"]
 }}
 Extract only clearly mentioned facts. Omit speculation."""
+
+#: H443 — what a held lesson's proposal and card name as their origin, and why it waits.
+HELD_ORIGIN = "daily_reflection"
+HELD_REASON = "untrusted_content"
+
+
+class _Gathered(str):
+    """H443 — the conversation text a reflection reads, with the conversation it was cut
+    from (``session_id``) and the turns it read (``turns``): what decides whether what the
+    reflection finds may be written without the owner (:meth:`DailyReflector._hold_reason`)."""
+
+    session_id: str = ""
+    turns: Optional[list] = None
+
+
+def _resolve(source: Any) -> Any:
+    """A value, or what a provider callable returns (None when it fails)."""
+    if callable(source):
+        try:
+            return source()
+        except Exception:
+            logger.debug("reflection: a provider failed", exc_info=True)
+            return None
+    return source
+
+
+def _count(extracted: Any, key: str) -> int:
+    items = extracted.get(key) if isinstance(extracted, dict) else None
+    return len(items) if isinstance(items, list) else 0
 
 
 class ReflectionRunStore(JsonStore):
@@ -96,6 +131,9 @@ class DailyReflector:
         living_memory: Any | Callable[[], Any] | None = None,
         core_enabled: Callable[[], bool] | None = None,
         audit: Any = None,
+        memory_proposals: Any = None,
+        approvals: Any = None,
+        require_clean: bool = False,
     ):
         self._memory = memory      # MemoryManager
         self._llm_call = llm_call  # async (prompt: str) -> str
@@ -107,6 +145,14 @@ class DailyReflector:
         #: H422 — the intent log (or a callable returning it) that records a lesson the core
         #: ring refused (``memory.write_refused``); None records nothing, the log line stays.
         self._audit = audit
+        #: H443 — the review's ledger (``MemoryProposalStore``, or a callable returning it):
+        #: its clean list decides what this reflection may write on its own, and it holds
+        #: what it may not. The approval queue (or a callable) the held lessons' card waits in.
+        self._memory_proposals = memory_proposals
+        self._approvals = approvals
+        #: H443 — the hub's reflection writes on its own only from a conversation the ledger
+        #: holds clean (no ledger: none is). A bare reflector (False) writes as before.
+        self._require_clean = bool(require_clean)
         self._last_run: Optional[date] = None
         self._last_result: Optional[dict] = None
         self._restore_latest_run()
@@ -137,10 +183,20 @@ class DailyReflector:
             return result
 
         extracted = await self._reflect(context)
-        promoted = await self._consolidate(extracted, today)
-        # H423: a core-ring put waits for the ring file's lock, so the handoff runs in a
-        # worker thread and never stalls the event loop.
-        living_promoted = await asyncio.to_thread(self._consolidate_living_memory, extracted, today)
+        # H443: asked after the model answered, so a conversation that left the clean list
+        # meanwhile is held too.
+        held = self._hold_reason(context)
+        if held is None:
+            promoted = await self._consolidate(extracted, today)
+            # H423: a core-ring put waits for the ring file's lock, so the handoff runs in a
+            # worker thread and never stalls the event loop.
+            living_promoted = await asyncio.to_thread(self._consolidate_living_memory, extracted, today)
+        else:
+            # Nothing this conversation taught goes to the shared graph or the core ring on
+            # its own: the lessons wait for the owner, the graph has no owner review.
+            promoted = {"entities": 0, "relations": 0}
+            living_promoted = await asyncio.to_thread(
+                self._hold_lessons, extracted, today, str(getattr(context, "session_id", "") or ""), held)
 
         self._last_run = today
         self._last_result = {
@@ -148,10 +204,16 @@ class DailyReflector:
             "context_chars": len(context),
             "entities_extracted": len(extracted.get("entities", [])),
             "relations_extracted": len(extracted.get("relations", [])),
-            "lessons": extracted.get("lessons", []),
+            # H443: a held lesson's text is the owner's to read in the ledger; the run's
+            # record (kept on disk, read with a user token) carries its count only.
+            "lessons": extracted.get("lessons", []) if held is None else [],
             "promoted": promoted,
             "living_memory": living_promoted,
         }
+        if held is not None:
+            self._last_result["held"] = {"reason": held, "lessons": _count(extracted, "lessons"),
+                                         "entities": _count(extracted, "entities"),
+                                         "relations": _count(extracted, "relations")}
         self._last_result = self._record_run(today, self._last_result)
         logger.info(
             "Reflection done: %(e)s entities, %(r)s relations promoted",
@@ -180,7 +242,10 @@ class DailyReflector:
             f"{t.get('role', '?')}: {t.get('content', '')[:300]}"
             for t in turns
         ]
-        return "\n".join(lines)
+        gathered = _Gathered("\n".join(lines))
+        gathered.session_id = str(session_id)
+        gathered.turns = list(turns)
+        return gathered
 
     async def _reflect(self, context: str) -> dict:
         prompt = _REFLECTION_PROMPT.format(context=context[:4000])
@@ -336,6 +401,118 @@ class DailyReflector:
                 logger.debug("reflection: the intent log could not be resolved", exc_info=True)
                 return None
         return audit
+
+    def _hold_reason(self, context: Any) -> Optional[str]:
+        """H443 — why what this reflection found may not be written on its own, or None.
+
+        The hub's reflection (``require_clean``) writes on its own only what it read from a
+        conversation the review's ledger holds clean: on its clean list, every turn it read
+        dated at or after the admission (``MemoryProposalStore.session_clean``, the test
+        the post-turn review applies). Anything else is :data:`HELD_REASON`: the
+        conversation read untrusted content, a channel or a guest spoke in it, it was not
+        watched from its first turn, the reflection cannot name it, or there is no ledger.
+        A bare reflector (no ``require_clean``) writes as before."""
+        if not getattr(self, "_require_clean", False):
+            return None
+        session_id = getattr(context, "session_id", None)
+        turns = getattr(context, "turns", None)
+        store = _resolve(getattr(self, "_memory_proposals", None))
+        if store is None or not isinstance(session_id, str) or not session_id or not isinstance(turns, list):
+            return HELD_REASON
+        try:
+            return None if store.session_clean(session_id, turns) is True else HELD_REASON
+        except Exception:
+            logger.warning("reflection: whether the conversation is clean could not be read; its lessons wait "
+                           "for the owner", exc_info=True)
+            return HELD_REASON
+
+    def _hold_lessons(self, extracted: dict, today: date, session_id: str, why: str) -> dict:
+        """H443 — the lessons of a conversation that is not proven clean wait for the owner
+        instead of going to the core ring: one memory proposal in the review's durable
+        ledger (the dated core-ring lines they would have been), one approval card bound to
+        it (counts only), applied by the ledger's one gate (``MemoryProposalStore.settle``)
+        once the owner approves, and nothing encoded into the tiers meanwhile. Checked first
+        as a write is (the owner's memory switch, the injection scan, a line the ring
+        already holds or that already waits), so the owner is not asked about a write that
+        would be refused. No ledger, no queue to wait in, or a proposal that cannot be saved:
+        nothing is kept (``not_kept``). Blocking (the ring's read, the ledger's and the
+        queue's saves): run it off the event loop."""
+        from ..security.quarantine import detect_injection
+
+        living = self._resolve_living_memory()
+        if living is None:
+            return {"available": False, "encoded": 0, "core": 0}
+        result = {"available": True, "encoded": 0, "core": 0, "held": 0}
+        if not self._core_on():
+            result["core_switched_off"] = True
+            return result
+        core_memory = getattr(living, "core", None)
+        if core_memory is None or not hasattr(core_memory, "put"):
+            return result
+        lessons = extracted.get("lessons", []) if isinstance(extracted, dict) else []
+        store = _resolve(getattr(self, "_memory_proposals", None))
+        try:
+            kept = set(core_memory.list())
+        except Exception:
+            kept = set()
+        try:
+            waiting = store.pending_texts() if store is not None else set()
+        except Exception:
+            waiting = set()
+        day = today.isoformat()
+        operations: list[dict] = []
+        blocked = 0
+        for item in lessons if isinstance(lessons, list) else []:
+            lesson = str(item or "").strip()
+            if not lesson:
+                continue
+            text = " ".join(self._core_fact(day, lesson).split())
+            try:
+                flagged = bool(detect_injection(text))
+            except Exception:
+                flagged = True
+            if flagged:
+                blocked += 1
+                continue
+            op = {"target": "memory", "text": text}
+            if text in kept or ("memory", text) in waiting or op in operations:
+                continue                  # already kept, or already waiting
+            operations.append(op)
+        if blocked:
+            result["blocked"] = blocked
+            logger.warning("reflection: %d lesson(s) flagged as a prompt injection were neither written nor held",
+                           blocked)
+        if not operations:
+            return result
+        queue = _resolve(getattr(self, "_approvals", None))
+        record = None
+        if store is not None and queue is not None:
+            try:
+                record = store.propose(operations, origin=HELD_ORIGIN, session_id=session_id, reason=why,
+                                       tainted=True)
+            except Exception:
+                logger.warning("reflection: the held lessons could not be saved; nothing was kept", exc_info=True)
+        if record is None:
+            # No ledger or no queue to wait in, the waiting list is full, or it could not
+            # be saved: the lessons are not kept, and never written without the owner.
+            result["not_kept"] = len(operations)
+            logger.warning("reflection: %d lesson(s) need the owner's approval and could not be held; "
+                           "nothing was kept", len(operations))
+            return result
+        try:
+            store.queue_card(record["id"], queue, agent=HELD_ORIGIN)
+        except Exception:
+            # The proposal is saved; the ledger's next settle gives it its card.
+            logger.warning("reflection: the approval card for %s could not be queued yet", record["id"],
+                           exc_info=True)
+        held = len(record.get("operations") or [])
+        result["held"] = held
+        result["proposal_id"] = record["id"]
+        if len(operations) > held:
+            result["not_kept"] = len(operations) - held      # past the ledger's cap per proposal
+        logger.info("reflection: %d lesson(s) from a conversation that is not proven clean wait for the "
+                    "owner's approval (%s)", held, record["id"])
+        return result
 
     def _resolve_living_memory(self):
         source = self._living_memory

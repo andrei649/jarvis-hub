@@ -224,8 +224,15 @@ class decision_push_loop:  # noqa: N801 - a context manager used like a function
 #     run's goal id, or ``approval_already_used``.
 #   * permission.grant — ``apply_grant`` runs ``_insert`` then ``_audit``/``commit`` with
 #     no rollback; one of those raising lets the retry insert a SECOND grant.
-#   * channel.reply — ``record_outbound`` raising after the send escapes the broker; the
-#     retry SENDS the reply again.
+#   * channel.reply — narrowed by H081: the broker keys the send and the inbox record to
+#     the task and the approval it runs under (``channel_reply.reply_delivery_key``), so
+#     a retry after ``record_outbound`` raised, or after DONE failed, finds the reply
+#     already sent and records it once, and a reply that may have arrived is withheld.
+#     Still open: the ledger recognises a key only within
+#     ``delivery_ledger.IDEMPOTENCY_WINDOW_S`` (24 h) of the first send, so a later retry
+#     sends the reply again; and a task that went back to the decision inbox (e.g.
+#     ``_recalled_by_off``) and that the owner approves again, edited or not, runs under
+#     a new key, so a reply that already went out is sent and recorded again.
 # Each needs its handler to key the write to the task (or roll back before raising).
 #
 # Known gaps (review round 6; documented, not fixed here):
@@ -237,8 +244,8 @@ class decision_push_loop:  # noqa: N801 - a context manager used like a function
 #     ``promotion_refused`` (``acquisition/runtime.py``), whichever way the reconcile
 #     went.
 #   * A task whose DONE transition failed is retried, so its handler runs again (only
-#     the record is kept right: round 5, item 3); with the three duplicate-effect gaps
-#     above, that retry can repeat the effect.
+#     the record is kept right: round 5, item 3); with a duplicate-effect gap above that
+#     is not closed, that retry can repeat the effect.
 #
 # Collected by reading the executor of every ACTION_CAPABILITY_MANIFESTS kind the
 # worker runs. The kinds with an empty entry (kg.write, media.*, model.pull,
@@ -1136,6 +1143,8 @@ class AutonomyWorker:
     _LEVEL_RANK = {ACT: 0, NOTIFY: 1, ASK: 2}
 
     def _effective_origin(self, origin: str | None) -> str:
+        from ..kernel.unattended import unattended_door
+
         explicit = str(origin or "generated")
         try:
             active = current_action_origin()
@@ -1145,7 +1154,43 @@ class AutonomyWorker:
             return active
         if taint.is_untrusted_source(explicit):
             return explicit
+        # H676: a proposal made while a scheduler door's origin is bound cannot relabel
+        # itself as the hub's own; an explicit door label is kept as it is.
+        if unattended_door(explicit) is None and unattended_door(active) is not None:
+            return active
         return explicit or "generated"
+
+    def _unattended_intake(self, origin: str, *, claimed: object = None, agent: str, kind: str):
+        """H676 — the door this request comes through (``kernel/unattended.py``), or ``None``.
+
+        Every label the request carries is read: *origin*, the one it is filed under; the
+        label its caller passed (*claimed*); and the origin bound on the context. A bound
+        or passed untrusted origin (``inbound``) can take the filing's place for taint
+        marking, but it never hides a label that names no door: a ``deny`` door in any of
+        them is refused here, before anything is persisted, with an audit row. The caller
+        forces every other door to ``ask``, so the policy alone never approves it.
+        """
+        from ..kernel.unattended import QUEUE, unattended_door
+
+        try:
+            bound = current_action_origin()
+        except Exception:
+            bound = None
+        doors = [(label, door) for label in (origin, claimed, bound)
+                 if (door := unattended_door(label)) is not None]
+        refused = next(((label, door) for label, door in doors if door.disposition != QUEUE), None)
+        if refused is None:
+            return doors[0][1] if doors else None
+        label, door = refused
+        if self.audit:
+            try:
+                self.audit.log("autonomy.unattended.refused", {
+                    "agent": agent, "kind": kind, "origin": label, "effective_origin": origin,
+                    "door": door.name, "detail": door.reason,
+                })
+            except Exception:
+                logger.warning("Autonomy audit log failed for an unattended refusal", exc_info=True)
+        raise TaskQueueError(f"{door.reason}: refused, nothing was queued")
 
     def _mark_payload_for_origin(self, payload: dict | None, origin: str) -> tuple[dict, bool]:
         # This legacy caller-controlled marker has no authority and must never
@@ -1393,7 +1438,8 @@ class AutonomyWorker:
         the decision inbox; the Telegram push is best-effort (scheduled when
         an event loop is running, else the card waits in the inbox).
         """
-        origin = self._effective_origin(origin)
+        claimed, origin = origin, self._effective_origin(origin)
+        unattended = self._unattended_intake(origin, claimed=claimed, agent=agent, kind=kind)
         title, delegated = self._delegated_title(title)
         proposed_payload = payload or {}
         payload, tainted = self._mark_payload_for_origin(proposed_payload, origin)
@@ -1426,7 +1472,7 @@ class AutonomyWorker:
                 raise TaskQueueError("classified task policy is unavailable") from exc
             raise
         effective = self._strictest_level(autonomy_level, decision.outcome)
-        if must_ask:
+        if must_ask or unattended is not None:   # H676: never approved on the policy alone
             effective = ASK
         effective = self._force_ask_for_taint(effective, tainted)
         if mediated:
@@ -1595,7 +1641,8 @@ class AutonomyWorker:
         *, grouping_context=None, approval_deadline_at: str | None = None,
     ) -> Task:
         """Propose a task, gate it through the policy, and route it."""
-        origin = self._effective_origin(origin)
+        claimed, origin = origin, self._effective_origin(origin)
+        unattended = self._unattended_intake(origin, claimed=claimed, agent=agent, kind=kind)
         title, delegated = self._delegated_title(title)
         proposed_payload = payload or {}
         payload, tainted = self._mark_payload_for_origin(proposed_payload, origin)
@@ -1633,7 +1680,7 @@ class AutonomyWorker:
                 raise TaskQueueError("classified task policy is unavailable") from exc
             raise
         effective = self._force_ask_for_taint(decision.outcome, tainted)
-        if must_ask:
+        if must_ask or unattended is not None:   # H676: never approved on the policy alone
             effective = ASK
         if mediated:
             tier, effective = self._apply_kernel_floor(kernel_decision, tier, effective)

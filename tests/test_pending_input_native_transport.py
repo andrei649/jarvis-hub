@@ -14,6 +14,12 @@ from tests.test_pending_input_ingress import update
 from tests.test_pending_input_runtime import incoming, runtime_host
 from tests.test_session_command_runtime import command_host, message
 
+# A hang guard, not a latency budget. Each guarded wait covers orchestrator work (the turn
+# before the native card is sent, or the rest of it), which writes to disk synchronously. On a
+# busy CI runner that part alone has taken over a second, so a one-second guard failed a turn
+# that was only slow.
+TURN_SECONDS = 10
+
 
 async def native_host(tmp_path, *, receipt=701, fallback_receipt=701):
     orch, cap, gateway, server, ready, pairing, answers = runtime_host(tmp_path)
@@ -74,12 +80,12 @@ async def test_native_choice_resumes_actual_rpc_without_another_model_turn(tmp_p
     gateway.set_rate_limit(1)
     task = asyncio.create_task(incoming(gateway, message_thread_id=8))
     try:
-        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(ready.wait(), TURN_SECONDS)
         assert any("reply_markup" in body for method, body in requests if method == "sendMessage"), \
             "the actual clarification transport sent no native choices"
         data = keyboard(requests)[1][0]["callback_data"]
         await channel._handle_update({"callback_query": tap(data)})
-        assert await asyncio.wait_for(task, 1) == "Finished"
+        assert await asyncio.wait_for(task, TURN_SECONDS) == "Finished"
         assert answers[0][0]["result"]["user_response"] == "Remote"
         assert len(cap["sessions"]) == 1
         assert "Rate limit" in await incoming(gateway, "ordinary", message_thread_id=8)
@@ -154,7 +160,7 @@ async def applied_tap(channel, callback):
     await channel._handle_update({"callback_query": callback})
     tasks = tuple(getattr(channel, "_pending_callback_fast", {}).values())
     if tasks:
-        await asyncio.wait_for(asyncio.gather(*tasks), 1)
+        await asyncio.wait_for(asyncio.gather(*tasks), TURN_SECONDS)
 
 
 @pytest.mark.asyncio
@@ -162,14 +168,14 @@ async def test_other_changes_to_free_text_and_explains_the_next_reply(tmp_path):
     orch, _cap, gateway, _server, ready, _pairing, answers, channel, requests = await native_host(tmp_path)
     task = asyncio.create_task(incoming(gateway, message_thread_id=8))
     try:
-        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(ready.wait(), TURN_SECONDS)
         rows = keyboard(requests)
         await applied_tap(channel, tap(rows[-2][0]["callback_data"]))
         assert not task.done()
         assert any(method == "sendMessage" and body["text"] == "Type your answer."
                    for method, body in requests), "Other did not explain how to answer"
         assert await incoming(gateway, "my own route", message_thread_id=8) == ""
-        await asyncio.wait_for(task, 1)
+        await asyncio.wait_for(task, TURN_SECONDS)
         assert answers[0][0]["result"]["user_response"] == "my own route"
     finally:
         await finish(orch, channel, task)
@@ -189,7 +195,7 @@ async def test_multiselect_edits_revision_then_submits_clean_choice_values(tmp_p
     orch.handle_input = model
     task = asyncio.create_task(incoming(gateway, message_thread_id=8))
     try:
-        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(ready.wait(), TURN_SECONDS)
         initial = keyboard(requests)
         await applied_tap(channel, tap(initial[0][0]["callback_data"]))
         edits = [body for method, body in requests if method == "editMessageReplyMarkup"]
@@ -201,7 +207,7 @@ async def test_multiselect_edits_revision_then_submits_clean_choice_values(tmp_p
         current = [body for method, body in requests if method == "editMessageReplyMarkup"][-1]
         submit = current["reply_markup"]["inline_keyboard"][2][0]["callback_data"]
         await applied_tap(channel, tap(submit, callback_id="submit"))
-        await asyncio.wait_for(task, 1)
+        await asyncio.wait_for(task, TURN_SECONDS)
         assert answers[0][0]["result"]["user_response"] == ["Local", "Remote"]
     finally:
         await finish(orch, channel, task)
@@ -214,12 +220,12 @@ async def test_wrong_callback_identity_cannot_resolve_then_exact_owner_can(tmp_p
     orch, _cap, gateway, _server, ready, _pairing, answers, channel, requests = await native_host(tmp_path)
     task = asyncio.create_task(incoming(gateway, message_thread_id=8))
     try:
-        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(ready.wait(), TURN_SECONDS)
         data = keyboard(requests)[1][0]["callback_data"]
         await applied_tap(channel, tap(data, **wrong))
         assert not task.done() and not answers
         await applied_tap(channel, tap(data, callback_id="right"))
-        await asyncio.wait_for(task, 1)
+        await asyncio.wait_for(task, TURN_SECONDS)
         assert answers[0][0]["result"]["user_response"] == "Remote"
         before = len(answers)
         await applied_tap(channel, tap(data, callback_id="replay"))
@@ -243,12 +249,12 @@ async def test_native_command_choices_change_only_confirmed_real_memory(tmp_path
     requests.clear()
     task = asyncio.create_task(message(gateway, command))
     try:
-        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(ready.wait(), TURN_SECONDS)
         assert not task.done()
         rows = keyboard(requests)
         button = rows[0][0 if choice == "once" else 1] if choice != "cancel" else rows[-1][0]
         await applied_tap(channel, tap(button["callback_data"]))
-        response = await asyncio.wait_for(task, 1)
+        response = await asyncio.wait_for(task, TURN_SECONDS)
         assert cap["model_texts"] == ["keep", "last"]
         if choice == "cancel":
             assert orch._channel_sessions[base] == sid
@@ -270,12 +276,12 @@ async def test_pairing_revoked_after_delivery_refuses_callback_and_releases_wait
     orch, _cap, gateway, _server, ready, pairing, answers, channel, requests = await native_host(tmp_path)
     task = asyncio.create_task(incoming(gateway, message_thread_id=8))
     try:
-        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(ready.wait(), TURN_SECONDS)
         data = keyboard(requests)[1][0]["callback_data"]
         pairing.allowed = False
         await applied_tap(channel, tap(data))
         assert requests[-1][1]["text"] == "Not applied."
-        await asyncio.wait_for(task, 1)
+        await asyncio.wait_for(task, TURN_SECONDS)
         assert answers[0][0]["result"] == {"ok": False, "reason": "prompt_binding_lost"}
     finally:
         await finish(orch, channel, task)
@@ -286,14 +292,14 @@ async def test_restarted_transport_cannot_resolve_old_card_then_typed_fallback_c
     orch, _cap, gateway, _server, ready, _pairing, answers, channel, requests = await native_host(tmp_path)
     task = asyncio.create_task(incoming(gateway, message_thread_id=8))
     try:
-        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(ready.wait(), TURN_SECONDS)
         data = keyboard(requests)[1][0]["callback_data"]
         channel._pending_callback_generation = object()
         await applied_tap(channel, tap(data))
         assert not task.done()
         assert requests[-1][1]["text"] == "Not applied."
         assert await incoming(gateway, "2", message_thread_id=8) == ""
-        await asyncio.wait_for(task, 1)
+        await asyncio.wait_for(task, TURN_SECONDS)
         assert answers[0][0]["result"]["user_response"] == "Remote"
     finally:
         await finish(orch, channel, task)
@@ -314,7 +320,7 @@ async def test_stop_cancels_owned_callback_before_closing_transport(tmp_path):
 
     channel.pending_callback_handler = blocked
     await channel._handle_update({"callback_query": tap("h067:synthetic:0:c0")})
-    await asyncio.wait_for(entered.wait(), 1)
+    await asyncio.wait_for(entered.wait(), TURN_SECONDS)
     await channel.stop()
     assert cancelled.is_set() and not channel._pending_callback_fast
     assert channel.client.is_closed
@@ -341,9 +347,9 @@ async def test_unverified_native_receipt_leaves_buttons_unbound_without_duplicat
         tmp_path, receipt="701")
     task = asyncio.create_task(incoming(gateway, message_thread_id=8))
     try:
-        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(ready.wait(), TURN_SECONDS)
         data = keyboard(requests)[1][0]["callback_data"]
-        await asyncio.wait_for(task, 1)
+        await asyncio.wait_for(task, TURN_SECONDS)
         await applied_tap(channel, tap(data))
         assert requests[-1][1]["text"] == "Not applied."
         assert not orch._pending_input_service()._card_tokens
@@ -359,7 +365,7 @@ async def test_failed_button_edit_keeps_old_revision_inert_and_free_text_usable(
     orch, _cap, gateway, _server, ready, _pairing, answers, channel, requests = await native_host(tmp_path)
     task = asyncio.create_task(incoming(gateway, message_thread_id=8))
     try:
-        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(ready.wait(), TURN_SECONDS)
         old_rows = keyboard(requests)
         await channel.client.aclose()
 
@@ -375,7 +381,7 @@ async def test_failed_button_edit_keeps_old_revision_inert_and_free_text_usable(
         await applied_tap(channel, tap(old_rows[1][0]["callback_data"], callback_id="stale"))
         assert not task.done() and requests[-1][1]["text"] == "Not applied."
         assert await incoming(gateway, "still my answer", message_thread_id=8) == ""
-        await asyncio.wait_for(task, 1)
+        await asyncio.wait_for(task, TURN_SECONDS)
         assert answers[0][0]["result"]["user_response"] == "still my answer"
     finally:
         await finish(orch, channel, task)
@@ -387,9 +393,9 @@ async def test_failed_native_and_text_delivery_cancels_prompt_without_credit(tmp
         tmp_path, receipt="701", fallback_receipt="701")
     task = asyncio.create_task(incoming(gateway, message_thread_id=8))
     try:
-        await asyncio.wait_for(ready.wait(), 1)
+        await asyncio.wait_for(ready.wait(), TURN_SECONDS)
         data = keyboard(requests)[1][0]["callback_data"]
-        await asyncio.wait_for(task, 1)
+        await asyncio.wait_for(task, TURN_SECONDS)
         assert answers[0][0]["result"] == {"ok": False, "reason": "prompt_delivery_failed"}
         assert cap["credit"].seconds() == 0
         assert not orch._pending_input_service()._delivered
@@ -414,7 +420,7 @@ async def test_pairing_revoked_during_native_ack_cannot_send_a_new_fallback_prom
     channel.client = httpx.AsyncClient(transport=httpx.MockTransport(revoke_at_receipt))
     task = asyncio.create_task(incoming(gateway, message_thread_id=8))
     try:
-        await asyncio.wait_for(task, 1)
+        await asyncio.wait_for(task, TURN_SECONDS)
         # The already-started card send can finish; loss of pairing must prevent
         # initiating a second delivery as a fallback for that rejected receipt.
         prompts = [body for method, body in requests if method == "sendMessage" and "Choose" in body["text"]]

@@ -159,14 +159,16 @@ def _activation_shared_current(extensions, live, verified) -> bool:
 def _activation_commands_current(extensions, live) -> bool:
     """Check command-only namespace and exact registry ownership gates."""
     try:
-        extensions._check_commands(live.manifest)
-        if not live.manifest.commands:
+        # H570: only the granted commands were bound; a declined one is not callable.
+        surface = live.surface
+        extensions._check_commands(surface)
+        if not surface.commands:
             return True
-        owned = extensions._command_registrations.get(live.manifest.id, ())
-        if len(owned) != len(live.manifest.commands):
+        owned = extensions._command_registrations.get(surface.id, ())
+        if len(owned) != len(surface.commands):
             return False
         return all(extensions.commands.get(name) is command
-                   for name, command in zip(live.manifest.commands, owned, strict=True))
+                   for name, command in zip(surface.commands, owned, strict=True))
     except Exception:
         return False
 
@@ -237,10 +239,11 @@ def inspect_acquisition(runtime) -> dict:
                     "capabilities": list(live.manifest.capabilities),
                 })
                 if _activation_shared_current(extensions, live, verified):
-                    callable_tools = list(live.manifest.qualified_tools)
-                    callable_commands = (list(live.manifest.commands)
+                    surface = live.surface
+                    callable_tools = list(surface.qualified_tools)
+                    callable_commands = (list(surface.commands)
                                          if _activation_commands_current(extensions, live) else [])
-                    available = bool(callable_tools or callable_commands or live.manifest.events)
+                    available = bool(callable_tools or callable_commands or surface.events)
                     row.update({"execution_available": available,
                                 "callable_tools": callable_tools,
                                 "callable_commands": callable_commands,

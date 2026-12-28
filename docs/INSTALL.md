@@ -174,6 +174,7 @@ python scripts/nerva.py config migrate --dry-run   # what this build would write
 python scripts/nerva.py approvals list         # the approval queue (needs JARVIS_ADMIN_TOKEN)
 python scripts/nerva.py approvals accept 7
 python scripts/nerva.py kernel explain payment --payload '{"amount": 120}'   # replay the gates, execute nothing
+python scripts/nerva.py kernel explain terminal.exec --command "sudo -u root rm -rf /"   # what the terminal floor does to a shell command, in any spelling; never runs it
 python scripts/nerva.py estop engage --reason "guests over"
 python scripts/nerva.py chat "what's on today?"
 python scripts/nerva.py jobs blueprints       # one-tap jobs: brief, reminder, ask an agent, inbox watch
@@ -213,6 +214,24 @@ autonomy:
   mode: ask                    # side effects always wait for approval
 ```
 
+A few settings are read from an environment variable first, so that a host can point the hub
+somewhere else without a settings change: `llm.ollama_url` (`JARVIS_OLLAMA_URL`),
+`llm.lm_studio_url` (`JARVIS_LM_STUDIO_URL`), `autonomy.owner_chat_id`
+(`AUTONOMY_OWNER_CHAT_ID`), `autonomy.task_max_seconds` (`JARVIS_TASK_MAX_SECONDS`), and each
+Channels panel value under `channels.config`, whose name is its variable
+(`TELEGRAM_ALLOWED_USER_IDS`). Pinning one of these in `config.yaml`
+also pins its variable, as a line in the managed `.env` would. The owner's shell and `.env`
+files cannot take the value back, a write of the variable is refused, and `nerva config
+managed` lists the variable with `config.yaml` as its source. Write the Telegram allowlist as
+a quoted, comma-separated string (`TELEGRAM_ALLOWED_USER_IDS: '111,222'`). If a channel value
+is not one its field accepts, or the managed `.env` pins the same variable to a different
+value, the managed configuration counts as unreadable (see "Fail closed" below). A secret
+under `channels.config` pins nothing and is only warned about: pin the bot token in the
+managed `.env`. The log file settings (`system.log_to_file`, `log_max_mb`, `log_backups`) are
+not covered yet. To hold them, also pin `JARVIS_LOG_FILE`, `JARVIS_LOG_MAX_MB` and
+`JARVIS_LOG_BACKUPS` in the managed `.env` (an empty `JARVIS_LOG_FILE=` leaves the choice to
+`system.log_to_file`).
+
 What the owner sees: the HUD's Settings shows a pinned value with "🔒 managed by your
 administrator" and no edit box; `nerva config list` marks it; `nerva config managed` lists
 what is pinned and from which file (environment names only, never a value); the HUD's API
@@ -233,6 +252,46 @@ and the hub refuses to start rather than run unpinned. `nerva config managed` ex
 names the file. Settings pins are read on every settings read (runtime consumers pick them
 up within 30 s, as with any settings change); environment pins at the next start of the hub.
 Safe mode still applies its stricter limits on top of a pin.
+
+To see which value is in effect and where it comes from, run
+`nerva config get llm.cloud_fallback --explain`. It prints the value, which plane supplies it
+(`default`, `store`, `environment reference` or `managed`) and every layer that has a say. When
+the owner or the administrator changes or removes a setting while the hub runs, every reader in
+the hub settles on one value within 30 s, and the command names the plane that supplies it,
+with these exceptions:
+
+- A setting the selected product posture forces has two values. The hub's runtime settings use
+  the posture's value. Readers of the settings store and the command show the stored value (or
+  the default), and the command prints the runtime value on a separate line ("in the hub's
+  runtime settings: … (the selected posture forces it)"). An administrator's pin beats the
+  posture for every reader.
+- The command runs in its own process, so it cannot see a pin a running hub kept. When an edit
+  makes a pin invalid after a running hub read a valid one, that hub keeps the valid pin in
+  force, but the command shows the owner's value and names `store` (`default` when the owner
+  has not changed the setting). It marks the managed layer "invalid, not applied" and adds that
+  a hub that read a valid pin before the edit keeps that pin in force, and that a hub refuses to
+  start on the invalid pin until the administrator fixes it. Until then the command and the
+  running hub disagree on the value.
+- The command checks a `${env:NAME}` reference against its own environment, which can differ
+  from the hub's.
+
+An environment value, such as a provider key or `NERVA_HARDENED`, can be set in five places.
+The first place that sets it wins:
+
+1. the administrator's managed `.env`;
+2. the process environment the service starts the hub with;
+3. the repo `.env`;
+4. the data-home `.env`;
+5. a key saved in the HUD's Integrations panel, which the hub stores encrypted.
+
+When a value is deleted, the next place in this order supplies it. A key you remove in the
+Integrations panel stops working at once. A removed pin or `.env` line stays in force until the
+hub restarts. A restart from the HUD, an update, a rollback or a restore keeps the environment
+the service started the hub with and reads the other places again, so it gives the same result
+as a restart by the service manager: if the administrator has removed a pin, the value your
+service exports applies again, ahead of both `.env` files and the panel's stored key. A change
+to the service's own environment (its unit file, for example) applies only at the next restart
+by the service manager.
 
 ## After the install
 

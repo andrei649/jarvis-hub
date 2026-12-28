@@ -295,6 +295,54 @@ async def test_replacement_cannot_repeat_its_own_new_action(choices, same_batch)
     assert "repeat" in result.reply.lower()
 
 
+@pytest.mark.parametrize("sender", ["first", "replacement"])
+async def test_a_call_sent_twice_under_one_id_never_runs_twice(choices, sender):
+    """H411: the same call twice in one response (same id) is one call. From the first
+    model it runs once and is answered once; a replacement model's batch that repeats an
+    action is still refused whole, so nothing in it runs."""
+    choices("second")
+    twice = [_call("same", "alpha"), _call("same", "alpha")]
+
+    def answer(request, body, number):
+        if sender == "first":
+            return _reply(calls=twice) if number == 1 else _reply()
+        if number == 1:
+            return httpx.Response(503)
+        return _reply(calls=twice) if number == 2 else _reply()
+
+    result = await _exercise(answer)
+    if sender == "first":
+        assert result.effects == ["alpha"] and result.reply == "done"
+        final = result.requests[-1][1]["messages"]
+        assert [call["id"] for row in final if row["role"] == "assistant"
+                for call in row.get("tool_calls") or ()] == ["same"]
+        assert [row["tool_call_id"] for row in final if row["role"] == "tool"] == ["same"]
+    else:
+        assert result.effects == []
+        assert "repeat" in result.reply.lower()
+
+
+@pytest.mark.parametrize("fallbacks", [(), ("second",)])
+async def test_a_413_after_a_tool_never_runs_the_tool_again(choices, fallbacks):
+    """H411: the request after a tool step is refused as too large. It is not resent, not
+    even to a configured replacement model: the turn ends with the provider's error and
+    the tool that ran is never run again."""
+    choices(*fallbacks)
+
+    def answer(request, body, number):
+        if number == 1:
+            return _reply(calls=[_call("one", "alpha")])
+        if number == 2:
+            return httpx.Response(413, json={"error": {"message": "request too large"}})
+        return _reply(calls=[_call("again", "alpha")])
+
+    result = await _exercise(answer)
+    assert [body["model"] for _, body in result.requests] == ["first", "first"]
+    assert result.effects == ["alpha"]
+    assert is_backend_failure_reply(result.reply)
+    assert result.failures[-1].status == 413
+
+
 async def test_broken_usage_sink_does_not_abort_recovery(choices):
     choices("second")
 

@@ -614,6 +614,7 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
             limitations="A finished run cannot be undone; switching a hook off does not stop a run already started.",
         ),
         implementation="agents.core.hooks.runner:run_hook",
+        contract_ref="agents.core.hooks.store:HOOK_EXEC_CONTRACT",
     ),
     "file.write": _action(
         "file.write",
