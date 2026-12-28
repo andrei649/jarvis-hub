@@ -115,11 +115,13 @@ async def stop(store: Any, room_id: str, *, by: str) -> bool:
     return True
 
 
-async def leave(room_id: str) -> None:
-    """End the turns of the room's discussion in this process; what the room says about it is the caller's."""
+async def leave(room_id: str | None = None) -> None:
+    """End the turns of the room's discussion in this process; what the room says about it is the caller's. Without a
+    room: of every discussion, before a hub that stops closes its model. A turn that failed because of that would
+    count as an agent without an answer; one that is cut off is noted by the next hub, and the discussion goes on."""
     here = asyncio.get_running_loop()
     tasks = [task for (room, _ident), task in list(_driving.items())
-             if room == room_id and _alive(task) and task.get_loop() is here]
+             if room_id in (None, room) and _alive(task) and task.get_loop() is here]
     for task in tasks:
         task.cancel()
     if tasks:

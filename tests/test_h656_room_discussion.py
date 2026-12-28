@@ -314,6 +314,28 @@ def test_what_stops_unwatched_work_ends_a_discussion_and_lets_none_begin(hub, gu
         approval_mode.set_room_mode(hub.orch, rid, "auto", actor="admin", surface="api")
 
 
+def test_a_hub_that_stops_ends_the_turn_before_it_closes_its_model_and_the_discussion_goes_on_later(hub):
+    from agents.core.orchestrator import Orchestrator
+
+    path, seen = hub.room(), []
+    hub.model.hold = 2
+    hub.start(path)
+    until(lambda: len(hub.model.turns) == 2)
+
+    async def next_step(*_args):
+        seen.append((hub.model.cut, len(room_discussion._driving)))
+
+    # The hub's own stop, of a hub whose other parts have nothing to end.
+    stopping = SimpleNamespace(heartbeat_scheduler=SimpleNamespace(stop=lambda: None), channel_manager=SimpleNamespace(stop_all=next_step),
+                               plugin_manager=SimpleNamespace(close_all=next_step), _cancel_task=next_step, drain_writes=next_step)
+    hub.client.portal.call(Orchestrator.stop_channels, stopping)
+    assert set(seen) == {(1, 0)}, "nothing leads it any more when the hub closes the rest"
+    hub.model.hold = None
+    hub.client.portal.call(room_discussion.scan, hub.orch)               # as the hub that is started next does
+    assert hub.ended(path)["reason"] == "turns"
+    assert notes(hub.log(path), "failed", "interrupted") == [("interrupted", 2)]
+
+
 def test_the_emergency_stop_ends_the_turn_that_is_being_taken(hub):
     path = hub.room()
     hub.model.hold = 2

@@ -2829,8 +2829,11 @@ class Orchestrator:
             setattr(self, name, None)
 
     async def stop_channels(self):
+        from . import room_discussion
+
         self._pending_inputs_stopped = True
         self.heartbeat_scheduler.stop()
+        await room_discussion.leave()          # H656: before the models close; the next hub goes on with it
         pending = self.__dict__.get("_pending_inputs")
         if pending is not None:
             pending.close()
