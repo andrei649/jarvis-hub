@@ -5,7 +5,8 @@
    a slow poll finds the pages and phones it does not know. This window's own microphone is closed here and at once;
    any other is stopped on the hub (POST /api/voice/mic/stop): the hub's closes at once and stays closed, a page's
    when it renews its lease (within 20 s). A phone's is a push to talk that ends when it is let go: it is named, and only
-   the phone can close it. Nothing is drawn while no microphone is open. */
+   the phone can close it. A satellite's microphone has no lease and is not here. The hub's lease says that it may open
+   the microphone, not that it has: while it waits for a lost device it is trying. Nothing is drawn without a lease. */
 import React, { useCallback, useEffect, useState } from 'react';
 import { apiGet, apiPost } from '../api/client';
 import type { Listening } from '../listening';
@@ -20,7 +21,7 @@ const STRINGS = {
   en: {
     region: 'Open microphones', stop: 'Stop', stopping: 'Stopping…',
     armed: 'Nerva’s computer is listening for the wake word', listening: 'Nerva’s computer is recording what is said',
-    busy: 'The microphone of Nerva’s computer is open',
+    busy: 'The microphone of Nerva’s computer is open', trying: 'Nerva’s computer is trying to listen for the wake word',
     own: 'The microphone of this page is open', ownWaiting: 'This page is listening for the wake word',
     page: 'Another Nerva page has its microphone open', phone: 'Somebody talks to Nerva on a phone. Its microphone closes when they let go',
     failed: 'It could not be stopped. Try again, or unplug the microphone.',
@@ -31,7 +32,7 @@ const STRINGS = {
   ro: {
     region: 'Microfoane deschise', stop: 'Oprește', stopping: 'Se oprește…',
     armed: 'Calculatorul Nervei ascultă după cuvântul de trezire', listening: 'Calculatorul Nervei înregistrează ce se spune',
-    busy: 'Microfonul calculatorului Nervei este deschis',
+    busy: 'Microfonul calculatorului Nervei este deschis', trying: 'Calculatorul Nervei încearcă să asculte după cuvântul de trezire',
     own: 'Microfonul acestei pagini este deschis', ownWaiting: 'Această pagină ascultă după cuvântul de trezire',
     page: 'Altă pagină Nerva are microfonul deschis', phone: 'Cineva vorbește cu Nerva pe un telefon. Microfonul lui se închide când dă drumul butonului',
     failed: 'Nu a putut fi oprit. Încearcă din nou sau scoate microfonul.',
@@ -78,7 +79,7 @@ export function MicrophoneBar({ lang, demo = false, state, own, over = false }: 
     setBusy(null);
   };
   const words = (surface: string): [string, string | null] => {
-    if (surface.startsWith('host:')) return [!ownOpen && state === 'listening' ? s.listening : !ownOpen && state === 'armed' ? s.armed : s.busy, s.hubHelp];
+    if (surface.startsWith('host:')) return [ownOpen ? s.busy : state === 'listening' ? s.listening : state === 'armed' ? s.armed : s.trying, s.hubHelp];
     return surface.startsWith('mobile:') ? [s.phone, null] : [s.page, s.pageHelp];
   };
   return (

@@ -258,7 +258,8 @@ greeting such as "hey" at most. What was said in the same breath is kept: "Nerva
 
 A wake word that is the name of an agent ("Friday") calls that agent. The words after it are asked, not the wake word.
 
-**Stop.** A bar on every page names each open microphone (`frame/MicrophoneBar.tsx`). **Stop** there, in **Voice settings…** or
+**Stop.** A bar on every page names the open microphone of the hub, of a page and of a phone (`frame/MicrophoneBar.tsx`); a phone's
+closes on the phone, and a satellite's is not in the bar. **Stop** there, in **Voice settings…** or
 in **Wake word** closes the hub's microphone; a new setting does not open it again, **start listening**
 (`POST /api/voice/wake/listen`) and a restart do. A page that was stopped from elsewhere closes its microphone at its next
 renewal, within 20 seconds, and does not take it back by itself.

@@ -37,6 +37,15 @@ describe('the bar of open microphones', () => {
     expect((screen.getByRole('button', { name: /^Oprește/ }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('does not call the microphone of Nerva’s computer open while the hub says that it is not', async () => {
+    apiGet.mockResolvedValue(held('host:hub'));                      // allowed to listen, and the device is unplugged
+    render(<MicrophoneBar lang="en" state="off" own={closed} />);
+    const bar = await screen.findByRole('region');
+    expect(bar.textContent).toContain('Nerva’s computer is trying to listen for the wake word');
+    expect(bar.textContent).not.toMatch(/is open/);
+    expect(screen.getByRole('button', { name: /^Stop/ })).toBeTruthy();
+  });
+
   it('closes this page’s own microphone here, and does not list it twice', async () => {
     apiGet.mockResolvedValue(held(`hud:${micClientId()}`));
     const stop = vi.fn();

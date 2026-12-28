@@ -50,6 +50,10 @@ datas = [
     # H359: the model list that a hub without a network resolves names with.
     (os.path.join(ROOT, "agents", "core", "llm", "model_catalog.json"),
      os.path.join("agents", "core", "llm")),
+    # H533: the wake word model, the list of the one that can be set up, and their notice and licence.
+    (os.path.join(ROOT, "agents", "core", "voice", "wake_models"),
+     os.path.join("agents", "core", "voice", "wake_models")),
+    (os.path.join(ROOT, "LICENSES", "micro-wake-word-models-Apache-2.0.txt"), "LICENSES"),
     # First-run template copied to Documents/Nerva/.env by ensure_user_home().
     (os.path.join(ROOT, ".env.example"), "."),
     # Hermes donor pin/license/catalog and standalone bridge entrypoints. The

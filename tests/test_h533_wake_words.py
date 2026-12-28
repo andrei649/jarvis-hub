@@ -1,9 +1,11 @@
 """H533: Nerva comes with a wake word model that works, and the words the owner types are the ones that wake it."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import shutil
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -60,6 +62,18 @@ def test_a_changed_or_foreign_model_file_is_refused_and_never_run(tmp_path, monk
             micro_wake.MicroModel(file)
         except micro_wake.ModelError:
             continue
+
+
+def test_the_desktop_build_carries_the_model_and_its_licence():
+    """PyInstaller packs only the data files its recipe names."""
+    recipe = ast.parse((Path(__file__).resolve().parents[1] / "packaging/nerva.spec").read_text(encoding="utf-8"))
+    datas = next(node.value for node in recipe.body if isinstance(node, ast.Assign)
+                 and any(isinstance(target, ast.Name) and target.id == "datas" for target in node.targets))
+    packed = [ast.unparse(row) for row in datas.elts]
+    folder = "os.path.join('agents', 'core', 'voice', 'wake_models')"
+    assert f"(os.path.join(ROOT, {folder.removeprefix('os.path.join(')}, {folder})" in packed
+    assert any("micro-wake-word-models-Apache-2.0.txt" in row for row in packed)
+    assert {path.name for path in wake_setup.HERE.iterdir()} == {"NOTICE", "hey_jarvis.tflite", "models.json"}
 
 
 # ── at the hub's own microphone ──────────────────────────────────────────────────

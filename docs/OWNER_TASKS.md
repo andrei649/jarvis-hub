@@ -277,7 +277,7 @@ About 15 minutes and one evening with the television on. Why this is yours: it n
 
 1. On the computer Nerva runs on, in Nerva's folder: `.venv\Scripts\python -m pip install pyaudio pygame faster-whisper` (on Linux and a Mac `.venv/bin/python`). Restart Nerva.
 2. Open **Settings**, **Voice support**. Press **set up** under **Any wake word** (148 MB).
-3. In **Settings**, **Channels**, **Voice**, add `host` to who may open a microphone and save. Every line of **Wake word** must now say `ok`.
+3. In **Settings**, **Channels**, **Voice**, add `host` to who may open a microphone and save. Every line of **Wake word** must now say `ok`, and your words `heard`. If the speech model is not on this computer yet, record one sentence in the chat first: that downloads it.
 4. From where you usually sit, say "Hey Jarvis" ten times and "Nerva, what time is it?" ten times, a pause between two. Count how often Nerva answers.
 5. Leave the television on for an hour without calling Nerva. Count how often it answers all the same.
 6. Press **Stop** in the bar at the top of any page. The sign on the screen must go away and nothing you say may wake Nerva.

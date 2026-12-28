@@ -414,6 +414,39 @@ describe('App under the Ledger frame', () => {
     expect(document.querySelector('[data-notice="chat-edits-waiting"]')).toBeNull();
   });
 
+  const hubThatListens = () => vi.fn().mockImplementation(async (url: string) => (String(url) === '/api/voice/mic'
+    ? { ok: true, status: 200, json: async () => ({ devices: [{ device: 'host', holder: { surface: 'host:hub' } }] }) }
+    : { ok: false, status: 503, json: async () => ({}) }));
+  const microphoneShown = async (where: string) => {
+    await waitFor(() => expect(document.querySelectorAll('[data-microphone="open"]'), where).toHaveLength(1));
+    const bar = document.querySelector('[data-microphone="open"]') as HTMLElement;
+    expect(within(bar).getByRole('button', { name: /^Stop/ }), where).toBeTruthy();
+  };
+
+  it('names the open microphone of Nerva’s computer with its Stop on every page, Glance and the cinema too (H602)', async () => {
+    global.fetch = hubThatListens();
+    start('/v2/cockpit');
+    render(<App />);
+    for (const path of ['/v2/cockpit', '/v2/trust', '/v2/chat', '/v2/glance']) {
+      act(() => navigateHud(path));
+      await waitFor(() => expect(location.pathname).toBe(path));
+      if (path === '/v2/glance') await waitFor(() => expect(document.querySelector('[data-glance]')).not.toBeNull());
+      await microphoneShown(path);
+    }
+    act(() => navigateHud('/v2/trust'));
+    await waitFor(() => expect(frame('page')).not.toBeNull());
+    fireEvent.keyDown(window, { key: 'm' });
+    await waitFor(() => expect(document.querySelector('.n-mic--over')).not.toBeNull());
+    await microphoneShown('cinema');
+  });
+
+  it('names it in the floating window (H602)', async () => {
+    global.fetch = hubThatListens();
+    start('/v2/chat?desktop=floating');
+    render(<App floating />);
+    await microphoneShown('floating');
+  });
+
   it('opens no cognition stream and asks no cognition snapshot: nothing draws a trace (PHASE_B_PLAN.md §2.4)', async () => {
     const opened: string[] = [];
     class FakeEventSource {
