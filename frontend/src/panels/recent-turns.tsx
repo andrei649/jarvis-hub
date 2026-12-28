@@ -12,7 +12,8 @@ import { say } from '../romanian/words';
 
 const TRACES_PATH = '/api/traces';
 const QUIET: React.CSSProperties = { color: 'var(--ink-2)', overflowWrap: 'anywhere' };
-const STEPS: [string, string][] = [['classify', 'understanding'], ['route', 'choosing the agent'], ['plugin', 'reading sources'], ['synthesize', 'writing the answer']];
+// Not `route`: the hub writes a fixed 5 ms there. Choosing the agent is what it measures as `classify`.
+const STEPS: [string, string][] = [['classify', 'choosing the agent'], ['plugin', 'reading sources'], ['synthesize', 'writing the answer']];
 const seconds = (ms: unknown) => (typeof ms === 'number' && Number.isFinite(ms) ? `${(ms / 1000).toFixed(ms < 1000 ? 2 : 1)} s` : '');
 
 function Turn({ turn }: { turn: any }) {
@@ -24,7 +25,7 @@ function Turn({ turn }: { turn: any }) {
     apiGet(`/api/traces/${encodeURIComponent(turn.id)}`).then(setFull).catch((err) => setFailed(refusalReason(err)));
   };
   const facts: [string, unknown][] = full ? [
-    ['came in by', full.channel], ['read as', full.intent], ['given to', full.route],
+    ['came in by', full.channel], ['agent chosen by', full.intent], ['given to', full.route],
     ['agents', arr(full.agents).join(', ')], ['model', full.model],
     ['tokens in / out', `${full.tokens_in || 0} / ${full.tokens_out || 0}`],
     ...STEPS.map(([key, words]): [string, unknown] => [words, seconds(full.timings?.[key])]),

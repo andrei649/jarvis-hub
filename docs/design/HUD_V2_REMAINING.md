@@ -1450,6 +1450,10 @@ see `mobile/docs/h1825-briefing-wall.md` and `mobile/docs/h1825-briefing-sources
 | `POST /api/llm/grammar` | **Open.** It turns a JSON schema into a GBNF grammar, and nothing in Nerva takes one. It goes with HUD v1 or stays for programs: the owner's call (AUD-15) |
 | `GET /sw.js` | The service worker of HUD v1 alone; it goes with that page |
 
+One thing HUD v1 draws without a route of its own: a workflow as boxes and arrows (`WorkflowCanvas`,
+`agents/web/static/workflows.js`). By the owner's decision of 2026-09-01 (BUG-2b.2) it is not carried over;
+the current pages edit the steps as text.
+
 ## 9. Known infra issue — ✅ resolved (2026‑08‑31)
 - The old note here said CI **`Analyze (python)` (CodeQL)** intermittently failed because code
   scanning was unavailable on a private repo. That is overtaken: the repo is public, code scanning

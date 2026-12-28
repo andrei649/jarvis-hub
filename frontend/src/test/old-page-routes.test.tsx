@@ -163,11 +163,14 @@ describe('Usage and cost', () => {
 
   it('lists the recent turns, and opens one with how long each step took', async () => {
     answers['GET /api/traces'] = [200, { traces: [turn] }];
-    answers['GET /api/traces/t%2F1'] = [200, { ...turn, intent: 'weather', route: 'friday', channel: 'web', model: 'qwen', tokens_in: 12, tokens_out: 30, timings: { classify: 40, synthesize: 1900 } }];
+    answers['GET /api/traces/t%2F1'] = [200, { ...turn, intent: 'keyword_match', route: 'friday', channel: 'web', model: 'qwen', tokens_in: 12, tokens_out: 30, timings: { classify: 40, route: 5, synthesize: 1900 } }];
     await openTurns();
     fireEvent.click(await screen.findByText('what is the weather'));
     expect((await screen.findByText('writing the answer')).parentElement.textContent).toContain('1.9 s');
-    expect(screen.getByText('understanding').parentElement.textContent).toContain('0.04 s');
+    // The hub writes a fixed 5 ms for `route`; choosing the agent is what it measures as `classify`.
+    expect(screen.getByText('choosing the agent').parentElement.textContent).toContain('0.04 s');
+    expect(screen.queryByText('0.01 s')).toBeNull();
+    expect(screen.getByText('agent chosen by').parentElement.textContent).toContain('keyword_match');
     expect(screen.getByText('tokens in / out').parentElement.textContent).toContain('12 / 30');
     expect(screen.queryByText('reading sources')).toBeNull();
   });

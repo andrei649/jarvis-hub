@@ -1219,6 +1219,9 @@ def test_what_is_shown_elsewhere_is_shown_there():
     table = remaining.split("## 8. Cutover", 1)[1].split("\n## ", 1)[0]
     problems += [f"{path}: not in the table of HUD_V2_REMAINING.md, §8" for path in (*SHOWN_ELSEWHERE, "/api/llm/grammar", "/sw.js")
                  if f"{path}`" not in table]
+    # What the page itself draws and calls no route of its own for is lost with it as well.
+    if "WorkflowCanvas" in _old_page() and "WorkflowCanvas" not in table:
+        problems.append("WorkflowCanvas: only HUD v1 draws a workflow, and the table does not say so")
     assert not problems, "SHOWN_ELSEWHERE has rotted:\n  " + "\n  ".join(problems)
 
 
