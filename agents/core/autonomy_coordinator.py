@@ -2201,6 +2201,7 @@ class AutonomyCoordinator:
         # that reads, waits for and stops it.
         from .environments.processes import Processes
         from .estop import is_engaged
+        from . import session_processes
         from .process_commands import note_check, note_server, register_process_tool
 
         processes = getattr(self._orch, "processes", None)
@@ -2211,7 +2212,9 @@ class AutonomyCoordinator:
         processes.on_end.append(partial(note_server, self._orch))
         processes.on_end.append(partial(note_check, self._orch))
         register_process_tool(server, processes=lambda: getattr(self._orch, "processes", None),
-                              usable=lambda: bool(self._background_target() or self._background_elsewhere()))
+                              usable=lambda: bool(self._background_target() or self._background_elsewhere()),
+                              elsewhere=lambda record: session_processes.elsewhere(
+                                  self._orch, record, str(getattr(self._orch, "session_id", "") or "")))
 
         kernels = self._session_kernels(_get_setting)
         register_code_tools(

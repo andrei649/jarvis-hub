@@ -4,6 +4,7 @@ import { csrfToken, isNetworkedOrigin, loadOwnerSession, onOwnerSession, ownerSe
 import { selectableChatAgents, type ChatAgent } from './chat-routing-policy';
 import { popOutChat, popoutProblem } from './chat-popout';
 import { defineStrings, pick } from './frame/strings';
+import { SessionPrograms } from './session-programs';
 
 export type BackgroundItem = {
   session_id: string; session_instance: string; title: string | null;
@@ -198,6 +199,7 @@ export function ChatBackground({ lang, sessionId, instance, agents, turnActive, 
           </div>
         </li>)}</ul>
         {selected.more && <p>{k.more}</p>}
+        {sessionId && instance && current && <SessionPrograms key={scope} lang={lang} sessionId={sessionId} />}
         {sessionId && instance && current ? <section aria-label={k.start} style={{ borderTop: '1px solid var(--panel-line)', paddingTop: 12 }}>
           <h3>{k.start}</h3>
           <p>{k.disclosure}</p>

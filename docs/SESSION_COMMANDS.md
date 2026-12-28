@@ -850,6 +850,8 @@ folder of `llm.project_dir` is always listed; projects with a name need the boar
 /processes                 the newest ones, running and ended
 /processes show <id>       the end of what one printed
 /processes stop <id>       end it, with everything it started
+/processes here            only what was started from this conversation
+/processes stop here       end every running program of this conversation
 /processes restart <id>    end it and ask for the same command again
 ```
 
@@ -868,6 +870,12 @@ approval. Then:
   whether something was started by the program, it leaves it alone and the program's record says so;
 - its output is kept with credentials masked, the newest two megabytes of it. The records of the last 200
   programs stay.
+
+A program belongs to the conversation it was asked for in. An agent stops only programs of its own
+conversation; you can stop any by its id. In the app, **Background work** beside the message box lists the
+programs of the open conversation, each with **Stop**. After `/undo`, `/retry`, `/new` or `/compress` the programs go on with
+the new conversation, and a copy made with `/branch` has none of them. For a client, `GET /api/processes` and
+`POST /api/processes/{id}/stop` take a `session_id`: another conversation's program is then answered as not found.
 
 **On another machine (H588).** The same works on a machine declared for SSH (`target`). There the program does not
 end with the hub and does not need the connection:

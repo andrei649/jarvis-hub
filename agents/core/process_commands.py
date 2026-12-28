@@ -14,13 +14,15 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from . import session_processes
 from .capability_manifests import RollbackContract
 from .environments.processes import READ_BYTES, RUNNING, WAIT_SECONDS, Processes, ProcessRefused
 
 logger = logging.getLogger("jarvis.process_commands")
 
 TOOL_NAME = "process"
-USAGE = "Usage: /processes · /processes show <id> · /processes stop <id> · /processes restart <id>"
+USAGE = ("Usage: /processes · /processes here · /processes show <id> · /processes stop <id> · /processes stop here · "
+         "/processes restart <id>")
 _ROWS = 20
 
 
@@ -53,8 +55,8 @@ async def start_again(orch: Any, record: Mapping) -> dict[str, Any]:
         answer = await server.handle({"tool": "terminal_run", "args": args}, actor=record["agent"] or "jarvis")
     answer = answer if isinstance(answer, dict) else {}
     if answer.get("reason") == "approval_required" and type(answer.get("task_id")) is int:
-        if record["project"]:                 # still that project's app, also when its recipe has changed since
-            await asyncio.to_thread(orch.processes.asked_for, answer["task_id"], record["project"])
+        # still of the conversation it was first asked for in, and still that project's app
+        await asyncio.to_thread(orch.processes.asked_again, answer["task_id"], record)
         return {"task_id": answer["task_id"], "said": f"Request {answer['task_id']} waits in Approvals to start it again."}
     raise ProcessRefused(str(answer.get("reason") or "refused"),
                          str(answer.get("detail") or f"The new start was refused: {answer.get('reason') or 'no answer'}."))
@@ -62,8 +64,10 @@ async def start_again(orch: Any, record: Mapping) -> dict[str, Any]:
 
 # ── the agents' tool ─────────────────────────────────────────────────────────
 
-def register_process_tool(server: Any, *, processes: Callable[[], Processes | None], usable: Callable[[], bool]) -> str:
-    """Register ``process``. It reads, waits and stops; :func:`start_again` and any start are not in it."""
+def register_process_tool(server: Any, *, processes: Callable[[], Processes | None], usable: Callable[[], bool],
+                          elsewhere: Callable[[Mapping], bool] = lambda _record: False) -> str:
+    """Register ``process``. It reads, waits and stops; :func:`start_again` and any start are not in it. *elsewhere*
+    says whether a program is another conversation's: an agent may read that one, but it does not end it (H241)."""
 
     def _guest() -> bool:
         from .session_access import guest_turn
@@ -84,11 +88,17 @@ def register_process_tool(server: Any, *, processes: Callable[[], Processes | No
         try:
             if action == "list":
                 rows = await asyncio.to_thread(held.list, limit=_ROWS)
-                return {"ok": True, "processes": [brief(row) for row in rows]}
+                foreign = await asyncio.to_thread(lambda: [elsewhere(row) for row in rows])
+                return {"ok": True, "processes": [{**brief(row), "this_conversation": not other}
+                                                  for row, other in zip(rows, foreign, strict=True)]}
             if not args.get("id"):
                 return {"ok": False, "reason": "process_id_missing", "detail": "Give the id terminal_run answered with, or list them."}
             if action == "stop":
-                await held.stop(args["id"], by="agent")
+                record = await asyncio.to_thread(held.get, args["id"])
+                if await asyncio.to_thread(elsewhere, record):
+                    raise ProcessRefused("process_elsewhere", "Another conversation started that program, so it is not ended from "
+                                         f"this one. The owner can, with /processes stop {record['id']}.")
+                await held.stop(record["id"], by="agent")
             elif action == "wait":
                 await held.wait(args["id"], args.get("seconds", 30))
             found = await held.read(args["id"], args.get("after"))
@@ -103,6 +113,7 @@ def register_process_tool(server: Any, *, processes: Callable[[], Processes | No
         TOOL_NAME, _handle, gated=False,
         description=("Look after a program that terminal_run left running in the background (background_minutes): list them, "
                      "read what one printed, wait until it ends or answers on its port, or stop it with all it started. "
+                     "Only programs of this conversation can be stopped. "
                      "Read with after=next from the last answer to get only what is new. One on an SSH target goes on while "
                      "this hub is off or its machine does not answer; unreachable says so, and then nothing is known of it. "
                      "To start one again, ask terminal_run for the same command."),
@@ -148,8 +159,17 @@ async def processes_command(ctx: Any) -> str:
             if not rows:
                 return "No program runs in the background. An approved command starts one when its request says for how long."
             return "\n".join([*(line(row) for row in rows), "", USAGE])
+        session = str(getattr(ctx.orch, "session_id", None) or "")
+        if action == "here" and len(words) == 1:
+            rows = await session_processes.owned(ctx.orch, held, session, limit=_ROWS)
+            return "\n".join([*(line(row) for row in rows), "", USAGE]) if rows else f"No program was started from this conversation. {USAGE}"
         if action not in ("show", "stop", "restart") or len(words) != 2:
             return USAGE
+        if action == "stop" and words[1].lower() == "here":
+            rows = await session_processes.owned(ctx.orch, held, session, running=True)
+            if not rows:
+                return "No program of this conversation runs."
+            return "\n".join(line(row) for row in await asyncio.gather(*(held.stop(row["id"], by="owner") for row in rows)))
         if action == "stop":
             return line(await held.stop(words[1], by="owner"))
         if action == "restart":

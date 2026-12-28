@@ -32,7 +32,7 @@ import secrets
 import signal
 import sqlite3
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +100,11 @@ class ProcessRefused(RuntimeError):
     def __init__(self, reason: str, text: str) -> None:
         super().__init__(text)
         self.reason = reason
+
+
+def session_of(record: Mapping) -> str:
+    """The conversation *record* was asked for in; "" when it was asked for outside any."""
+    return str((record["origin"] or {}).get("session") or "")
 
 
 def _pids() -> list[int]:
@@ -348,6 +353,16 @@ class Processes:
             conn.execute("INSERT INTO asked (task_id, origin, at, project) VALUES (?,'',?,?) "
                          "ON CONFLICT(task_id) DO UPDATE SET project=excluded.project", (task_id, self._clock(), project))
 
+    def asked_again(self, task_id: int, record: Mapping) -> None:
+        """The start asked for as *task_id* is *record* once more: it belongs to the same conversation, wherever
+        it was asked for, and is still that project's app."""
+        if record["project"]:
+            self.asked_for(task_id, record["project"])
+        origin = json.dumps(dict(record["origin"])) if record["origin"] else ""
+        with contextlib.closing(self._connect()) as conn:
+            conn.execute("INSERT INTO asked (task_id, origin, at, project) VALUES (?,?,?,'') "
+                         "ON CONFLICT(task_id) DO UPDATE SET origin=excluded.origin", (task_id, origin, self._clock()))
+
     def asked(self) -> list[dict]:
         """The starts of a project's app that did not run yet, newest first: ``task_id`` and ``project``.
         One that was refused is among them; its task says so."""
@@ -382,8 +397,28 @@ class Processes:
                                  else "More than one background program starts with that id. Write more of it.")
         return self.view(rows[0])
 
-    def list(self, *, running: bool = False, limit: int = 50) -> list[dict]:
-        return [self.view(row) for row in self._rows("status='running'" if running else "1", limit=limit)]
+    def list(self, *, running: bool = False, limit: int = 50, sessions: Collection[str] | None = None) -> list[dict]:
+        """The newest programs. *sessions* leaves those that were asked for in one of these conversations."""
+        where = "status='running'" if running else "1"
+        if sessions is None:
+            return [self.view(row) for row in self._rows(where, limit=limit)]
+        # Where one was asked for is inside a text that may be sealed, so SQL cannot look for it. There are few rows.
+        return [row for row in map(self.view, self._rows(where)) if session_of(row) in sessions][:limit]
+
+    def moved(self, old: str, new: str, *, channel: str | None = None) -> int:
+        """The conversation *old* goes on as *new*, and with it what it runs and the starts it still waits for.
+        With *channel*, only what was asked for from that one. How many."""
+        count = 0
+        with contextlib.closing(self._connect()) as conn, one_writer(conn):
+            for table, key in (("processes", "id"), ("asked", "task_id")):
+                for row in conn.execute(f"SELECT {key}, origin FROM {table} WHERE origin!=''").fetchall():  # nosec B608 - fixed names
+                    origin = json.loads(row["origin"])
+                    if origin.get("session") != old or (channel is not None and origin.get("channel") != channel):
+                        continue
+                    origin = {**{name: value for name, value in origin.items() if name != "instance"}, "session": new}
+                    conn.execute(f"UPDATE {table} SET origin=? WHERE {key}=?", (json.dumps(origin), row[key]))  # nosec B608
+                    count += 1
+        return count
 
     def of_task(self, task_id: int) -> dict | None:
         rows = self._rows("task_id=?", (task_id,), 1)
@@ -868,4 +903,4 @@ def said(record: Mapping, now: float) -> str:
 
 
 __all__ = ["EXITED", "LOST", "MAX_MINUTES", "MAX_RUNNING", "READ_BYTES", "RUNNING", "STOPPED", "WAIT_SECONDS", "ProcessRefused",
-           "Processes", "answers", "port_taken", "said"]
+           "Processes", "answers", "port_taken", "said", "session_of"]

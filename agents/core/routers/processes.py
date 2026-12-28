@@ -1,8 +1,8 @@
 """The owner's view of programs that run in the background (H302): list, read, stop, ask again.
 
-  GET  /api/processes                  the newest programs, running and ended
+  GET  /api/processes                  the newest programs, running and ended; with ``session_id`` one conversation's
   GET  /api/processes/{id}/output      what one printed (``after`` = the ``next`` of the last answer)
-  POST /api/processes/{id}/stop        end it and everything it started
+  POST /api/processes/{id}/stop        end it and everything it started; with ``session_id`` only if it is that conversation's
   POST /api/processes/{id}/restart     end it, and file its command for approval again
 
 None of them starts a program: ``restart`` answers with the approval task the new start waits for.
@@ -13,6 +13,7 @@ import asyncio
 
 from fastapi import APIRouter, Depends, Query
 
+from agents.core import session_processes
 from agents.core.app_state import get_orch
 from agents.core.environments.processes import MAX_RUNNING, READ_BYTES, Processes, ProcessRefused
 from agents.core.process_commands import brief, start_again
@@ -34,10 +35,16 @@ def _refusal(refused: ProcessRefused):
     return nocache_json({"ok": False, "reason": refused.reason, "detail": str(refused)}, status_code=status)
 
 
+#: One conversation instead of the whole hub.
+OfSession = Query(None, min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 @router.get("/api/processes")
-async def list_processes(limit: int = Query(50, ge=1, le=200)):
+async def list_processes(limit: int = Query(50, ge=1, le=200), session_id: str | None = OfSession, running: bool = False):
     try:
-        rows = await asyncio.to_thread(_held().list, limit=limit)
+        held = _held()
+        rows = await (asyncio.to_thread(held.list, running=running, limit=limit) if session_id is None
+                      else session_processes.owned(get_orch(), held, session_id, running=running, limit=limit))
     except ProcessRefused as refused:
         return _refusal(refused)
     return nocache_json({"processes": [brief(row) for row in rows], "most_at_once": MAX_RUNNING})
@@ -56,9 +63,12 @@ async def read_process(process_id: str, after: int | None = Query(None, ge=0), l
 
 
 @router.post("/api/processes/{process_id}/stop")
-async def stop_process(process_id: str):
+async def stop_process(process_id: str, session_id: str | None = OfSession):
     try:
-        return nocache_json({"ok": True, **brief(await _held().stop(process_id, by="owner"))})
+        held = _held()
+        if session_id is not None:              # H241: a window ends its own conversation's work, not another's
+            process_id = (await session_processes.find(get_orch(), held, session_id, process_id))["id"]
+        return nocache_json({"ok": True, **brief(await held.stop(process_id, by="owner"))})
     except ProcessRefused as refused:
         return _refusal(refused)
 

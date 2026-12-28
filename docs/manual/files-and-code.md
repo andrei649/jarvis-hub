@@ -4,7 +4,7 @@ pages: /v2/console/terminal, /v2/console/execution-targets, /v2/console/processe
 commands: nerva chat, nerva processes list, nerva processes show, nerva processes stop, nerva processes restart, nerva outside add, nerva outside login, nerva outside run, nerva outside show, nerva lsp list, nerva lsp install, nerva lsp trust, nerva lsp definition, nerva kernel explain, nerva acp
 settings: llm.tool_loop_enabled, llm.editor_tools, llm.project_dir, llm.execute_code, llm.execute_code_image, security.sandbox_timeout, security.sandbox_memory
 variables: NERVA_FILE_TOOLS, NERVA_FILE_ROOTS, NERVA_FILE_WRITE_ROOTS, NERVA_TERMINAL_TARGETS, NERVA_TERMINAL_LOCAL_HOST, NERVA_TERMINAL_LOCAL_ROOTS
-tests: tests/test_file_tools.py, tests/test_h304_patch_matching.py, tests/test_h505_file_tool_confinement.py, tests/test_local_transport.py, tests/test_h302_background_processes.py, tests/test_h588_remote_terminal_job.py, tests/test_h138_browser_terminal.py, tests/test_h219_saved_target.py, tests/test_h280_target_limits.py, frontend/src/panels/terminal.test.tsx, tests/test_code_tools.py, tests/test_h421_outside_agents.py, tests/test_lsp_rows.py, tests/test_h564_edit_diagnostics.py, tests/test_h055_lsp_cross_os.py, tests/test_h405_verification_gate.py, frontend/src/panels/files.test.tsx, tests/test_h142_move_and_replace.py, tests/test_h184_reveal_and_trash.py, tests/test_h216_file_preview.py, tests/test_h474_worktree_lifecycle.py, tests/test_h186_git_ship.py, frontend/src/panels/git-review.test.tsx, tests/test_h217_windows_wsl_launch.py, tests/test_h056_editor_lifecycle.py, tests/test_h542_editor_profile.py
+tests: tests/test_file_tools.py, tests/test_h241_operator_control.py, tests/test_h304_patch_matching.py, tests/test_h505_file_tool_confinement.py, tests/test_local_transport.py, tests/test_h302_background_processes.py, tests/test_h588_remote_terminal_job.py, tests/test_h138_browser_terminal.py, tests/test_h219_saved_target.py, tests/test_h280_target_limits.py, frontend/src/panels/terminal.test.tsx, tests/test_code_tools.py, tests/test_h421_outside_agents.py, tests/test_lsp_rows.py, tests/test_h564_edit_diagnostics.py, tests/test_h055_lsp_cross_os.py, tests/test_h405_verification_gate.py, frontend/src/panels/files.test.tsx, tests/test_h142_move_and_replace.py, tests/test_h184_reveal_and_trash.py, tests/test_h216_file_preview.py, tests/test_h474_worktree_lifecycle.py, tests/test_h186_git_ship.py, frontend/src/panels/git-review.test.tsx, tests/test_h217_windows_wsl_launch.py, tests/test_h056_editor_lifecycle.py, tests/test_h542_editor_profile.py
 ---
 # Files, terminal and code
 
@@ -56,7 +56,7 @@ nerva processes show PROGRAM
 nerva processes stop PROGRAM
 ```
 
-The first prints "proc_47e93a70 running python3 build.py" and until when. The last answers "Ended after 61 s: you stopped it."
+The first prints "proc_47e93a70 running python3 build.py" and until when. The last answers "Ended after 61 s: you stopped it." **Background work** beside the message box lists the programs of the open chat alone, with **Stop**; `/processes stop here` ends them all.
 
 To run commands yourself, press Ctrl+` on any page of the app, choose **New terminal** and type `python3 build.py`. **Ask to run** shows the request in place, and **Run it** starts it. Tick **Let me type into it while it runs** for a program that asks questions. `cd` and `clear` need no yes. Ctrl+Shift+` opens another terminal, Ctrl+Shift with an arrow goes to the next, and Ctrl+Shift+W closes one where the browser leaves that key to the page.
 
