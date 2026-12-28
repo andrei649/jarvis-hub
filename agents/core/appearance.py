@@ -25,6 +25,8 @@ OPTIONS = {
     # H134: 'on' lays the owner's own theme (below) over the look it starts from; H212: or the
     # installed theme that was chosen last.
     'own_theme': ('off', 'on'),
+    # H663: 'off' shows no tip on any page and refuses the tips and tours of the agents (pointer_tool.py).
+    'tips': ('on', 'off'),
 }
 DEFAULTS = {key: values[0] for key, values in OPTIONS.items()}
 _ROW = "SELECT value FROM settings WHERE category='appearance' AND key='preferences'"

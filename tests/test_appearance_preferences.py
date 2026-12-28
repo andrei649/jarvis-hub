@@ -31,7 +31,7 @@ def test_new_instance_defaults_are_not_an_explicit_motion_override(client):
     # Theme contract v1: a new instance lands on Ledger, dark.
     assert response.json() == {'revision': '0', 'sequence': 0, 'configured': False, 'theme': None, 'themes': [], 'pinned': [], 'preferences': {
         'accent': 'cyan', 'look': 'ledger', 'scheme': 'dark', 'density': 'normal', 'layout': 'standard',
-        'motion': 'system', 'scanline': 'on', 'dotgrid': 'off', 'font': 'theme', 'lang': 'en', 'own_theme': 'off'}}
+        'motion': 'system', 'scanline': 'on', 'dotgrid': 'off', 'font': 'theme', 'lang': 'en', 'own_theme': 'off', 'tips': 'on'}}
     assert 'no-store' in response.headers['cache-control']
 
 

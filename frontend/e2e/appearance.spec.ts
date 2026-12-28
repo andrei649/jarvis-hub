@@ -258,6 +258,7 @@ for (const prefix of ['', '/one']) {
     const shipped = {look: 'ledger', scheme: 'dark', font: 'theme', density: 'normal', layout: 'standard', lang: 'ro'};
     await page.goto(prefix + '/v2/chat?demo=1');
     await expect(page.locator('html')).toHaveAttribute('data-look', 'graphite');
+    await expect(page.locator('.hud-root')).toBeVisible();      // the hub wrote the look; the keys need the program
     const before = await drawn(page);
     expect(before.face).toContain('monospace');
 

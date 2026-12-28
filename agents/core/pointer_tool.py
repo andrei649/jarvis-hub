@@ -16,6 +16,9 @@ element, paging a tour with Back and Next.
   (the rail's modes, the preview of a page beside the conversation, the message box, the
   Decision Inbox panel, the Console button); the
   schema offers exactly that list, so a tip can never land on an approve or reject button.
+- **The owner can turn it off (H663).** With *Tips* off on the Personalisation page nothing is
+  posted and the answer says so, so the model cannot claim that it showed something. A setting that
+  cannot be read counts as off. With it on, the HUD holds a tip back while the owner is busy.
 - **Said who wrote it.** A tip written by an untrusted turn (an inbound channel, a
   recalled or fetched text) or by a turn that is not the owner's at the operator surface
   is marked ``untrusted``, and the HUD shows it as such. The mark is this tool's word to
@@ -23,6 +26,7 @@ element, paging a tour with Back and Next.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -45,7 +49,9 @@ ROLLBACK = RollbackContract(
 )
 DESCRIPTION = (
     "Point at part of the owner's HUD. Pass target + caption for one tip, or title + steps "
-    "(each a target + caption) for a short tour the owner pages through. Captions are one line."
+    "(each a target + caption) for a short tour the owner pages through. Captions are one line. "
+    "It shows when the owner is not busy; if the owner turned tips off, the answer says so and "
+    "nothing is shown."
 )
 _STEP = {
     "type": "object",
@@ -72,6 +78,20 @@ def _turn_origin() -> str:
     from agents.core.action_origin import current_action_origin
 
     return current_action_origin()
+
+
+def tips_refusal() -> dict | None:
+    """Why no tip or tour may be shown now, or None. Reads the settings database: call it in a thread."""
+    from agents.core.appearance import read_appearance
+
+    try:
+        wanted = read_appearance()["preferences"]["tips"] == "on"
+    except Exception:
+        logger.warning("canvas_point: the owner's choice about tips could not be read; nothing is shown", exc_info=True)
+        return {"ok": False, "reason": "tips_unknown",
+                "detail": "whether the owner wants tips could not be read; nothing was shown"}
+    return None if wanted else {"ok": False, "reason": "tips_off",
+                                "detail": "the owner turned tips and tours off; nothing was shown"}
 
 
 def register_pointer_tool(
@@ -107,6 +127,9 @@ def register_pointer_tool(
         store = canvas()
         if store is None:
             return {"ok": False, "reason": "canvas_unavailable"}
+        refused = await asyncio.to_thread(tips_refusal)
+        if refused:
+            return refused
         untrusted = _untrusted()
         if steps is not None:
             el_type, payload = "tour", {"title": args.get("title"), "steps": steps}
@@ -117,7 +140,8 @@ def register_pointer_tool(
         except ValueError as exc:
             return {"ok": False, "reason": "invalid", "detail": str(exc)[:200]}
         return {"ok": True, "id": el["id"], "type": el_type, "untrusted": untrusted,
-                "shown": "on the owner's HUD, next to the named element"}
+                "shown": "it waits on the owner's HUD, next to the named element, until the owner is not busy; "
+                         "without an open page in the next ten minutes nobody sees it"}
 
     server.register_tool(
         TOOL_NAME,
@@ -132,4 +156,4 @@ def register_pointer_tool(
     return TOOL_NAME
 
 
-__all__ = ["CAPABILITY_ID", "DESCRIPTION", "INPUT_SCHEMA", "ROLLBACK", "TOOL_NAME", "register_pointer_tool"]
+__all__ = ["CAPABILITY_ID", "DESCRIPTION", "INPUT_SCHEMA", "ROLLBACK", "TOOL_NAME", "register_pointer_tool", "tips_refusal"]

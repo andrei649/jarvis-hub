@@ -4,7 +4,7 @@ pages: /v2/console/appearance, /v2/console/pets
 commands: nerva skin list, nerva skin use, nerva skin render, nerva skin reset, nerva pets show, nerva pets on, nerva pets off
 settings: pets.enabled, pets.overlay_enabled, pets.scale, pets.roam
 variables: NERVA_SKIN
-tests: frontend/src/test/appearance-panel.test.tsx, frontend/src/test/appearance-reset.test.tsx, frontend/src/test/theme-contrast.test.ts, frontend/src/test/first-look.test.ts, tests/test_h134_owner_theme.py, tests/test_h212_owner_themes.py, frontend/src/test/shortcuts.test.tsx, frontend/src/test/shortcuts-ledger.test.ts, tests/test_appearance_preferences.py, tests/test_h617_appearance_reset.py, tests/test_lot4_hermes_equivalents.py, tests/test_h214_h238_h590_pets.py
+tests: frontend/src/test/appearance-panel.test.tsx, frontend/src/test/appearance-reset.test.tsx, frontend/src/test/theme-contrast.test.ts, frontend/src/test/first-look.test.ts, tests/test_h134_owner_theme.py, tests/test_h212_owner_themes.py, frontend/src/test/shortcuts.test.tsx, frontend/src/test/shortcuts-ledger.test.ts, tests/test_appearance_preferences.py, tests/test_h617_appearance_reset.py, tests/test_h663_tips.py, frontend/src/test/tips.test.tsx, tests/test_lot4_hermes_equivalents.py, tests/test_h214_h238_h590_pets.py
 ---
 # Look, language and keys
 
@@ -19,7 +19,8 @@ tests: frontend/src/test/appearance-panel.test.tsx, frontend/src/test/appearance
 - **English and Romanian.** Press **EN** or **RO** at the top of any page, or choose under **Language**. The model is asked to answer in the language you write in, whatever the pages speak.
 - **Layout.** On a large screen, **Wide** uses the whole width and **Centred** keeps the page in a column in the middle.
 - **Density, motion and typeface.** **Compact** fits more on the screen, and **Comfortable** gives each line more room. **Calm** keeps movement to a minimum. The typeface can be the one of the theme or one of your system.
-- **Back to the start.** **Reset the look** at the end of the page names what it changes and, after your yes, puts every choice of look back to what Nerva ships, on all your browsers. The language stays, and so do your own theme and the installed ones. You can also press Ctrl+K and type `reset the look`. What an administrator set for everybody stays as it is, and the page says so.
+- **Tips.** Now and then a short note stands beside a part of Nerva that is easy to miss, such as the search or the backup. It comes after twenty quiet seconds, in one browser at most once every six hours, and not while an answer is being made, a question or a dialog is open, you have a draft, or you talk. It does not move your cursor. **Escape** or the cross closes it, and in that browser it does not come back. **Stop showing tips**, or **Tips** → **Off** on this page, ends them on all your browsers. An agent that wants to point at something then gets a refusal, so it cannot say that it showed you.
+- **Back to the start.** **Reset the look** at the end of the page names what it changes and, after your yes, puts every choice of look back to what Nerva ships, on all your browsers. The language and the choice about tips stay, and so do your own theme and the installed ones. You can also press Ctrl+K and type `reset the look`. What an administrator set for everybody stays as it is, and the page says so.
 - **Readable text.** The colours of the seven themes with a light form are tested for a contrast of at least 4.5 to 1 between text and ground.
 - **Keys for the places you visit most.** You can change each key, and Nerva names the clash when two actions share one.
 - **A companion.** A small pixel figure that shows whether Nerva is idle, thinking, at work or done. There are six, such as an owl and a fox, and you can make more from a few words.
@@ -57,6 +58,7 @@ To see the companion, press Ctrl+K, type `companions`, open **Companions** and p
 - Home shows the agents and the record beside the rest only from 2200 pixels up, and not in the **Centred** layout.
 - There is no setting for the size of the text. In a browser, use the zoom of the browser. **Presence** has the largest letters on buttons and in menus.
 - There is no separate theme for high contrast. The two dark-only themes are not held to the contrast test above.
+- Which tips you closed is kept in the browser. Another browser, or this one after you cleared its data, shows them again.
 - Keys are kept in the browser where you changed them; the look and the language follow you. The single-letter keys rest while you type.
 - No key approves, rejects or signs anything. That is always a click on the card.
 - The Romanian is not complete. Page names, the top of each page, and most of Home and the chat are translated. Most of the detail pages under the nine areas, the list of keys and the terminal are in English only.

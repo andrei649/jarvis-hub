@@ -29,6 +29,8 @@
 - A skill that tells you to run `docker compose run -u user:group …`, or `docker run` with the options on several lines, is no longer kept on this computer as if that were a password.
 - An imported chat whose messages share the same second keeps both of two equal messages when it grows long.
 - When you accept a proposed job twice at the same moment, the second answer says that its setup is not confirmed yet. Before, it said that the setup did not finish.
+- **Nerva points at what you may not have found yet (H663).** A short tip stands beside a part of the page after twenty quiet seconds, at most once every six hours, and never during an answer, over a dialog or beside a draft. Close it and it does not come back in that browser. **Stop showing tips**, or **Settings → Personalisation → Tips**, ends them.
+- A tip or tour of an agent waits until its answer is finished and you are not typing. With tips off nothing is shown, and the agent is told so. Tips can be closed with Escape, are read out by a screen reader, and speak Romanian.
 - **Reset the look in one step (H617).** **Settings → Personalisation → Reset the look** (or Ctrl+K, `reset the look`) names what changes, asks, and puts the theme, scheme, typeface, density, layout, motion and accent back to what Nerva ships, on every browser. The language and your own themes stay.
 - When an administrator has set one choice of look, you can change the others again. Before, every change on Personalisation was refused then, and stayed "not synced". The page says which choices are set.
 - The names on the lines of the sample map on the Memory page are readable in the dark themes. Before, they were black.

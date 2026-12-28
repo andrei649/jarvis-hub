@@ -2469,7 +2469,9 @@ function App({ floating = false }: {
         onChanged={() => refreshNow.current()} onWriteTo={canWriteTo(dossier) ? writeTo : undefined} lang={lang} demo={demo} /></RouteBoundary>}
       {firstRun && (!offerSetup || setupRequested) && <RouteBoundary overlay><FirstRunGate onClose={() => setFirstRun(false)}
         scope={<SettingsScope lang={frameLang} demo={demo} route={route} />} /></RouteBoundary>}
-      <PointerOverlay enabled={!demo} />
+      <PointerOverlay enabled={!demo} lang={frameLang} tips={appearance.preferences.tips !== 'off'}
+        busy={!!thinking || !!question || reconnectingTurns.size > 0 || voice.active || !!voice.busy || !!voice.sounding || firstRun || cinema || !!dossier || !!provModal}
+        onTipsOff={appearance.pinned.includes('tips') ? undefined : () => appearance.setPreference('tips', 'off')} />
       <PetCompanionOverlay enabled={!demo} agentState={petAgentState} />
       <CommandSheet open={palette} filter={sheetFilter} onClose={() => setPalette(false)} lang={frameLang} navigate={navigateHud}
         agents={agents} onOpenAgent={(id) => setDossier(id)} onWriteTo={writeTo} actions={sheetActions}

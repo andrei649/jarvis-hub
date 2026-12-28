@@ -18,6 +18,8 @@ from agents.core.office_export import (
     create_pptx_from_markdown,
     create_xlsx,
 )
+from agents.core.canvas import POINTER_TYPES
+from agents.core.pointer_tool import tips_refusal
 from agents.core.routers._deps import _web, admin_guard, user_guard
 
 from agents.core.session_access import kept_apart, may_see
@@ -370,6 +372,8 @@ async def canvas_post(body: CanvasPostBody, request: Request):
 
     H309: a tip or a tour posted here is marked untrusted unless the owner (an admin
     credential) sent it; the payload has no say in that."""
+    if body.type in POINTER_TYPES and (refused := await asyncio.to_thread(tips_refusal)):     # H663
+        return nocache_json({"error": refused["detail"], "reason": refused["reason"]}, status_code=409)
     untrusted = not _web()._web_principal(request).admin
     try:
         return nocache_json(_get_canvas().post(body.agent, body.type, body.payload,

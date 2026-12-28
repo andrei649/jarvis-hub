@@ -90,6 +90,10 @@ export default defineConfig({
   use: {
     baseURL: BASE,
     headless: true,
+    /* H663: as if a tip had just been shown, so none comes over a page that a spec looks at for
+       longer than twenty seconds. tips.spec.ts starts without this. */
+    storageState: { cookies: [], origins: [{ origin: BASE, localStorage: [
+      { name: 'hud.tips.v1:/', value: JSON.stringify({ last: '', at: Date.now(), closed: [] }) }] }] },
     ...(OFFICE_REAL ? {
       extraHTTPHeaders: { 'X-Admin-Token': process.env.NERVA_OFFICE_FIXTURE_TOKEN!, 'X-User-Token': process.env.NERVA_OFFICE_FIXTURE_TOKEN! },
       launchOptions: {

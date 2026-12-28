@@ -46,6 +46,7 @@ class AppearancePatch(BaseModel):
     dotgrid: str | None = Field(None, max_length=32)
     lang: str | None = Field(None, max_length=32)
     own_theme: str | None = Field(None, max_length=32)
+    tips: str | None = Field(None, max_length=32)
 
 
 class OwnerTheme(BaseModel):

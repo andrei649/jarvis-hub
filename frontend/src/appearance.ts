@@ -18,13 +18,15 @@ const OPTIONS = {
   lang: LANGUAGES.map(l => l.code),
   // H134 — 'on' lays the owner's own theme over the look it starts from (theme/own-theme.ts).
   own_theme: ['off', 'on'],
+  // H663 — 'off' shows no tip and refuses the tips of the agents (pointer.tsx, agents/core/pointer_tool.py).
+  tips: ['on', 'off'],
 } as const;
 export type AppearanceKey = keyof typeof OPTIONS;
 export type Appearance = Record<AppearanceKey, string>;
-const DEFAULTS: Appearance = {font:'theme', accent:'cyan', look:DEFAULT_THEME, scheme:DEFAULT_SCHEME_PREFERENCE, density:'normal', layout:'standard', motion:'system', scanline:'on', dotgrid:'off', lang:'en', own_theme:'off'};
+const DEFAULTS: Appearance = {font:'theme', accent:'cyan', look:DEFAULT_THEME, scheme:DEFAULT_SCHEME_PREFERENCE, density:'normal', layout:'standard', motion:'system', scanline:'on', dotgrid:'off', lang:'en', own_theme:'off', tips:'on'};
 const KEYS = Object.keys(DEFAULTS) as AppearanceKey[];
-/** What "Reset the look" (H617) puts back: every choice but the language, which is not a look. */
-const {lang: _language, ...DEFAULT_LOOK} = DEFAULTS;
+/** What "Reset the look" (H617) puts back: every choice but the language and the tips, which are not a look. */
+const {lang: _language, tips: _tips, ...DEFAULT_LOOK} = DEFAULTS;
 export const LOOK_KEYS = Object.keys(DEFAULT_LOOK) as AppearanceKey[];
 export const isDefault = (key: AppearanceKey, value: string | undefined): boolean => (value ?? DEFAULTS[key]) === DEFAULTS[key];
 const isKey = (key: string): key is AppearanceKey => (KEYS as string[]).includes(key);
@@ -119,7 +121,7 @@ function withoutOldDefaultLook(choices: Patch): Patch {
 function cachedChoices(cached: {version?: unknown; preferences?: unknown} | null): Patch {
   if (cached && cached.version === CACHE_VERSION) return normalize(cached.preferences);
   if (cached && cached.version === 1) return withoutOldDefaultLook(normalize(cached.preferences));
-  return withoutOldDefaultLook(legacy(KEYS.filter(k => !['motion', 'lang', 'scheme', 'layout', 'own_theme'].includes(k))));
+  return withoutOldDefaultLook(legacy(KEYS.filter(k => !['motion', 'lang', 'scheme', 'layout', 'own_theme', 'tips'].includes(k))));
 }
 /**
  * What the owner chose, as far as this browser knows before it asks the hub (H134): the choices the

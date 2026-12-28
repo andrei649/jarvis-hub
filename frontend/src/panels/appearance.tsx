@@ -56,8 +56,9 @@ type Accent = typeof ACCENTS[number];
 interface Copy {
   intro: string;
   outside: string;
-  title: { theme: string; scheme: string; density: string; layout: string; motion: string; font: string; lang: string; accent: string };
-  hint: { theme: string; density: string; layout: string; motion: string; font: string; lang: string; accent: string };
+  title: { theme: string; scheme: string; density: string; layout: string; motion: string; font: string; lang: string; accent: string; tips: string };
+  hint: { theme: string; density: string; layout: string; motion: string; font: string; lang: string; accent: string; tips: string };
+  tips: { on: string; off: string };
   inUse: string;
   notShown: string;
   /** The schemes a theme designs, as its card says them. */
@@ -101,7 +102,7 @@ const COPY = defineCatalog<Copy, Lang>({
     outside: 'Appearance is available inside the HUD.',
     title: {
       theme: 'Theme', scheme: 'Colour scheme', density: 'Density', layout: 'Layout', motion: 'Motion',
-      font: 'Typeface', lang: 'Language', accent: 'Accent',
+      font: 'Typeface', lang: 'Language', accent: 'Accent', tips: 'Tips',
     },
     hint: {
       theme: 'Every screen takes the theme’s colours, typefaces and shapes. Layout, words and behaviour stay the same.',
@@ -111,7 +112,9 @@ const COPY = defineCatalog<Copy, Lang>({
       font: 'Theme default keeps the faces each theme was designed with.',
       lang: 'The language of the HUD’s own words.',
       accent: 'The one colour of the Classic themes.',
+      tips: 'A short note beside a part of Nerva that is easy to miss: at most one every six hours, and only while you are not busy. Off also stops the tips and tours of your agents, and they are told so.',
     },
+    tips: { on: 'On', off: 'Off' },
     inUse: 'In use',
     notShown: 'The theme was not changed: the hub did not answer, or the theme was removed in another window.',
     schemes: { dark: 'Dark only', light: 'Light only', darkLight: 'Dark and light', lightDark: 'Light and dark' },
@@ -152,7 +155,7 @@ const COPY = defineCatalog<Copy, Lang>({
     locked: 'Set by your administrator.',
     reset: {
       title: 'Start again',
-      hint: 'Puts every choice of look back to what Nerva ships. The language stays, and so do a theme of your own and the themes you installed.',
+      hint: 'Puts every choice of look back to what Nerva ships. The language and the tips stay as you set them, and your own theme and the installed ones are kept.',
       start: 'Reset the look', nothing: 'Every choice is Nerva’s default already.', confirm: 'Reset', cancel: 'Cancel',
       done: 'Reset. Nerva looks the way it ships.',
       changes: (names) => `This changes: ${names}.`,
@@ -171,7 +174,7 @@ const COPY = defineCatalog<Copy, Lang>({
     outside: 'Aspectul se poate schimba din HUD.',
     title: {
       theme: 'Temă', scheme: 'Schemă de culori', density: 'Densitate', layout: 'Așezare', motion: 'Mișcare',
-      font: 'Font', lang: 'Limbă', accent: 'Accent',
+      font: 'Font', lang: 'Limbă', accent: 'Accent', tips: 'Sfaturi',
     },
     hint: {
       theme: 'Fiecare ecran preia culorile, fonturile și formele temei. Așezarea, textele și comportamentul rămân la fel.',
@@ -181,7 +184,9 @@ const COPY = defineCatalog<Copy, Lang>({
       font: 'Fontul temei păstrează fonturile cu care a fost desenată fiecare temă.',
       lang: 'Limba în care îți vorbește HUD-ul.',
       accent: 'Singura culoare a temelor clasice.',
+      tips: 'O notă scurtă lângă o parte din Nerva pe care e ușor să n-o observi: cel mult una la șase ore și numai când nu ești ocupat. Oprit oprește și sfaturile și tururile agenților tăi, iar ei află asta.',
     },
+    tips: { on: 'Pornite', off: 'Oprite' },
     inUse: 'Activă',
     notShown: 'Tema nu s-a schimbat: hubul nu a răspuns sau tema a fost eliminată din altă fereastră.',
     schemes: {
@@ -225,7 +230,7 @@ const COPY = defineCatalog<Copy, Lang>({
     locked: 'Ales de administratorul tău.',
     reset: {
       title: 'De la început',
-      hint: 'Readuce fiecare alegere de aspect la cea cu care vine Nerva. Limba rămâne, la fel și tema ta și temele instalate.',
+      hint: 'Readuce fiecare alegere de aspect la cea cu care vine Nerva. Limba și sfaturile rămân cum le-ai ales, iar tema ta și cele instalate se păstrează.',
       start: 'Resetează aspectul', nothing: 'Toate alegerile sunt deja cele inițiale.', confirm: 'Resetează', cancel: 'Anulează',
       done: 'Resetat. Nerva arată ca la început.',
       changes: (names) => `Se schimbă: ${names}.`,
@@ -691,6 +696,14 @@ function Personalisation({ api }: { api: AppearanceApi }) {
           onChange={(value) => choose('accent', value)}
         />
       ) : null}
+      <Choice
+        title={t.title.tips}
+        hint={t.hint.tips}
+        value={preferences.tips ?? 'on'}
+        {...lock('tips', (['on', 'off'] as const).map((value) => ({ value, label: t.tips[value] })))}
+        mark={mark('tips')}
+        onChange={(value) => choose('tips', value)}
+      />
       <ResetSection api={api} t={t} />
     </div>
   );
