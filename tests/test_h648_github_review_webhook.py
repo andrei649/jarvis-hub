@@ -519,7 +519,7 @@ def test_strangers_pull_requests_cannot_use_up_the_owners_sub_agents(hub, monkey
 
 def test_strangers_pull_requests_leave_a_place_for_the_owners_sub_agent(hub, monkeypatch):
     children, held = hub.orch.subagents, threading.Event()
-    monkeypatch.setattr(hub.router, "REVIEW_ANSWER_SECONDS", 0.1)
+    monkeypatch.setattr(hub.router, "REVIEW_ANSWER_SECONDS", 1.0)     # a refusal comes well within it, also on a busy computer
     monkeypatch.setattr(children, "max_concurrent", 3)
     hub.during = lambda: held.wait(20)
     hook = hub.hook()

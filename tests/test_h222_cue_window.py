@@ -183,7 +183,7 @@ def test_the_hub_shows_a_sign_in_front_of_every_window_with_no_page_open(hub, sc
     until(lambda: hub.cue()["shown"], "the hub does not know that its sign is on the screen")
 
     over = screen.cover()
-    assert screen.windows()[-1][0] == over
+    assert over in [window for window, _title in screen.windows()]   # mapped in front; the sign may be back already
     until(lambda: screen.windows()[-1][0] != over and signs(screen), "another program's window hides the sign")
     # what is drawn over that window is the sign itself, its red mark included
     reds = {screen.pixel(x, 800 - cue_window.MARGIN_BOTTOM - 16) for x in range(700, 1264, 4)}

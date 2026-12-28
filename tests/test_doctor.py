@@ -22,6 +22,7 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
+from agents.core import resource_pressure  # noqa: E402
 from scripts import bootstrap, doctor  # noqa: E402
 
 
@@ -46,6 +47,9 @@ def healthy_root(tmp_path, monkeypatch):
     venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
     # a stand-in that no system would start; tests/test_h623_install_method.py starts and breaks a real one
     monkeypatch.setattr(bootstrap, "python_problem", lambda _python: "")
+    # and a computer with room, whatever the one that runs the tests has left
+    monkeypatch.setattr(resource_pressure, "host_sample",
+                        lambda paths: resource_pressure.Sample(memory=40.0, disks=dict.fromkeys(paths, 40.0)))
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path / "data"))
     monkeypatch.delenv("JARVIS_HOST", raising=False)
     monkeypatch.delenv("JARVIS_PORT", raising=False)

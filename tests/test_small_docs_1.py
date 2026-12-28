@@ -36,15 +36,23 @@ def host(tmp_path, monkeypatch):
     """The hub's voice channel on a fake sound device; the words, the voice and the model are stand-ins."""
     device, heard, spoken = Microphone(), SimpleNamespace(word=False), []
 
-    def predict(_frame):
-        said, heard.word = heard.word, False
-        return {"hey_jarvis": 0.9 if said else 0.0}
+    models = []
+
+    def model():
+        def predict(_frame):
+            if models[-1] is not mine:                     # the last read of a microphone that was given away
+                return {"hey_jarvis": 0.0}
+            said, heard.word = heard.word, False
+            return {"hey_jarvis": 0.9 if said else 0.0}
+
+        mine = SimpleNamespace(predict=predict)
+        models.append(mine)
+        return mine
 
     monkeypatch.setattr(wake_word, "HAS_OWW", True)
     monkeypatch.setattr(wake_word, "HAS_PYAUDIO", True)
     monkeypatch.setattr(wake_word, "pyaudio", device, raising=False)
-    monkeypatch.setattr(wake_word, "openwakeword", SimpleNamespace(Model=lambda: SimpleNamespace(predict=predict)),
-                        raising=False)
+    monkeypatch.setattr(wake_word, "openwakeword", SimpleNamespace(Model=model), raising=False)
     monkeypatch.setattr(pipeline, "TEMP_DIR", tmp_path)
     monkeypatch.setattr(pipeline.client_config, "cues", lambda: False)
     monkeypatch.setattr(mic, "ARBITER", mic.MicArbiter(allowed=lambda: ["host", "hud"], audit=lambda *_: None))

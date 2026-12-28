@@ -681,7 +681,9 @@ async def test_concurrent_spawns_never_exceed_the_cap(tmp_path):
 
     manager = _manager(tmp_path, runner=runner, max_concurrent=3)
     tasks = [asyncio.create_task(manager.spawn(f"t{i}")) for i in range(12)]
-    await asyncio.sleep(0.2)
+    async with asyncio.timeout(20):                  # three work and nine are refused, on a busy computer too
+        while peak["now"] < 3 or sum(task.done() for task in tasks) < 9:
+            await asyncio.sleep(0.01)
     release.set()
     results = await asyncio.gather(*tasks)
     assert peak["max"] == 3

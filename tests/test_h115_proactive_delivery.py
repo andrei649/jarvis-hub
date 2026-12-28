@@ -507,9 +507,10 @@ def test_a_reminder_typed_in_a_new_chat_of_the_running_hub_comes_back_to_it(tmp_
             time.sleep(0.05)
         assert [(row["job_id"], row["resolved_from"], row["status"]) for row in rows] == [(job["id"], "origin", "sent")]
         # The signed audit log of the hub itself has the send, with the job and the run it came from.
-        [entry] = [row for row in web.orch.intent_log.list(limit=200) if row["action"] == "channel.send"]
-        assert (entry["cause"], entry["metadata"]["run_id"], entry["metadata"]["state"]) == (
-            f"job:{job['id']}", rows[0]["run_id"], "sent")
+        # The hub may have sent an alert of its own meanwhile, about a full disk for example.
+        [entry] = [row for row in web.orch.intent_log.list(limit=200)
+                   if row["action"] == "channel.send" and row["cause"] == f"job:{job['id']}"]
+        assert (entry["metadata"]["run_id"], entry["metadata"]["state"]) == (rows[0]["run_id"], "sent")
         view = client.get(f"/sessions/{web.orch.session_id}/view").json()
         assert "water the plants" in json.dumps(view) and view["turns"][-1]["content"] == "water the plants", view
 

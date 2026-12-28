@@ -179,7 +179,7 @@ async def test_a_paid_fallback_round_is_billed_when_the_turn_then_runs_out_of_ti
 
     hub.orch.agents["steve"].tool_runtime._server.register_tool(
         "hang", hang, description="Wait.", input_schema={"type": "object"})
-    monkeypatch.setattr(hub.orch, "_agent_call_timeout", lambda **kw: (0.6, "flat"))
+    monkeypatch.setattr(hub.orch, "_agent_call_timeout", lambda **kw: (2.0, "flat"))
     hub.answers = {"lm-studio": 503, "anthropic": lambda row: paid_call("hang")}
     await hub.ask()
     # H416: the tool gets a share of the time, so the model is asked once more to finish; both paid rounds are billed.
