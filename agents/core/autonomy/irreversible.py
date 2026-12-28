@@ -56,6 +56,8 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     # G21 · H142: the HUD file browser's rename and delete, re-walked before they apply.
     "files.delete": ("agents.core.file_browser", "apply_approved"),
     "files.rename": ("agents.core.file_browser", "apply_approved"),
+    # H186: discarding changes, a commit, a push and a pull request, and taking one of them back.
+    "git.action": ("agents.core.git_actions", "apply_approved"),
     # H055: a language server is third-party code; installing one is a pinned registry fetch.
     "lsp.install": ("agents.core.codeintel.lsp.install", "apply_approved"),
     # G17 · H163/H021/H514/H408: an owner hook runs a program on this machine on an event.

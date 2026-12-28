@@ -53,7 +53,7 @@ _RUN_TIME: dict[str, tuple[str, ...]] = {
         *_tables("openai_api.db", "keys")),
     "its logs, backups, history and other records": (
         "logs", "backups", "exports", "update", "analytics.db", "ambient/attention.db", "channel_reliability.db",
-        "egress_ledger.db", "provider_quota.db", "lifecycle",
+        "egress_ledger.db", "provider_quota.db", "lifecycle", "git_actions.json",
         "run_history.json", "trace_history", "cost_usage.json", "tool_stats.json", "token_calibration.json", "reply_pace.json", "cloud_requests.db", "problems.jsonl", "diagnostics.md", "support_reports", "trajectories",
         "security/audit.db", "security/intent_log.json", "security/transparency_log.json",
         "security/kernel_evidence.db", "security/h487_consent_head.json", "security/command_scanner_failure.json",

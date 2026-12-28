@@ -1062,6 +1062,11 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
              ("plugin", "version", "package_sha256", "source", "reads", "actions", "replaces_sha256"), "revoke",
              "Turn the plugin off or remove it with its files, at once.",
              "Install the reviewed files of one UI plugin, shown in a sealed frame, after a person accepts."),
+            ("git.action", "git", "agents.core.git_actions:apply_approved",
+             ("action", "repo", "digest", "receipt"), "restore",
+             "Each action leaves a receipt whose undo restores the files, the branch or the remote's branch, or closes the "
+             "pull request, while nothing moved since.",
+             "Discard changes, commit, push or open a pull request exactly as shown, after a person accepts."),
         )
     },
     "restart_service": _action(

@@ -51,7 +51,7 @@ SEALED: tuple[str, ...] = (
     "a2a.json", "a2a_sent.json", "action_approvals.json", "agent_roster.json", "arena.json", "autonomy/tech_scout.json",
     "bitemporal_kg.json", "canvas.json", "channel_inbox.json", "code_review/*.json", "cognition/graph_edits.json",
     "cognition/memory_undo.json", "cognition/search_memory_places.json", "data_spaces.json", "e2e_sync_state.json",
-    "eval/**/*.jsonl", "gateways/*.json", "hooks/hooks.json", "ingestion/shared_ontology.json", "kanban/**/board.json",
+    "eval/**/*.jsonl", "gateways/*.json", "git_actions.json", "hooks/hooks.json", "ingestion/shared_ontology.json", "kanban/**/board.json",
     "learning/*.json", "market/watchlist.json", "media/*.json", "moa_presets.json", "notes.json", "outside_agents.json",
     "passive_capture.json", "payments.json", "personality_overlays.json", "pets.json", "reflection/*.json", "reply_pace.json",
     "research_reports/*.json", "review_queue.json", "room_peers.json", "room_relay.json", "rooms.json", "runtime_choices.json",

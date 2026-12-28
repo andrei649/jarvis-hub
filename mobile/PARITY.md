@@ -4,6 +4,8 @@
 Desktop search and command sheet (`frontend/src/nav/entities.ts`, `suggest` on `POST /sessions/resolve`). Mobile: frozen, 2026-11-25.
 **Your private things stay out of groups (`H278`, mobile: frozen, 2026-11-25).**
 Telegram groups, `nerva inspect --as group-owner` and the Desktop Inspector (`frontend/src/panels/inspector.tsx`). Mobile: frozen, 2026-11-25.
+**A reviewed diff is staged, committed, pushed and made a pull request, each step with its undo (`H186`, mobile: frozen, 2026-11-25).**
+Desktop Code review (`frontend/src/panels/git-review.tsx`, `POST /api/git/actions`). Mobile: frozen, 2026-11-25.
 **A page made by somebody else is reviewed, installed on a card and opened in a sealed frame (`H211`, mobile: frozen, 2026-11-25).**
 Desktop UI plugins (`frontend/src/panels/ui-plugins.tsx`, `GET /api/ui-plugins`). Mobile: frozen, 2026-11-25.
 **A model provider that arrives as a package is reviewed, keyed and chosen by the owner (`H361`, mobile: frozen, 2026-11-25).**

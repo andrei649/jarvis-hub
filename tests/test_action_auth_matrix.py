@@ -1401,6 +1401,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         "skills.tap_add",
         "system.uninstall",
         "ui_plugins.install",
+        "git.action",
     }:
         # Every request of these goes through ``irreversible.enqueue`` (their routes are
         # driven in test_mediate_owner_approval_kinds); the kernel sees it before the queue.

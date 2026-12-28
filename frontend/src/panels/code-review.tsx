@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { apiGet, apiPatch, apiPost } from '../api/client';
+import { inTwo } from '../page-lang';
 import { Card, inpS, mono, note as noteS, refusalReason, taS } from '../panel-kit';
+import { showDateTime } from '../clock';
 import { useAppearanceContext } from '../theme/appearance-context';
 import { defineCatalog } from '../frame/strings';
+import { ShipBar, WorktreeList, gitWhy, stageWords, type Seen } from './git-review';
 
 interface DiffLine {
   kind: 'context' | 'add' | 'del';
@@ -52,7 +55,15 @@ interface DiffFile {
   functions?: ChangedFunction[] | null;
   outside_changed?: boolean;
   unread?: { reason: string; side: 'old' | 'new' | null; line: number | null } | null;
+  /** Why there are no lines to show. */
+  omitted?: string;
+  untracked?: boolean;
+  /** Last turn: somebody changed the file again after it. */
+  changed_since?: boolean;
 }
+
+/** What a review looks at (`GET /api/code-review/diff`); `staged` and `ref` are the plain `git diff` of before. */
+type View = 'uncommitted' | 'staged' | 'branch' | 'last-turn' | 'ref';
 
 interface DiffResponse {
   ok: boolean;
@@ -63,6 +74,9 @@ interface DiffResponse {
   head_sha: string;
   files: DiffFile[];
   data_flow?: CallLink[];
+  scope?: string;
+  seen?: Seen;
+  turn?: { at: number; by: string; steps: number };
   stats: { files_changed: number; additions: number; deletions: number };
 }
 
@@ -94,6 +108,7 @@ interface ReviewSession {
   branch: string;
   base_ref: string;
   staged: boolean;
+  scope?: string;
   head_sha: string;
   stats: { files_changed: number; additions: number; deletions: number };
   comments: ReviewComment[];
@@ -106,7 +121,26 @@ const STRINGS = defineCatalog({
     repoPathLabel: 'Repository path (FileScope)',
     repoPathPlaceholder: 'Default approved workspace root…',
     baseRefLabel: 'Base ref',
-    stagedToggle: 'Staged only',
+    viewLabel: 'Show',
+    views: {
+      uncommitted: 'All that is not committed',
+      staged: 'What is staged (the next commit)',
+      branch: 'What this branch committed',
+      'last-turn': 'What the last turn of an agent changed',
+      ref: 'Against a commit or branch',
+    } as Record<View, string>,
+    tick: 'Tick',
+    tickAll: 'Tick all',
+    omitted: {
+      binary: 'Not text, so no lines are shown.',
+      too_large: 'Too large to show here.',
+      git_project: 'A git project of its own; review it there.',
+      not_kept: 'The text from before is not kept any more.',
+    } as Record<string, string>,
+    omittedOther: 'It could not be read.',
+    changedSince: 'changed again since that turn',
+    turnAt: 'Turn of',
+    turnBySub: 'by a sub-agent',
     loadDiffBtn: 'Load diff',
     startSessionBtn: 'Start review session',
     sessionTitleLabel: 'Review title',
@@ -151,7 +185,26 @@ const STRINGS = defineCatalog({
     repoPathLabel: 'Cale depozit (FileScope)',
     repoPathPlaceholder: 'Rădăcina aprobată implicită…',
     baseRefLabel: 'Referință bază',
-    stagedToggle: 'Doar staged',
+    viewLabel: 'Arată',
+    views: {
+      uncommitted: 'Tot ce nu are commit',
+      staged: 'Ce este staged (următorul commit)',
+      branch: 'Ce a adăugat această ramură',
+      'last-turn': 'Ce a schimbat ultimul tur al unui agent',
+      ref: 'Față de un commit sau o ramură',
+    } as Record<View, string>,
+    tick: 'Bifează',
+    tickAll: 'Bifează tot',
+    omitted: {
+      binary: 'Nu este text, deci nu se arată linii.',
+      too_large: 'Prea mare pentru a fi arătat aici.',
+      git_project: 'Un proiect git separat; verifică-l acolo.',
+      not_kept: 'Textul dinainte nu mai este păstrat.',
+    } as Record<string, string>,
+    omittedOther: 'Nu a putut fi citit.',
+    changedSince: 'modificat din nou după acel tur',
+    turnAt: 'Turul din',
+    turnBySub: 'de un sub-agent',
     loadDiffBtn: 'Încarcă diff',
     startSessionBtn: 'Pornește sesiune de revizuire',
     sessionTitleLabel: 'Titlul revizuirii',
@@ -296,6 +349,14 @@ export function CodeReviewPanel() {
   return <CodeReviewBody key={hash} />;
 }
 
+/** The query of one view. A review saved before there were views has none, and is one of the last two. */
+const viewOf = (review: { scope?: string; staged: boolean }): View => (review.scope as View) || (review.staged ? 'staged' : 'ref');
+const asked = (view: View, baseRef: string) => ({
+  base_ref: (view === 'ref' || view === 'branch') && baseRef.trim() ? baseRef.trim() : 'HEAD',
+  staged: view === 'staged',
+  scope: view === 'staged' || view === 'ref' ? '' : view,
+});
+
 function CodeReviewBody() {
   const [linked] = useState(linkedCheckout);
   const linkOpen = useRef(Boolean(linked.review)); // the linked review is still to be opened
@@ -306,8 +367,12 @@ function CodeReviewBody() {
   const s = isRo ? STRINGS.ro : STRINGS.en;
 
   const [repoPath, setRepoPath] = useState(linked.checkout);
-  const [baseRef, setBaseRef] = useState('HEAD');
-  const [staged, setStaged] = useState(false);
+  const [baseRef, setBaseRef] = useState('');
+  const [view, setView] = useState<View>('uncommitted');
+  const [ticked, setTicked] = useState<string[]>([]);
+  const [stands, setStands] = useState<Record<string, string>>({});
+  const [places, setPlaces] = useState<{ path: string; branch: string }[]>([]);
+  const [bases, setBases] = useState<string[]>([]);
   const [sessionTitle, setSessionTitle] = useState('Local code review');
   const [diff, setDiff] = useState<DiffResponse | null>(null);
   const [sessions, setSessions] = useState<ReviewSession[]>([]);
@@ -355,19 +420,22 @@ function CodeReviewBody() {
     }
   };
 
-  const loadDiff = async (of = { repoPath, baseRef, staged }) => {
+  const loadDiff = async (of = { repoPath, baseRef, view }) => {
     setBusy(true);
     setErrorMsg('');
     try {
       const qs = new URLSearchParams();
       if (of.repoPath.trim()) qs.set('repo_path', of.repoPath.trim());
-      qs.set('base_ref', of.baseRef.trim() || 'HEAD');
-      if (of.staged) qs.set('staged', 'true');
+      const query = asked(of.view, of.baseRef);
+      qs.set('base_ref', query.base_ref);
+      if (query.staged) qs.set('staged', 'true');
+      if (query.scope) qs.set('scope', query.scope);
       const res = await apiGet<DiffResponse>(`/api/code-review/diff?${qs.toString()}`, { admin: true });
       setDiff(res);
+      setTicked((before) => before.filter((path) => res.files.some((file) => file.path === path)));
     } catch (err: any) {
       setDiff(null); // never another checkout's lines under this one's name
-      setErrorMsg(refusalReason(err) || String(err?.message || 'diff failed'));
+      setErrorMsg(err?.body?.detail ? gitWhy(err) : refusalReason(err) || String(err?.message || 'diff failed'));
     } finally {
       setBusy(false);
     }
@@ -380,14 +448,25 @@ function CodeReviewBody() {
     setCommentAnchor(null);
     setRepoPath(review.repo_path);
     setBaseRef(review.base_ref);
-    setStaged(review.staged);
-    await loadDiff({ repoPath: review.repo_path, baseRef: review.base_ref, staged: review.staged });
+    setView(viewOf(review));
+    await loadDiff({ repoPath: review.repo_path, baseRef: review.base_ref, view: viewOf(review) });
   };
 
   useEffect(() => {
     void loadSessions();
     if (!linkOpen.current) void loadDiff();
+    apiGet<{ repos: { path: string; branch: string }[] }>('/api/git/repos', { admin: true })
+      .then((found) => setPlaces(found.repos || []), () => setPlaces([])); // only a help while typing
   }, []);
+
+  const shownRepo = diff?.repo_path || '';
+  useEffect(() => {
+    if (!shownRepo || (view !== 'branch' && view !== 'ref')) return;
+    apiGet<{ branches: { name: string }[] }>(`/api/git/branches?${new URLSearchParams({ repo_path: shownRepo })}`, { admin: true })
+      .then((found) => setBases((found.branches || []).map((each) => each.name)), () => setBases([]));
+  }, [shownRepo, view]);
+
+  const show = (next: View) => { setView(next); setTicked([]); void loadDiff({ repoPath, baseRef, view: next }); };
 
   const startSession = async () => {
     if (busy || !sessionTitle.trim()) return;
@@ -399,8 +478,7 @@ function CodeReviewBody() {
         {
           title: sessionTitle.trim(),
           repo_path: repoPath.trim(),
-          base_ref: baseRef.trim() || 'HEAD',
-          staged,
+          ...asked(view, baseRef),
         },
         { admin: true },
       );
@@ -505,17 +583,22 @@ function CodeReviewBody() {
             value={repoPath}
             onChange={(ev) => setRepoPath(ev.target.value)}
             placeholder={s.repoPathPlaceholder}
+            list="git-projects"
             style={inpS}
           />
+          <datalist id="git-projects">{places.map((each) => <option key={each.path} value={each.path}>{each.branch}</option>)}</datalist>
         </label>
-        <label style={{ display: 'grid', gap: 4, width: 140, fontSize: 'var(--n-fs-meta)' }}>
+        <label style={{ display: 'grid', gap: 4, flex: '0 1 240px', fontSize: 'var(--n-fs-meta)' }}>
+          {s.viewLabel}
+          <select value={view} onChange={(ev) => show(ev.target.value as View)} style={inpS}>
+            {(Object.keys(s.views) as View[]).map((each) => <option key={each} value={each}>{s.views[each]}</option>)}
+          </select>
+        </label>
+        {(view === 'branch' || view === 'ref') && <label style={{ display: 'grid', gap: 4, width: 160, fontSize: 'var(--n-fs-meta)' }}>
           {s.baseRefLabel}
-          <input value={baseRef} onChange={(ev) => setBaseRef(ev.target.value)} style={inpS} />
-        </label>
-        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--n-fs-meta)', paddingBottom: 4 }}>
-          <input type="checkbox" checked={staged} onChange={(ev) => setStaged(ev.target.checked)} />
-          {s.stagedToggle}
-        </label>
+          <input value={baseRef} onChange={(ev) => setBaseRef(ev.target.value)} placeholder={view === 'ref' ? 'HEAD' : ''} list="git-bases" style={inpS} />
+          <datalist id="git-bases">{bases.map((each) => <option key={each} value={each} />)}</datalist>
+        </label>}
         <button type="button" className="tool-btn" disabled={busy} onClick={() => void loadDiff()}>
           {s.loadDiffBtn}
         </button>
@@ -565,7 +648,26 @@ function CodeReviewBody() {
       {diff && (
         <p data-testid="reviewed-checkout" style={{ ...mono, fontSize: 'var(--n-fs-meta)', overflowWrap: 'anywhere', margin: '0 0 8px' }}>
           {diff.branch} · {diff.repo_path} · {diff.head_sha.slice(0, 12)}
+          {diff.scope === 'branch' && ` · ${diff.base_ref}`}
+          {diff.turn && ` · ${s.turnAt} ${showDateTime(diff.turn.at * 1000)}${diff.turn.by === 'sub-agent' ? ` ${s.turnBySub}` : ''}`}
         </p>
+      )}
+
+      {diff && (
+        <>
+          <ShipBar repoPath={diff.repo_path} chosen={ticked} seen={diff.seen} loaded={diff} onChanged={() => void loadDiff()} onStatus={setStands} />
+          <WorktreeList onReview={(path) => { setRepoPath(path); setView('uncommitted'); setTicked([]); void loadDiff({ repoPath: path, baseRef, view: 'uncommitted' }); }} />
+          {diff.seen && diff.files.length > 1 && (
+            <label style={{ display: 'inline-flex', gap: 6, alignItems: 'center', fontSize: 'var(--n-fs-meta)', marginBottom: 6 }}>
+              <input
+                type="checkbox"
+                checked={ticked.length === diff.files.length}
+                onChange={(ev) => setTicked(ev.target.checked ? diff.files.map((file) => file.path) : [])}
+              />
+              {s.tickAll}
+            </label>
+          )}
+        </>
       )}
 
       {diff && diff.files.length === 0 && (
@@ -586,8 +688,19 @@ function CodeReviewBody() {
             }}
           >
             <div style={{ ...mono, fontSize: 'var(--n-fs-meta)', marginBottom: 6 }}>
+              {diff.seen && (
+                <input
+                  type="checkbox"
+                  aria-label={`${s.tick} ${file.path}`}
+                  checked={ticked.includes(file.path)}
+                  onChange={(ev) => setTicked((before) => (ev.target.checked ? [...before, file.path] : before.filter((each) => each !== file.path)))}
+                />
+              )}{' '}
               <strong>{file.path}</strong> · {file.status} · +{file.additions} / -{file.deletions}
+              {diff.seen && stands[file.path] && ` · ${stageWords(stands[file.path], inTwo(isRo))}`}
+              {file.changed_since && ` · ${s.changedSince}`}
             </div>
+            {file.omitted && <div style={{ ...metaS, color: 'var(--ink-2)' }}>{s.omitted[file.omitted] || s.omittedOther}</div>}
             <ChangedFunctions file={file} s={s} />
             {file.hunks.map((hunk, hIdx) => (
               <div key={`${file.path}-h-${hIdx}`} style={{ marginBottom: 6 }}>

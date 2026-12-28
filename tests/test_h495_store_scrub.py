@@ -1146,6 +1146,7 @@ _WRITES_NO_TEXT = {
     "copies, moves or empties files of the hub as they are": """backup.py data_purge.py memory/vault_sync.py paused_clone.py
         profile_bundle_import.py session_archive.py paths.py""",
     "the owner's own notes, in their own vault": "routers/jarvis_os.py",
+    "a discarded file back into the owner's project; its receipts are a sealed JsonStore": "git_actions.py",
     "a public page of the hub about itself": "identity_manifest.py",
     "the Oracle session, refreshed by its site": "plugins/oracle_bridge.py",
     "seals through SQLite": "autonomy/preferences.py",

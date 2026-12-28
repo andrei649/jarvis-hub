@@ -90,6 +90,7 @@ const SENTENCES = {
   'skills.publish_target': ['Allows skills to be published to a GitHub repository.', 'Permite publicarea abilităților într-un depozit GitHub.'],
   'skills.publish': ['Opens or closes a pull request with a skill on GitHub.', 'Deschide sau închide un pull request cu o abilitate pe GitHub.'],
   'ui_plugins.install': ['Installs a page made by somebody else, shown in a sealed frame.', 'Instalează o pagină făcută de altcineva, arătată într-un cadru izolat.'],
+  'git.action': ['Discards, commits, pushes or opens a pull request, or takes one of these back.', 'Renunță la modificări, face un commit, trimite sau deschide un pull request, ori anulează una dintre acestea.'],
   'hooks.define': ['Activates a hook program.', 'Activează un program de tip hook.'],
   'note.write': ['Writes a note.', 'Scrie o notă.'],
   'comms.send': ['Sends a message.', 'Trimite un mesaj.'],

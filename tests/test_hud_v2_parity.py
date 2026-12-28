@@ -191,6 +191,7 @@ RULES = [
     ("/api/browser", "build"),
     ("/api/toolrpc", "build"),  # governed Tool-RPC for sandboxed pipelines (H20.1)
     ("/api/codeintel/", "build"),  # 0.31 Code Intelligence — AST symbol index over the source
+    ("/api/git/", "build"),  # H186 Stage to pull request, with undo; worktrees (ShipBar, WorktreeList in CodeReviewPanel)
     ("/api/code-review/", "build"),  # F56 (E04) Local Git Diff & Inline Code Review (CodeReviewPanel)
     ("/api/research/", "build"),  # F57 (A04) Quote-Verified Deep Research Report Builder (WorkshopPage)
     ("/api/vlm", "build"),  # vision-language model adapter (H13.1)

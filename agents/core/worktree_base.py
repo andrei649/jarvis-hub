@@ -232,37 +232,43 @@ def _why(output: str, branch: str) -> str:
 
 
 def _transport(repo: Path, remote: str) -> tuple[tuple[str, ...], str, str]:
-    """``(settings, host, address)``: what opens the one transport this remote needs, the host it
-    reaches ("" for a folder here) and the checked address. Raises for one Nerva does not fetch from."""
+    """``(settings, host, address)`` for a fetch: see :func:`way_to`."""
     urls = (git_out(repo, "config", "--get-all", f"remote.{remote}.url") or "").splitlines()
     if not urls:
         raise WorktreeRefused(f"the remote {remote} has no address")
-    url = urls[0]
+    return way_to(remote, urls[0])
+
+
+def way_to(remote: str, url: str, *, does: str = "fetches", by_hand: str = _BY_HAND) -> tuple[tuple[str, ...], str, str]:
+    """``(settings, host, address)``: what opens the one transport the address *url* of *remote* needs,
+    the host it reaches ("" for a folder here) and the checked address. Raises for one that Nerva does
+    not use; *does* and *by_hand* say what it was wanted for and what the owner can do instead."""
     if os.path.isabs(url) or url.startswith("file:"):
-        return ("-c", "protocol.file.allow=always"), "", str(_folder(remote, url))
+        return ("-c", "protocol.file.allow=always"), "", str(_folder(remote, url, by_hand))
     try:
         parts = urlsplit(url)
         host, port = parts.hostname or "", parts.port or 443
     except ValueError:
         host, port, parts = "", 0, urlsplit("")
     if parts.scheme != "https" or not host:
-        raise WorktreeRefused(f"Nerva fetches over https only, and the address of {remote} is not https. {_BY_HAND}")
+        raise WorktreeRefused(f"Nerva {does} over https only, and the address of {remote} is not https. {by_hand}")
     if parts.username is not None or parts.password is not None:
-        raise WorktreeRefused(f"the address of {remote} holds a sign-in, which Nerva does not send. {_BY_HAND}")
+        raise WorktreeRefused(f"the address of {remote} holds a sign-in, which Nerva does not send. {by_hand}")
     from .outbound import by_name
     from .security.ssrf import resolve_and_validate
 
     addresses, refused = resolve_and_validate(host)
     if refused is not None and not by_name(url, refused):
         why = ("cannot be looked up" if refused.startswith("DNS resolution failed")
-               else "is not on the internet, and Nerva fetches from the internet only")
-        raise WorktreeRefused(f"the host of {remote} {why}. {_BY_HAND}")
+               else "is not on the internet, and Nerva fetches from the internet only" if does == "fetches"
+               else f"is not on the internet, and Nerva {does} to the internet only")
+        raise WorktreeRefused(f"the host of {remote} {why}. {by_hand}")
     pin = ("-c", f"http.curloptResolve={host}:{port}:{','.join(addresses)}") if addresses and host not in addresses else ()
     return (("-c", "protocol.https.allow=always", "-c", "http.followRedirects=false", "-c", "http.sslVerify=true",
              *_STALLED, *pin), host, url)
 
 
-def _folder(remote: str, url: str) -> Path:
+def _folder(remote: str, url: str, by_hand: str) -> Path:
     from .file_tools import FileScope
 
     parts = urlsplit(url) if url.startswith("file:") else None
@@ -273,7 +279,7 @@ def _folder(remote: str, url: str) -> Path:
     except (OSError, ValueError, RuntimeError):
         inside = False
     if not inside:
-        raise WorktreeRefused(f"{remote} is a folder that is not there, or outside your file roots. {_BY_HAND}")
+        raise WorktreeRefused(f"{remote} is a folder that is not there, or outside your file roots. {by_hand}")
     worktrees.require_plain(real)
     return real
 
@@ -305,4 +311,4 @@ def said(record: dict | None, *, now: float | None = None) -> str:
     return text
 
 
-__all__ = ["Base", "FETCH_SECONDS", "age", "default_branch", "fetch", "left_trunk", "resolve_base", "said"]
+__all__ = ["Base", "FETCH_SECONDS", "age", "default_branch", "fetch", "left_trunk", "resolve_base", "said", "way_to"]

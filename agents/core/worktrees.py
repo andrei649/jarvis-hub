@@ -70,6 +70,7 @@ import selectors
 import stat
 import subprocess  # nosec B404 - fixed git argv, hardened per the module doc
 import tarfile
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -203,23 +204,39 @@ def run_git(cwd: Path | str, *args: str, mutate: bool = False, timeout: float = 
     Output (stdout and stderr merged) is bounded; an overflow is exit code 1. *network* is the
     host it may connect to (:mod:`.worktree_base`): it then takes the declared way out, and where
     the owner restricts and it cannot be held to that, it does not start (``OSError``)."""
+    done = run_git_bytes(cwd, *args, mutate=mutate, timeout=timeout, limit=limit, network=network)
+    if done.stderr:
+        return subprocess.CompletedProcess(done.args, done.returncode, "", done.stderr)
+    return subprocess.CompletedProcess(done.args, done.returncode, done.stdout.decode("utf-8", errors="replace"), "")
+
+
+def run_git_bytes(cwd: Path | str, *args: str, mutate: bool = False, timeout: float = GIT_TIMEOUT,
+                  limit: int = GIT_OUTPUT, network: str = "", stdin: bytes | None = None,
+                  extra_env: dict[str, str] | None = None, errors: bool = True) -> subprocess.CompletedProcess:
+    """:func:`run_git` with the output as git wrote it. *stdin* is given to git whole; *extra_env*
+    holds what may not stand in an argument list, which every program here can read; without
+    *errors* what git says beside its output is dropped, for an output that is parsed."""
     from agents.core.security import child_network
 
     argv = _argv(*args)
     start = (lambda *a, **kw: child_network.popen(*a, **kw)[0]) if network else child_network.popen_own
-    with start("git", argv, cwd=str(cwd), env=_env(mutate), stdin=subprocess.DEVNULL,
-               stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
-        deadline = time.monotonic() + timeout
-        output, complete = _collect(proc, deadline, limit)
-        if not complete:
-            return subprocess.CompletedProcess(argv, 1, "", "git output exceeded its bound")
-        try:
-            code = proc.wait(timeout=max(0.001, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-            raise
-    return subprocess.CompletedProcess(argv, code, output.decode("utf-8", errors="replace"), "")
+    with tempfile.TemporaryFile() if stdin is not None else contextlib.nullcontext(subprocess.DEVNULL) as given:
+        if stdin is not None:
+            given.write(stdin)
+            given.seek(0)
+        with start("git", argv, cwd=str(cwd), env={**_env(mutate), **(extra_env or {})}, stdin=given,
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT if errors else subprocess.DEVNULL) as proc:
+            deadline = time.monotonic() + timeout
+            output, complete = _collect(proc, deadline, limit)
+            if not complete:
+                return subprocess.CompletedProcess(argv, 1, b"", "git output exceeded its bound")
+            try:
+                code = proc.wait(timeout=max(0.001, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+                raise
+    return subprocess.CompletedProcess(argv, code, output, "")
 
 
 def git_out(cwd: Path | str, *args: str) -> str | None:
@@ -1548,7 +1565,7 @@ __all__ = [
     "commit_all", "config_refusal", "create", "create_child_tree", "finish_child_tree", "git_out", "gone_tree", "ignored_files",
     "in_use_paths", "is_protected", "lease", "list_trees", "main_repo", "move_session_tree", "note_saved", "open_holder", "prune",
     "reclaim",
-    "remember_tree", "removal_plan", "repo_root", "require_plain", "run_git", "session_tree", "set_session_tree",
+    "remember_tree", "removal_plan", "repo_root", "require_plain", "run_git", "run_git_bytes", "session_tree", "set_session_tree",
     "tree_branch", "tree_record", "tree_scope", "tree_state",
     "valid_name", "waiting_paths", "waits_for", "write_refusal",
 ]

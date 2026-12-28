@@ -45,7 +45,7 @@ ADMIN = {"X-Admin-Token": "adm-owner-kinds"}
 COMMIT = "c" * 40
 
 #: What the owner may ask for besides ``hub.update``, ``hub.restart``, ``memory.forget``,
-#: ``report.export``, ``settings.voice_command``, ``skills.publish`` and ``ui_plugins.install``, which have
+#: ``report.export``, ``settings.voice_command``, ``skills.publish``, ``git.action`` and ``ui_plugins.install``, which have
 #: their own test files.
 OWNER_KINDS = (
     "backup.restore", "extensions.install", "files.delete", "files.rename", "hooks.define",

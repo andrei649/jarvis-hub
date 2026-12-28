@@ -349,7 +349,7 @@ def roll_back(orch: Any, ident: str) -> dict:
 
 # ── GitHub ──────────────────────────────────────────────────────────────────────
 
-def _gate(orch: Any):
+def _gate(orch: Any, what: str = "skill publishing"):
     """The kernel's ``plugin.egress`` decision for every request; only a grant sends."""
     from agents.core.action_origin import current_action_origin
     from agents.core.kernel import Action, Verdict
@@ -362,12 +362,12 @@ def _gate(orch: Any):
             kernel = make_action_kernel(orch)
             if kernel is None:
                 return "governance_unavailable"
-            decision = kernel(Action(kind="plugin.egress", agent=plugin, title=f"skill publishing {method} {host}",
+            decision = kernel(Action(kind="plugin.egress", agent=plugin, title=f"{what} {method} {host}",
                                      payload={"plugin": plugin, "method": method, "host": host, "url": url,
                                               "risk_tier": 2}, origin=current_action_origin()))
             return None if decision.verdict is Verdict.GRANT else decision.reason or "not_granted"
         except Exception:  # noqa: BLE001 — fail closed
-            logger.warning("skill publishing egress gate failed closed", exc_info=True)
+            logger.warning("%s egress gate failed closed", what, exc_info=True)
             return "governance_unavailable"
 
     return decide

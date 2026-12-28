@@ -18,9 +18,9 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from agents.core import codeintel, worktrees, writeback_connectors
+from agents.core import codeintel, git_actions, git_scopes, worktrees, writeback_connectors
 from agents.core.app_state import get_orch
-from agents.core.file_tools import FileScope, FileScopeError
+from agents.core.file_tools import FileScope
 from agents.core.paths import data_path
 from agents.core.routers._deps import admin_guard
 from agents.core.security.store_seal import open_text, seal_text
@@ -48,14 +48,16 @@ _DIFF_ARGS = (
 
 
 class CodeReviewError(Exception):
-    def __init__(self, reason: str, status_code: int = 400) -> None:
+    def __init__(self, reason: str, status_code: int = 400, detail: str = "") -> None:
         super().__init__(reason)
         self.reason = reason
         self.status_code = status_code
+        self.detail = detail
 
 
 def _err(exc: CodeReviewError):
-    return nocache_json({"ok": False, "error": exc.reason}, status_code=exc.status_code)
+    return nocache_json({"ok": False, "error": exc.reason, **({"detail": exc.detail} if exc.detail else {})},
+                        status_code=exc.status_code)
 
 
 def _file_scope() -> FileScope:
@@ -123,21 +125,11 @@ def _validate_git_ref(ref: str) -> str:
 
 
 def _resolve_scoped_repo(repo_path: str | None) -> Path:
-    scope = _file_scope()
-    raw = (repo_path or "").strip()
     try:
-        resolved = scope.roots[0] if not raw else scope.resolve(raw)
-    except FileScopeError as exc:
-        code = str(exc)
-        status = 400 if code == "bad_path" else 403
-        raise CodeReviewError(f"file_scope_{code}", status) from None
-    if not resolved.is_dir() or not (resolved / ".git").exists():
-        raise CodeReviewError("not_a_git_repository", 400)
-    try:
-        worktrees.require_plain(resolved)
-    except worktrees.WorktreeRefused:
-        raise CodeReviewError("unsafe_git_config", 403) from None
-    return resolved
+        return git_actions.scoped_repo(repo_path, _file_scope())
+    except git_actions.GitActionRefused as exc:
+        raise CodeReviewError(exc.code, 400 if exc.code in ("file_scope_bad_path", "not_a_git_repository") else 403,
+                              exc.detail) from None
 
 
 _QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -280,27 +272,63 @@ def parse_unified_diff(raw_diff: str) -> dict[str, Any]:
     }
 
 
-def _read_repo_diff(repo_path: str | None, *, base_ref: str, staged: bool) -> dict[str, Any]:
+#: What a review looks at: everything not committed, what the branch committed since it left its base,
+#: what the agent's last turn changed, or ("") what one plain ``git diff`` of the base ref shows.
+Scope = Literal["", "uncommitted", "branch", "last-turn"]
+
+
+def _read_repo_diff(repo_path: str | None, *, base_ref: str, staged: bool, scope: Scope = "") -> dict[str, Any]:
     clean_ref = _validate_git_ref(base_ref)
     repo_root = _resolve_scoped_repo(repo_path)
 
     head_proc = worktrees.run_git(repo_root, "rev-parse", "HEAD", limit=4096)
-    if head_proc.returncode != 0:
+    if head_proc.returncode != 0 and scope != "uncommitted":
         raise CodeReviewError("git_head_unavailable", 400)
-    head_sha = head_proc.stdout.strip()
+    head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
 
     branch_proc = worktrees.run_git(repo_root, "rev-parse", "--abbrev-ref", "HEAD", limit=4096)
     branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else "HEAD"
 
-    compared = "--cached" if staged else clean_ref
-    diff_proc = worktrees.run_git(repo_root, *_DIFF_ARGS, "--unified=3", compared, "--", limit=MAX_DIFF_BYTES)
+    more: dict[str, Any] = {}
+    compared = ["--cached" if staged else clean_ref]
+    if scope == "uncommitted" or (staged and not scope):
+        # Read before the diff: when a file changes in between, an action on it is refused.
+        try:
+            more["seen"] = git_actions.seen(repo_root)
+        except git_actions.GitActionRefused as exc:
+            raise CodeReviewError(exc.code, 409, exc.detail) from None
+    if scope:
+        try:
+            if scope == "last-turn":
+                turn = git_scopes.last_turn(repo_root, parse_unified_diff)
+                return {"ok": True, "repo_path": str(repo_root), "branch": branch, "base_ref": "HEAD", "staged": False,
+                        "head_sha": head_sha, "scope": scope, **turn}
+            if scope == "branch":
+                clean_ref, left = git_scopes.branch_base(repo_root, "" if clean_ref == "HEAD" else clean_ref)
+                compared, more = [left, "HEAD"], {"merge_base": left}
+            else:
+                clean_ref, compared = "HEAD", ["HEAD" if head_sha else git_scopes.empty_tree(repo_root)]
+        except git_actions.GitActionRefused as exc:
+            raise CodeReviewError(exc.code, 409, exc.detail) from None
+        staged, more = False, {**more, "scope": scope}
+    diff_proc = worktrees.run_git(repo_root, *_DIFF_ARGS, "--unified=3", *compared, "--", limit=MAX_DIFF_BYTES)
     if diff_proc.returncode != 0:
         if diff_proc.stderr == "git output exceeded its bound":
             raise CodeReviewError("diff_too_large", 413)
         raise CodeReviewError("git_diff_failed", 400)
 
     parsed = parse_unified_diff(diff_proc.stdout)
+    if scope == "uncommitted":
+        try:
+            new = git_scopes.untracked(repo_root, parse_unified_diff, MAX_DIFF_BYTES - len(diff_proc.stdout))
+        except git_actions.GitActionRefused as exc:
+            raise CodeReviewError(exc.code, 409, exc.detail) from None
+        parsed["files"] += new
+        parsed["stats"]["files_changed"] += len(new)
+        parsed["stats"]["additions"] += sum(item["additions"] for item in new)
+    more["compared"] = compared
     return {
+        **more,
         "ok": True,
         "repo_path": str(repo_root),
         "branch": branch,
@@ -312,7 +340,7 @@ def _read_repo_diff(repo_path: str | None, *, base_ref: str, staged: bool) -> di
     }
 
 
-def _full_versions(repo_root: Path, compared: str, renamed_from: list[str]) -> list[dict[str, str]] | str:
+def _full_versions(repo_root: Path, compared: list[str], renamed_from: list[str]) -> list[dict[str, str]] | str:
     """Both versions of each changed Python file, or why they could not be read. *renamed_from*:
     the old names that git needs to see a script renamed to a Python file as a rename.
 
@@ -320,7 +348,7 @@ def _full_versions(repo_root: Path, compared: str, renamed_from: list[str]) -> l
     here, so a link in it cannot lead the reader outside the approved folder."""
     try:
         proc = worktrees.run_git(
-            repo_root, *_DIFF_ARGS, "--unified=1000000", compared, "--",
+            repo_root, *_DIFF_ARGS, "--unified=1000000", *compared, "--",
             *(f"*{suffix}" for suffix in codeintel.PYTHON_SUFFIXES),
             *(f":(literal){name}" for name in renamed_from), limit=MAX_SOURCE_BYTES,
         )
@@ -343,17 +371,20 @@ def _full_versions(repo_root: Path, compared: str, renamed_from: list[str]) -> l
     return found
 
 
-def _read_reviewed_diff(repo_path: str | None, *, base_ref: str, staged: bool) -> dict[str, Any]:
-    """The diff, with the functions each Python file changed and the calls between them."""
-    diff = _read_repo_diff(repo_path, base_ref=base_ref, staged=staged)
+def _read_reviewed_diff(repo_path: str | None, *, base_ref: str, staged: bool, scope: Scope = "") -> dict[str, Any]:
+    """The diff, with the functions each Python file changed and the calls between them. They are
+    read from git, so a file git does not know yet and what a turn changed have none."""
+    diff = _read_repo_diff(repo_path, base_ref=base_ref, staged=staged, scope=scope)
+    compared = diff.pop("compared", None)
     diff["data_flow"] = []
-    python = [item for item in diff["files"] if item["path"].endswith(codeintel.PYTHON_SUFFIXES)]
+    python = [item for item in diff["files"]
+              if compared and not item.get("untracked") and item["path"].endswith(codeintel.PYTHON_SUFFIXES)]
     for item in diff["files"]:
         item["functions"] = None  # not a Python file
     if not python:
         return diff
     versions = _full_versions(
-        Path(diff["repo_path"]), "--cached" if staged else diff["base_ref"],
+        Path(diff["repo_path"]), compared,
         [item["old_path"] for item in python if not item["old_path"].endswith(codeintel.PYTHON_SUFFIXES)],
     )
     changes = codeintel.analyse_changes([] if isinstance(versions, str) else versions)
@@ -440,6 +471,7 @@ class CreateReviewSessionBody(BaseModel):
     repo_path: str = Field(default="", max_length=512)
     base_ref: str = Field(default="HEAD", min_length=1, max_length=120)
     staged: bool = False
+    scope: Scope = ""
 
 
 class AddReviewCommentBody(BaseModel):
@@ -469,7 +501,7 @@ class PreparePrDraftBody(BaseModel):
 
 
 def _create_session_sync(body: CreateReviewSessionBody) -> dict[str, Any]:
-    diff_info = _read_repo_diff(body.repo_path, base_ref=body.base_ref, staged=body.staged)
+    diff_info = _read_repo_diff(body.repo_path, base_ref=body.base_ref, staged=body.staged, scope=body.scope)
     now = time.time()
     review_id = f"rev-{uuid.uuid4().hex[:12]}"
     session = {
@@ -479,6 +511,7 @@ def _create_session_sync(body: CreateReviewSessionBody) -> dict[str, Any]:
         "branch": diff_info["branch"],
         "base_ref": diff_info["base_ref"],
         "staged": diff_info["staged"],
+        "scope": body.scope,
         "head_sha": diff_info["head_sha"],
         "stats": diff_info["stats"],
         "comments": [],
@@ -650,6 +683,7 @@ async def code_review_diff(
     repo_path: str = Query("", max_length=512),
     base_ref: str = Query("HEAD", min_length=1, max_length=120),
     staged: bool = Query(False),
+    scope: Literal["", "uncommitted", "branch", "last-turn"] = Query(""),
 ):
     try:
         return nocache_json(
@@ -658,6 +692,7 @@ async def code_review_diff(
                 repo_path,
                 base_ref=base_ref,
                 staged=staged,
+                scope=scope,
             )
         )
     except CodeReviewError as exc:
