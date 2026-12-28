@@ -4,7 +4,7 @@ pages: /v2/chat, /v2/jobs, /v2/console/settings, /v2/console/network-monitor
 commands: nerva config set, nerva jobs create, nerva jobs list
 settings: llm.tool_loop_enabled, llm.tool_loop_web_search_cap, security.website_blocklist
 variables: NERVA_WEB_BACKEND, NERVA_WEB_PROVIDER_TIER, SEARXNG_URL, NERVA_TASK_MEDIATION, NERVA_ACTION_KERNEL
-tests: tests/test_h412_page_refs.py, tests/test_web_tools.py, tests/test_h310_web_parity.py, tests/test_job_url_monitor.py, tests/test_h492_website_policy.py, tests/test_h492_entrypoints.py
+tests: tests/test_h412_page_refs.py, tests/test_web_tools.py, tests/test_h310_web_parity.py, tests/test_job_url_monitor.py, tests/test_h492_website_policy.py, tests/test_h492_entrypoints.py, tests/test_h607_web_source_comparison.py
 ---
 # The web
 
@@ -17,6 +17,7 @@ Nerva can search the web and read pages, so that an answer rests on what is writ
 - **Uses the search service you choose**: your own SearXNG, or Tavily, Exa, Brave or Parallel with a key of yours. Exa, Brave and Parallel are asked only when you name them in `NERVA_WEB_BACKEND`.
 - **Watches a page or a feed**, with a switch and your yes for each look (see Limits). A job fetches an address on a schedule and asks the model only when something changed. For a feed, the model gets only the entries that are new.
 - **Treats a page as something to read, never as an order.** After Nerva has read one, an action that the model proposes waits for your yes.
+- **Knows how old a page is, when the page says so.** The model gets the date that a page, its server or the search service states, and when Nerva read it. Ask "how old is that page?". Without such a date it is told that none is known.
 - **Leaves out the websites you refuse**, with all their subdomains, for search results, pages, redirects and the browser.
 
 ## Example
@@ -57,7 +58,8 @@ At 7, a card asks whether Nerva may fetch the page. The first run remembers the 
 - Each look at a watched page, and each redirect, waits for your yes, so it does not run unattended. The page may have up to 256 KB, and the job needs a model that is set up. The ready-made price watch asks the model to search instead, and needs `llm.tool_loop_enabled`.
 - Nerva does not read the transcript of a YouTube video, and does not read posts on X. There is no connection for either.
 - With an owner token set, `@url:` works in `nerva chat` with that token, and in a browser where you signed in as the owner. The pages at `localhost` do not send the token, so there it is refused. It never works from Telegram or in a job.
-- The search services with a key were tested with stand-ins, not with real accounts.
+- The search services with a key were tested with stand-ins, not with real accounts. `python -m agents.core.web_benchmark --live` compares the ones you set up on the same public pages; it sends nothing until you add `--yes`.
+- A page can state a wrong date, and DuckDuckGo gives none with its results.
 
 ## More
 

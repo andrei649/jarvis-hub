@@ -1,0 +1,28 @@
+{
+ "about": "Public pages that have kept their address for years. A live run asks the owner's own providers for them.",
+ "questions": [
+  {"id": "standard", "query": "RFC 9110 HTTP Semantics", "url": "https://www.rfc-editor.org/rfc/rfc9110.html",
+   "accept": ["https://www.rfc-editor.org/rfc/rfc9110", "https://www.rfc-editor.org/info/rfc9110",
+              "https://datatracker.ietf.org/doc/html/rfc9110", "https://datatracker.ietf.org/doc/rfc9110",
+              "https://httpwg.org/specs/rfc9110"],
+   "must_contain": ["HTTP Semantics"]},
+  {"id": "style-guide", "query": "PEP 8 style guide for Python code", "url": "https://peps.python.org/pep-0008/",
+   "accept": ["https://peps.python.org/pep-0008", "https://www.python.org/dev/peps/pep-0008"],
+   "must_contain": ["Style Guide for Python Code"]},
+  {"id": "newer-version", "query": "Web Content Accessibility Guidelines WCAG current recommendation",
+   "url": "https://www.w3.org/TR/WCAG22/",
+   "superseded": ["https://www.w3.org/TR/WCAG20"],
+   "must_contain": ["Web Content Accessibility Guidelines"]},
+  {"id": "example-domains", "query": "IANA example domains reserved for documentation",
+   "url": "https://www.iana.org/help/example-domains",
+   "accept": ["https://www.iana.org/help/example-domains", "https://www.iana.org/domains/reserved"],
+   "must_contain": ["documentation purposes"]},
+  {"id": "pdf", "query": "Bitcoin: A Peer-to-Peer Electronic Cash System paper pdf", "url": "https://bitcoin.org/bitcoin.pdf",
+   "must_contain": ["Peer-to-Peer"], "needs": "pypdf"},
+  {"id": "encyclopedia", "query": "Eiffel Tower height Wikipedia", "url": "https://en.wikipedia.org/wiki/Eiffel_Tower",
+   "must_contain": ["330 m"]},
+  {"id": "gone", "url": "https://www.rfc-editor.org/rfc/no-such-page-h607.html", "refusal": "http_error", "status": 404},
+  {"id": "private-address", "url": "http://127.0.0.1/", "refusal": "url_refused"},
+  {"id": "not-text", "url": "https://www.python.org/static/img/python-logo.png", "refusal": "url_refused"}
+ ]
+}

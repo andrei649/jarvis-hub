@@ -2201,7 +2201,9 @@ Unblocks: the public half of H575 and H653.
       the `provider` field follows, then unset your key and confirm the named backend answers
       `backend_not_configured` instead of falling back; `pip install pypdf` and have the model read a
       real PDF (and a PDF over 2 MB, which must answer `too_large`); read a long article and open the
-      path in the footer; `JARVIS_WEB_RESCUE=1` with one dead backend. None of these has been
+      path in the footer; `JARVIS_WEB_RESCUE=1` with one dead backend. With the keys in place,
+      `python -m agents.core.web_benchmark --live --yes` compares your services on the same public
+      pages (H607); a page under its coverage gaps is the only reason to add another one. None of these has been
       dialled — the tests use a fake `pypdf` module and `httpx.MockTransport`. See `docs/WEB_SEARCH.md`.
 
 - [ ] **P25 — The front door after the update: pair yourself, then prove a stranger is held**

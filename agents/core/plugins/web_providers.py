@@ -170,7 +170,9 @@ class SearchProvider(ABC):
     """One search backend. Subclasses set ``name``/``plugin_id``/``tier`` and implement
     :meth:`configured` and :meth:`search`; :meth:`search` raises :class:`PolicyBlock`
     or :class:`ProviderFailure` (wrap each call in :func:`classified`) and returns rows
-    of ``title`` / ``url`` / ``snippet``. Taint is applied by the plugin, not here."""
+    of ``title`` / ``url`` / ``snippet``, and ``published`` when the backend states a date
+    (as it came: the plugin keeps it only if it is one). Taint is applied by the plugin,
+    not here."""
 
     name: str = ""
     #: The egress identity whose ``PluginHTTPClient`` this provider is handed.
@@ -219,11 +221,13 @@ class TavilyProvider(SearchProvider):
     async def search(self, client, plugin, query, max_results):
         resp = await classified(client.post(
             TAVILY_URL,
-            json={"api_key": plugin.tavily_api_key, "query": query, "max_results": max_results},
+            json={"api_key": plugin.tavily_api_key, "query": query, "max_results": max_results,
+                  "include_published_date": True},
         ))
         data = _json_body(resp)
         return [
-            {"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")}
+            {"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", ""),
+             "published": r.get("published_date")}
             for r in data.get("results", []) or [] if isinstance(r, dict)
         ]
 
@@ -242,7 +246,8 @@ class SearxngProvider(SearchProvider):
         ))
         data = _json_body(resp)
         return [
-            {"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", "")}
+            {"title": r.get("title", ""), "url": r.get("url", ""), "snippet": r.get("content", ""),
+             "published": r.get("publishedDate")}
             for r in (data.get("results", []) or [])[:max_results] if isinstance(r, dict)
         ]
 

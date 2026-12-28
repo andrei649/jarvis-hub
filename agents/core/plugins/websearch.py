@@ -16,7 +16,7 @@ import logging
 import threading
 import weakref
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from typing import Any, Optional
 from collections.abc import Callable
@@ -27,7 +27,7 @@ import httpx
 from ..http_client import PluginEgressError, PluginHTTPClient
 from ..security import taint
 from ..security.ssrf import resolve_and_validate
-from . import web_providers
+from . import web_dates, web_providers
 
 logger = logging.getLogger("jarvis.plugins.websearch")
 
@@ -142,6 +142,10 @@ class PageRead:
     pages: Optional[tuple[int, int]] = None
     #: the HTTP status of an ``http_error`` / ``fetch_failed`` answer (0 when there was none)
     status: int = 0
+    #: H607: what the page says about itself, and what its server says (``web_dates``); None = not said
+    published: Optional[str] = None
+    modified: Optional[str] = None
+    last_modified: Optional[str] = None
 
 
 #: Statuses a retry can fix: the request timed out, the server is not ready or is throttling,
@@ -169,6 +173,8 @@ class SearchOutcome:
     backend: str = ""
     #: the rescue provider that was asked and also failed (its party saw the query)
     rescue_tried: str = ""
+    #: how long ago the rows of a cached answer came from the provider, in seconds
+    age_seconds: int = 0
 
 
 class _PdfBusy(Exception):
@@ -378,9 +384,18 @@ class WebSearchPlugin:
         # TASK-3/H23.6: web search results are untrusted external content — mark
         # each result so any action later built from it escalates through the
         # kernel instead of auto-executing.
-        return [taint.mark(dict(r), source="websearch") for r in raw if isinstance(r, dict)]
+        return [taint.mark(self._dated(r), source="websearch") for r in raw if isinstance(r, dict)]
 
-    def _cache_get(self, key: tuple, now: float) -> Optional[tuple[list, str]]:
+    @staticmethod
+    def _dated(raw: dict) -> dict:
+        """A copy of the row whose ``published`` is a date, or absent (H607)."""
+        row = dict(raw)
+        published = web_dates.claimed_date(row.pop("published", None))
+        if published:
+            row["published"] = published
+        return row
+
+    def _cache_get(self, key: tuple, now: float) -> Optional[tuple[list, str, int]]:
         hit = self._search_cache.get(key)
         if hit is None:
             return None
@@ -388,7 +403,8 @@ class WebSearchPlugin:
         if expires <= now:
             self._search_cache.pop(key, None)
             return None
-        return copy.deepcopy(rows), provider
+        age = max(0, int(now - (expires - SEARCH_CACHE_TTL_SECONDS)))
+        return copy.deepcopy(rows), provider, age
 
     def _cache_put(self, key: tuple, rows: list, provider: str, now: float) -> None:
         for stale in [k for k, (expires, _r, _p) in self._search_cache.items() if expires <= now]:
@@ -432,8 +448,9 @@ class WebSearchPlugin:
         now = self._clock()
         cached = self._cache_get(key, now)
         if cached is not None:
-            rows, provider = cached
-            return SearchOutcome(rows, provider=provider, cached=True, backend=selection.backend)
+            rows, provider, age = cached
+            return SearchOutcome(rows, provider=provider, cached=True, backend=selection.backend,
+                                 age_seconds=age)
         try:
             rows = await (self._ask(primary, query, max_results, own) if own
                           else self._ask(primary, query, max_results))
@@ -565,6 +582,7 @@ class WebSearchPlugin:
                 body_cut = False
                 charset: Optional[str] = None
                 media = ""
+                changed: Optional[str] = None
                 pdf = None
                 try:
                     async with client.stream(
@@ -596,6 +614,7 @@ class WebSearchPlugin:
                             return PageRead(None, media="html", refusal=PARSER_MISSING,
                                             missing="beautifulsoup4")
                         charset = resp.charset_encoding
+                        changed = web_dates.claimed_date(resp.headers.get("last-modified"))
                         body, body_cut = await self._read_bounded_cut(resp)
                 except PluginEgressError as exc:
                     # A name that did not resolve is told to the caller exactly as a private
@@ -616,17 +635,18 @@ class WebSearchPlugin:
                     return PageRead(None, refusal=FETCH_FAILED)
 
                 if pdf is not None:
-                    return await self._read_pdf(pdf, body, body_cut, cap, deadline)
+                    return replace(await self._read_pdf(pdf, body, body_cut, cap, deadline), last_modified=changed)
                 try:
                     # Every text type goes through the same tag-stripping parse it always
                     # did (a text/plain answer can still carry markup), off the loop.
-                    text = await asyncio.to_thread(self._html_text, body, charset)
+                    text, published, modified = await asyncio.to_thread(self._html_page, body, charset)
                 except Exception as e:
                     logger.warning("Page parse failed (type=%s)", type(e).__name__)
                     return PageRead(None, refusal=REFUSED)
                 kind = "text" if media == "text/plain" else "html"
                 return PageRead(text[:cap], media=kind, body_cut=body_cut,
-                                text_cut=len(text) > cap)
+                                text_cut=len(text) > cap, published=published, modified=modified,
+                                last_modified=changed)
 
             logger.warning("Blocked page fetch (SSRF): too many redirects")
             return PageRead(None, refusal=REFUSED)
@@ -696,13 +716,19 @@ class WebSearchPlugin:
         return True
 
     @staticmethod
-    def _html_text(body: bytes, charset: Optional[str]) -> str:
+    def _html_page(body: bytes, charset: Optional[str]) -> tuple[str, Optional[str], Optional[str]]:
+        """(clean text, published, modified). The dates are read before the tags that hold them go."""
         from bs4 import BeautifulSoup
 
         soup = BeautifulSoup(body or b"", "html.parser", from_encoding=charset)
+        try:
+            published, modified = web_dates.page_dates(soup)
+        except Exception as exc:  # odd markup around a date never costs the reader the text
+            logger.warning("page dates not read (type=%s)", type(exc).__name__)
+            published = modified = None
         for tag in soup(["script", "style", "nav", "footer", "header"]):
             tag.decompose()
-        return soup.get_text(separator="\n", strip=True)
+        return soup.get_text(separator="\n", strip=True), published, modified
 
     async def fetch_page(
         self,

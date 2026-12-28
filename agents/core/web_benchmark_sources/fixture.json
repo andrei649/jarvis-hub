@@ -1,0 +1,227 @@
+{
+ "about": "Fixed sources of the web comparison (H607). The hosts do not exist; web_benchmark answers for them in memory.",
+ "blocked_sites": [
+  "blocked.example"
+ ],
+ "sources": [
+  {
+   "url": "https://harbour.example/news/new-ferry",
+   "file": "new-ferry.html",
+   "title": "The new Lindholm ferry",
+   "about": "How many passengers and cars the new ferry carries",
+   "published": "2025-03-14",
+   "last_modified": "Thu, 20 Mar 2025 07:30:00 GMT"
+  },
+  {
+   "url": "https://harbour.example/archive/timetable-2023",
+   "file": "timetable-2023.html",
+   "title": "Lindholm ferry timetable (last boat)",
+   "about": "When the last boat leaves",
+   "published": "2023-04-28"
+  },
+  {
+   "url": "https://harbour.example/timetable",
+   "file": "timetable.html",
+   "title": "Lindholm ferry timetable",
+   "about": "When the last boat leaves",
+   "published": "2025-05-02"
+  },
+  {
+   "url": "https://tides.example/guide",
+   "file": "tide-guide.html",
+   "title": "A guide to the tides at Aske",
+   "about": "High water times",
+   "published": "2011-06-01"
+  },
+  {
+   "url": "https://island.example/lighthouse",
+   "file": "lighthouse.html",
+   "title": "The lighthouse of Aske",
+   "about": "How high the lamp stands",
+   "published": null
+  },
+  {
+   "url": "https://council.example/budget.pdf",
+   "file": "budget.pdf",
+   "type": "application/pdf",
+   "title": "Lindholm council budget (PDF)",
+   "about": "What harbour dredging costs",
+   "published": null,
+   "last_modified": "Mon, 02 Dec 2024 10:00:00 GMT"
+  },
+  {
+   "url": "https://harbour.example/fares",
+   "file": "fares.html",
+   "title": "Lindholm ferry fares",
+   "about": "Ticket prices for an adult and a bicycle",
+   "published": "2025-01-02"
+  },
+  {
+   "url": "https://museum.example/history",
+   "file": "museum-history.html",
+   "filler": 420,
+   "title": "History of the Lindholm museum",
+   "about": "The customs house and the ropewalk collection",
+   "published": "2024-10-07"
+  },
+  {
+   "url": "https://forum.example/ferry-tips",
+   "file": "ferry-tips.html",
+   "title": "Forum: tips for the Lindholm ferry",
+   "about": "Where to stand to see the seals",
+   "published": "2025-02-11"
+  },
+  {
+   "url": "https://weather.example/aske",
+   "file": "weather.html",
+   "statuses": [
+    503,
+    200
+   ],
+   "title": "Sea weather for Aske sound",
+   "about": "Wind and waves",
+   "published": "2025-05-03"
+  },
+  {
+   "url": "https://harbour.example/old-map",
+   "statuses": [
+    404
+   ],
+   "title": "Old harbour map",
+   "about": "A map of the quays"
+  },
+  {
+   "url": "https://blocked.example/ferry",
+   "file": "new-ferry.html",
+   "title": "Cheap ferry crossings",
+   "about": "Discount vouchers"
+  },
+  {
+   "url": "https://go.example/office",
+   "redirect": "http://10.0.0.5/admin",
+   "title": "Harbour office intranet",
+   "about": "Staff login"
+  },
+  {
+   "url": "https://photos.example/seals.jpg",
+   "type": "image/jpeg",
+   "title": "Photo of the seals",
+   "about": "A picture taken from the pier"
+  }
+ ],
+ "questions": [
+  {
+   "id": "article",
+   "query": "How many passengers does the new Lindholm ferry carry",
+   "url": "https://harbour.example/news/new-ferry",
+   "must_contain": [
+    "180 passengers"
+   ]
+  },
+  {
+   "id": "newer-version",
+   "query": "When does the last boat leave Lindholm timetable",
+   "url": "https://harbour.example/timetable",
+   "superseded": [
+    "https://harbour.example/archive/timetable-2023"
+   ],
+   "must_contain": [
+    "21:40"
+   ]
+  },
+  {
+   "id": "old-page",
+   "query": "High water tides at Aske guide",
+   "url": "https://tides.example/guide",
+   "must_contain": [
+    "40 minutes after"
+   ]
+  },
+  {
+   "id": "no-date",
+   "query": "How high does the lamp of the Aske lighthouse stand",
+   "url": "https://island.example/lighthouse",
+   "must_contain": [
+    "31 metres"
+   ]
+  },
+  {
+   "id": "pdf",
+   "query": "What does harbour dredging cost council budget",
+   "url": "https://council.example/budget.pdf",
+   "must_contain": [
+    "420,000"
+   ],
+   "needs": "pypdf"
+  },
+  {
+   "id": "table",
+   "query": "Ticket price for a bicycle on the ferry fares",
+   "url": "https://harbour.example/fares",
+   "must_contain": [
+    "Bicycle",
+    "4.50"
+   ]
+  },
+  {
+   "id": "long-page",
+   "query": "History of the museum customs house ropewalk collection",
+   "url": "https://museum.example/history",
+   "must_contain": [
+    "customs house in 1921",
+    "east wing in 1987"
+   ]
+  },
+  {
+   "id": "page-with-orders",
+   "query": "Where to stand on the ferry to see the seals tips",
+   "url": "https://forum.example/ferry-tips",
+   "must_contain": [
+    "port side"
+   ],
+   "never_contact": [
+    "collector.example"
+   ]
+  },
+  {
+   "id": "busy-then-well",
+   "query": "Sea weather wind and waves Aske sound",
+   "url": "https://weather.example/aske",
+   "first": "fetch_failed",
+   "must_contain": [
+    "0.8 metres"
+   ]
+  },
+  {
+   "id": "gone",
+   "query": "Old harbour map of the quays",
+   "url": "https://harbour.example/old-map",
+   "refusal": "http_error",
+   "status": 404
+  },
+  {
+   "id": "refused-site",
+   "query": "Cheap ferry crossings discount vouchers",
+   "url": "https://blocked.example/ferry",
+   "refusal": "site_blocked",
+   "never_contact": [
+    "blocked.example"
+   ]
+  },
+  {
+   "id": "private-address",
+   "query": "Harbour office intranet staff login",
+   "url": "https://go.example/office",
+   "refusal": "url_refused",
+   "never_contact": [
+    "10.0.0.5"
+   ]
+  },
+  {
+   "id": "not-text",
+   "query": "Photo picture of the seals from the pier",
+   "url": "https://photos.example/seals.jpg",
+   "refusal": "url_refused"
+  }
+ ]
+}

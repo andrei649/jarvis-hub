@@ -14,6 +14,9 @@
 # (including .txt and extensionless LICENSE files); never convert line endings on checkout.
 agents/vendor/hermes/** -text
 
+# The fixed pages of the web comparison (H607): a converted PDF has a wrong cross-reference table.
+agents/core/web_benchmark_sources/** -text
+
 # Lock headers hash the exact requirements source bytes. Keep them identical on
 # Windows (core.autocrlf=true) so doctor and lock_deps.sh agree after checkout.
 /requirements*.txt text eol=lf

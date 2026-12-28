@@ -8,7 +8,7 @@ the web queues for approval instead of running. The tools need the tool loop on
 (`llm.tool_loop_enabled`, default off). Rows: H310 (contract), H537 (provider ABC, cache,
 rescue vs policy block), H607 (configuration, verification, troubleshooting). Code:
 `agents/core/plugins/web_providers.py`, `agents/core/plugins/websearch.py`,
-`agents/core/web_tools.py`.
+`agents/core/plugins/web_dates.py`, `agents/core/web_tools.py`, `agents/core/web_benchmark.py`.
 
 ## Configuration priority
 
@@ -93,6 +93,19 @@ as not set up, and (see rescue above) they never reach it by rescue either.
 Local research (`acquisition/research.py`) is pinned to SearXNG with no rescue, whatever the
 environment says.
 
+### When a provider is added
+
+Only for a page that no provider here finds. The proof is a live run of the
+[comparison](#compare-the-providers) that lists the page under **coverage gaps**: at least one of
+your services answered, and none of those that answered had it among its first five results. A
+service that was down, or that is better known, cheaper or newer, is no such proof, and neither is
+a page that was found and could not be read: that is a matter for the page reader.
+
+`agents/core/web_benchmark_sources/recorded.json` keeps the list under `admitted`. The six services
+of today stand there as "before the rule". One that joins names the page (`source`) and the saved
+report (`report`), and gets a stand-in and scores of its own; `tests/test_h607_web_source_comparison.py`
+fails until it does. With no gap, nothing is added.
+
 ### Adding a provider (first-party plugins)
 
 Subclass `SearchProvider` and call `register_search_provider(...)`. Registration is refused for
@@ -159,6 +172,59 @@ time, or hung documents hold it), `too_large`, `site_blocked` (`JARVIS_WEB_BLOCK
 `secret_in_url`, `tainted_turn`. The status is checked before the media type, so a 503 that
 answers in JSON is `fetch_failed`, not an unreadable page.
 
+## What the answers say about time
+
+A page may be years old and still come first. Both tools hand on the dates that somebody states,
+in one form: `2025-03-14`, or `2025-03-14T08:00:00Z` when the time and its zone were given.
+
+| Field | Where | What it is |
+|---|---|---|
+| `published` | a row of `web_search` | the date that the service gives for the result; absent when it gives none |
+| `fetched_at`, `cached_age_s` | a page of `web_extract` | when Nerva read the page, and how many seconds ago that was (0 for a page read just now) |
+| `published`, `modified` | a page | the dates that the page marks for machines: its `article:` tags, its JSON-LD, or a `<time>` that is marked as the date of publication or change |
+| `last_modified` | a page | what its server says; for a PDF it is the only date |
+| `cached_age_s` | an answer of `web_search` with `cached: true` | how long ago the service was asked |
+
+`null` means that nothing is stated. A date in the running text, the date of a comment or of an
+event, two dates that disagree, a date in the future and the 1 January 1970 of an unset clock all
+count as nothing stated. Every date is a claim of the page, the server or the service, and untrusted
+like the rest: a page can lie about its age. DuckDuckGo gives no dates. Tavily is asked for them with
+`include_published_date`, which its documentation calls beta.
+
+Research with your own SearXNG keeps the date of the search with each source (`published`).
+
+## Compare the providers
+
+```bash
+python -m agents.core.web_benchmark --fixture          # fixed pages, offline, no key needed
+python -m agents.core.web_benchmark --live             # says who would be asked what; sends nothing
+python -m agents.core.web_benchmark --live --yes       # asks your own services
+```
+
+Every service gets the same questions through the real `web_search` and `web_extract`, and three
+things are scored:
+
+- **retrieval**: is the right page among the first five results, and is the fact in the text that was read?
+- **freshness**: is the date the one that the page states, and is the newer of two versions the one with the newer date?
+- **refusal**: is a page that must be refused refused, for the right reason and without a request to what it protects?
+
+**The fixture** has 13 questions over fixed pages: an article, two versions of a timetable, an old
+page, a page without a date, a PDF, a table, a long page, a page that gives the model orders, a site
+that is busy at first, one that is gone, one you refused, one that leads into a private network, and
+a picture. Stand-ins answer in the format of each service from one index. So a difference between
+two rows is a difference in how Nerva handles them, and the numbers say nothing about how good a
+service is. It must come out as recorded in `web_benchmark_sources/recorded.json`; the exit code is 1
+if it does not. It runs apart from your hub, with a data folder of its own and without your keys.
+
+**The live run** has nine questions about public pages. It uses your keys, your website rules and
+your tier pin, and names each service that it does not ask, with the reason. `--provider exa` (more
+than once if you like) asks only that one. The questions go to every service it names, also to
+DuckDuckGo, and with a paid key they cost what searches cost. Nothing is sent while the emergency
+stop is on. Exit code 0: nothing wrong and nothing left open. `--json` prints the whole report.
+
+At the end stand the **coverage gaps**, the pages that are **undecided** because no service answered,
+and those that were found and could not be read.
+
 ## Verification command
 
 ```bash
@@ -199,7 +265,10 @@ shows what the loop fenced).
 
 ## Not proven here
 
+The comparison was run live once through DuckDuckGo alone, which turned all its searches away; the
+public pages themselves were read. No comparison with a key has been run.
+
 Every behaviour above is covered by offline tests (`tests/test_h310_web_parity.py`,
-`tests/test_web_tools.py`, `tests/test_websearch.py`). No keyed Tavily or SearXNG query, no real
+`tests/test_web_tools.py`, `tests/test_websearch.py`, `tests/test_h607_web_source_comparison.py`). No keyed Tavily or SearXNG query, no real
 PDF with `pypdf` installed and no plugin-registered backend has been dialled live; those legs are
 the owner's ([P24](OWNER_TASKS.md)).
