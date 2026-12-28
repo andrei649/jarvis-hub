@@ -37,7 +37,7 @@ nerva chat "/branch A shorter note"
 nerva sessions search kettle
 ```
 
-`/branch` answers "Copied this conversation into a new one and switched to it. The original (…) is unchanged." `nerva sessions list` now shows both, **Kettle** and **A shorter note**. For a chat that stays open in the terminal, type `nerva chat -i`, and then `/help` for its commands.
+`/branch` answers "Copied this conversation into a new one and switched to it. The original (…) is unchanged." `nerva sessions list` now shows both, **Kettle** and **A shorter note**. For a chat that stays open in the terminal, type `nerva chat -i`, and then `/help` for its commands. It names each tool while it runs, and Ctrl+C stops the answer without leaving the chat.
 
 To carry a conversation to another Nerva, write it to a file. `ID` is the first word of its line in `nerva sessions list`:
 

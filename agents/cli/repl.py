@@ -450,6 +450,7 @@ class Repl:
         self.continued: list[str] = []
         self._draft_at_interrupt = ""
         self._prefill = ""
+        self._prompt = ""
         self._reading = False
         self._ctrl_c_read = False
         self._worker: threading.Thread | None = None
@@ -474,9 +475,7 @@ class Repl:
                 stream.flush()
             except (OSError, ValueError, AttributeError):
                 return
-            if self._reading and self._rl is not None:
-                with contextlib.suppress(Exception):
-                    self._rl.redisplay()
+            self._redraw()
 
     def answer(self, text: str) -> None:
         from .nerva import _answer_text
@@ -490,9 +489,34 @@ class Repl:
                 self.ctx.out.flush()
             except (OSError, ValueError):
                 pass
-            if self._reading and self._rl is not None:
-                with contextlib.suppress(Exception):
-                    self._rl.redisplay()
+            self._redraw()
+
+    def draft(self) -> str:
+        """What is typed on the open line. macOS's libedit still names the last line sent when
+        nothing is typed yet; that one ends with its newline."""
+        if self._rl is None:
+            return ""
+        try:
+            typed = str(self._rl.get_line_buffer())
+        except Exception:  # noqa: BLE001 - a draft that cannot be read is not drawn
+            return ""
+        return "" if typed.endswith("\n") and self._libedit() else typed
+
+    def _libedit(self) -> bool:
+        return (getattr(self._rl, "backend", "") == "editline"
+                or "libedit" in (getattr(self._rl, "__doc__", "") or ""))
+
+    def _redraw(self) -> None:
+        """Put the prompt and the draft back under what was just written (the caller holds the
+        lock). By hand: GNU readline's own redisplay sees nothing changed and draws nothing, and
+        libedit's starts a history search at the next key."""
+        if not self._reading:
+            return
+        from .nerva import _answer_text
+
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            self.ctx.err.write(self._prompt + _answer_text(self.draft()))
+            self.ctx.err.flush()
 
     # setup ------------------------------------------------------------------
     def load_catalog(self) -> None:
@@ -551,7 +575,7 @@ class Repl:
         rl = self._rl
         if rl is None:
             return
-        libedit = "libedit" in (getattr(rl, "__doc__", "") or "")
+        libedit = self._libedit()
         with contextlib.suppress(Exception):
             rl.set_auto_history(False)
         rl.set_completer_delims(" \t\n\"'")
@@ -586,18 +610,14 @@ class Repl:
 
     # the keyboard -----------------------------------------------------------
     def _on_sigint(self, signum, frame) -> None:
-        draft = ""
-        if self._rl is not None:
-            with contextlib.suppress(Exception):
-                draft = self._rl.get_line_buffer()
-        self._draft_at_interrupt = draft
+        self._draft_at_interrupt = self.draft()
         raise KeyboardInterrupt
 
     def read_line(self, prompt: str) -> str | None:
         """One line; None at end of input. Ctrl+C is handled here (never raised)."""
         self._draft_at_interrupt = ""
         self._ctrl_c_read = False
-        self._reading = True
+        self._prompt, self._reading = prompt, True
         try:
             return self._reader(prompt)
         except EOFError:
@@ -1439,7 +1459,7 @@ class Repl:
         watcher = threading.Thread(target=self._watch_questions,
                                    args=(client, body.get("session_id"), session, done),
                                    name="nerva-chat-questions", daemon=True)
-        feed = AnswerFeed(self.answer)
+        feed, trail = AnswerFeed(self.answer), ToolTrail()
         reply: dict[str, Any] | None = None
         events = client.stream("/chat/stream", {**body, "tool_events": True}, timeout=TURN_TIMEOUT_SECONDS,
                                headers={"X-Nerva-Turn-Id": turn_id, "X-Nerva-Pending": "poll"},
@@ -1460,7 +1480,7 @@ class Repl:
                 if kind == "token" and isinstance(event.get("text"), str):
                     feed.feed(event["text"])
                 elif kind == "tool":
-                    line = tool_line(event.get("event"))
+                    line = trail.line(event.get("event"))
                     if line:
                         feed.flush()
                         self.say(line)
@@ -1835,7 +1855,21 @@ def _wrap_point(text: str, start: int, width: int) -> int | None:
     return None
 
 
-_TOOL_MARKS = {"tool_start": "⋯", "tool_end": "✓", "tool_error": "✗"}
+#: H003 — what the hub's tool events (``agents.core.agent_runtime``, cut to the trail's live
+#: fields) say about a call. Any other event says nothing a person waits for.
+_TOOL_STATES = {
+    "tool_requested": "asked", "tool_started": "running", "tool_heartbeat": "running",
+    "tool_result": "done", "tool_failed": "failed",
+    "tool_loop_repeated": "stopped", "tool_loop_failing": "stopped", "tool_cap_reached": "stopped",
+}
+_TOOL_MARKS = {"running": "⋯", "done": "✓", "failed": "✗", "waiting": "!", "stopped": "■"}
+#: Words for the states whose reason is a name inside the hub.
+_TOOL_WORDS = {
+    "approval_required": "needs your approval", "tool_loop_repeated": "stopped: the same call again and again",
+    "tool_loop_failing": "stopped: it kept failing", "tool_cap_reached": "stopped: called too often in this turn",
+}
+#: A call that is still out says so after this many seconds, then each time twice as long has gone by.
+TOOL_STILL_SECONDS = 10.0
 
 
 def status_line(status: Any) -> str | None:
@@ -1850,23 +1884,52 @@ def status_line(status: Any) -> str | None:
     return f"  {'⋯' if not done else '✗' if status.get('outcome') in ('aborted', 'refused') else '✓'} {text}"
 
 
-def tool_line(event: Any) -> str | None:
-    """One line of the turn's tool trail (H223), from a stream ``tool`` event the hub
-    already cut to event/tool/call id/status; heartbeats and unknown events draw nothing.
-    The names are the hub's, made card-safe and bounded."""
-    from .chat_prompts import card_safe
+class ToolTrail:
+    """H003 — the tools of one turn as they run: a line when a call starts, one when it ends, and
+    now and then one that says how long a slow call has been out. The names are the hub's, made
+    card-safe and bounded; the hub sends no argument and no result here."""
 
-    if not isinstance(event, dict):
-        return None
-    kind = event.get("event")
-    mark = _TOOL_MARKS.get(kind) if isinstance(kind, str) else None
-    tool = card_safe(event.get("tool"))[:60]
-    if mark is None or not tool:
-        return None
-    status = card_safe(event.get("status"))[:40]
-    if kind == "tool_end" and status and status not in ("ok", "success", "done"):
-        mark = "✗"
-    return f"  {mark} {tool}" + (f" ({status})" if status and kind != "tool_start" else "")
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        #: call → [its state, when it started, when to say again that it is still out]
+        self._calls: dict[str, list[Any]] = {}
+
+    def line(self, event: Any) -> str | None:
+        """What to draw for a stream ``tool`` event; None when it says nothing new."""
+        from .chat_prompts import card_safe
+
+        if not isinstance(event, dict):
+            return None
+        kind = event.get("event")
+        state = _TOOL_STATES.get(kind) if isinstance(kind, str) else None
+        tool = card_safe(event.get("tool"))[:60]
+        if state in (None, "asked") or not tool:
+            return None
+        status = card_safe(event.get("status"))[:60]
+        if kind == "tool_failed" and status == "approval_required":
+            state = "waiting"
+        key, now = str(event.get("call_id") or tool), self._clock()
+        call = self._calls.get(key)
+        if state == "running":
+            if call is None or (call[0] != "running" and kind == "tool_started"):   # a name used again
+                self._calls[key] = ["running", now, TOOL_STILL_SECONDS]
+                return f"  {_TOOL_MARKS[state]} {tool}"
+            if call[0] != "running" or now - call[1] < call[2]:
+                return None
+            call[2] = 2 * (now - call[1])
+            return f"  {_TOOL_MARKS[state]} {tool} (no result yet, {_spent(now - call[1])})"
+        if call is not None and call[0] == state:
+            return None
+        began = call[1] if call is not None and call[0] == "running" else now
+        self._calls[key] = [state, now, 0.0]
+        why = _TOOL_WORDS.get(kind if state == "stopped" else status, status)
+        took = f", {_spent(now - began)}" if now - began >= TOOL_STILL_SECONDS else ""
+        return f"  {_TOOL_MARKS[state]} {tool}" + (f" ({why}{took})" if why else "")
+
+
+def _spent(seconds: float) -> str:
+    whole = int(seconds)
+    return f"{whole} s" if whole < 60 else f"{whole // 60} min {whole % 60} s"
 
 
 def card_safe_line(text: str, width: int = 120) -> str:

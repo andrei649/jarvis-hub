@@ -184,13 +184,25 @@ from the standard library.
 **Streaming (H223).** Each turn goes over `POST /chat/stream`: the answer is drawn a whole
 line at a time as it arrives (at a newline, or at the last space once it is as wide as
 the terminal), every line stripped of control, escape, bidi and zero-width characters,
-and the prompt is redrawn under it, so you can keep typing. Each tool the turn runs is one
-line (`⋯ name`, then `✓ name (ok)` or `✗ name (status)`), from the hub's tool events,
-which carry the tool's name and state only. The client sends `X-Nerva-Pending: poll`, so
+and the prompt and what you have typed are drawn again under it, so you can keep typing. The
+client sends `X-Nerva-Pending: poll`, so
 the turn's questions (a clarify question, a missing key) still arrive through
 `GET /chat/pending` as below. A hub without the stream route gets `POST /chat`. Every exit
 prints `resume this conversation: nerva chat -i -r <id>`; an internal error in the client
 ends the chat with one line, exit 1, and the same hint.
+
+**Tools as they run (H003).** Each call is a line when it starts and one when it ends. The hub
+sends the tool's name and how the call stands, never what it was given or what it found.
+
+| Line | Meaning |
+|---|---|
+| `⋯ name` | it runs. After 10 seconds without a result, and then each time twice as long has gone by, it says `(no result yet, 40 s)` |
+| `✓ name (ok)` | it ended |
+| `✗ name (reason)` | it failed or was refused |
+| `! name (needs your approval)` | nothing ran; the card waits for you when the turn ends |
+| `■ name (stopped: …)` | the hub ended a loop: the same call again and again, or one that kept failing (only with `llm.tool_loop_stall_halt_enabled`) |
+
+A turn has no such lines while agents may not use tools (`llm.tool_loop_enabled`).
 
 | Key | What it does |
 |---|---|
