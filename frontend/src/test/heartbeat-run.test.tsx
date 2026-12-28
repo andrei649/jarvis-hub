@@ -11,7 +11,7 @@ let rounds: { status: number; body: unknown };
 let asked: { url: string; token: string | null }[];
 const reply = (url: string) => {
   if (url.endsWith('/heartbeat/jarvis/run')) return { agent_id: 'jarvis', ...answer };
-  return url.endsWith('/heartbeat/last') ? rounds.body : { scheduler_running: true, heartbeats: beats, blocked: [] };
+  return url.endsWith('/heartbeat/last') ? rounds.body : { scheduler_running: true, heartbeats: beats.filter((beat) => beat.next_run), stopped: beats.filter((beat) => !beat.next_run), blocked: [] };
 };
 beforeEach(() => {
   localStorage.clear();

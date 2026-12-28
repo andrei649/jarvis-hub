@@ -693,12 +693,13 @@ class HeartbeatScheduler:
             self._owner.release()
 
     def get_status(self):
-        """Return status of all heartbeats: one that is stopped has no ``next_run`` and can be started.
+        """Return status of all scheduled heartbeats, and under ``stopped`` those that can be started
+        again: whoever counts ``heartbeats`` counts what is scheduled.
 
         ``blocked`` lists the HEARTBEAT files the injection scan refused at load — the
         HUD must not show an agent as merely "stopped" when its schedule was in fact
-        quarantined. Same three-field shape in both branches, so a HUD or the runtime
-        run-log reading it sees the verdict whether or not the scheduler is up.
+        quarantined. It is in both branches, so a HUD or the runtime run-log reading it
+        sees the verdict whether or not the scheduler is up.
         """
         blocked = [dict(verdict) for verdict in self._blocked.values()]
         if not self.scheduler:
@@ -714,7 +715,7 @@ class HeartbeatScheduler:
                     "trigger": str(job.trigger),
                 })
         scheduled = {beat["agent_id"] for beat in heartbeats}
-        heartbeats += [
+        stopped = [
             {"agent_id": agent_id, "next_run": None, "trigger": str(config.get("cadence") or "")}
             for agent_id, config in self._heartbeat_configs.items()
             if agent_id not in scheduled and agent_id not in self._blocked and agent_id not in self._disabled]
@@ -722,6 +723,7 @@ class HeartbeatScheduler:
         return {
             "scheduler_running": self.scheduler.running,
             "heartbeats": heartbeats,
+            "stopped": stopped,
             "blocked": blocked,
         }
 

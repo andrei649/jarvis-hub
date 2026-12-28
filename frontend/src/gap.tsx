@@ -2991,7 +2991,7 @@ function roundSent(r) {
 function HeartbeatPanel() {
   const { d, e, loading, reload } = useApi('/heartbeat/status');
   const last = useApi('/heartbeat/last', true, true);
-  const list = arr(d, 'heartbeats');
+  const list = [...arr(d, 'heartbeats'), ...arr(d, 'stopped')];
   const [said, setSaid] = useState<{ id: string; text: string } | null>(null);
   const hb = (id, op) => actA('/heartbeat/' + encodeURIComponent(id) + '/' + op, {}, (r) => {
     if (op === 'run') setSaid({ id, text: roundText(r) });

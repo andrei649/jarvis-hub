@@ -21,6 +21,7 @@ from agents.core import agent_overrides, estop, settings_db
 from agents.core.agent import Agent
 from agents.core.heartbeat import HeartbeatScheduler, HubScheduler
 from agents.core.plugins import oauth
+from agents.core.plugins.news import NewsPlugin
 from agents.core.routers import heartbeat as heartbeat_routes
 from agents.core.routers._deps import admin_guard
 from agents.core.skills import loader as loader_mod
@@ -206,16 +207,39 @@ async def test_a_service_that_was_not_asked_is_not_called_done_and_sends_no_mess
     assert "[SKIP] Perform email triage" in said
 
 
-async def test_a_weather_and_a_news_service_that_are_both_down_are_not_called_done(desk, skills, monkeypatch):
-    async def down(*_a, **_k):
-        raise RuntimeError("no")
+async def down(*_a, **_k):
+    raise RuntimeError("no route")
 
-    hub = desk({"autonomy.heartbeat_weather_news": True}, "friday")
+
+def news_that_is_down():
+    """The real plugin: it answers with a row that says why there is no headline."""
+    plugin = NewsPlugin()
+    plugin.client = SimpleNamespace(get=down)
+    return plugin
+
+
+async def test_a_weather_and_a_news_service_that_are_both_down_are_not_called_done_and_send_nothing(desk, skills, monkeypatch):
+    hub = desk({**TO_TELEGRAM, "autonomy.heartbeat_weather_news": True}, signed_in=False)
     monkeypatch.setattr(module_of(skills, "brief"), "_weather", SimpleNamespace(get_weather=down))
-    monkeypatch.setattr(module_of(skills, "brief"), "_news", SimpleNamespace(get_headlines=down))
+    monkeypatch.setattr(module_of(skills, "brief"), "_news", news_that_is_down())
     await hub.due()
     said = (await hub.last())["result"]
-    assert "[SKIP] Fetch weather" in said and "[OK] Fetch weather" not in said
+    assert "[OK]" not in said and "News unavailable: no route" in said and hub.telegram.sent == []
+
+
+@pytest.mark.parametrize("silent", ["weather", "news"])
+async def test_the_check_of_the_one_service_that_is_down_is_not_done_and_the_other_is(desk, skills, monkeypatch, silent):
+    hub = desk({**TO_TELEGRAM, "autonomy.heartbeat_weather_news": True})
+    if silent == "weather":
+        monkeypatch.setattr(module_of(skills, "brief"), "_weather", SimpleNamespace(get_weather=down))
+    else:
+        monkeypatch.setattr(module_of(skills, "brief"), "_news", news_that_is_down())
+    await hub.due()
+    said, [(text, _where)] = (await hub.last())["result"], hub.telegram.sent
+    done = {"weather": "[SKIP] Fetch weather for the home city: Vreme: indisponibilă; [OK] Fetch top 5 news headlines: ",
+            "news": "[SKIP] Fetch top 5 news headlines: Știri: indisponibile (News unavailable: no route)"}[silent]
+    assert done in said and "[OK] Synthesize morning brief report: answered with an item above it" in said
+    assert ("A headline" if silent == "weather" else "Home: +4°C, Fog") in text and text.count("Brief de dimineață") == 1
 
 
 async def test_what_the_rounds_read_is_for_the_owner_only_and_not_in_the_open_status(desk):
@@ -233,15 +257,17 @@ async def test_the_page_is_told_when_each_heartbeat_runs_next_on_the_owners_cloc
     beats.scheduler = HubScheduler(timezone="UTC")                  # a hub in a container
     beats.start(None)
     try:
-        async def rows():
-            return {row["agent_id"]: row for row in (await hub.page.get("/heartbeat/status")).json()["heartbeats"]}
+        async def rows(of="heartbeats"):
+            return {row["agent_id"]: row for row in (await hub.page.get("/heartbeat/status")).json()[of]}
 
         due = datetime.fromisoformat((await rows())["jarvis"]["next_run"])
         assert due.astimezone(ZoneInfo("America/New_York")).strftime("%H:%M") == "07:00"
         assert (await hub.page.post("/heartbeat/jarvis/stop")).status_code == 200
-        stopped = (await rows())["jarvis"]
+        assert "jarvis" not in await rows(), "the classic page and the phone count these as scheduled"
+        stopped = (await rows("stopped"))["jarvis"]
         assert stopped == {"agent_id": "jarvis", "next_run": None, "trigger": "cron:0 7 * * *"}, "it can be started again"
         assert (await hub.page.post("/heartbeat/jarvis/start")).status_code == 200
+        assert "jarvis" not in await rows("stopped")
         due = datetime.fromisoformat((await rows())["jarvis"]["next_run"])
         assert due.astimezone(ZoneInfo("America/New_York")).strftime("%H:%M") == "07:00"
     finally:

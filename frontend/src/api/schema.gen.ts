@@ -18253,6 +18253,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/heartbeat/last": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Heartbeat Last
+         * @description The last round of each agent since Nerva started: when, what its checks said and what became of it.
+         *
+         *     Not part of ``/heartbeat/status``, which is open: what a round read can be the owner's agenda and mail.
+         */
+        get: operations["heartbeat_last_heartbeat_last_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/heartbeat/{agent_id}/start": {
         parameters: {
             query?: never;
@@ -61781,6 +61803,26 @@ export interface operations {
         };
     };
     heartbeat_status_heartbeat_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    heartbeat_last_heartbeat_last_get: {
         parameters: {
             query?: never;
             header?: never;

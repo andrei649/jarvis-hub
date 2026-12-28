@@ -37,7 +37,7 @@ class NewsPlugin:
     async def get_headlines(self, category: str = "general", limit: int = 5) -> list[dict]:
         if not _XML_OK:
             logger.warning("News feed parsing disabled: defusedxml is not installed.")
-            return [{"title": "News feed disabled — install defusedxml to enable.", "link": ""}]
+            return [{"title": "News feed disabled — install defusedxml to enable.", "link": "", "error": True}]
         feed_url = FEEDS.get(category, FEEDS["general"])
         try:
             resp = await self.client.get(feed_url)
@@ -48,7 +48,7 @@ class NewsPlugin:
             return [taint.mark(item, source="news") for item in self._parse_rss(resp.text, limit)]
         except Exception as e:
             logger.warning(f"News feed '{category}' error: {e}")
-            return [{"title": f"News unavailable: {e}", "link": ""}]
+            return [{"title": f"News unavailable: {e}", "link": "", "error": True}]
 
     def _parse_rss(self, xml: str, limit: int) -> list[dict]:
         items = []
@@ -75,7 +75,7 @@ class NewsPlugin:
         except (ET.ParseError, ValueError):
             # ValueError covers defusedxml's DTD/entity-attack rejections (DefusedXmlException);
             # a malformed or hostile feed degrades to a placeholder rather than raising.
-            items = [{"title": "Failed to parse news feed", "link": ""}]
+            items = [{"title": "Failed to parse news feed", "link": "", "error": True}]
         return items
 
     async def summarize(self, category: str = "general", limit: int = 5) -> str:

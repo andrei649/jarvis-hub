@@ -63,16 +63,19 @@ async def generate_brief(location: str = "") -> dict:
     weather = {}
     try:
         raw = await weather_plugin.get_weather(location)
-        weather = {"summary": raw.strip()} if raw else {}
+        # The plugin says in words that the service had nothing to say.
+        weather = {"summary": raw.strip()} if raw and not raw.startswith("Weather data unavailable") else {}
         if not weather:
             degraded = True
     except Exception as e:
         logger.warning(f"Brief weather failed: {e}")
         degraded = True
 
-    news = []
+    news, news_problem = [], ""
     try:
         news = await news_plugin.get_headlines(limit=5)
+        if news and isinstance(news[0], dict) and news[0].get("error"):     # why there is none, not a headline
+            news, news_problem, degraded = [], str(news[0].get("title", "")), True
     except Exception as e:
         logger.warning(f"Brief news failed: {e}")
         degraded = True
@@ -83,6 +86,7 @@ async def generate_brief(location: str = "") -> dict:
     return {
         "weather": weather,
         "news": news,
+        "news_problem": news_problem,
         "market": market,
         "degraded_mode": degraded,
     }
@@ -93,7 +97,8 @@ async def brief(args: str = "", context: dict = None) -> str:
     data = await generate_brief(location)
     lines = ["☀️ Brief de dimineață:"]
     w = data["weather"].get("summary") if data["weather"] else None
-    lines.append(f"Vreme: {w}" if w else "Vreme: indisponibilă")
+    missing = {} if w else {"weather": "Vreme: indisponibilă"}
+    lines.append(f"Vreme: {w}" if w else missing["weather"])
     news = data["news"]
     if news:
         lines.append(f"Știri ({len(news)}):")
@@ -102,17 +107,20 @@ async def brief(args: str = "", context: dict = None) -> str:
             if title:
                 lines.append(f"- {title}")
     else:
-        lines.append("Știri: indisponibile")
+        missing["news"] = "Știri: indisponibile" + (f" ({data['news_problem']})" if data["news_problem"] else "")
+        lines.append(missing["news"])
     if data["degraded_mode"]:
         lines.append("(unele surse au fost indisponibile)")
-    said = "\n".join(lines)
-    return said if w or news else _NoAnswer(said)
+    said = _Brief("\n".join(lines))
+    said.missing, said.no_answer = missing, len(missing) == 2
+    return said
 
 
-class _NoAnswer(str):
-    """Why the service gave nothing: a scheduled round does not count it as a check that was done."""
+class _Brief(str):
+    """The brief, and for a scheduled round what it lacks: a check about that is not one that was done."""
 
-    no_answer = True
+    no_answer = False
+    missing: dict = {}
 
 
 async def handle(cmd: str, args: str, context: dict = None) -> str:

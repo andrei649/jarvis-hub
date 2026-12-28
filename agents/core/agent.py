@@ -1963,18 +1963,24 @@ class Agent:
         if not checklist:
             return None
 
-        lines, logged, found, answered = [], [], [], set()
+        lines, logged, found, answers, shown = [], [], [], {}, set()
         for item in checklist:
             check = self._heartbeat_check(str(item), orchestrator)
             try:
-                if check in answered:                          # two items of one round, one look
+                said = answers.get(check)                      # two items of one round, one look
+                if said is None:
+                    said = await self._execute_heartbeat_item(str(item), orchestrator)
+                lacks = said if isinstance(said, HeartbeatMiss) else self._lacks(str(item), said)
+                if not isinstance(said, HeartbeatMiss):
+                    answers[check] = said
+                if lacks:
+                    state, said = "SKIP", lacks
+                elif check in shown:
                     state, said = "OK", "answered with an item above it"
                 else:
-                    said = await self._execute_heartbeat_item(str(item), orchestrator)
-                    state = "SKIP" if isinstance(said, HeartbeatMiss) else "OK"
-                    if state == "OK":
-                        found.append(f"{item}\n{said}")
-                        answered.add(check)
+                    state = "OK"
+                    found.append(f"{item}\n{said}")
+                    shown.add(check)
             except Exception as e:
                 state, said = "FAIL", str(e)
             lines.append(f"[{state}] {item}: {said}")
@@ -1985,6 +1991,15 @@ class Agent:
         summary = HeartbeatRound(f"{self.name} heartbeat: " + "; ".join(lines))
         summary.found = f"{self.name}:\n\n" + "\n\n".join(found) if found else ""
         return summary
+
+    @staticmethod
+    def _lacks(item: str, said) -> str:
+        """Why an answer has not what this item asks for: the brief came with the news and without the
+        weather. An item about the brief itself takes what there is, and the brief says what it lacks."""
+        missing, words = getattr(said, "missing", None), item.lower()
+        if not isinstance(missing, dict) or "brief" in words:
+            return ""
+        return next((str(why) for word, why in missing.items() if word in words), "")
 
     #: The skill that answers an item, by the words of the item: the skill's folder, the command
     #: to run, and whether it asks a service outside this computer and the home network.

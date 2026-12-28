@@ -99,6 +99,12 @@ async def analyze(args: str, context: dict = None) -> str:
     )
 
 
+class _NoAnswer(str):
+    """Why the service gave nothing: a scheduled round does not count it as a check that was done."""
+
+    no_answer = True
+
+
 async def summary(args: str, context: dict = None) -> str:
     """`summary [days]` — pull a health summary from the bridge."""
     days = 1
@@ -110,11 +116,11 @@ async def summary(args: str, context: dict = None) -> str:
         data = await plugin.get_summary(days=days)
     except Exception as e:
         logger.warning(f"Apple Health bridge unreachable: {e}")
-        return "Bridge-ul Apple Health nu răspunde — verifică APPLE_HEALTH_BRIDGE_URL."
+        return _NoAnswer("Bridge-ul Apple Health nu răspunde — verifică APPLE_HEALTH_BRIDGE_URL.")
     if getattr(plugin, "answered", None) is False:
-        return "Bridge-ul Apple Health nu răspunde — verifică APPLE_HEALTH_BRIDGE_URL."
+        return _NoAnswer("Bridge-ul Apple Health nu răspunde — verifică APPLE_HEALTH_BRIDGE_URL.")
     if not data:
-        return "Nu am date de sănătate momentan."
+        return _NoAnswer("Nu am date de sănătate momentan.")
     parts = [f"{k}: {v}" for k, v in data.items()]
     return "Sumar sănătate — " + ", ".join(parts)
 
