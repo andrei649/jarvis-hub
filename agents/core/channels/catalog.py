@@ -26,6 +26,7 @@ SHIPPED: dict[str, ChannelDescriptor] = {
     "telegram": ChannelDescriptor(
         dialect=DIALECT_TELEGRAM_HTML,
         max_message_length=4096,
+        max_upload_bytes=50 * 1024 * 1024,      # what a bot may send
         supports_edit=True,
         supports_media=True,
         supports_threads=True,

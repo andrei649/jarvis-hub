@@ -306,6 +306,11 @@ class ChannelAdapter(ABC):
         """``(chat, message id)`` of the message that the message being handled now is a reply to."""
         return None
 
+    def stop_reading(self, chat: str, topic: str = "", *, asker: str | None = None) -> bool:
+        """End the reading aloud of an answer in this chat, whose words are there already (H528). *asker*:
+        only when the answer is for that person. Whether one was ended."""
+        return False
+
     def message_on_its_way(self) -> bool:
         """Whether the chat being handled now has a message whose turn is about to begin."""
         return False

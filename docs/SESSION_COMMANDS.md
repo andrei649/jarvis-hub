@@ -647,7 +647,8 @@ but the text you approved. With that setting off, both are sent whole.
 
 ### Stop an answer or take it back on Telegram
 
-`/cancel` ends the answer that is being written in the chat, at once. Reply to an answer with
+`/cancel` ends the answer that is being written in the chat, at once; when its words are there and it is
+still being read aloud, it ends the voice note. Reply to an answer with
 `/delete` and every message it is made of goes from the chat, a voice note included. A file that came
 with it is a message of its own: reply to that one too.
 

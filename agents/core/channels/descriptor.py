@@ -41,6 +41,8 @@ class ChannelDescriptor:
     dialect: str = DIALECT_PLAIN
     #: Longest single message the channel accepts (visible characters); None = no cap.
     max_message_length: int | None = None
+    #: Largest file the channel takes in one message, in bytes; None = no file goes there.
+    max_upload_bytes: int | None = None
     #: Can a sent message be edited in place (streaming replies need it)?
     supports_edit: bool = False
     #: Is a reply heard instead of read? Then it is said sentence by sentence as it is written
@@ -84,6 +86,9 @@ class ChannelDescriptor:
         cap = self.max_message_length
         if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap < 16):
             raise ValueError("max_message_length must be an int of at least 16, or None")
+        most = self.max_upload_bytes
+        if most is not None and (type(most) is not int or most <= 0):
+            raise ValueError("max_upload_bytes must be a positive int, or None")
         for field in ("recognises_media", "reads_media", "send_kinds", "target_keys", "inbound_rules"):
             kinds = getattr(self, field)
             if isinstance(kinds, (str, bytes)) or not isinstance(kinds, tuple):

@@ -888,6 +888,7 @@ def _stop_here(ctx: CommandContext, session: str) -> tuple[int, bool]:
     if not session:
         return 0, False
     scope, surface = held_input.scope_for(ctx.principal), ctx.principal.channel
+    _stop_reading(ctx, (getattr(ctx.orch, "channels", None) or {}).get(surface))
     held_input.stopped_now(session, MESSAGE_ARRIVED.get())
     out = turn_interrupts.stop_and_hold(
         turn_interrupts.in_conversations([session]),
@@ -901,6 +902,14 @@ NOTHING_TO_CANCEL = "Nothing is being answered in this chat right now."
 CANCEL_WAIT_S = 1.0
 
 
+def _stop_reading(ctx: CommandContext, adapter: Any) -> bool:
+    """H528 — end the voice note of this chat's last answer: the owner any, another person their own."""
+    who = ctx.principal
+    if adapter is None or not who.chat or (who.admin is not True and not who.sender):
+        return False
+    return adapter.stop_reading(who.chat, str(who.thread or ""), asker=None if who.admin is True else who.sender)
+
+
 async def _cancel(ctx: CommandContext) -> str:
     """H683 — ``/cancel``: end the answer being written in this conversation. Unlike ``/stop`` it
     engages no emergency stop and pauses nothing, so the person who asked may use it on their own
@@ -911,6 +920,10 @@ async def _cancel(ctx: CommandContext) -> str:
     adapter = (getattr(ctx.orch, "channels", None) or {}).get(ctx.principal.channel)
     until = time.monotonic() + CANCEL_WAIT_S
     while not (found := turn_interrupts.answering(session) if session else []):
+        if _stop_reading(ctx, adapter):
+            await held_input.record(ctx.orch, "chat.cancel", session=session, surface=ctx.principal.channel, reading=True)
+            return say("The voice note being made here was stopped. The whole answer is in the text.",
+                       "Mesajul vocal care se pregătea aici a fost oprit. Răspunsul întreg este în text.")
         if adapter is None or adapter.message_on_its_way() is not True:
             return say(NOTHING_TO_CANCEL, "Nu se răspunde la nimic în conversația aceasta acum.")
         if time.monotonic() >= until:

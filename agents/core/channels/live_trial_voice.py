@@ -25,6 +25,7 @@ from .spoken_reply import (
     REASON_FAILED,
     REASON_LANGUAGE,
     REASON_NO_TTS,
+    REASON_PARTIAL,
     REASON_SEND,
     REASON_TOO_LARGE,
     SpokenReply,
@@ -38,7 +39,8 @@ _AS = {"sendVoice": "as a voice note", "sendAudio": "as an audio file, because i
        "sendDocument": "as a plain file, because it could not be a voice note or an audio file"}
 _WHY = {REASON_NO_TTS: "no speech engine here can speak", REASON_FAILED: "the speech engine failed",
         REASON_EMPTY: "it holds nothing to read aloud", REASON_TOO_LARGE: "the clip was too large to send",
-        REASON_LANGUAGE: "no speech engine here speaks its language", REASON_SEND: "Telegram did not take the clip"}
+        REASON_LANGUAGE: "no speech engine here speaks its language", REASON_SEND: "Telegram did not take the clip",
+        REASON_PARTIAL: "only a part of it arrived"}
 
 
 def _not_ready(chat: str) -> str | None:

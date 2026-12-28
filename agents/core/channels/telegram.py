@@ -9,6 +9,7 @@ Uses the PermissionGate to enforce domain restrictions.
 import asyncio
 import contextlib
 import contextvars
+import dataclasses
 import functools
 import hashlib
 import logging
@@ -104,7 +105,7 @@ from .sticker_reader import turn_text as sticker_turn_text
 from .outbound_safety import may_become_silence, safe_stream_prefix, sanitize_outbound
 from .render import chunk, to_plain, to_telegram_html
 from .send_result import SendResult, result_of
-from .spoken_reply import REASON_SEND, Audio, SpokenReply
+from .spoken_reply import REASON_PARTIAL, REASON_SEND, Reading, SpokenReply
 from ..approval_commands import names_requests
 from ..commands import MESSAGE_ARRIVED
 from ..command_source import plaintext_restart, restart_command_text
@@ -131,6 +132,10 @@ VOICE_SUFFIX = {"audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/wav": "wav", "au
 #: Seconds between two edits of a streaming draft — Telegram's per-message edit budget is
 #: about one a second; going faster earns a 429 and a frozen message.
 STREAM_EDIT_INTERVAL = 1.2
+#: H528: said where a voice note holds less than the message above it.
+REST_IN_TEXT = "The rest of the answer is in the text above."
+#: Telegram takes the sign "recording a voice message" down after five seconds.
+RECORDING_SIGN_S = 4.5
 #: H683: how long a stopped turn waits for Telegram's answer to the piece it was just showing.
 STOP_SETTLE_S = 1.0
 #: The rest after a 429 that does not say how long.
@@ -145,11 +150,13 @@ TURN_SIGNS = {turn_sign.WORKING: "👀", turn_sign.DONE: "👍", turn_sign.SILEN
 class _TurnScope:
     """One turn of one chat while it runs (see :data:`_RUNNING_TURN`)."""
 
-    __slots__ = ("channel", "chat_id", "running", "message_thread_id", "turn_id", "message_id", "reply_to")
+    __slots__ = ("channel", "chat_id", "running", "message_thread_id", "turn_id", "message_id", "reply_to", "asker")
 
     def __init__(self, channel, chat_id, message_thread_id=None, message_id=None, reply_to=None) -> None:
         #: H683: the message that message was a reply to.
         self.reply_to = reply_to
+        #: Who wrote the message the turn answers; "" when nobody did.
+        self.asker = ""
         self.channel, self.chat_id, self.running = channel, chat_id, True
         #: H105: the message the turn answers (the last one of a burst), when it is known.
         self.message_id = message_id
@@ -903,6 +910,8 @@ class TelegramChannel(ChannelAdapter):
         # it (the first one sent inside that turn, see _RUNNING_TURN) consumes the
         # mark, which is how "voice for voice" tells a spoken question from a typed one.
         self._voice_turns: set = set()
+        # H528: the voice notes being made now, as ``(chat, topic, who the answer is for, task)``.
+        self._readings: set[tuple[str, str, str, asyncio.Task]] = set()
         # H677: chats whose NEXT delivered turn was a voice note. The mark is taken
         # when the note is read, but with chat lanes an earlier turn of the chat may
         # still be running then; the turn carries the mark into its lane and sets it
@@ -1875,12 +1884,13 @@ class TelegramChannel(ChannelAdapter):
         """The ways a clip may go, best first: a voice note, an audio file, a plain file. Both
         audio forms say how long it plays (H109) when its bytes do."""
         length = {} if clip.duration is None else {"duration": str(clip.duration)}
-        why = {"caption": clip.note} if clip.note else {}
+        said = {"caption": clip.caption} if clip.caption else {}
+        why = {"caption": "\n".join(filter(None, (clip.caption, clip.note)))} if clip.caption or clip.note else {}
         document = ("sendDocument", "document", {})
         if clip.mode == "document":
             return [document]       # not audio by its bytes: never handed to a converter or a player
         audio = [("sendAudio", "audio", {**length, **why}), ("sendDocument", "document", why)]
-        return [("sendVoice", "voice", length), *audio] if clip.mode == "voice" else audio
+        return [("sendVoice", "voice", {**length, **said}), *audio] if clip.mode == "voice" else audio
 
     async def _post_clip(self, cid, clip: "audio_container.VoiceClip") -> bool | SendResult:
         return await self._upload(self._upload_target(cid), self._clip_forms(clip),
@@ -3484,6 +3494,7 @@ class TelegramChannel(ChannelAdapter):
         # chat's voice mark, and only while it runs.
         scope = _TurnScope(self, chat_id, session_meta.get("message_thread_id"), session_meta.pop("_message_id", None),
                            session_meta.pop("_reply_to", None))
+        scope.asker = str(uid or "")
         token = _RUNNING_TURN.set(scope)
         topic_token = _TOPIC_REPLY.set(scope)
         owner_source = OwnerReplySource(
@@ -4051,33 +4062,86 @@ class TelegramChannel(ChannelAdapter):
             return
         if not voice_mode.wants_voice(mode, inbound_voice=inbound_voice):
             return
-        audio = await self._speak(chat_id, text)
-        if not audio.ok:
-            logger.info("Telegram spoken reply skipped: %s", audio.to_dict())
-            self.line.said("spoken", chat_id, None, audio.to_dict())
-            return
-        delivered = await self._send_voice(chat_id, audio)
-        report = audio.to_dict() if delivered else {**audio.to_dict(), "ok": False, "reason": REASON_SEND}
-        if not delivered:
+        reading = asyncio.create_task(self._read_aloud(chat_id, text), name="telegram-reading")
+        entry = (str(chat_id), str(self._topic_args(chat_id).get("message_thread_id", "")),
+                 scope.asker if scope is not None and scope.answers(self, chat_id) else "", reading)
+        self._readings.add(entry)
+        try:
+            await asyncio.wait({reading})
+        finally:
+            # A turn that is stopped takes its reading along; a reading that is stopped ends alone.
+            self._readings.discard(entry)
+            reading.cancel()
+        if not reading.cancelled() and (failed := reading.exception()) is not None:
+            raise failed
+
+    def stop_reading(self, chat: str, topic: str = "", *, asker: str | None = None) -> bool:
+        found = [task for where, thread, person, task in self._readings
+                 if (where, thread) == (str(chat), topic) and asker in (None, person) and not task.done()]
+        for task in found:
+            task.cancel()
+        return bool(found)
+
+    async def _read_aloud(self, chat_id, text: str) -> None:
+        """Speak one delivered reply and send the clips."""
+        async with self._recording(chat_id) as recording:
+            speech = await self._speak(chat_id, text, recording)
+            if not speech.parts:
+                logger.info("Telegram spoken reply skipped: %s", speech.to_dict())
+                self.line.said("spoken", chat_id, None, speech.to_dict())
+                return
+            sent, clips = await self._send_speech(chat_id, speech)
+        report = {**speech.to_dict(), "clips": clips, "sent": sent}
+        if not clips or sent < clips:
+            report.update(ok=False, reason=REASON_PARTIAL if sent else REASON_SEND)
             logger.info("Telegram spoken reply not delivered: %s", report)
         self.line.said("spoken", chat_id, None, report)
+        if 0 < sent < clips:
+            await self.send(f"Only {sent} of {clips} parts of the voice note arrived. {REST_IN_TEXT}",
+                            chat_id=chat_id, voice=False, plain=True)
 
-    async def _speak(self, chat_id, text: str) -> Audio:
-        """Synthesize one reply. Refusals are Audio values, never raises."""
+    @contextlib.asynccontextmanager
+    async def _recording(self, chat_id):
+        """Yields what starts the "recording a voice message" sign; it is shown again until the block ends."""
+        beat: Optional[asyncio.Task] = None
+
+        async def again() -> None:
+            while True:
+                await asyncio.sleep(RECORDING_SIGN_S)
+                await self.send_action(chat_id, "record_voice")
+
+        async def start() -> None:
+            nonlocal beat
+            await self.send_action(chat_id, "record_voice")
+            beat = asyncio.create_task(again(), name="telegram-recording")
+
+        try:
+            yield start
+        finally:
+            if beat is not None:
+                beat.cancel()
+                await asyncio.wait({beat})
+
+    async def _speak(self, chat_id, text: str, recording) -> Reading:
+        """Synthesize one reply, however long. Refusals are Reading values, never raises."""
         if self._speaker is None:
             self._speaker = SpokenReply()
         speaker = self._speaker
         # The first probe imports the optional speech stack: off the loop, like the reader.
         refused = await __import__("asyncio").to_thread(speaker.refusal)
         if refused is not None:
-            return refused
-        # Synthesis takes a moment; the "recording a voice message" indicator says so.
-        await self.send_action(chat_id, "record_voice")
+            return Reading.of(refused)
+        await recording()
         lang = str(get_value("voice", "stt_language", "ro") or "ro")
-        return await speaker(text, lang=lang)
+        return await speaker.speech(text, lang=lang)
 
-    async def _send_voice(self, chat_id, audio: Audio) -> bool:
-        """POST the clip as a voice message; as an audio file if it cannot be one.
+    async def _send_speech(self, chat_id, speech: Reading) -> tuple[int, int]:
+        """POST the spoken reply; ``(clips Telegram acknowledged, clips there were)``.
+
+        The parts are joined into as few clips as this channel's upload limit allows
+        (``audio_container.pack_voice``) and go one after another. The first that is not confirmed is
+        the last that is tried, and none is posted again. The last clip says so when more was written
+        than is read aloud. Each clip is a voice message; an audio file if it cannot be one.
 
         G16 (H528): the real container is sniffed from the bytes, not taken from the
         engine's MIME. Ogg/Opus, MP3 and M4A go to ``sendVoice`` as they are; anything
@@ -4085,15 +4149,31 @@ class TelegramChannel(ChannelAdapter):
         conversion fails) it is sent with ``sendAudio`` and a one-line caption saying why
         it is not a voice note. A 400 on ``sendVoice`` is retried once as ``sendAudio``, and a 400
         on that as a plain file. The clip carries its length when its bytes say it (H109).
-        True only when Telegram acknowledged a message.
         """
+        clips, sent = [], 0
+        reply = delivery_ledger.current_outcome()
         try:
-            clip = await asyncio.to_thread(audio_container.prepare_voice, audio.data,
-                                           declared_mime=audio.mime, stem="reply")
-            return await self._post_clip(chat_id, clip)
+            clips, whole = await asyncio.to_thread(audio_container.pack_voice, [part.data for part in speech.parts],
+                                                   limit=self.descriptor.max_upload_bytes)
+            if clips and (speech.ended or not whole):
+                last = clips[-1]
+                clips[-1] = dataclasses.replace(last, caption=". ".join(filter(None, (last.caption, REST_IN_TEXT))))
+            for clip in clips:
+                # A message of its own: its failure is not the text's, and how long the reading took
+                # does not count against sending it again. Its id belongs to the answer (/delete).
+                outcome, token = delivery_ledger.begin_outcome()
+                try:
+                    arrived = bool(await self._post_clip(chat_id, clip))
+                finally:
+                    delivery_ledger.end_outcome(token)
+                    if reply is not None:
+                        reply.message_ids.extend(outcome.message_ids)
+                if not arrived:
+                    break
+                sent += 1
         except Exception as e:
             logger.warning("Telegram sendVoice failed: %s", type(e).__name__)
-            return False
+        return sent, len(clips)
 
     async def _read_image(self, attachment) -> Description:
         """Download and describe one photo. Every failure is a Description, not a raise."""

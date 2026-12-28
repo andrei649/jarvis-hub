@@ -25,7 +25,7 @@ import pytest
 
 from agents.core.channels import audio_container, delivery_ledger, media_delivery
 from agents.core.channels import telegram as telegram_module
-from agents.core.channels.spoken_reply import Audio
+from agents.core.channels.spoken_reply import Audio, Reading
 from agents.core.channels.telegram import TelegramChannel
 
 PNG = bytes.fromhex(
@@ -362,7 +362,7 @@ def test_the_real_ffmpeg_conversion_produces_ogg_opus():
 async def test_telegram_sends_a_wav_without_ffmpeg_as_audio_with_the_note(monkeypatch):
     monkeypatch.setattr(audio_container, "ffmpeg_path", lambda: None)
     ch = _telegram()
-    assert await ch._send_voice(42, Audio(ok=True, data=_wav(), mime="audio/wav"))
+    assert await ch._send_speech(42, Reading((Audio(ok=True, data=_wav(), mime="audio/wav"),))) == (1, 1)
     assert ch.client.methods() == ["sendAudio"]
     assert ch.client.calls[0][1]["data"]["caption"] == audio_container.NOTE_NO_FFMPEG
 

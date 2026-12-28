@@ -15,9 +15,10 @@ What is deliberately *not* here:
   that was already allowed. A failure here costs the voice note and nothing else.
 * **No code, links or markup read aloud.** Fenced code is dropped (it is not
   prose), links become the word "link", and inline markers are stripped with
-  the same renderer the plain channels use. The clip is capped at a sentence
-  boundary so a long answer gets its first paragraph spoken, not truncated
-  mid-word — the full text is in the message above it.
+  the same renderer the plain channels use.
+* **No silent cut.** A long answer is spoken in parts that end at a sentence
+  (:meth:`SpokenReply.speech`), up to the owner's ``voice.spoken_reply_max_chars``.
+  Where the reading ends before the text does, :class:`Reading` says so and why.
 * **Nothing is logged but a digest.** The reply text is the owner's
   conversation; log lines carry lengths, reasons and a hash.
 """
@@ -28,8 +29,9 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -46,10 +48,22 @@ REASON_LANGUAGE = "tts_language_not_supported"
 REASON_TOO_LARGE = "audio_too_large"
 #: Not raised here: the adapter owns the transport, so it owns this failure.
 REASON_SEND = "send_failed"
+#: Some clips arrived, a later one did not (the adapter's too).
+REASON_PARTIAL = "partly_sent"
+#: Why a reading ends before the text does: the owner's limit, or speaking it took too long.
+ENDED_LIMIT = "spoken_limit"
+ENDED_TIME = "spoken_time"
 
-#: A voice note is a reply, not an audiobook: the first paragraph or so, at a
-#: sentence boundary. The whole text is in the message the note follows.
+#: What a speech engine is given at once. A longer reply is spoken in several such parts.
 MAX_SPOKEN_CHARS = 1500
+#: ``voice.spoken_reply_max_chars``: how much of one reply is read aloud, about seven minutes as shipped.
+LIMIT_KEY = "spoken_reply_max_chars"
+DEFAULT_REPLY_CHARS = 6000
+MIN_REPLY_CHARS, MAX_REPLY_CHARS = 200, 20_000
+#: No further part is begun after this long: the chat's next message waits behind this one.
+SPEAK_BUDGET_S = 180.0
+#: The sound of all parts of one reply held at once.
+MAX_SPEECH_BYTES = 64 * 1024 * 1024
 #: What may be handed to a chat transport as one clip.
 MAX_AUDIO_BYTES = 8 * 1024 * 1024
 
@@ -134,6 +148,55 @@ def speakable(text: object, *, max_chars: int = MAX_SPOKEN_CHARS, lang: object =
     return kept.rstrip(" .,;:") + "…"
 
 
+def limit_problem(value: object) -> str | None:
+    """Why ``voice.spoken_reply_max_chars`` cannot be saved as *value*, or None."""
+    if type(value) is not int or not MIN_REPLY_CHARS <= value <= MAX_REPLY_CHARS:
+        return f"{LIMIT_KEY}: expected a whole number of characters between {MIN_REPLY_CHARS} and {MAX_REPLY_CHARS}"
+    return None
+
+
+def current_reply_chars() -> int:
+    """The owner's limit now; the shipped one when the stored value cannot be used."""
+    from agents.core.settings_db import get_value
+
+    try:
+        value = get_value("voice", LIMIT_KEY, DEFAULT_REPLY_CHARS)
+    except Exception:  # noqa: BLE001 — no settings: the shipped limit
+        return DEFAULT_REPLY_CHARS
+    return value if limit_problem(value) is None else DEFAULT_REPLY_CHARS
+
+
+def _bounded(sentence: str, size: int) -> list[str]:
+    """One sentence in pieces of at most *size*, broken between words; a longer word is broken itself."""
+    pieces = []
+    while len(sentence) > size:
+        at = sentence.rfind(" ", 1, size + 1)
+        at = at if at > 0 else size
+        pieces.append(sentence[:at].rstrip())
+        sentence = sentence[at:].lstrip()
+    return [*pieces, sentence] if sentence else pieces
+
+
+def speech_parts(text: object, *, lang: object = None, part_chars: int = MAX_SPOKEN_CHARS,
+                 max_chars: int = DEFAULT_REPLY_CHARS) -> tuple[list[str], bool]:
+    """``(what is read aloud, in parts of at most part_chars, whether that is all of it)``.
+
+    Parts end at a sentence. Together they are the whole prose of *text*, or its beginning, cut
+    at a sentence with an ellipsis, when it is longer than *max_chars*."""
+    plain = for_speech(text, lang=lang)
+    whole = len(plain) <= max_chars
+    if not whole:
+        plain = speakable(text, max_chars=max_chars, lang=lang)
+    parts: list[str] = []
+    for sentence in split_sentences(plain):
+        for piece in _bounded(sentence, part_chars):
+            if parts and len(parts[-1]) + 1 + len(piece) <= part_chars:
+                parts[-1] += f" {piece}"
+            else:
+                parts.append(piece)
+    return parts, whole
+
+
 @dataclass(frozen=True)
 class Audio:
     """One synthesized clip, or the reason there is none."""
@@ -156,6 +219,35 @@ class Audio:
             "reason": self.reason,
             "chars": self.chars,
             "backend": self.backend,
+        }
+
+
+@dataclass(frozen=True)
+class Reading:
+    """One reply spoken in parts, in order; or the reason there is none (``reason``)."""
+
+    parts: tuple[Audio, ...] = ()
+    reason: str = ""
+    #: Why the parts end before the text does ("": they do not).
+    ended: str = ""
+
+    @classmethod
+    def of(cls, audio: Audio) -> Reading:
+        return cls((audio,)) if audio.ok else cls(reason=audio.reason)
+
+    def to_dict(self) -> dict[str, Any]:
+        """A loggable view of the whole, in the words of :meth:`Audio.to_dict`."""
+        digests = [part.sha256 for part in self.parts]
+        return {
+            "ok": bool(self.parts),
+            "bytes": sum(len(part.data) for part in self.parts),
+            "mime": self.parts[0].mime if self.parts else "",
+            "sha256": digests[0] if len(digests) == 1 else hashlib.sha256("".join(digests).encode()).hexdigest() if digests else "",
+            "reason": self.reason,
+            "chars": sum(part.chars for part in self.parts),
+            "backend": ", ".join(dict.fromkeys(part.backend for part in self.parts)),
+            "parts": len(self.parts),
+            "ended": self.ended,
         }
 
 
@@ -278,8 +370,36 @@ class SpokenReply:
         if refused is not None:
             return refused
         spoken = speakable(text, max_chars=self.max_chars, lang=lang)
-        if not spoken:
-            return Audio(False, reason=REASON_EMPTY)
+        return await self._clip(spoken, lang) if spoken else Audio(False, reason=REASON_EMPTY)
+
+    async def speech(self, text: object, *, lang: str = "ro", budget_s: float = SPEAK_BUDGET_S) -> Reading:
+        """All of *text* that the owner lets be read aloud, part after part (H528).
+
+        The first part that cannot be made ends the reading: what was made before it stands, and
+        ``ended`` says why there is no more."""
+        refused = await asyncio.to_thread(self.refusal)
+        if refused is not None:
+            return Reading.of(refused)
+        limit = await asyncio.to_thread(current_reply_chars)
+        texts, whole = await asyncio.to_thread(speech_parts, text, lang=lang, part_chars=self.max_chars, max_chars=limit)
+        if not texts:
+            return Reading(reason=REASON_EMPTY)
+        until = time.monotonic() + budget_s
+        speech, held = Reading(ended="" if whole else ENDED_LIMIT), 0
+        for spoken in texts:
+            if speech.parts and time.monotonic() >= until:
+                return replace(speech, ended=ENDED_TIME)
+            audio = await self._clip(spoken, lang)
+            held += len(audio.data)
+            if speech.parts and held > MAX_SPEECH_BYTES:
+                return replace(speech, ended=REASON_TOO_LARGE)
+            if not audio.ok:
+                return replace(speech, ended=audio.reason) if speech.parts else Reading.of(audio)
+            speech = replace(speech, parts=(*speech.parts, audio))
+        return speech
+
+    async def _clip(self, spoken: str, lang: str) -> Audio:
+        """One engine call: the sound of *spoken*, which is speakable already."""
         digest = hashlib.sha256(spoken.encode("utf-8")).hexdigest()
         synthesize = self._synthesize or self._engine_call
         try:
@@ -357,17 +477,27 @@ def _load_engine():
 
 
 __all__ = [
+    "DEFAULT_REPLY_CHARS",
+    "ENDED_LIMIT",
+    "ENDED_TIME",
     "MAX_AUDIO_BYTES",
+    "MAX_REPLY_CHARS",
     "MAX_SPOKEN_CHARS",
+    "MIN_REPLY_CHARS",
     "REASON_EMPTY",
     "REASON_FAILED",
     "REASON_LANGUAGE",
     "REASON_NO_TTS",
+    "REASON_PARTIAL",
     "REASON_SEND",
     "REASON_TOO_LARGE",
     "Audio",
+    "Reading",
     "SpeechRefused",
     "SpokenReply",
     "clip_engine",
+    "current_reply_chars",
+    "limit_problem",
     "speakable",
+    "speech_parts",
 ]

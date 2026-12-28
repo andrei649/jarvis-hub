@@ -444,6 +444,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="voice",   key="sentence_streaming", value=False,               label="Sentence-level TTS streaming (H5.16) — speak the reply sentence-by-sentence so audio starts sooner", kind="toggle"),
     dict(category="voice",   key="dictation_cleanup", value=False,                label="Dictation cleanup (0.24) — strip fillers/stutters + spoken punctuation from STT transcripts", kind="toggle"),
     dict(category="voice",   key="stt_echo_transcripts", value=False,             label="Echo voice-note transcripts on chat channels (H071) — say back what was heard before answering it", kind="toggle"),
+    # H528 — how much of a reply is spoken on a chat channel (agents/core/channels/spoken_reply.py).
+    dict(category="voice",   key="spoken_reply_max_chars", value=6000,           label="How much of a reply a voice note reads aloud, in characters (200 to 20000; 6000 is about seven minutes). With a cloud voice this text goes to that service", kind="number"),
     # H613 — local voices. Piper models live in piper_model_dir (a directory of data files a fixed
     # program loads; empty = <data>/voice/piper). local_only keeps speech on this machine (Piper, Kokoro,
     # XTTS or a speech server on this computer; never edge, ElevenLabs, Fish or the TTS command, whose
@@ -2382,6 +2384,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
             from .voice.client_config import setting_problem as steering_problem
 
             err = steering_problem(key, value)
+        if err is None and (cat, key) == ("voice", "spoken_reply_max_chars"):
+            from .channels.spoken_reply import limit_problem
+
+            err = limit_problem(value)
         if err is None and (cat, key) == ("channels", "max_inbound_media_bytes"):
             from .channels.media_limits import configuration_problem
 

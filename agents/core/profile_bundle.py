@@ -158,7 +158,7 @@ _PREFERENCES = frozenset().union(
                   "tool_result_max_files registry_planning_enabled execute_code_idle_ttl gpu_handoff"),
     _names("agents", "agent_timeout_seconds reasoning_timeout_seconds clarify_timeout_seconds disabled_toolsets"),
     _names("voice", "stt_model_size stt_language tts_voice talk_over stop_phrases cues talk_key silence_ms sentence_streaming dictation_cleanup "
-                    "stt_echo_transcripts stt_engine"),
+                    "stt_echo_transcripts stt_engine spoken_reply_max_chars"),
     _names("security", "sandbox_temp_max_age_hours"),
     _names("memory", "max_turns session_titles auto_archive_days context_window context_compression "
                      "compression_max_tokens compression_max_attempts compression_preflight_timeout_seconds "

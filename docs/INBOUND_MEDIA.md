@@ -72,8 +72,19 @@ and the chat is then told that only the beginning is being answered.
 ## Voice replies
 
 `/voice voice` answers a voice note with a voice note after the text, `/voice always` speaks every
-reply, `/voice off` stops it. The clip carries its length, read from the file that is sent. If it
-cannot go as a voice note, these are tried in order:
+reply, `/voice off` stops it. The clip carries its length, read from the file that is sent.
+
+**A long reply is read aloud whole**, up to `voice.spoken_reply_max_chars` (200 through 20,000 characters,
+default 6,000, about seven minutes). It is spoken in parts of at most 1,500 characters that end at a
+sentence. ffmpeg joins them into one voice note, or into several when one would play longer than ten
+minutes or be larger than Telegram takes from a bot (50 MB); each then says which one it is, "2 of 3".
+Without ffmpeg every part arrives by itself. Where the voice note holds less than the message, because
+of the limit, because a part could not be made or because speaking took longer than three minutes, its
+last clip says that the rest is in the text. When a clip does not arrive, no later one is sent and the
+chat is told. With a cloud voice the whole of what is read aloud goes to that service. Other messages
+in the chat wait until the reading is sent; `/cancel` ends it, and the words stay.
+
+If a clip cannot go as a voice note, these are tried in order:
 
 1. Without ffmpeg, or when the conversion fails, a WAV, FLAC or Ogg/Vorbis clip goes as an audio
    file with a line that says why.

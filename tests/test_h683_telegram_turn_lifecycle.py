@@ -16,7 +16,7 @@ from agents.core import settings_db, turn_interrupts
 from agents.core.channels import base, delivery_ledger, telegram
 from agents.core.channels import manager as manager_module
 from agents.core.channels.catalog import SHIPPED
-from agents.core.channels.spoken_reply import Audio
+from agents.core.channels.spoken_reply import Audio, Reading
 from agents.core.channels.voice import VoiceChannel
 from agents.core.channels.web import WebChannel
 from tests import telegram_hub
@@ -256,12 +256,13 @@ def test_only_the_person_an_answer_is_for_or_the_owner_stops_it_and_a_stranger_g
 
 
 def test_the_person_an_answer_is_for_deletes_every_message_of_it_and_nobody_else_does(hub, monkeypatch):
-    async def spoken(_chat, _text):
-        return Audio(ok=True, data=b"OggS", mime="audio/ogg")
+    async def spoken(_chat, _text, _recording):
+        return Reading((Audio(ok=True, data=b"OggS", mime="audio/ogg"),))
 
     monkeypatch.setattr(hub.adapter, "_speak", spoken)
     monkeypatch.setattr(telegram.voice_mode, "wants_voice", lambda _mode, inbound_voice: True)
     before = len(hub.calls)
+    logged = {entry["seq"] for entry in hub.orch.intent_log.list(500)}          # another file's hub may have written here
     answered(hub, named("something long"), sender=GUEST)
     monkeypatch.undo()
     clip, = [number for number, call in enumerate(hub.calls, 1) if number > before and call[0] in ("sendVoice", "sendAudio")]
@@ -276,7 +277,7 @@ def test_the_person_an_answer_is_for_deletes_every_message_of_it_and_nobody_else
     assert "deleteMessage" not in methods(calls)
     answered(hub, named("a question"), sender=GUEST)
     say(hub, room("/delete", **reply_to(last(hub, ROOM, "Done."))), "Deleted from this chat.")      # the owner
-    entries = [entry for entry in hub.orch.intent_log.list(50) if entry["action"] == "chat.reply.delete"]
+    entries = [entry for entry in hub.orch.intent_log.list(50) if entry["action"] == "chat.reply.delete" and entry["seq"] not in logged]
     assert len(entries) == 2 and {entry["metadata"]["surface"] for entry in entries} == {"telegram"}
     assert "Done." not in json.dumps(entries) and "word word" not in json.dumps(entries)
 
