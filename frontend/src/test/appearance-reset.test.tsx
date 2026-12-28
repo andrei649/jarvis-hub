@@ -1,6 +1,6 @@
 /* H617 — "Reset the look" on the Personalisation page, through the one appearance instance. The hub's side
    is tests/test_h617_appearance_reset.py; the journey over two browsers is e2e/appearance.spec.ts. */
-import React from 'react';
+import React, { useLayoutEffect } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useAppearance } from '../appearance';
@@ -68,6 +68,17 @@ it('sends nothing on Cancel, and gives the focus back', async () => {
   fireEvent.keyDown(document.activeElement!, { key: 'Escape' });
   expect(document.activeElement).toBe(button('Reset the look'));
   expect(state.sent).toEqual([]);
+});
+
+it('puts the focus on Cancel also when the press comes right behind a change of the page', async () => {
+  hub(CHANGED);
+  // Presses in the very commit that redraws the page, before the effects of that commit have run.
+  const Press = ({ now }: { now: boolean }) => { useLayoutEffect(() => { if (now) button('Reset the look').click(); }, [now]); return null; };
+  const page = (now: boolean) => <><Page key="page" /><Press now={now} /></>;
+  const view = render(page(false));
+  await screen.findByText('Saved and synced to your hub.');
+  view.rerender(page(true));
+  expect(document.activeElement).toBe(button('Cancel'));
 });
 
 it('has nothing to do when every choice is the default, whatever the language', async () => {

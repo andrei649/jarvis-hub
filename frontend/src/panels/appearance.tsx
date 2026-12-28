@@ -495,7 +495,8 @@ function ResetSection({ api, t }: { api: AppearanceApi; t: Copy }) {
     window.addEventListener(RESET_ASKED, arrive);
     return () => { window.clearTimeout(later); window.removeEventListener(RESET_ASKED, arrive); };
   }, []);
-  useEffect(() => {
+  // In the commit itself: an effect left over from the commit before would run ahead of the new buttons.
+  useLayoutEffect(() => {
     if (!goTo.current) return;
     const target = { cancel, start, said }[goTo.current].current ?? said.current;
     goTo.current = null;
