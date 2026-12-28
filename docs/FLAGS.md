@@ -2866,8 +2866,9 @@ In a direct conversation with the hub the owner uses:
 
 - `/approve` — the requests that wait, each with its time limit.
 - `/approve <id>` — one request whole: tool, who asked, effect, every argument, and a
-  six-character code made from exactly that request. The checksums the hub adds to a browser plan
-  or to the start of a worker are named and left out; the code covers them.
+  six-character code made from exactly that request. The checksums and ids the hub made for a browser
+  plan, such as the `session_id` of a page that stays open, and the checksums it adds to the start of a
+  worker are named and left out; the code covers them.
 - `/approve <id> <code>` — approves that request, once. A code from before an edit is refused.
   Names and values are shown exactly: nothing is rendered as formatting, and a character a
   screen would hide is written as an escape. A request that is too long for a chat, or whose
