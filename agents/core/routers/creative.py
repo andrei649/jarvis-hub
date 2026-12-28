@@ -9,9 +9,9 @@ it names an approved `cut` from the media catalog, renders those packs from it a
 (`creative/export_render.py`) and says `generated: true` for each file that was measured.
 
 Honest + offline: the plan never generates media, and nothing here publishes. Generating a clip
-(image/video models) and the terminal publish are owner-gated; publishing a finished
-campaign is an irreversible side-effect the Action Kernel QUEUEs for approval, so nothing
-goes out on your behalf. Live publish wiring is in `docs/OWNER_TASKS.md`.
+(image/video models) is owner-gated; releasing a finished campaign is an irreversible
+side-effect the Action Kernel QUEUEs for approval, so nothing goes out on your behalf. There is
+no uploader: the owner publishes the finished file by hand, on the platform itself.
 """
 
 import asyncio
@@ -58,8 +58,8 @@ class PublishBody(BaseModel):
     """T-0.50 — one finished asset's publish-readiness request.
 
     Deliberately carries no credentials and no destination account: this surface
-    computes *readiness*, it never uploads. The terminal publish needs
-    per-platform OAuth the owner provisions, and stays approval-held.
+    computes *readiness*, it never uploads. The owner publishes by hand, on the
+    platform itself.
     """
 
     platform: str = Field(..., max_length=40)          # youtube | instagram | readme
@@ -107,8 +107,8 @@ async def creative_export_packs(body: ExportBody):
 # `creative/publishing.py` had no route and no HUD: the whole publish-readiness
 # story was invisible to the product. These two endpoints expose it, and stop
 # exactly where the governance line is — `release_payload` is what the Action
-# Kernel may be *asked* to approve, never an upload. The platform executor
-# (per-platform OAuth) is owner-gated; see docs/OWNER_TASKS.md.
+# Kernel may be *asked* to approve, never an upload. There is no platform
+# uploader: the owner publishes the file by hand.
 
 def _publish_platform_or_error(platform: str):
     from agents.core.creative.publishing import PLATFORM_RULES

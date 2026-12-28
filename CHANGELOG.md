@@ -4,6 +4,8 @@
 
 - When Nerva finishes an answer after another page took its microphone and gave it back, the sign for an open microphone keeps saying what the microphone does now.
 - A card whose worker Nerva's rules refuse no longer leaves one more record on the board every minute.
+- A browser plan can be approved with `/approve` in a chat, also one for a browser that you lent. Before, the hub's own checksums on the request looked like a secret, so the chat sent you to the Decision Inbox.
+- A guest who is kept apart from your conversations is no longer offered the browsers you lent, and cannot ask for a plan in one of them.
 - **An agent's heartbeat runs the checks that Nerva has, and you can read what they said.** The checks about the weather, the news, this computer and its security named skills that do not exist. **▶ now** on Work → Heartbeats shows each answer, and a check that Nerva does not have says "not run" instead of "executed". The weather and the news stay off until you turn on `autonomy.heartbeat_weather_news`, and what a round found is sent to you only when you name a place in `autonomy.heartbeat_channels`.
 - The board page lists your boards also when one of them is a link to another place, or when the folder of one is gone.
 - A card that you reopen goes back to the reviewer it had, unless you choose another one. The card shows who that is.

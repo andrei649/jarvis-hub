@@ -432,8 +432,8 @@ async def test_no_page_shows_what_a_plan_read_or_typed(hub, browser):
 async def test_a_guest_does_not_see_the_owners_browsers(hub, browser, monkeypatch):
     from agents.core import session_access
 
-    monkeypatch.setattr(session_access, "kept_apart", lambda: True)
     await (await approved(hub, [READ]))
+    monkeypatch.setattr(session_access, "kept_apart", lambda: True)
     seen = (await hub.http.get(BROKER, headers={"X-User-Token": USER})).json()
     assert (seen["sessions"], seen["recent_commands"], seen["audit_events"]) == ([], [], [])
 

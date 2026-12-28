@@ -79,7 +79,7 @@ invention.
 
 ## The wider field
 
-Every column but Nerva's was last checked on 2026-07-11.
+Every column but Nerva's was last checked on 2026-07-11, but for the one mark that the line under the table dates.
 
 | | **Nerva** | OpenClaw | Amazon Bee | Khoj | Apple/Google/Alexa+ |
 |---|:---:|:---:|:---:|:---:|:---:|
@@ -92,6 +92,10 @@ Every column but Nerva's was last checked on 2026-07-11.
 | Preference learning (suggests which kinds of action to automate) | ◐ | ❌ | ◐ | ❌ | ◐ |
 | Open / self-hostable | ✅ | ✅ | ❌ | ✅ | ❌ |
 | Price | **$0/mo** | free | $50 dev | free/$ | $0–20/mo |
+
+*Bee's ◐ for preference learning is its maker's own claim: Amazon's [product page](https://www.amazon.com/b?ie=UTF8&node=223193081011),
+read on 2026-12-28, says that it learns "your unique patterns, preferences and relationships". Nobody here has tried it. The research
+note of 2026-06-02 had found no such loop documented.*
 
 The three **bold** rows are ours alone — lead with them. (Table mirrors `COMPETITIVE_BRIEF.md` §4.)
 

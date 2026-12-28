@@ -329,6 +329,37 @@ def _units(text: str) -> int:
     return len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
+_DIGEST = re.compile(r"[0-9a-f]{32}(?:[0-9a-f]{32})?")
+#: What only the hub makes in a browser plan: what binds the approval, and the id of a page that is kept open.
+_PLAN_BINDING = {"attachment": re.compile(r"bctl_[0-9a-f]{16}"),
+                 **dict.fromkeys(("head", "nonce", "plan_sha256", "registration_epoch", "registration_key"), _DIGEST)}
+_PLAN_ARGS = {"session_id": re.compile(r"[0-9a-f]{32}")}
+
+
+def _plan_fields(card: dict) -> list[tuple[str, Any]] | None:
+    """The arguments of a browser plan as ``(name, value)`` to show, or None when it is none. A digest
+    looks like a key to the scanner, so a plan that holds no secret could not be approved in a chat: the
+    hub's own digests and ids are named and left out. The code stands for them too."""
+    args, binding = card["args"], card["args"].get("_binding")
+    if (card.get("store") != "task" or card["tool"] != "browser_run" or "kind" in card.get("request", {})
+            or type(binding) is not dict):
+        return None
+    unread: list[str] = []
+
+    def rest(part: dict, made_here: dict) -> list[tuple[str, Any]]:
+        left = [name for name, shape in made_here.items() if type(part.get(name)) is str and shape.fullmatch(part[name])]
+        unread.extend(left)
+        return [(name if _PLAIN_NAME.fullmatch(name) else _quoted(name), value)
+                for name, value in ((str(name), value) for name, value in part.items() if name not in left)]
+
+    shown = rest({name: value for name, value in args.items() if name != "_binding"}, _PLAN_ARGS)
+    if bound := rest(binding, _PLAN_BINDING):
+        shown.append(("_binding", dict(bound)))
+    if unread:
+        shown.append(("not shown, but covered by the code", ", ".join(unread)))
+    return shown
+
+
 def scope_lines(card: dict, *, value_limit: int = _MAX_VALUE, limit: int = _MAX_SCOPE) -> tuple[list[str], str | None]:
     """What the request asks for, one line each, and why that is not the whole request (or
     None when it is). A name is as much a part of it as a value: both are shown whole or the
@@ -342,6 +373,8 @@ def scope_lines(card: dict, *, value_limit: int = _MAX_VALUE, limit: int = _MAX_
         card = {**card, "args": {("folder_in_the_copy" if key == "cwd" else key): inside if key == "cwd" else value
                                  for key, value in card["args"].items()}}
     named = fields(card, _masked)
+    if named is None:
+        named = _plan_fields(card)
     if named is None:
         named = [(key if _PLAIN_NAME.fullmatch(key) else _quoted(key), value)
                  for key, value in ((str(key), value) for key, value in card["args"].items())]

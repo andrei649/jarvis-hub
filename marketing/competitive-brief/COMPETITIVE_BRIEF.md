@@ -105,6 +105,10 @@ references we interoperate with, e.g. Wyoming protocol).
 
 Legend: ✅ yes · ◐ partial/qualified · ❌ no. *The three bold rows are ours alone — lead with them.*
 
+*Bee's ◐ for preference learning is its maker's own claim: Amazon's [product page](https://www.amazon.com/b?ie=UTF8&node=223193081011),
+read on 2026-12-28, says that it learns "your unique patterns, preferences and relationships". Nobody here has tried it. The research
+note of 2026-06-02 had found no such loop documented.*
+
 ---
 
 ## 5. Objection handling (sales + comment-section ready)

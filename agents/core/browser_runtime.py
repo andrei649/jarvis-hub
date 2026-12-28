@@ -562,12 +562,15 @@ class BrowserRuntime:
                 'The owner names them in NERVA_BROWSER_ALLOWED_DOMAINS.')
 
     def schema_overrides(self):
-        """H296 — the sites a plan may open here, and whether a run can be filmed now."""
+        """H296 — the sites a plan may open here, and whether a run can be filmed now. The browsers the
+        owner attached are named to the owner's side alone, as the page that lists them does (H435)."""
+        from .session_access import kept_apart
+
         if not self.ready():
             return {'description': 'The browser cannot run on this hub now, so every call is refused.',
                     'omit': list(INPUT_SCHEMA['properties'])}
         domains = (self.fixture_origin,) if self.fixture_origin else _server_domains()
-        attached = sorted(self._attached())
+        attached = [] if kept_apart() else sorted(self._attached())
         looks = not self._vision_reason()
         shown = ', '.join(domains[:MAX_DOMAINS_SHOWN])
         if len(domains) > MAX_DOMAINS_SHOWN:
@@ -715,6 +718,7 @@ class BrowserRuntime:
             item is not driver for item in self._uncertain_drivers)
 
     def preflight(self, args):
+        from .session_access import kept_apart
         from .tool_rpc import ToolRPCValidationError
 
         try:
@@ -780,6 +784,8 @@ class BrowserRuntime:
                 return args
             if task is None:
                 plan = validate_browser_plan(args)
+                if plan.browser and kept_apart():        # before the name is looked up: it says nothing of it
+                    raise BrowserPlanRefused('attached_browser_owner_only')
                 self._sites_listed(plan.steps)
                 self._recording_ready(plan)
                 spec = self.registration() if callable(self.registration) else None

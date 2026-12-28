@@ -249,7 +249,8 @@ for those.
 hub's: then `NERVA_HUB_URL` must be an https address.
 
 **What a plan does.** While a browser is attached, the agent may name it (`"browser": "work"`). The card says
-which browser it is and that it is signed in to your accounts. The approval is for these steps in this browser
+which browser it is and that it is signed in to your accounts, and `/approve` in a chat takes it as any other
+request. The approval is for these steps in this browser
 as it is attached now: when it is gone, or was attached anew since, the plan is refused and needs a new card.
 When the chat that asks has read text from outside, such as a web page or a task of another hub, the card says that
 too, for a plan in a fresh browser as well. Read every step then: terminal chat, `nerva approvals list` and an editor
@@ -293,6 +294,7 @@ nerva browser detach work
 | `browser_approval_invalid` | The approval no longer holds, for example because Approval mode is off. |
 | `attached_browser_detached`, `attached_browser_lease_expired` | The browser was detached, or its program gave no sign for 30 seconds. |
 | `attached_browser_unavailable`, `attached_browser_changed`, `attached_browser_busy` | No such browser, attached anew since the card, or another plan has it. |
+| `attached_browser_owner_only` | The request came from somebody who is kept apart from the owner, such as a guest or an outside client. They are not offered the attached browsers. |
 | `attached_browser_site_refused` | The page is not on an allowed site; `site` names it. |
 | `attached_browser_step_failed`, `attached_browser_no_answer`, `browser_timeout` | The step did not work, got no answer, or the plan took more than two minutes without your time. |
 | `browser_handback_expired` | You did not hand the browser back in time. |

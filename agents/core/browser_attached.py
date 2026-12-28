@@ -43,6 +43,9 @@ DETAILS = {
     'attached_browser_unavailable': (
         'No browser with this name is attached now. The owner attaches one with '
         '"nerva browser attach --name NAME"; then ask again.'),
+    'attached_browser_owner_only': (
+        'Only the owner can ask for a plan in a browser the owner attached. Leave "browser" out: the plan then '
+        'asks for a fresh browser, without any sign-in.'),
     'attached_browser_changed': (
         'The browser was attached anew since this plan was approved, so the approval no longer fits it. '
         'Ask again for a new card.'),

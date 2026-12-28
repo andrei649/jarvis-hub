@@ -14,7 +14,7 @@ For a page that has to be used and not only read, Nerva can drive Chrome. It wri
 
 - **Plans up to twenty steps under one yes.** Open a page, read a part of it, type into a field, press a button, send a form. The request lists every step, also what would be typed, unless it looks like a password.
 - **Works in a fresh browser** without any of your accounts. Its profile is deleted when the plan is done.
-- **Works in a browser that you lend it**, where you signed in yourself. The request names that browser and says that every step acts as you.
+- **Works in a browser that you lend it**, where you signed in yourself. The request names that browser and says that every step acts as you. A guest who signs in with the user token cannot ask for it, unless guests share your conversations.
 - **Lets you take over.** While you have the lent browser, Nerva does nothing in it and the plan waits. Enter a password or prove that you are a person, then hand it back with a note.
 - **Keeps to the sites you named.** When a click leads elsewhere, the plan ends, and nothing of that page goes to the model. A lent browser does load that page; a fresh one does not.
 - **Can keep a fresh page open** between two requests, when the next step depends on what the page shows. It closes after five minutes without a step, and after ten in all.
