@@ -442,8 +442,9 @@ def _purge_everything_but_keep(root: Path) -> dict:
             continue
         name = rel.as_posix()
         # The key directory can be inside the data root (a container whose home is the data volume). Its
-        # key opens the recovery archive this forget has just made, and the backups the owner keeps.
-        if _backup.is_the_backup_key(path):
+        # keys open the recovery archive this forget has just made and the backups the owner keeps, and
+        # sign the logs that stay: without theirs, every entry would read as tampered with.
+        if _backup.is_a_key_in_use(path):
             report.setdefault("kept_keys", []).append(name)
             continue
         # Never follow an owner-controlled symlink during destructive erasure.
@@ -506,7 +507,7 @@ def preview(source_root: Optional[str] = None) -> dict:
         if not link and not path.is_file():
             continue
         rel = path.relative_to(root)
-        kept = _is_kept(rel) or _backup.is_the_backup_key(path)
+        kept = _is_kept(rel) or _backup.is_a_key_in_use(path)
         row = rows["kept" if kept else "erased"].setdefault(rel.parts[0], {"name": rel.parts[0], "files": 0, "bytes": 0})
         row["files"] += 1
         with contextlib.suppress(OSError):      # gone since it was listed

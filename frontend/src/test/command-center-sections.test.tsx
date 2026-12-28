@@ -101,8 +101,8 @@ describe('Maintenance', () => {
       expect(within(row(op.id)).getAllByRole('button').length, op.id).toBeGreaterThan(0);
     }
     expect(row('memory_reset').textContent).toContain('cannot be undone');
-    // A named profile keeps its skills in its data folder, and a forget empties that.
-    expect(row('forget').textContent).toContain('In a named profile, its own skills are erased too.');
+    // A named profile and a container keep them in the data folder, and a forget empties that.
+    expect(row('forget').textContent).toContain('In a named profile or a container, the skills you added and your own texts for the agents are erased too.');
   });
 
   it('is in Romanian on a Romanian page', () => {

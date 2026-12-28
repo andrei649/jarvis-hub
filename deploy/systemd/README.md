@@ -88,7 +88,8 @@ is installed and stopped.
 ## Restore a backup
 
 While the hub runs, restore on **Settings → Backup**, or as the service's account with its data folder, and accept the
-card. The hub restarts itself and systemd sees the same process go on:
+card, with the number that the restore says in place of the 1. The hub restarts itself and systemd sees the same process
+go on:
 
 ```bash
 as_nerva() { sudo -H -u jarvis env JARVIS_HOME=/var/lib/jarvis-hub \

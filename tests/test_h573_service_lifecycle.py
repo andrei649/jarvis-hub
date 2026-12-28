@@ -5,6 +5,7 @@ step left out, and every command in a cell known to the program it calls. The co
 through for real by ``scripts/container_acceptance.py``.
 """
 
+import plistlib
 import re
 import shlex
 from pathlib import Path
@@ -107,6 +108,7 @@ def test_a_stop_waits_longer_than_the_hub_needs_wherever_it_is_said_to():
     for name in CONTAINERS:
         services = yaml.safe_load((REPO / name).read_text(encoding="utf-8"))["services"]
         waits += [int(body["stop_grace_period"].removesuffix("s")) for body in services.values() if "build" in body]
+    waits.append(plistlib.loads(service_install.launchd_plist("/usr/bin/python3", REPO, REPO))["ExitTimeOut"])
     assert set(waits) == {20} and drain < 20
     said = [column["Stop"] for column in (SERVICES["systemd, for the computer"], *CONTAINERS.values())]
     assert all("killed after 20 s" in cell for cell in said)

@@ -98,8 +98,8 @@ export const WORDS: Record<string, Words> = {
   },
   forget: {
     name: { en: 'Forget everything about me', ro: 'Uită tot despre mine' },
-    does: { en: 'Erases conversations, memory, notes and the backups in the data folder. Settings, keys and skills stay. In a named profile, its own skills are erased too.',
-      ro: 'Șterge conversațiile, memoria, notițele și copiile din folderul de date. Setările, cheile și abilitățile rămân. Într-un profil cu nume se șterg și abilitățile lui.' },
+    does: { en: 'Erases conversations, memory, notes and the backups in the data folder. Settings, keys and skills stay. In a named profile or a container, the skills you added and your own texts for the agents are erased too.',
+      ro: 'Șterge conversațiile, memoria, notițele și copiile din folderul de date. Setările, cheile și abilitățile rămân. Într-un profil cu nume sau într-un container se șterg și abilitățile adăugate de tine și textele tale pentru agenți.' },
     back: { en: 'One copy is made first, in a folder beside the data folder. The next forget replaces it.',
       ro: 'Se face întâi o copie, într-un folder de lângă cel de date. Următoarea uitare o înlocuiește.' },
   },

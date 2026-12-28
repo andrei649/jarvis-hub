@@ -258,15 +258,16 @@ def lock_beside(root: Path, name: str) -> Path:
 
     A root right under a folder of the system has no neighbour that the hub's account may make: the
     volume of a container (``/data``), or ``/var/lib/jarvis-hub`` of the shipped unit. The lock is in
-    ``.locks`` of the root then. The choice depends only on what this account may write, so two
-    processes of it on one data root always come to the same file."""
-    beside = root.parent / f".{root.name}-{name}"
+    ``.locks`` of the root then, and stays there: a command in a terminal may be able to write where
+    the sandbox of the service does not let the hub, and both have to come to the same file."""
+    beside, inside = root.parent / f".{root.name}-{name}", root / LOCKS_DIR
+    if os.access(inside / name, os.R_OK | os.W_OK):
+        return inside / name
     parent = root.parent
     while not parent.exists() and parent != parent.parent:
         parent = parent.parent
     if os.access(beside, os.R_OK | os.W_OK) or os.access(parent, os.W_OK):
         return beside
-    inside = root / LOCKS_DIR
     inside.mkdir(mode=0o700, parents=True, exist_ok=True)
     return inside / name
 

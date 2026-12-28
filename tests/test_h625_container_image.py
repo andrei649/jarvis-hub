@@ -269,6 +269,58 @@ def test_your_own_skills_and_texts_are_in_the_backup_of_a_container(tmp_path, mo
     assert not list(new.rglob("backup.cipher.key"))                   # the key is never in what it opens
 
 
+def _container(data, monkeypatch):
+    for name in ("JARVIS_HOME", "JARVIS_USER_HOME", "HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(data))
+    for name in ("JARVIS_KEY_DIR", "JARVIS_BACKUP_KEY", "JARVIS_SECRET_KEY", "JARVIS_AUDIT_KEY", "JARVIS_PROFILE"):
+        monkeypatch.setenv(name, "")
+
+
+def _signed(data):
+    from agents.core.security.anchor import IntentLog
+
+    return IntentLog(data / "security" / "intent_log.json")
+
+
+def test_the_audit_log_still_verifies_after_a_forget_in_a_container(tmp_path, monkeypatch):
+    """The key directory is in the volume there. The logs stay after a forget, so what signs them has to stay too."""
+    from agents.core import data_purge
+    from agents.core.workspace import audit
+
+    data = tmp_path / "data"
+    _container(data, monkeypatch)
+    _signed(data).record("owner", "started", "a test")
+    audit.key_path().write_text("the key of the company's trail", encoding="utf-8")
+    kept = next(row for row in data_purge.preview(str(data))["kept"] if row["name"] == ".config")
+    assert kept["files"] == 2                                          # what the page says before the button is pressed
+    report = data_purge.purge_data(source_root=str(data), backup_first=False)
+    assert report["ok"] and _signed(data).verify()["ok"]                # a new process, as after a restart
+    assert audit.key_path().read_text(encoding="utf-8") == "the key of the company's trail"
+
+
+@pytest.mark.parametrize("carried", [False, True], ids=["archive of this version", "archive that carries the key"])
+def test_a_backup_of_another_container_does_not_break_the_audit_log_of_this_one(tmp_path, monkeypatch, carried):
+    """A restore keeps this computer's log, so it keeps the key of that log. No backup carries one."""
+    from agents.core import archive_safe, backup
+
+    other, data = tmp_path / "other", tmp_path / "data"
+    _container(other, monkeypatch)
+    _signed(other).record("owner", "started", "there")
+    if carried:
+        monkeypatch.setattr(backup, "_archivable_files", lambda src, setting=None: archive_safe.collect_regular_files(src))
+    archive = backup.create_backup(out_dir=str(tmp_path / "saved"))["archive"]
+    names: set = set()
+    backup.verify_backup(archive, names=names)
+    assert ((".config", "jarvis", "intent_log.key") in names) is carried
+    key = (other / ".config/jarvis/backup.cipher.key").read_bytes()
+
+    _container(data, monkeypatch)
+    _signed(data).record("owner", "started", "here")
+    (data / ".config/jarvis/backup.cipher.key").write_bytes(key)        # copied over, as docs/CONTAINER.md says
+    assert backup.restore_backup(archive, str(data), force=True)["ok"]
+    assert _signed(data).verify() == {"ok": True, "bad_seq": None, "n": 1}
+
+
 @pytest.fixture
 def volume(tmp_path, monkeypatch):
     """A data root whose neighbours this account may not write, as ``/data`` right under ``/``."""
@@ -316,6 +368,16 @@ def test_a_data_folder_with_room_beside_it_keeps_its_lock_where_it_was(tmp_path)
     assert paths.lock_beside(tmp_path / "data", "artifacts.lock") == tmp_path / ".data-artifacts.lock"
     assert paths.lock_beside(tmp_path / "not" / "there" / "data", "x") == tmp_path / "not" / "there" / ".data-x"
     assert not (tmp_path / "data").exists()
+
+
+def test_a_process_with_room_beside_the_data_takes_the_lock_of_one_without(volume, monkeypatch):
+    """A hub that its service manager keeps out of the neighbour folder, and a command in a terminal that may write there."""
+    from agents.core import paths
+
+    held = paths.lock_beside(volume, "artifacts.lock")
+    held.touch()
+    monkeypatch.setattr(os, "access", lambda *_a, **_k: True)
+    assert paths.lock_beside(volume, "artifacts.lock") == held
 
 
 def test_an_update_asked_for_in_a_container_is_refused_with_the_way_that_works(tmp_path, monkeypatch):

@@ -110,8 +110,13 @@ docker compose cp nerva:/data/backups/. ../nerva-saved
 docker compose cp nerva:/data/.config/jarvis/backup.cipher.key ../nerva-saved/
 ```
 
-**Restore while Nerva runs.** The first command makes a card, the second accepts it (or accept it in the app). Within
-about a minute Nerva restarts itself in the same container, with the state of the backup:
+The keys that sign the logs are not in a backup either. If you use the [Workspace](business/PILOT_GUIDE.md), copy
+`workspace_audit.key` from the same folder as well, and put it back with the other two: without it a restored Workspace
+accepts no changes on another computer.
+
+**Restore while Nerva runs.** The first command makes a card and says its number, the second accepts it: put that number
+in place of the 1, or accept it in the app. Within about a minute Nerva restarts itself in the same container, with the
+state of the backup:
 
 ```bash
 docker compose exec nerva nerva backup restore ARCHIVE
@@ -211,6 +216,8 @@ before Nerva starts.
 
 - It has no microphone and no loudspeaker of this computer. Voice in the browser page works.
 - It does not see your screen, your programs or your files. A folder it may read has to be named under `volumes:`.
+- **forget me…** also erases the skills you added and your own texts for the agents, because they are in the volume.
+  Settings and keys stay.
 - The one copy that **forget me…** makes in case it was a mistake lies in the container, not in the volume: it is gone
   after the next `docker compose down` or update.
 - It has no Docker of its own, so scripts, catalogue skills and extensions that run in a sealed container do not run.

@@ -210,6 +210,7 @@ def launchd_plist(python: str, root: Path, log_dir: Path, env: dict[str, str] | 
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},
         "ThrottleInterval": 10,
+        "ExitTimeOut": 20,      # as TimeoutStopSec above; without it launchd takes a default that its manual does not promise
         "ProcessType": "Background",
         "EnvironmentVariables": {**dict(env or {}), "NERVA_SERVICE_WRAPPER": "launchd"},
         "StandardOutPath": str(log_dir / "service.out.log"),

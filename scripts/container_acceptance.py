@@ -418,6 +418,10 @@ class Run:
             need(status == 200, f"{status} {said[:500]}")
             need("jarvis-backup-" in it.shell("ls /data-forget-archives"), "no copy was made")
             need("hello from a terminal" not in it.nerva("sessions", "search", "terminal"), "the chat is still there")
+            it.compose("restart", it.service)                 # the log stays, and so does the key that signs it
+            it.ready()
+            log = json.loads(it.get("/api/security/audit/intent", {"X-User-Token": self.user})[1])
+            need(log.get("verify", {}).get("ok") and log["verify"]["n"], f"the audit log does not verify after a forget: {str(log)[:500]}")
         with self.step("removing it takes the container and, only when asked, the data"):
             it.compose("down")
             volumes = it.docker("volume", "ls", "--quiet", "--filter", f"label=com.docker.compose.project={it.name}")

@@ -262,6 +262,9 @@ def _raw_key_cipher(secret: str) -> SecretStore:
 
 _KEY_FILE = "backup.cipher.key"     # SecretStore(<key dir>/backup.cipher) → .key / .salt
 _SALT_FILE = "backup.cipher.salt"
+#: What signs the logs that a forget and a restore leave in place (``anchor.signing_key_paths`` of the
+#: intent log and of the payments', ``workspace.audit.KEY_FILE``). They lie in the key directory too.
+_SIGNING_KEYS = ("intent_log.key", "payments_intent.key", "workspace_audit.key")
 _SERVICE_ENV = ("put the key the archive was made with in the hub's .env, which `nerva config env-path` "
                 "names, or run with the service's environment: nerva-run, PILOT_GUIDE §2")
 
@@ -444,9 +447,11 @@ def _is_backup_key_file(path: Path) -> bool:
     return path.name in (_KEY_FILE, _SALT_FILE)
 
 
-def is_the_backup_key(path: Path) -> bool:
-    """*path* is the generated key or salt in the key directory in use, not a file that is only called so."""
-    return _is_backup_key_file(path) and not path.is_symlink() and path.parent.resolve() == _key_dir().resolve()
+def is_a_key_in_use(path: Path) -> bool:
+    """*path* is a key that the hub made in the key directory in use, for its backups or to sign its
+    logs, not a file that is only called so."""
+    return ((_is_backup_key_file(path) or path.name in _SIGNING_KEYS)
+            and not path.is_symlink() and path.parent.resolve() == _key_dir().resolve())
 
 
 # An archive up to one chunk is a single cipher token, the format every release reads. A
@@ -978,8 +983,9 @@ def _archivable_files(src: Path, setting=None) -> tuple[list[Path], int]:
              if not _in_exec_cache(f, src, owner_root) and not _is_process_mark(f, src)
              and not _is_session_index_cache(f, src) and not _in_session_index_rebuild(f, src)]
     # H253: the key directory can be inside the data root. The generated key file opens this
-    # archive and the others, so it stays out of every one, a plain one included.
-    files = [f for f in files if not _is_backup_key_file(f)]
+    # archive and the others, so it stays out of every one, a plain one included. So do the keys
+    # that sign the logs: whoever holds an archive must not be able to write a log that verifies.
+    files = [f for f in files if not (_is_backup_key_file(f) or is_a_key_in_use(f))]
     # H694: the ESTOP sentinel is the live kill switch shared by every profile of the
     # install, not owner data. Archiving it would let a later restore reinstate a stale
     # pause for every hub; leaving it out means a restore never touches the live switch
@@ -1558,8 +1564,9 @@ def _restore_into(arc: Path, target: Path, key: Optional[str],
     stale: list[tuple[str, ...]] = []
     excluded: list[tuple[str, ...]] = []
     # An archive made before the backup key was left out may carry an old one: the live key
-    # stays, or the rollback point just made with it could not be opened.
-    live_keys = {path: path.read_bytes() for path in (_key_dir() / _KEY_FILE, _key_dir() / _SALT_FILE)
+    # stays, or the rollback point just made with it could not be opened. A signing key stays too:
+    # the logs it signed are this root's.
+    live_keys = {path: path.read_bytes() for path in (_key_dir() / name for name in (_KEY_FILE, _SALT_FILE, *_SIGNING_KEYS))
                  if path.is_file() and _is_within(path, target)}
     # An archive made before process marks were left out may carry one: the live root's
     # own mark (or its absence) is put back after the extract, never the archive's pid.
