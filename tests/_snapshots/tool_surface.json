@@ -2687,7 +2687,8 @@
         "properties": {
           "target": {
             "type": "string",
-            "maxLength": 64
+            "maxLength": 64,
+            "description": "Where it runs. Leave it out for the target the owner chose."
           },
           "command": {
             "type": "string",
@@ -2722,7 +2723,6 @@
           }
         },
         "required": [
-          "target",
           "command"
         ],
         "additionalProperties": false

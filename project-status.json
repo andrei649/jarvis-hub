@@ -199,7 +199,7 @@
       "total": 4
     }
   },
-  "latest_ci_commit": "bb4291713f4df9cce960f484750787382668831b",
+  "latest_ci_commit": "d357277070e1782cfd7b4749e03811a9176d5652",
   "open_release_gates": [
     {
       "id": "A1",
@@ -222,9 +222,9 @@
       "status": "🟡 partial (owner) 2026-12-25. The landing page can be hosted alone and its numbers are true (c51af096; `tests/test_o26_p3_6_landing_page.py`). The footage command records every take of the 60-second script but the title cards, a real approved action among them (2f3198cf), and has lines for PowerShell (a63332a1; `tests/test_hud_footage_runner.py`). Nobody has run it on a real Windows PC yet. The film is not cut and the page is not published: [the owner's steps](docs/OWNER_TASKS.md#step-film). *Earlier:* 🟡 **partial (owner, 2026-08-28)** — landing half moving; the 60s demo cut is the remaining piece. Not a 1.0 blocker (GTM, not proof)"
     }
   ],
-  "routes": 1399,
+  "routes": 1416,
   "tests": {
-    "backend": 59337,
+    "backend": 59598,
     "frontend": 7281,
     "mobile": 534
   },
