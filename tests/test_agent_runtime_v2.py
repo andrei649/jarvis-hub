@@ -1911,11 +1911,11 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
     from agents.core.skills.tools import VIEW_SCHEMA as SKILL_VIEW_SCHEMA
     from agents.core.todo_tool import DESCRIPTION as TODO_DESCRIPTION
     from agents.core.todo_tool import INPUT_SCHEMA as TODO_SCHEMA
-    from agents.core.voice.clip_tool import DESCRIPTION as CLIP_DESCRIPTION
-    from agents.core.voice.clip_tool import INPUT_SCHEMA as CLIP_SCHEMA
     from agents.core.vision_tool import CAPABILITY_ID as VISION_CAPABILITY
     from agents.core.vision_tool import DESCRIPTION as VISION_DESCRIPTION
     from agents.core.vision_tool import INPUT_SCHEMA as VISION_SCHEMA
+    from agents.core.voice.clip_tool import DESCRIPTION as CLIP_DESCRIPTION
+    from agents.core.voice.clip_tool import INPUT_SCHEMA as CLIP_SCHEMA
 
     wired_tools = orch.tool_rpc.tools()
     kanban_tools = [tool for tool in wired_tools if tool["name"].startswith("kanban_")]
