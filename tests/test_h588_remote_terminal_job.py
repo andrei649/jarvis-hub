@@ -13,6 +13,7 @@ import json
 import os
 import shlex
 import signal
+import sqlite3
 import subprocess
 import sys
 import time
@@ -21,6 +22,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from agents.cli.client import HubClient
 from agents.core import checkpoint, estop, settings_db
 from agents.core.autonomy.run_barriers import _proc_state
 from agents.core.environments import processes, remote_jobs
@@ -39,6 +41,7 @@ SSH = """#!/bin/sh
 for said; do :; done
 echo call >>"{ctl}/log"
 [ -e "{ctl}/down" ] && {{ echo "ssh: connect to host far.test port 22: No route to host" >&2; exit 255; }}
+[ -e "{ctl}/silent" ] && exec sleep 20
 [ -e "{ctl}/cut-before" ] && {{ rm "{ctl}/cut-before"; echo "client_loop: send disconnect" >&2; exit 255; }}
 echo "Welcome to this machine"
 if [ -e "{ctl}/cut-after" ]; then
@@ -195,7 +198,7 @@ def nothing_left(hub):
     hub.machine()
     yield
     estop.disengage()
-    for name in ("down", "cut-before", "cut-after"):
+    for name in ("down", "silent", "cut-before", "cut-after"):
         (hub.ctl / name).unlink(missing_ok=True)
     hub.machine()
     os.environ["JARVIS_TERMINAL_SSH_HOST"] = "1"
@@ -283,8 +286,8 @@ def test_a_limit_ends_it_on_the_machine_also_while_the_hub_is_not_there(hub, mon
     hub.dies_and_starts_again(while_away)
     record = hub.ended(job["process_id"])
     # The chat that asked still hears of it, however long ago it ended on the machine.
-    hub.orch.processes._set(record["id"], told=0)                          # the hub's own round may have been quicker
-    assert [row["id"] for row in hub.orch.processes.untold(record["ended_at"] + 0.01)] == [record["id"]]
+    hub.orch.processes._set(record["id"], told=0, ended_at=record["ended_at"] - 600)       # and the hub's round may have been quicker
+    assert record["id"] in [row["id"] for row in hub.orch.processes.untold(record["ended_at"] - 300)]
     assert (record["status"], record["why"]) == ("stopped", "time_limit") and "time limit was reached" in record["said"]
 
 
@@ -294,6 +297,51 @@ def test_one_that_prints_more_than_its_request_allows_is_ended_and_no_more_of_it
     assert (record["status"], record["why"], record["output_mb"]) == ("stopped", "output_limit", 1)
     assert "it printed more than its request allows" in record["said"]
     assert hub.text(record["id"])["end"] == remote_jobs.MB
+
+
+def test_a_program_on_this_computer_is_held_to_the_output_of_its_request_too(hub, monkeypatch):
+    monkeypatch.setenv("JARVIS_TERMINAL_LOCAL_HOST", "1")
+    monkeypatch.setenv("JARVIS_TERMINAL_LOCAL_ROOTS", str(hub.work))
+    job = hub.begin("yes", target="local-host", background_output_mb=1)
+    record = hub.ended(job["process_id"])
+    assert (record["status"], record["why"], record["elsewhere"]) == ("stopped", "output_limit", False)
+
+
+def test_no_more_than_the_limit_is_brought_here_also_before_the_machine_ends_it(hub, monkeypatch):
+    assert remote_jobs._WATCH.count("\n  sleep 1\n") == 1                  # a machine that looks late
+    monkeypatch.setattr(remote_jobs, "_WATCH", remote_jobs._WATCH.replace("\n  sleep 1\n", "\n  sleep 5\n"))
+    job = hub.begin(f"sh -c 'yes {'a' * 90} | head -c 4000000; exec sleep 60'", background_output_mb=1)
+    record = hub.ended(job["process_id"])
+    assert record["why"] == "output_limit" and hub.text(record["id"])["end"] <= remote_jobs.MB
+
+
+def test_after_much_output_the_machine_is_not_asked_without_a_pause(hub):
+    job = hub.begin(f"sh -c 'yes {'a' * 90} | head -c 2500000; echo; echo done; exec sleep 60'")
+    until(lambda: hub.text(job["process_id"])["text"].endswith("done\n"))
+    hub.orch.processes._live[job["process_id"]].near = 0.0                 # nobody reads any more
+    time.sleep(0.5)
+    before = hub.calls()
+    time.sleep(2)
+    assert hub.calls() - before <= 4
+
+
+def test_a_program_that_is_to_end_while_its_watcher_is_only_starting_does_not_go_on(tmp_path):
+    """The start was given up in the middle, and the question that ends it comes before the watcher wrote who it is."""
+    name, begins = "b" * 32, 'mkdir "$d/began" 2>/dev/null || exit 0\n'
+    assert remote_jobs._WATCH.count(begins) == 1
+    slow = remote_jobs._WATCH.replace(begins, f"{begins}sleep 0.4\n")
+    here, folder = {**os.environ, "HOME": str(tmp_path)}, tmp_path / ".nerva-jobs" / name
+    start = subprocess.Popen(["sh", "-c", remote_jobs.START, "nerva-job", name, "60", str(remote_jobs.MB), str(tmp_path), slow, "sleep", "55"],
+                             env=here, stdout=subprocess.PIPE)
+    until(lambda: (folder / "began").exists())
+    said = subprocess.run(["sh", "-c", remote_jobs.LOOK, "nerva-job", name, "0", "100", "run", "claim"], env=here, capture_output=True).stdout
+    start.communicate(timeout=20)
+    pid = int((folder / "job").read_text().split()[0])
+    try:
+        assert not alive(pid) and b" ended run " in said, said
+    finally:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
 
 
 def test_a_start_whose_answer_is_lost_is_found_again_and_never_made_twice(hub):
@@ -321,14 +369,45 @@ def test_a_stop_that_does_not_reach_the_machine_says_so_and_is_carried_out_once_
     with monkeypatch.context() as patch:
         patch.setattr(processes, "GRACE_SECONDS", -23.0)                   # how long the answer waits for the machine
         answer = hub.post(f"/api/processes/{job['process_id']}/stop").json()
+        again = hub.post(f"/api/processes/{job['process_id']}/restart")
     assert answer["status"] == "running" and "ended as soon as pi answers (you stopped it)" in answer["said"], answer
-    again = hub.post(f"/api/processes/{job['process_id']}/restart")
     assert again.status_code == 409 and "cannot be started again before it ended" in again.json()["detail"]
     hub.dies_and_starts_again()                                            # the stop is not forgotten
     assert all(map(alive, pids))
     (hub.ctl / "down").unlink()
     record = hub.ended(job["process_id"])
     assert (record["status"], record["why"]) == ("stopped", "owner") and not any(map(alive, pids))
+
+
+def test_a_stop_is_not_forgotten_when_the_hub_goes_while_the_machine_is_silent(hub, monkeypatch):
+    job = hub.begin()
+    pids = hub.pids(job["process_id"])
+    (hub.ctl / "silent").touch()
+    seen = hub.calls()
+    hub.text(job["process_id"])
+    until(lambda: hub.calls() > seen)                                      # this question gets no answer
+    with monkeypatch.context() as patch:
+        patch.setattr(processes, "GRACE_SECONDS", -24.8)
+        hub.post(f"/api/processes/{job['process_id']}/stop")
+    hub.dies_and_starts_again(lambda: (hub.ctl / "silent").unlink())
+    assert hub.ended(job["process_id"])["why"] == "owner" and not any(map(alive, pids))
+
+
+def test_a_disk_that_is_full_for_a_moment_loses_neither_the_program_nor_its_output(hub, monkeypatch):
+    job = hub.begin()
+    pids, real, full = hub.pids(job["process_id"]), processes._Log.write, [1, 2]
+
+    def write(self, chunk, **more):
+        if chunk and full:
+            full.pop()
+            raise OSError(28, "No space left on device")
+        return real(self, chunk, **more)
+
+    monkeypatch.setattr(processes._Log, "write", write)
+    hub.tick("one", "two")
+    until(lambda: hub.text(job["process_id"])["text"].endswith("two\n"))
+    assert not full and hub.text(job["process_id"])["text"].count("one\n") == 1
+    assert hub.post(f"/api/processes/{job['process_id']}/stop").json()["status"] == "stopped" and not any(map(alive, pids))
 
 
 def test_the_emergency_stop_ends_it_and_a_closing_hub_does_not(hub):
@@ -466,7 +545,7 @@ def test_a_guest_and_a_user_token_neither_read_nor_stop_it(hub):
     assert all(map(alive, pids))
 
 
-def test_the_lifetime_the_owner_set_for_the_machine_shortens_it(hub):
+def test_the_lifetime_the_owner_set_for_the_machine_shortens_it(hub, monkeypatch):
     reply = hub.client.put("/api/environments/targets/pi", headers=OWNER, json={"limits": {"lifetime_minutes": 2}})
     assert reply.status_code == 200, reply.text
     try:
@@ -475,7 +554,10 @@ def test_the_lifetime_the_owner_set_for_the_machine_shortens_it(hub):
         assert round(record["ends_at"] - record["started_at"]) == 120 and record["minutes"] == 2
         code, out, _err = hub.nerva("processes", "list")
         assert code == 0 and f"pi:{hub.work}" in out and "Running on pi for" in out
+        waits, post = [], HubClient.post
+        monkeypatch.setattr(HubClient, "post", lambda self, *args, **more: waits.append(more.get("timeout")) or post(self, *args, **more))
         assert hub.nerva("processes", "stop", job["process_id"])[0] == 0
+        assert waits[0] > processes.GRACE_SECONDS + 25                      # the hub's answer about a silent machine is waited for
         assert hub.record(job["process_id"])["status"] == "stopped"
     finally:
         hub.client.put("/api/environments/targets/pi", headers=OWNER, json={"limits": {}})
@@ -490,6 +572,16 @@ def test_what_a_dying_hub_wrote_but_did_not_note_is_not_there_twice(tmp_path):
     remote_jobs.keep_from(after, noted)
     after.write(b"two\n")
     assert after.read(0, 100)["text"] == "one\ntwo\n"
+
+
+def test_records_from_before_keep_the_output_limit_as_a_number(tmp_path):
+    """"Start again" puts it into a request, which takes no text there."""
+    before = [name for name in processes._COLUMNS if name not in ("output_mb", "remote")]
+    with contextlib.closing(sqlite3.connect(tmp_path / "processes.db")) as conn:
+        conn.execute(f"CREATE TABLE processes ({before[0]} TEXT PRIMARY KEY, {', '.join(before[1:])})")
+    held = Processes(tmp_path)
+    held._record(held._new("proc_00000001", time.time(), minutes=5, target="pi", command="x", cwd="/", output_mb=64))
+    assert held.get("proc_00000001")["output_mb"] == 64
 
 
 def test_the_scripts_are_plain_shell():

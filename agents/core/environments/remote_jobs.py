@@ -187,6 +187,8 @@ if [ ! -d "$d/began" ]; then
     say absent - - 0 0 0 0; exit 0
   fi
 fi
+# It may be starting at this moment, and must not begin after it was said to be gone.
+[ -e "$d/watch" ] || [ -s "$d/end" ] || { pause; pause; pause; }
 state=running
 look() {
   alive=no
@@ -388,8 +390,23 @@ def keep_from(log: Any, state: Mapping) -> None:
 
 
 async def follow(held: Any, live: Away, row: dict[str, Any]) -> None:
-    """Until it ended and all it printed is here: what it prints, a stop, the stop switch, its limit. When the hub
-    stops, this stops and the program goes on."""
+    """Until it ended and all it printed is here. When the hub stops, this stops and the program goes on. A fault of
+    this computer (a full disk, a store that is locked) ends neither: it goes on from the place it last kept."""
+    pause = NEAR
+    while True:
+        try:
+            live.log._pending = b""
+            await asyncio.to_thread(keep_from, live.log, live.state)
+            return await _follow(held, live, row)
+        except Exception:
+            logger.warning("background program %s could not be followed for a moment", live.id, exc_info=True)
+        live.wake.clear()
+        await _rest(held, live, pause)
+        pause = min(FAR, pause * 2)
+
+
+async def _follow(held: Any, live: Away, row: dict[str, Any]) -> None:
+    """What it prints, a stop, the stop switch, its limit."""
     state, at, pause = live.state, live.state["read"], NEAR
     while True:
         why = "" if live.asked else await asyncio.to_thread(held._why, row)
@@ -407,10 +424,11 @@ async def follow(held: Any, live: Away, row: dict[str, Any]) -> None:
             if held._clock() > max(row["ends_at"], state["since"]) + GIVE_UP_SECONDS:
                 await _settle(held, live, row, "lost", "not_heard", None, held._clock())
                 return
-            pause = min(FAR * 2, pause * 2)
+            pause = min(FAR * 2, max(NEAR, pause * 2))
         else:
             changed = state["since"] is not None or not state["began"]
             state.update(since=None, code="", problem="", left=found["left"], began=True)
+            found["output"] = found["output"][:max(0, state["most"] - at)]       # the machine looks once a second
             if found["output"]:
                 at += len(found["output"])
                 await asyncio.to_thread(live.log.write, found["output"])
@@ -422,7 +440,7 @@ async def follow(held: Any, live: Away, row: dict[str, Any]) -> None:
             if found["state"] != "running" and (at >= found["size"] or not found["output"]):
                 await _over(held, live, row, found)
                 return
-            pause = 0 if len(found["output"]) == LOOK_BYTES else min(FAR, pause * 1.5)
+            pause = 0 if len(found["output"]) == LOOK_BYTES else min(FAR, max(NEAR, pause * 1.5))
         live.looked.set()
         live.looked = asyncio.Event()
         if live.near > time.monotonic():
@@ -455,10 +473,7 @@ def note(held: Any, live: Away) -> None:
 
 
 async def _settle(held: Any, live: Away, row: dict[str, Any], *how: Any) -> None:
-    try:
-        await asyncio.to_thread(held._settle_away, live, row, *how)
-    except Exception:
-        logger.warning("the end of background program %s could not be recorded", live.id, exc_info=True)
+    await asyncio.to_thread(held._settle_away, live, row, *how)
     held._over_elsewhere(live, row)
 
 
@@ -470,8 +485,8 @@ async def _over(held: Any, live: Away, row: dict[str, Any], found: Mapping[str, 
     await _settle(held, live, row, status, {"never": "never_began", "gone": "watch_gone"}.get(why, why), found["code"], ended)
     try:
         await live.job.clear()
-    except Unreachable:
-        logger.info("the folder of background program %s is left on its machine; a later start there removes it", live.id)
+    except Exception as exc:                          # it ended and that is recorded, whatever becomes of its folder
+        logger.info("the folder of background program %s is left on its machine (%s); a later start there removes it", live.id, exc)
 
 
 __all__ = ["Away", "GIVE_UP_SECONDS", "Job", "MAX_OUTPUT_MB", "OUTPUT_MB", "StartRefused", "Unreachable", "follow",

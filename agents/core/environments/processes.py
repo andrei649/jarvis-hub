@@ -328,7 +328,7 @@ class Processes:
                                   ("processes", "output_mb"), ("processes", "remote")):
                 with one_writer(conn):
                     if column not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
-                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
+                        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")       # no type, as above: a number stays one
             self._ready = True
         return conn
 
@@ -528,6 +528,10 @@ class Processes:
                              "knows whether it began, and does not start it a second time.")
         return {**shown, "began": state["began"]}
 
+    def _to_end(self, ident: str, why: str) -> None:
+        with contextlib.closing(self._connect()) as conn:
+            conn.execute("UPDATE processes SET remote=json_set(remote,'$.asked',?) WHERE id=? AND status='running'", (why, ident))
+
     def _forget(self, ident: str) -> None:
         with contextlib.closing(self._connect()) as conn:
             conn.execute("DELETE FROM processes WHERE id=?", (ident,))
@@ -711,6 +715,9 @@ class Processes:
         if live is not None:
             live.asked = live.asked or by
             live.wake.set()
+            if live.proc is None:                      # noted now: the hub may go before the machine answers
+                with contextlib.suppress(sqlite3.Error, OSError):         # then its follower notes it
+                    await asyncio.to_thread(self._to_end, live.id, live.asked)
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(GRACE_SECONDS + (15 if live.proc is not None else 25)):
                     await live.ended.wait()

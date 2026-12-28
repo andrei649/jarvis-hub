@@ -79,7 +79,7 @@ def run(ns: argparse.Namespace, ctx) -> int:
             ctx.dump(client.get(f"{BASE}/{ident}/output"))
             return 0
         return _output(ctx, client, ident, follow=ns.follow)
-    reply = client.post(f"{BASE}/{ident}/{action}", {})
+    reply = client.post(f"{BASE}/{ident}/{action}", {}, timeout=60)      # the hub waits half a minute for a machine elsewhere
     ctx.say(_line(reply.get("said")))
     return 0
 

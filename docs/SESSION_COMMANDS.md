@@ -881,7 +881,8 @@ end with the hub and does not need the connection:
   stop asked for then is carried out once it answers, also by a hub that was started again. Once the time
   limit is over and the machine has not answered for a day, the hub stops asking and says that the end is not known;
 - a start whose answer was lost is looked for, not repeated;
-- on Linux it is ended with everything it started, also what moved itself into a session of its own. On another system such
+- on Linux it is ended with everything it started, also what moved itself into a session of its own, unless that also
+  began with an empty environment (`env -i setsid …`). On another system such
   a part is not found once the program that started it has ended, and nothing ends what runs as another user (`sudo`);
   the list says when something could not be ended;
 - the machine needs a POSIX shell, `setsid` or `perl`, and an account with a home folder. The output waits there in
