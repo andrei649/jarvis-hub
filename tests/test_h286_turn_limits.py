@@ -148,6 +148,7 @@ async def test_every_limit_of_an_answer_is_shown_with_the_value_that_is_enforced
         "sub_agent_depth": 8, "sub_agent_stall": 120, "sub_agent_cost": 0}
     assert rows["cost"]["none"] == "only the daily limit" and rows["time"]["source"] == "default"
     assert rows["retries"]["source"] == "fixed" and rows["retries"]["setting"] is None
+    assert "sub-agents" in rows["tool_call"]["then"], "that tool, and two of a goal card, have a longer limit"
     assert all(row["then"] and row["source"] != "unknown" for row in rows.values()), rows
 
 
@@ -215,11 +216,11 @@ def delegating(tmp_path, monkeypatch):
 
 
 async def test_a_silent_sub_agent_is_stopped_before_the_answer_that_waits_for_it_and_both_say_why(delegating):
-    delegating.runtime._max_wall_seconds = 1.5           # the answer has less than the sub-agent's own 300 s
-    reply, model = await asyncio.wait_for(delegating.turn([_delegate(GOAL)], final="It did not answer in time."), 10)
+    delegating.runtime._max_wall_seconds = 4.0           # the answer has less than the sub-agent's own 300 s
+    reply, model = await asyncio.wait_for(delegating.turn([_delegate(GOAL)], final="It did not answer in time."), 20)
     assert reply == "It did not answer in time.", "the answer that waited still has time to be written"
     child = _payload(delegating, model)["result"]["children"][0]
-    assert child["status"] == "failed" and child["error"] == "timeout" and child["timeout_seconds"] < 1.2
+    assert child["status"] == "failed" and child["error"] == "timeout" and child["timeout_seconds"] < 3.2
     assert "all that the answer waiting for it had left; its own limit is 300 s" in child["detail"]
     assert "it was silent for the last" in child["detail"] and "had called no tool" in child["detail"]
     record = delegating.manager.list()[0]

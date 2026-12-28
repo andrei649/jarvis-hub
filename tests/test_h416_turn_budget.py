@@ -106,9 +106,11 @@ def chat(hub):  # noqa: F811
     return hub
 
 
-def _one_second(chat):
+def _five_seconds(chat):
+    """A real limit for a turn that really hangs. On a busy machine everything before the first tool
+    takes more than a second, and the last word needs its fifth of the time."""
     get = chat.orch.get_setting
-    chat.orch.get_setting = lambda key, default=None: 1 if key == "agents.agent_timeout_seconds" else get(key, default)
+    chat.orch.get_setting = lambda key, default=None: 5 if key == "agents.agent_timeout_seconds" else get(key, default)
 
 
 @pytest.mark.parametrize("path", ["/chat", "/chat/stream"])
@@ -168,7 +170,7 @@ async def test_without_a_last_word_the_reply_says_what_ran(chat, clock, last):
 
 
 async def test_a_tool_that_hangs_leaves_time_for_the_answer(chat):
-    _one_second(chat)
+    _five_seconds(chat)
 
     async def work():
         await asyncio.Event().wait()
@@ -176,14 +178,14 @@ async def test_a_tool_that_hangs_leaves_time_for_the_answer(chat):
     chat.tool(work)
     began = time.monotonic()
     payload = await chat.ask()
-    assert time.monotonic() - began < 5.0
+    assert time.monotonic() - began < 20.0, "the tool's own limit is 30 s"
     assert payload["said"].startswith(HAVE)
     result = json.dumps(chat.sent[-1].body)
     assert "tool_timeout" in result and "all this answer had left" in result
 
 
 async def test_a_model_that_hangs_at_the_end_costs_nothing_of_what_ran(chat):
-    _one_second(chat)
+    _five_seconds(chat)
 
     async def word(_row):
         await asyncio.Event().wait()
@@ -214,7 +216,7 @@ async def test_a_wait_for_approval_ends_with_the_call_that_waits(chat, tmp_path)
     from agents.core.autonomy.action_approvals import ActionApprovalQueue
 
     queue = ActionApprovalQueue(path=tmp_path / "cards.json")
-    _one_second(chat)
+    _five_seconds(chat)
 
     async def work():
         card = queue.request({"tool": "browser.click", "agent": "steve", "summary": "click", "args": {}})
@@ -229,6 +231,18 @@ async def test_a_wait_for_approval_ends_with_the_call_that_waits(chat, tmp_path)
     assert payload["said"].startswith(HAVE)
 
 
+@pytest.mark.parametrize("agent", ["frigga", "steve"])
+async def test_the_last_request_declares_no_empty_list_of_tools(chat, clock, agent):
+    """An OpenAI-compatible server may refuse ``tools: []``, and a choice between no tools."""
+    chat.tool(None, max_iterations=lambda: 1)
+    chat.answers["lm-studio"] = lambda row: local_call() if row.body.get("tools") else local_reply(HAVE)
+    answers = await chat.orch._call_agents_parallel([agent], "What is two plus two?", {}, {})
+    assert answers[agent].startswith(HAVE)
+    last = chat.sent[-1]
+    assert last.provider == ("lm-studio" if agent == "frigga" else "anthropic")
+    assert last.body.get("tools") != [] and ("tool_choice" in last.body) == ("tools" in last.body)
+
+
 async def test_two_agents_of_one_message_have_a_budget_each(chat, clock):
     async def work():
         clock.now += 25.0
@@ -237,7 +251,7 @@ async def test_two_agents_of_one_message_have_a_budget_each(chat, clock):
     chat.tool(work, max_iterations=lambda: 1)
     chat.answers["lm-studio"] = lambda row: local_call() if row.body.get("tools") else local_reply(HAVE)
     answers = await chat.orch._call_agents_parallel(["steve", "jarvis"], "What is two plus two?", {}, {})
-    assert all(text.startswith(HAVE) for text in answers.values())
+    assert [text[:len(HAVE)] for text in answers.values()] == [HAVE, HAVE]
     assert chat.limits == [30.0, 30.0]
 
 

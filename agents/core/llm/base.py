@@ -1032,9 +1032,10 @@ class LMStudioBackend(LLMBackend):
             "temperature": temperature,
             "stream": False,
             **self._effort(model),
-            "tools": [tool.as_openai() for tool in tools],
-            "tool_choice": "auto",
         }
+        if tools:       # H416: the last request of a stopped loop has none, and an empty list is refused by some
+            payload["tools"] = [tool.as_openai() for tool in tools]
+            payload["tool_choice"] = "auto"
         if not is_auto_max_tokens(max_tokens):
             payload["max_tokens"] = max_tokens
         try:

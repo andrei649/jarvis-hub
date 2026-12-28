@@ -9009,7 +9009,7 @@
 "The model is asked once more, without tools, for its last word.": "Modelul mai este întrebat o dată, fără unelte, pentru ultimul cuvânt.",
 "It is told once what is left.": "I se spune o dată cât a mai rămas.",
 "A tool call that would need more is stopped sooner.": "Un apel de unealtă care ar cere mai mult este oprit mai devreme.",
-"The call is stopped and the model is told. A wait for your approval does not count.": "Apelul este oprit și modelul află. Așteptarea aprobării tale nu se numără.",
+"The call is stopped and the model is told. A wait for your approval does not count. Starting sub-agents and handing in a goal card have longer limits of their own.": "Apelul este oprit și modelul află. Așteptarea aprobării tale nu se numără. Pornirea subagenților și predarea unui card de obiectiv au limite proprii, mai lungi.",
 "The answer ends there.": "Răspunsul se încheie acolo.",
 "A request that does not fit is not sent; the answer says so and which tools ran.": "O cerere care nu încape nu este trimisă; răspunsul spune asta și ce unelte au rulat.",
 "The answer ends with the provider's error.": "Răspunsul se încheie cu eroarea furnizorului.",

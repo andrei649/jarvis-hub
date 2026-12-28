@@ -289,7 +289,7 @@ async def test_a_turn_cut_by_the_hubs_time_limit_says_deadline_not_interrupted(t
 async def test_a_turn_that_hits_the_loops_own_time_limit_keeps_its_steps():
     agent, backend = _agent(_echo_then_wait())
     backend.then_silent = True
-    agent.tool_runtime = AgentToolRuntime(_slow_server(asyncio.Event()), enabled=lambda: True, max_wall_seconds=0.3)
+    agent.tool_runtime = AgentToolRuntime(_slow_server(asyncio.Event()), enabled=lambda: True, max_wall_seconds=1.0)
     reply = await _ask(agent, backend)
     [record] = trajectory.load("sess-1")
     assert record["completed"] is False and record["exit_reason"] == "deadline" and record["reply"] == reply

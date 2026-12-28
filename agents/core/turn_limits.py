@@ -94,7 +94,8 @@ def effective_limits(orch: Any) -> list[dict]:
              lambda: round(min(RESERVE_SHARE * orch._agent_call_timeout()[0], RESERVE_MAX_SECONDS), 1),
              then="A tool call that would need more is stopped sooner.")
     rows.add("tool_call", ANSWER, "Time for one tool call", "seconds", lambda: runtime._tool_timeout_seconds,
-             then="The call is stopped and the model is told. A wait for your approval does not count.")
+             then="The call is stopped and the model is told. A wait for your approval does not count. "
+                  "Starting sub-agents and handing in a goal card have longer limits of their own.")
     rows.add("tool_calls", ANSWER, "Calls of one tool in one answer", "calls", lambda: runtime._per_tool_cap(),
              setting="llm.tool_loop_per_tool_cap", zero="no limit", then="The answer ends there.")
     rows.add("web_searches", ANSWER, "Web searches in one answer", "calls", lambda: runtime._turn_ceiling("web_search"),
