@@ -24,7 +24,9 @@ SOFTWARE.
 
 from __future__ import annotations
 
+import asyncio
 import re
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -132,6 +134,126 @@ def prepare_steering_rows(agent_id: str) -> SteeringBatch:
         # H379, H066: said beside the conversation, and not stored in it.
         note_other_source("steer")
     return SteeringBatch(rows, delivery, items)
+
+
+# ── H236: a redirect ends the request in flight, not the answer ──────────────
+
+def cut_off(words: str) -> str:
+    """The beginning of an answer that was redirected, as the model reads it again."""
+    return f"{words}\n\n[You had written this much when the user stopped you with the message below.]"
+
+
+class Redirected(Exception):
+    """The person redirected the answer while the model wrote it. This request is over; the answer goes on
+    with their message, and with everything the tools did before."""
+
+
+class _Request:
+    """One model request that a redirect may end. It cancels the task that waits for it, as a Stop does, and
+    takes that cancel back when it arrives, so a Stop, a time limit or a lost caller still end the turn."""
+
+    def __init__(self) -> None:
+        self.task = asyncio.current_task()
+        self.before = self.task.cancelling()
+        self.asked = False
+        self.handing, self.ends = 0, False           # words on their way to the reader; end after them
+
+    def end(self) -> bool:
+        if self.asked or self.ends or self.task.done() or self.task.cancelling() > self.before:
+            return False                             # it ends already, by this or by somebody else
+        try:
+            if asyncio.get_running_loop() is not self.task.get_loop():
+                return False                         # only its own loop may end it: the message is read later
+        except RuntimeError:
+            return False
+        if self.handing:
+            self.ends = True
+            return True
+        self.asked = True
+        self.task.cancel()
+        return True
+
+    def take_back(self) -> bool:
+        """Withdraw this cancel; whether it was the only one."""
+        if self.ends:                                # never asked of the task: handing_over raised it
+            self.ends = False
+            return self.task.cancelling() <= self.before
+        if not self.asked:
+            return False
+        self.asked = False
+        return self.task.uncancel() <= self.before
+
+
+_in_flight: ContextVar[_Request | None] = ContextVar("nerva_redirectable_request", default=None)
+
+
+@contextmanager
+def handing_over() -> Iterator[None]:
+    """Around words on their way to the reader: a redirect ends the request after them, so none of them is lost
+    between the model and the screen."""
+    request = _in_flight.get()
+    if request is None:
+        yield
+        return
+    request.handing += 1
+    try:
+        yield
+    finally:
+        request.handing -= 1
+    if request.ends and not request.handing:
+        raise asyncio.CancelledError
+
+
+def _requests_made() -> int | None:
+    from .turn_usage import current_turn_usage
+
+    usage = current_turn_usage()
+    return None if usage is None else usage.snapshot()["api_calls"]
+
+
+async def _count_cut(agent_id: str) -> None:
+    """A request that was sent and cut, by a redirect or a Stop, was not free and nobody has its figures. The
+    conversation's use names it as one call without figures (``unmeasured_calls``)."""
+    from . import cost_tracker
+    from .llm.request_context import current_session
+
+    await asyncio.to_thread(cost_tracker.record_unmeasured, agent_id or "jarvis",
+                            session_id=current_session() or "default", purpose="turn")
+
+
+async def redirectable(agent_id: str, send: Callable[[], Awaitable[Any]], staged: SteeringBatch) -> Any:
+    """``await send()``, one request to a model, which :func:`redirect` may end: then :class:`Redirected`. It is
+    not even sent when a redirect came after *staged*, what the request says, was put together."""
+    if not steering_available(agent_id):
+        return await send()
+    channel = _delivery.get().channel
+    if any(row is channel.redirecting for row in list(channel._pending)[len(getattr(staged, "items", None) or ()):]):
+        raise Redirected
+    requests, request = channel.requests, _Request()
+    requests.add(request)
+    token = _in_flight.set(request)
+    made = _requests_made()
+    try:
+        return await send()
+    except asyncio.CancelledError:
+        redirected = request.take_back()
+        if made is None or _requests_made() != made:
+            await _count_cut(agent_id)
+        if redirected:
+            raise Redirected from None
+        raise
+    finally:
+        _in_flight.reset(token)
+        requests.discard(request)
+        request.take_back()                          # a request that ended all the same while it was being cut
+
+
+def redirect(channel: SteerChannel) -> bool:
+    """End the model requests in flight on *channel* for the message that was put there last; the next ones carry
+    it. False when none is in flight: a tool that runs is left to finish, and the message is read right after it."""
+    channel.redirecting = channel._pending[-1] if channel._pending else None
+    ended = [request.end() for request in tuple(channel.requests)]        # each of them, not only the first
+    return any(ended)
 
 
 def take_steering_rows(agent_id: str) -> list[dict]:

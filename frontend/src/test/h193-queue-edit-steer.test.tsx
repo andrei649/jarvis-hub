@@ -186,3 +186,13 @@ it('offers Hold only for plain text that can wait', async () => {
   type('nothing runs now');
   expect(document.querySelector('[data-composer-hold]')).toBeNull();
 }, 20_000);
+
+it('redirects the answer that is being written: the same turn goes on with the words, at once (H236)', async () => {
+  await running();
+  type('answer in yen');
+  press('data-composer-redirect');
+  await waitFor(() => expect(hub.posts).toEqual([['/chat/steer', { message: 'answer in yen', turn_id: streams[0].turn, session_id: 'chat', now: true }]]));
+  await screen.findByText('[Redirect] answer in yen');
+  expect(streams).toHaveLength(1);                       // no second turn, and this one goes on
+  expect(document.querySelector('[data-working]')).toBeTruthy();
+}, 20_000);

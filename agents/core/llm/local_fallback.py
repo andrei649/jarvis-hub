@@ -864,9 +864,11 @@ def model_order(agent, backend, model, *, prompt=None, full_prompt=None, dispatc
 
 
 async def plain_text(agent, backend, model, stage_prompt, system, max_tokens, temperature,
-                     primary, on_token, compaction, deadline, order, nothing=None):
+                     primary, on_token, compaction, deadline, order, nothing=None, going_on=None):
     """One text answer. *nothing* (H392) is told of each reply: ``said(reply)`` whether it has
-    words or is final, ``again(backend, model)`` whether the same model is asked once more."""
+    words or is final, ``again(backend, model)`` whether the same model is asked once more.
+    *going_on* (H236) makes one request and makes it again when the person redirected the answer;
+    *primary* does that itself."""
     if order is None:
         while True:
             reply = await primary(on_token)
@@ -874,13 +876,13 @@ async def plain_text(agent, backend, model, stage_prompt, system, max_tokens, te
                 return reply
     try:
         return await _text_in_order(agent, stage_prompt, system, max_tokens, temperature,
-                                    primary, on_token, compaction, deadline, order, nothing)
+                                    primary, on_token, compaction, deadline, order, nothing, going_on)
     finally:
         await order.aclose()
 
 
 async def _text_in_order(agent, stage_prompt, system, max_tokens, temperature,
-                         primary, on_token, compaction, deadline, order, nothing=None):
+                         primary, on_token, compaction, deadline, order, nothing=None, going_on=None):
     loop = asyncio.get_running_loop()
     emitted = False
     held = []
@@ -945,7 +947,7 @@ async def _text_in_order(agent, stage_prompt, system, max_tokens, temperature,
                 timer = asyncio.timeout_at(deadline)
                 try:
                     async with timer:
-                        reply = await alternate()
+                        reply = await (alternate() if going_on is None else going_on(alternate))
                 except TimeoutError as exc:
                     if not timer.expired():
                         raise

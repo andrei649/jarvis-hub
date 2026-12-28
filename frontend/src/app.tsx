@@ -2098,7 +2098,7 @@ function App({ floating = false }: {
     </AppearanceProvider>
   );
 
-  const steerTurn = useCallback(async (text: string, stillInComposer: () => boolean): Promise<boolean> => {
+  const steerTurn = useCallback(async (text: string, stillInComposer: () => boolean, now = false): Promise<boolean> => {
     const trimmed = text.trim();
     if (demo || !trimmed || turnBusy.current || textTurns.current.size === 0) return false;
     const entries = Array.from(textTurns.current.values()).filter(turn=>!turn.stopping);
@@ -2113,7 +2113,7 @@ function App({ floating = false }: {
     try {
       const response = await apiFetchOnce('/chat/steer', {
         method: 'POST', admin: activeTurn.admin,
-        body: { message: trimmed, turn_id: activeTurn.wireTurnId, ...(turn.session ? { session_id: turn.session } : {}) },
+        body: { message: trimmed, turn_id: activeTurn.wireTurnId, ...(turn.session ? { session_id: turn.session } : {}), ...(now ? { now: true } : {}) },
       });
       const res = await response.json();
       if (!turn.samePrincipal()) return false;
@@ -2131,7 +2131,7 @@ function App({ floating = false }: {
       }));
       if (sessionId.current === turn.session && sessionInstance.current === turn.instance) setMessages((m) => [...m, {
         role: 'user',
-        text: `[Steer] ${trimmed}`,
+        text: now ? `[Redirect] ${trimmed}` : `[Steer] ${trimmed}`,
         ts: fmtTimeShort(new Date()),
       }]);
       return true;

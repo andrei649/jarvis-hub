@@ -5,7 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 STAMP_ACTIONS = {"pin": ("pinned", True), "unpin": ("pinned", False),
-                 "archive": ("archived", True), "unarchive": ("archived", False)}
+                 "archive": ("archived", True), "unarchive": ("archived", False), "close": ("archived", True)}
+#: What a close can end, as the hub names it.
+ENDED = ("recurring", "answers", "tasks", "sub_agents", "programs", "code_sessions")
 
 
 def organization_title(raw: object) -> str:
@@ -32,4 +34,9 @@ def organization_receipt(raw: Any, session_id: str, action: str, title: str | No
     field, value = STAMP_ACTIONS[action]
     if raw.get(field) is not value:
         raise ValueError("Unconfirmed session organization response")
+    if action == "close":
+        ended = raw.get("ended")
+        if not isinstance(ended, dict) or any(type(count) is not int for count in ended.values()):
+            raise ValueError("Unconfirmed session organization response")
+        receipt["ended"] = {what: ended[what] for what in ENDED if ended.get(what)}
     return {**receipt, field: value}

@@ -1879,13 +1879,14 @@ class Repl:
             self.say("(--model and --provider of this terminal no longer apply)")
 
     # turns ------------------------------------------------------------------
-    def steer_inflight(self, message: str) -> bool:
-        """H395: deliver mid-turn guidance to the running CLI turn via POST /chat/steer."""
+    def steer_inflight(self, message: str, *, now: bool = False) -> bool:
+        """H395: deliver mid-turn guidance to the running CLI turn via POST /chat/steer. H236: with *now*
+        (``/redirect``) the model stops writing and the same answer goes on with the message at once."""
         from .client import HubError
 
         cleaned = message.strip()
         if not cleaned:
-            self.say("usage: /steer <instruction>")
+            self.say("usage: /redirect <message>" if now else "usage: /steer <instruction>")
             return True
         with self._lock:
             turn = dict(self.inflight) if self.inflight else None
@@ -1899,6 +1900,8 @@ class Repl:
             self.say("this turn cannot be steered yet (the hub has not named its conversation)")
             return True
         body["message"] = cleaned
+        if now:
+            body["now"] = True
         try:
             reply = self.ctx.client().post("/chat/steer", body)
         except HubError as exc:
@@ -1908,8 +1911,15 @@ class Repl:
                 self.say("(the running turn's steering inbox is full; wait for the next step)")
             elif exc.status in (401, 403):
                 self.say("this terminal's credential cannot steer the turn")
+            elif exc.status == 422 and now:
+                self.say("not sent: the message is over 4,000 characters, or this hub is older than /redirect")
             else:
                 self.say(f"the turn was not steered (HTTP {exc.status})")
+            return True
+        if now:
+            cut = isinstance(reply, dict) and reply.get("redirected") is True
+            self.say("(the answer goes on with your message now)" if cut
+                     else "(a step is still running; the answer goes on with your message as soon as it ends)")
             return True
         pending = reply.get("pending", 1) if isinstance(reply, dict) else 1
         self.say(f"(mid-turn guidance delivered; {pending} queued for the next step)")
@@ -1934,10 +1944,10 @@ class Repl:
             return
         stripped = text.strip()
         head, _, rest = stripped.partition(" ")
-        if head.lower() == "/steer" and self.running:
+        if head.lower() in {"/steer", "/redirect"} and self.running:
             if self.history_file is not None:
                 append_history(self.history_file, text)
-            if self.steer_inflight(rest):
+            if self.steer_inflight(rest, now=head.lower() == "/redirect"):
                 return
         if remember:
             self._remember(text)

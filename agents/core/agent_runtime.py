@@ -131,6 +131,19 @@ _REPEAT_REPLY = "I stopped the tool loop because it kept repeating the same tool
 _DEFAULT_REPEAT_LIMIT = 3
 
 
+#: H236: what a round answers whose request the person ended with a message of theirs.
+REDIRECTED_ROUND = ToolTurn(finish_reason="redirected")
+
+
+async def _redirectable_round(agent_id: str, staged: Any, send: Callable) -> ToolTurn:
+    from .steering import Redirected, redirectable
+
+    try:
+        return await redirectable(agent_id, send, staged)
+    except Redirected:
+        return REDIRECTED_ROUND
+
+
 def _limit_reply(limit: int) -> str:
     return f"I stopped the tool loop after {limit} model turns because it reached the safety limit."
 
@@ -1298,7 +1311,7 @@ class AgentToolRuntime:
                 messages.append({"role": "user", "content": note})
                 trajectory.note_message(messages[-1])
             without_tools = guardian_stopped or ending.closing is not None
-            from .steering import prepare_steering_rows
+            from .steering import cut_off, prepare_steering_rows
             steering = prepare_steering_rows(agent_id)
             staged = steering.rows
             if unread and staged[:len(unread)] == unread:
@@ -1523,8 +1536,9 @@ class AgentToolRuntime:
                     # H394: a round whose failure passes by itself is sent again, unless some of
                     # its words were already shown (H362). With a fallback list (H374) the next
                     # model is asked at once instead.
-                    round_again = (partial(ask, model_round, emit=shown, backend=backend) if local_order is None
-                                   else partial(model_round, shown))
+                    round_again = partial(_redirectable_round, agent_id, latest_steering,
+                                          partial(ask, model_round, emit=shown, backend=backend) if local_order is None
+                                          else partial(model_round, shown))
                     asked_at = time.monotonic()
                     turn = await round_again()
                     # H297: a provider that refuses the request as invalid while it
@@ -1553,6 +1567,10 @@ class AgentToolRuntime:
                             "reason": "provider_rejected",
                         })
                         turn = await round_again()
+                if turn is REDIRECTED_ROUND:
+                    for row in fresh_rows:
+                        trajectory.note_message(row)
+                    break
                 if size is not None:
                     CALIBRATION.note(session=current_session(), agent=agent_id, backend=backend, model=model,
                                      estimated=size, usage=turn.usage)
@@ -1588,6 +1606,17 @@ class AgentToolRuntime:
                     break
                 model, backend, images_supported = self._take_model(
                     local_order, messages, agent_id=agent_id, system=system, metadata=metadata)
+            if turn is REDIRECTED_ROUND:
+                # H236: the person's message ended this request. What the tools did stays, and so does the
+                # beginning that was shown. The next round reads both, then the message; it costs no round.
+                budget.refund()
+                unread = latest_steering.rows
+                if begun := live_text.shown().strip() if live_text is not None else "":
+                    messages.append({"role": "assistant", "content": cut_off(begun)})
+                    trajectory.note_message(messages[-1])
+                await self._emit(event_sink, {
+                    "event": "tool_loop_redirected", "agent_id": _bounded_identity(agent_id), "status": "asked_again"})
+                continue
             if local_order is None and model_succeeded:
                 steering.acknowledge()
             self._report_usage(usage_sink, turn, observe_context=not switched)

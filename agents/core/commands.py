@@ -69,7 +69,7 @@ _TELEGRAM_NAME = re.compile(r"^[a-z0-9_]{1,32}$")
 _TELEGRAM_USERNAME = re.compile(r"[A-Za-z0-9_]{5,32}\Z")
 TELEGRAM_MENU_MAX = 100
 
-_NERVA_SPECIAL = frozenset({"new", "reset", "undo", "btw", "steer", "approve", "deny", "checkpoints", "rollback",
+_NERVA_SPECIAL = frozenset({"new", "reset", "undo", "btw", "steer", "redirect", "approve", "deny", "checkpoints", "rollback",
                             "bundle", "topic", "retry", "branch", "open", "compress"})
 
 
@@ -187,7 +187,7 @@ MESSAGE_ARRIVED: contextvars.ContextVar[float | None] = contextvars.ContextVar(
 
 def side_question_command_name(text: str) -> str | None:
     """Identify a command answered beside a running turn: a raw ``/btw`` side question,
-    ``/steer`` mid-turn guidance (H414/H395), a look at (or a stop of) background work (H072),
+    ``/steer`` mid-turn guidance (H414/H395) or a ``/redirect`` (H236), a look at (or a stop of) background work (H072),
     which would otherwise wait for the very turn it asks about, the owner's ``/approve`` and
     ``/deny`` (H065), which the running turn may be waiting for, or (H060) a stop, its release and
     a look at what waits, which must not queue behind that turn; ``/cancel`` and ``/delete`` (H683) neither. Recognition
@@ -203,7 +203,7 @@ def side_question_command_name(text: str) -> str | None:
     if name == "bg":
         words = (_COMMAND_RE.fullmatch(text.strip()).group(2) or "").strip().lower()
         return name if words in BACKGROUND_CONTROLS else None
-    if name is None or name in {"btw", "steer", "agents", "processes", "approve", "deny", "cancel", "delete"}:
+    if name is None or name in {"btw", "steer", "redirect", "agents", "processes", "approve", "deny", "cancel", "delete"}:
         return name
     from .quick_commands import alias_target
 
@@ -219,7 +219,7 @@ BRAKES = frozenset({"pause", "stop", "resume"})
 #: take none of the hub's turn places, so a full hub can still be inspected and stopped.
 #: Leave a command out when its handler asks a model, builds something or changes sessions.
 CONTROL_COMMANDS = frozenset({
-    "help", "commands", "whoami", "status", "approvals", "sessions", "title", "recap", "steer", "usage",
+    "help", "commands", "whoami", "status", "approvals", "sessions", "title", "recap", "steer", "redirect", "usage",
     "pause", "stop", "resume", "restart", "update", "jobs", "remind", "memory", "checkpoints", "rollback",
     "goal", "loop", "proactive", "heartbeat", "bg", "delegations", "context", "platform", "egress", "version",
     "agents", "processes", "approve", "deny", "queue", "cancel", "delete",
@@ -325,7 +325,7 @@ class CommandOutcome:
 #: known unclean (``command_reply``) only when the answer quotes someone.
 OWN_WORDS = frozenset({
     "help", "commands", "whoami", "status", "approvals", "title", "new", "reset", "topic", "undo", "retry",
-    "branch", "open", "save", "recap", "btw", "steer", "usage", "pause", "stop", "resume", "restart", "remind",
+    "branch", "open", "save", "recap", "btw", "steer", "redirect", "usage", "pause", "stop", "resume", "restart", "remind",
     "voice", "personality", "model", "moa", "queue", "reasoning", "refine", "bundles", "bundle", "reload_skills", "debug",
     "version", "profile", "plan", "learn", "loop", "proactive", "sethome", "context", "compress", "skin",
     "verbose"})
@@ -354,6 +354,9 @@ def _oversized(name: str, text: str) -> CommandOutcome | None:
     if name == "learn":
         return CommandOutcome(name, "refused", say(f"/{name} is longer than {_MAX_ARGS} characters; nothing was drafted.",
             f"/{name} are mai mult de {_MAX_ARGS} de caractere; nu s-a schițat nimic."))
+    if name in {"steer", "redirect"}:       # H236: the end of a correction is as much of it as the beginning
+        return CommandOutcome(name, "refused", say(f"/{name} is longer than {_MAX_ARGS} characters; the answer was not told.",
+            f"/{name} are mai mult de {_MAX_ARGS} de caractere; nu s-a transmis nimic răspunsului."))
     if name in {"goal", "subgoal"}:
         # H462: a goal cut short is a different goal — a dropped "must not" line
         # would reach the approval card looking complete.
@@ -1620,6 +1623,33 @@ def _steer(ctx: CommandContext) -> str:
         "Niciun răspuns nu este în curs în conversația aceasta; trimite direct mesajul.")
 
 
+def _redirect(ctx: CommandContext) -> str:
+    """H236 — a message for the answer that is being written: the model stops at once and goes on with
+    it, in the same turn. Beside ``/steer``, which waits for the current step. It approves nothing."""
+    from .turn_steer import redirect_owner_session
+
+    if not ctx.principal.admin:
+        return say("/redirect is an owner command — send it from the owner's channel or with an admin token.",
+            "/redirect este o comandă a proprietarului — trimite-o de pe canalul proprietarului sau cu un jeton "
+            "de administrator.")
+    words = (ctx.args or "").strip()
+    if not words:
+        return say("Usage: /redirect <message> — the answer being written stops and goes on with your message. What was "
+                "already done stays, and nothing is approved by it.",
+            "Folosire: /redirect <mesaj> — răspunsul care se scrie se oprește și continuă cu mesajul tău. Ce s-a "
+            "făcut deja rămâne, iar mesajul nu aprobă nimic.")
+    status, cut = redirect_owner_session(str(getattr(ctx.orch, "session_id", "") or "default"), words)
+    if status == "queued":
+        return (say("The answer goes on with your message now.", "Răspunsul continuă acum cu mesajul tău.") if cut else
+                say("A step is still running. The answer goes on with your message as soon as it ends.",
+                    "Un pas încă rulează. Răspunsul continuă cu mesajul tău imediat ce se termină."))
+    if status == "queue_full":
+        return say("32 messages wait for that answer already, so this one was not sent. Use /cancel to end the answer.",
+            "Deja așteaptă 32 de mesaje pentru răspunsul acela, așa că acesta nu a fost trimis. Cu /cancel îl oprești.")
+    return say("No answer is being written in this conversation right now. Send your message as it is.",
+        "Nu se scrie niciun răspuns în conversația aceasta acum. Trimite mesajul ca atare.")
+
+
 async def _recap(ctx: CommandContext) -> str:
     """H441 — Hermes' ``/recap``: this conversation's last exchanges, rendered from the
     stored turns with no model call; tools a reply used show as a count. ``/recap 20``
@@ -2408,6 +2438,8 @@ def build_default_registry() -> CommandRegistry:
                                    _btw, usage="<question>"))
     registry.register(SlashCommand("steer", "send mid-turn guidance to a running turn in this conversation",
                                    _steer, tier=ADMIN, usage="<instruction>"))
+    registry.register(SlashCommand("redirect", "stop the answer being written here and go on with your message at once",
+                                   _redirect, tier=ADMIN, usage="<message>"))
     registry.register(SlashCommand("usage", "cloud provider quota left, any 429 hold, and what this conversation used", _usage, tier=ADMIN))
     registry.register(SlashCommand("pause", "engage the emergency stop", _pause, tier=ADMIN, usage="[<reason>|off]"))
     registry.register(SlashCommand("stop", "engage the emergency stop and stop the reply being written in this chat", _pause,

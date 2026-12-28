@@ -393,6 +393,7 @@ class ChannelSessionLifecycle:
         name = side_question_command_name(text)
         none_yet = {
             "steer": "No turn is running in this conversation right now; send your message directly.",
+            "redirect": "No answer is being written in this conversation right now. Send your message as it is.",
             "bg": "No background task here. Use /bg <instruction> to start one.",
             "queue": "Nothing waits in this chat.",
             "cancel": NOTHING_TO_CANCEL,

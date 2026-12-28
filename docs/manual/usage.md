@@ -49,7 +49,7 @@ nerva insights --days 30
 nerva chat -c "/usage"
 ```
 
-`/usage` answers, for example, "This conversation: 2 model calls, 1,007 tokens in, 202 out, about $0.0020".
+`/usage` answers, for example, "This conversation: 2 model calls, 1,007 tokens in, 202 out, about $0.0020". It also names the calls that were stopped or failed, which nobody counted. In the app, **usage** at a conversation in **Work → Sessions** shows the same and how full the conversation is.
 
 ## Limits
 

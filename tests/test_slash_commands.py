@@ -316,6 +316,7 @@ def test_the_default_registry_names_the_first_wave(monkeypatch, tmp_path):
         "pet", "hatch", "skin",        # H214/H238/H590/H052/H591: Petdex, Hatch-a-Pet & CLI skins (owner)
         "commands",                    # H079: paginated, caller-filtered discovery
         "steer",                       # H395: mid-turn owner guidance
+        "redirect",                    # H236: the answer stops and goes on with the owner's message
         "queue",                       # H060: what waits unsent after a Stop, an owner command
         "cancel", "delete",            # H683: end the answer being written, take one back; user commands
         "processes",                   # H302: programs left running, an owner command

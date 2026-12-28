@@ -33,7 +33,9 @@ the last request still had, and how much of it began like the request before
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -122,6 +124,27 @@ def _history_rows(turns: list[dict]) -> tuple[int, int, int, int]:
             content = head
         history += _estimate(content)
     return history, attachments, images, blocks
+
+
+@contextlib.contextmanager
+def as_a_message_of(orch: Any, principal: Any, session_id: str) -> Iterator[None]:
+    """Measure as *principal*'s next message in *session_id* would run. Which tools a turn is offered depends on who
+    speaks and where, so without this a page counts fewer than ``/context`` in the chat (H236)."""
+    from .orchestrator import (
+        _active_session,
+        _session_is_shared,
+        bind_turn_principal,
+        reset_turn_principal,
+    )
+
+    speaker, session = bind_turn_principal(principal), _active_session.set(session_id)
+    shared = _session_is_shared.set(session_id == orch._session_id_default)
+    try:
+        yield
+    finally:
+        _session_is_shared.reset(shared)
+        _active_session.reset(session)
+        reset_turn_principal(speaker)
 
 
 async def breakdown(orch: Any, session_id: str, *, agent: str = "jarvis") -> dict:

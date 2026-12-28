@@ -791,11 +791,19 @@ def session_usage_line(sid: str | None) -> str:
     if row is None:
         return say("This conversation: no model use recorded yet.",
             "Conversația aceasta: încă nu s-a folosit niciun model.")
-    purposes = ", ".join(f"{name} {slot['calls']}" for name, slot in sorted(row["purposes"].items()))
-    return (say(f"This conversation: {_count(row['calls'], 'model call')}, {row['input_tokens']:,} tokens in, "
+    asked = row.get("requests", row["calls"])        # H236: an answer that used tools asked its model several times
+    purposes = ", ".join(f"{name} {slot.get('requests', slot['calls'])}" for name, slot in sorted(row["purposes"].items()))
+    cut, unpriced = row.get("unmeasured_calls") or 0, row.get("unpriced_calls") or 0
+    more = ((say(f" {_count(cut, 'call')} more {'was' if cut == 1 else 'were'} stopped or failed, so nobody counted "
+                 f"{'its' if cut == 1 else 'their'} tokens.",
+                 f" În plus, {_count(cut, 'call')} fără cifre, pentru că {'a fost oprit sau a eșuat' if cut == 1 else 'au fost oprite sau au eșuat'}.")
+             if cut else "")
+            + (say(f" The price of {_count(unpriced, 'call')} is not known and is not in the sum.",
+                   f" Prețul pentru {_count(unpriced, 'call')} nu este cunoscut și nu intră în sumă.") if unpriced else ""))
+    return (say(f"This conversation: {_count(asked, 'model call')}, {row['input_tokens']:,} tokens in, "
             f"{row['output_tokens']:,} out, about ${row['cost_usd']:.4f}",
-        f"Conversația aceasta: {_count(row['calls'], 'model call')}, {row['input_tokens']:,} jetoane "
-        f"trimise, {row['output_tokens']:,} primite, aproximativ ${row['cost_usd']:.4f}") + (f" ({purposes})." if purposes else "."))
+        f"Conversația aceasta: {_count(asked, 'model call')}, {row['input_tokens']:,} jetoane "
+        f"trimise, {row['output_tokens']:,} primite, aproximativ ${row['cost_usd']:.4f}") + (f" ({purposes})." if purposes else ".") + more)
 
 
 def _insights(orch, days: int) -> list[str]:

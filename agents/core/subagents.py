@@ -413,6 +413,10 @@ class SteerChannel:
         self._pending = deque()
         self.stop_requested = False
         self.delivered: list[dict] = []
+        #: H236: the model requests in flight that a redirect may end, and the newest message that asked for
+        #: one (``steering.redirectable``).
+        self.requests: set = set()
+        self.redirecting: dict | None = None
 
     def push(self, msg: SteerMessage) -> None:
         item = msg.to_dict()

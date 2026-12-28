@@ -34,6 +34,10 @@ class LiveToolText:
             self._rounds.append(self._round)
         self._round = self._space = ""
 
+    def shown(self) -> str:
+        """The words of the round that is being written, as the reader has them."""
+        return self._round
+
     async def feed(self, text: str) -> None:
         """A backend's ``on_token``. A listener that fails is told nothing more; its error is
         raised by :meth:`finish`, never into the provider call, which did nothing wrong."""
@@ -62,9 +66,12 @@ class LiveToolText:
             self._open, self._error = False, exc
 
     async def _send(self, piece: str) -> None:
-        emitted = self._on_token(piece)
-        if inspect.isawaitable(emitted):
-            await emitted
+        from .steering import handing_over
+
+        with handing_over():
+            emitted = self._on_token(piece)
+            if inspect.isawaitable(emitted):
+                await emitted
 
     def close(self) -> None:
         """The loop is over: a request it gave up on can show nothing more."""

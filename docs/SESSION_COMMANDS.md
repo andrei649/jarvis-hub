@@ -39,6 +39,44 @@ In `nerva chat -i`, `/switch`, `/model` and `/skills` without words open the sam
 the list closes. Where the terminal cannot draw a list (`TERM=dumb`), they print one: `/switch 2` and
 `/model 2` choose from it.
 
+## Everything you can do with a conversation
+
+| Action | In a chat | In the app, and for a client |
+| --- | --- | --- |
+| Start | `/new` | **New chat** |
+| List | `/sessions` | **Sessions** · `GET /sessions/page` |
+| Open again | `/open` | **resume** · `POST /sessions/resume` |
+| Name | `/title` | **rename** · `PATCH /sessions/{id}/title` |
+| Put away, bring back | `/sessions archive`, `/sessions unarchive` | **archive**, **unarchive** · `POST /sessions/{id}/archive`, `…/unarchive` |
+| Close | | **close** · `POST /sessions/{id}/close` |
+| Delete, undelete | | **delete permanently**, **bring back** · `DELETE /sessions/{id}`, `POST /sessions/deleted/{set}/restore` |
+| Take back | `/undo` | the same command |
+| Ask again | `/retry` | the arrow at a reply · `POST /sessions/{id}/revise` |
+| Shorten | `/compress` | the same command |
+| Save as a file | `/save` | the same command |
+| Export | | **download JSON** · `GET /sessions/{id}/transcript` |
+| Copy | `/branch` | **Branch** · `POST /sessions/{id}/branch` |
+| Stop the reply | `/cancel` | **Stop**, **stop reply** in Sessions · `POST /chat/interrupt` |
+| Guide the reply | `/steer` | **Steer** · `POST /chat/steer` |
+| Redirect the reply | `/redirect` | **Redirect** · `POST /chat/steer` with `now: true` |
+| See what it used | `/usage` | **usage** in Sessions · `GET /api/analytics/session-usage` |
+| See how full it is | `/context` | **usage** in Sessions · `GET /sessions/{id}/context` |
+
+- **Steer or redirect.** `/steer` waits for the current step: the model reads your words with its next
+  request. `/redirect` stops the model at once and the same answer goes on with your words. What its tools did
+  stays and is not done again, and the model reads the beginning that you had on the screen. A tool that is
+  running finishes first. Neither approves anything.
+- **From another device.** You can stop, guide and redirect a reply that you started elsewhere, with any of
+  your sign-ins. A guest reaches only replies of their own.
+- **Close.** It ends the reply being written, a background task, sub-agents, [background
+  programs](#processes--programs-that-run-in-the-background-h302) and the code session of the conversation, pauses its loop and
+  its recurring instruction, and archives it. Nothing you wrote is deleted, and a request that waits for your yes
+  stays in Approvals. When something could not be ended, the answer names it and the conversation stays in the list.
+  `nerva sessions close ID` does the same.
+- **What it used.** The figures are what the providers counted. A request that was stopped or failed has no
+  figures: it is named as one more call without tokens. A copy (`/branch`, `/undo`, `/retry`, `/compress`) starts at
+  zero, and the original keeps its own.
+
 ## Manage the conversation from chat
 
 Each of these acts on the conversation you type it in. For the owner, the answer ends with

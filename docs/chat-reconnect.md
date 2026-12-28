@@ -618,6 +618,9 @@ to it:
   you choose **Send this message**. Nothing sends it by itself.
 - **Steer** (**Ghidează**) gives it to the reply that is running. See
   [Correct a running local reply](#correct-a-running-local-reply).
+- **Redirect** (**Schimbă direcția**) stops the model at once, and the same reply goes on with your
+  words. What its tools did stays; a tool that is running finishes first. In `nerva chat -i`, on Telegram
+  and in Chat, `/redirect <message>` does the same.
 
 A held message offers **Edit** (**Editează**), also while the reply runs. It
 keeps its number, its agent and its place. If it was sent, removed or changed in

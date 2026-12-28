@@ -24,6 +24,7 @@
    again every few seconds while nothing on it is being used, and redraws only on a change. */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { counted } from '../romanian/words';
+import { SessionFigures } from './session-figures';
 import { apiDelete, apiDownload, apiGet, apiPatch, apiPost, apiPut } from '../api/client';
 // The panel keeps its last answer in a `note` state, so the kit's note style is noteS here.
 import { Card, Row, State, arr, asLive, mono, note as noteS, refusalReason } from '../panel-kit';
@@ -45,6 +46,7 @@ export const unarchivePath = (sid: string) => `/sessions/${encodeURIComponent(si
 export const deletePath = (sid: string, lineage = false) =>
   `/sessions/${encodeURIComponent(sid)}?confirm=DELETE${lineage ? '&lineage=true' : ''}`;
 /** H262 — pin a conversation (kept out of archiving and retention), or take the pin off. */
+export const closePath = (sid: string) => `/sessions/${encodeURIComponent(sid)}/close`;
 export const pinPath = (sid: string) => `/sessions/${encodeURIComponent(sid)}/pin`;
 export const unpinPath = (sid: string) => `/sessions/${encodeURIComponent(sid)}/unpin`;
 /** H440 — the owner's own title for a conversation. */
@@ -260,7 +262,16 @@ export function partDeleted(err: any): string {
     + ` (${counted(backups, 'backup')} written) · the rest of the conversation is still here`;
 }
 
+const ENDED: Record<string, string> = { answers: 'answer', tasks: 'background task', sub_agents: 'sub-agent', programs: 'program',
+  recurring: 'recurring instruction', code_sessions: 'code session' };
+/** What closing a conversation ended, in words. */
+export function endedWords(ended: any): string {
+  return Object.entries(ended || {}).filter(([, count]) => Number(count) > 0)
+    .map(([what, count]) => counted(Number(count), ENDED[what] || what)).join(', ');
+}
+
 export function SessionsPanel() {
+  const [figures, setFigures] = useState('');
   const [archived, setArchived] = useState(false);
   /** H435: website visitors', webhooks' and other people's MCP conversations, apart from the owner's. */
   const [visitors, setVisitors] = useState(false);
@@ -669,6 +680,11 @@ export function SessionsPanel() {
       .finally(() => { if (current()) setBusy(''); });
   };
   const archive = (sid: string) => act(sid, () => apiPost(archivePath(sid)), () => `archived ${sid}`, 'archived');
+  const close = (sid: string) => act(sid, () => apiPost(closePath(sid), {}, { admin: true }),
+    (r) => `closed ${sid} · ${endedWords(r?.ended) ? `ended ${endedWords(r.ended)}` : 'nothing of it was running'} · it is under archived`, 'closed',
+    (err) => (endedWords(err?.body?.ended) ? `not closed · ${refusalReason(err, 'refused')} · ended ${endedWords(err.body.ended)}` : ''));
+  const stopReply = (sid: string) => act(sid, () => apiPost('/chat/interrupt', { session_id: sid }, { admin: true }),
+    (r) => (r?.interrupted > 0 ? `stopped the reply in ${sid}` : `no reply is being written in ${sid}`), 'stopped');
   const unarchive = (sid: string) => act(sid, () => apiPost(unarchivePath(sid)), () => `back in the list: ${sid}`, 'unarchived');
   const remove = (sid: string, more = 0) => act(sid, () => apiDelete(deletePath(sid, more > 0), { admin: true }),
     (r) => (more > 0
@@ -937,6 +953,8 @@ export function SessionsPanel() {
         <span style={{ marginLeft: 'auto', fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{s?.turns ?? s?.count ?? ''}</span>
         {sid && <button className="tool-btn" disabled={!!busy} aria-label={`preview retained conversation ${sid}`}
           aria-expanded={preview?.sid === sid} onClick={() => void openPreview(sid)}>preview</button>}
+        {sid && <button className="tool-btn" aria-label={`usage of ${sid}`} aria-expanded={figures === sid}
+          onClick={() => setFigures(figures === sid ? '' : sid)}>usage</button>}
         {sid && <button className="tool-btn" disabled={!!busy} aria-label={`rename ${sid}`}
           onClick={() => { clearPreview(); setError(''); setNote(''); setRenaming({ sid, title: String(s?.title || '') }); }}>rename</button>}
         {sid && (pinned
@@ -946,7 +964,11 @@ export function SessionsPanel() {
           <button className="tool-btn" disabled={!!busy} aria-label={`resume ${sid}`} onClick={() => resume(resumeTarget(s))}>
             {busy === resumeTarget(s) ? 'resuming…' : 'resume'}
           </button>
+          {s?.holder?.answering === true && <button className="tool-btn" disabled={!!busy} aria-label={`stop the reply in ${sid}`}
+            title="stops the reply that is being written there, also when another device started it" onClick={() => stopReply(sid)}>stop reply</button>}
           <button className="tool-btn" disabled={!!busy} aria-label={`archive ${sid}`} onClick={() => archive(sid)}>archive</button>
+          <button className="tool-btn" disabled={!!busy} aria-label={`close ${sid}`}
+            title="ends what this conversation still runs, then puts it under archived; nothing is deleted" onClick={() => close(sid)}>close</button>
         </>}
         {sid && archived && <>
           <button className="tool-btn" disabled={!!busy} aria-label={`resume ${sid}`} onClick={() => resume(resumeTarget(s))}>resume</button>
@@ -958,6 +980,7 @@ export function SessionsPanel() {
                 onClick={() => setConfirming(sid)}>delete permanently</button>}
         </>}
       </div>
+      {sid && figures === sid && <SessionFigures key={sid} session={sid} />}
       {preview?.sid === sid && <section aria-label={`retained conversation ${sid}`}
         style={{ padding: 8, overflowWrap: 'anywhere', borderBottom: '1px solid var(--panel-line)' }}>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>

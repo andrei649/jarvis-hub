@@ -398,6 +398,7 @@
 "[error:agent execution failed]": "[error:agent execution failed]",
 "[Open saved 3D project](": "[Open saved 3D project](",
 "[Source {0} L{1}–L{2}]: {3}": "[Source {0} L{1}–L{2}]: {3}",
+"[Redirect] {0}": "[Altă direcție] {0}",
 "[Steer] {0}": "[Steer] {0}",
 "[The description was longer; the rest is not here.]": "[Descrierea era mai lungă; restul nu este aici.]",
 "[{\"input\": {}, \"expected\": null}]": "[{\"input\": {}, \"expected\": null}]",

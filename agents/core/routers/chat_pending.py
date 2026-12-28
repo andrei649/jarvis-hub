@@ -53,6 +53,16 @@ def http_owner(request: Request) -> bool:
         return False
 
 
+def reaches_every_turn(request: Request) -> bool:
+    """Whether this request may stop and guide a turn that another sign-in started (H236): the owner's, on a hub
+    where the owner has a credential. On one without, everybody at this computer counts as the owner, so a turn
+    stays with the credential that started it."""
+    try:
+        return http_owner(request) and _web()._admin_configured() is True
+    except Exception:
+        return False
+
+
 def reads_questions(request: Request) -> bool:
     """False for a client that says it cannot show a question (``X-Nerva-Pending: none``): its
     turn is told at once that nobody can be asked, instead of waiting for an answer (H316)."""
@@ -229,7 +239,8 @@ async def interrupt_turn(request: Request, body: TurnInterrupt):
     """H224 — stop the caller's own running ``POST /chat`` turn (Ctrl+C in `nerva chat -i`).
 
     Turns are found by the credential that started them, never by a name in the body:
-    another credential's turn is simply not found. The body names which of the caller's
+    another credential's turn is simply not found. The owner finds every one, so a reply
+    started on one device is stopped from another (H236). The body names which of the caller's
     turns (its session, or the turn id sent with ``POST /chat``); one naming neither is
     refused (422), so a client cannot stop every turn of a shared credential by accident. The stopped turn answers its own
     request with the interrupted reply and a ``turn_interrupted`` notice.
@@ -244,7 +255,7 @@ async def interrupt_turn(request: Request, body: TurnInterrupt):
         return JSONResponse({"error": "invalid_session_id"}, status_code=422,
                             headers={"Cache-Control": "no-store"})
     orch, actor = get_orch(), http_actor(request)
-    turns = turn_interrupts.matching(actor, body.session_id, body.turn_id)
+    turns = turn_interrupts.matching(actor, body.session_id, body.turn_id, owner=reaches_every_turn(request))
     sessions = sorted(set().union(*(turn.sessions for turn in turns)))
     if body.hold:
         scope = _held_scope(request)
@@ -252,7 +263,7 @@ async def interrupt_turn(request: Request, body: TurnInterrupt):
             turns, lambda session: held_input.pause(orch, session, scope, surface="web"),
             named=body.turn_id is not None)
     else:
-        stopped, held = turn_interrupts.interrupt(actor, body.session_id, body.turn_id), False
+        stopped, held = turn_interrupts.stop(turns), False
     if stopped:
         for session in sessions:
             await held_input.record(orch, "chat.stop", session=session, surface="web", stopped=stopped, held=held)
@@ -406,6 +417,9 @@ class TurnSteer(BaseModel):
         "Steer the caller's running turn in this conversation.")
     turn_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$", description=
         "Steer the caller's running turn sent with this X-Nerva-Turn-Id header.")
+    now: bool = Field(default=False, description=
+        "Redirect: end the model's request in flight and go on with this message at once, in the same turn (H236). "
+        "A tool that runs finishes first.")
 
     @model_validator(mode="after")
     def valid_steer(self):
@@ -421,7 +435,9 @@ async def steer_turn(request: Request, body: TurnSteer):
     """H395 — deliver mid-turn guidance to the caller's own running chat turn.
 
     Scoped to ``http_actor(request)`` plus ``session_id`` or ``turn_id``; another
-    credential's turn is never visible or steerable. Delivered messages are wrapped as
+    credential's turn is never visible or steerable, except to the owner, whose turns they
+    all are. With ``now`` the answer is redirected instead of guided at the next step, and
+    ``redirected`` says whether the model was stopped for it. Delivered messages are wrapped as
     out-of-band user guidance with ``can_approve=False`` so steering never grants an
     ``ActionKernel`` approval.
     """
@@ -433,10 +449,12 @@ async def steer_turn(request: Request, body: TurnSteer):
                             headers={"Cache-Control": "no-store"})
     status, pending, receipt = steer_http_receipt(
         http_actor(request), body.message, session_id=body.session_id, turn_id=body.turn_id,
+        owner=reaches_every_turn(request), now=body.now,
     )
+    redirected = {"redirected": receipt.pop("redirected")} if receipt is not None and "redirected" in receipt else {}
     code = {"queued": 200, "queue_full": 409, "invalid": 422, "no_active_turn": 404}[status]
     return JSONResponse(
-        {"ok": status == "queued", "status": status, "pending": pending,
+        {"ok": status == "queued", "status": status, "pending": pending, **redirected,
          **({"steering": receipt} if receipt is not None else {})},
         status_code=code,
         headers={"Cache-Control": "no-store"},

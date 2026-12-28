@@ -11,16 +11,33 @@ import { Row, inpS, note, refusalReason } from '../panel-kit';
 import { LABEL, MONO } from '../theme/type';
 
 export const SESSION_USAGE_PATH = '/api/analytics/session-usage';
-const PURPOSE_LABELS: Record<string, string> = { turn: 'turns', background_review: 'background review' };
+const PURPOSE_LABELS: Record<string, string> = { turn: 'turns', background_review: 'background review', btw: 'side questions',
+  oneshot: 'side questions' };
 
 const num = (v: any): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const n = (v: any): string => num(v).toLocaleString('en-US');
 
-/** One row of the ledger in words: calls, tokens in and out, and what was not measured. */
+/** One row of the ledger in words: calls, tokens in and out, and what was not measured. An answer that used
+    tools asked its model several times (`requests`, H236). */
 export function usageLine(slot: any): string {
-  const parts = [`${n(slot?.calls)} calls`, `${n(slot?.input_tokens)} in`, `${n(slot?.output_tokens)} out`];
+  const parts = [`${n(num(slot?.requests) || slot?.calls)} calls`, `${n(slot?.input_tokens)} in`, `${n(slot?.output_tokens)} out`];
   if (num(slot?.unmeasured_calls) > 0) parts.push(`${n(slot.unmeasured_calls)} unmeasured`);
   return parts.join(' · ');
+}
+
+/** What one conversation used: a line for all of it and one for each purpose. */
+export function UsageRows({ usage }: { usage: any }) {
+  const purposes = usage?.purposes || {};
+  /* Row names are words (the interface face); the figures keep the identifier face. */
+  return <div style={{ ...note, fontSize: 'var(--n-fs-meta)' }}>
+    <Row><span>all</span><span style={{ ...MONO, marginLeft: 'auto' }}>{usageLine(usage)}</span></Row>
+    {Object.keys(purposes).sort().map((name) => (
+      <Row key={name}>
+        <span>{PURPOSE_LABELS[name] || name}</span>
+        <span role="note" aria-label={`${PURPOSE_LABELS[name] || name} usage`} style={{ ...MONO, marginLeft: 'auto' }}>{usageLine(purposes[name])}</span>
+      </Row>
+    ))}
+  </div>;
 }
 
 export function SessionUsage() {
@@ -35,7 +52,6 @@ export function SessionUsage() {
       .then((r: any) => setOut(r))
       .catch((e: any) => { setOut(null); setErr(refusalReason(e, String(e?.status || 'error'))); });
   };
-  const purposes = (out && out.usage && out.usage.purposes) || {};
   return (
     <div style={{ marginTop: 8 }}>
       <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>ONE CONVERSATION</div>
@@ -48,18 +64,7 @@ export function SessionUsage() {
       {out && out.found === false && (
         <div role="status" style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>no usage recorded for {String(out.session_id)}</div>
       )}
-      {out && out.found === true && (
-        /* Row names are words (the interface face); the figures keep the identifier face. */
-        <div style={{ ...note, fontSize: 'var(--n-fs-meta)' }}>
-          <Row><span>all</span><span style={{ ...MONO, marginLeft: 'auto' }}>{usageLine(out.usage)}</span></Row>
-          {Object.keys(purposes).sort().map((name) => (
-            <Row key={name}>
-              <span>{PURPOSE_LABELS[name] || name}</span>
-              <span role="note" aria-label={`${PURPOSE_LABELS[name] || name} usage`} style={{ ...MONO, marginLeft: 'auto' }}>{usageLine(purposes[name])}</span>
-            </Row>
-          ))}
-        </div>
-      )}
+      {out && out.found === true && <UsageRows usage={out.usage} />}
     </div>
   );
 }

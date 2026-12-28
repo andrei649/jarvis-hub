@@ -439,6 +439,8 @@ def _current_unlocked() -> None:
 _SESSION_COUNTS = ("calls", "input_tokens", "output_tokens", "cost_usd")
 #: H443 — present on a row (an agent's, a session's, a purpose's) only when it is not 0.
 UNMEASURED = "unmeasured_calls"
+#: H236 — how many requests a session's calls were, present only when there are more of them.
+REQUESTS = "requests"
 
 
 def _unmeasured(part) -> int:
@@ -459,6 +461,8 @@ def _session_row(data) -> dict | None:
             out[key] = value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
         if _unmeasured(part):
             out[UNMEASURED] = _unmeasured(part)
+        if type(part.get(REQUESTS)) is int and part[REQUESTS] > out["calls"]:
+            out[REQUESTS] = part[REQUESTS]
         # Absent in a row from before calls without a price were counted: not known, never 0.
         if type(part.get("unpriced_calls")) is int:
             out["unpriced_calls"] = part["unpriced_calls"]
@@ -925,7 +929,7 @@ def _record_unlocked(agent_name: str, input_tokens: int, output_tokens: int,
         if not priced:
             row["unpriced_calls"] += 1
         _record_session_unlocked(session_id, purpose, input_tokens, output_tokens, call_cost,
-                                 priced=priced)
+                                 priced=priced, requests=len(requests))
         _save_unlocked()
         _remember_unlocked()
         return {"model": model, "locality": locality, "input_tokens": input_tokens,
@@ -973,14 +977,19 @@ def _session_slot_unlocked(session_id, purpose) -> tuple[dict, dict] | None:
 
 
 def _record_session_unlocked(session_id, purpose, input_tokens: int, output_tokens: int,
-                             call_cost: float, *, priced: bool = True) -> None:
+                             call_cost: float, *, priced: bool = True, requests: int = 1) -> None:
     """Add one call to its session's row, under its purpose. H438: a call nobody here has a
-    price for is counted as ``unpriced_calls``, so its session's cost is not taken for all of it."""
+    price for is counted as ``unpriced_calls``, so its session's cost is not taken for all of it.
+    H236: an answer that used tools asked its model several times; ``requests`` is there once a row
+    holds more of them than calls."""
     parts = _session_slot_unlocked(session_id, purpose)
     if parts is None:
         return
     for part in parts:
+        asked = part.get(REQUESTS, part["calls"]) + max(1, requests)
         part["calls"] += 1
+        if asked > part["calls"]:
+            part[REQUESTS] = asked
         part["input_tokens"] += input_tokens
         part["output_tokens"] += output_tokens
         part["cost_usd"] = round(part["cost_usd"] + call_cost, 6)

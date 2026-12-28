@@ -78,7 +78,9 @@ context (`_carry_turn_taint`).
 Then, **each iteration**:
 
 1. **Steering.** Messages the owner sent mid-turn
-   (`agents/core/steering.py::prepare_steering_rows`) are appended as user rows.
+   (`agents/core/steering.py::prepare_steering_rows`) are appended as user rows. A redirect
+   (`steering.redirect`) also ends the model request in flight: the round is not counted, and the
+   next one reads what was already shown and then the message.
 2. **Compaction.** `_compact_context` folds older tool results into bounded envelopes
    until the transcript fits the window. Messages are never dropped or reordered (every
    tool result keeps answering its call — providers validate that); only content

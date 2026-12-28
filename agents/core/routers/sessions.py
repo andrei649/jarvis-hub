@@ -689,6 +689,30 @@ async def archive_session(session_id: str, req: Request):
     return await _set_stamp(session_id, "archived", True, req)
 
 
+@router.post("/sessions/{session_id}/close", dependencies=[Depends(admin_guard)])
+async def close_session(session_id: str):
+    """H236 — end what this conversation still runs, then put it away. ``ended`` counts what was ended: ``answers``,
+    ``tasks``, ``sub_agents``, ``programs``, ``recurring`` (a loop or a recurring instruction, paused) and
+    ``code_sessions``. Nothing that was said is deleted; a request that waits for a yes stays in Approvals."""
+    from agents.core.session_archive import forget_skill_loads
+    from agents.core.session_close import CloseRefused, close
+    from agents.core.session_processes import parts
+
+    if not is_valid_session_id(session_id):
+        return JSONResponse({"error": "invalid session_id"}, status_code=400)
+    orch = get_orch()
+    if not orch:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    try:
+        done = await close(orch, session_id)
+    except CloseRefused as exc:
+        return JSONResponse({"error": str(exc), "reason": exc.reason, "ended": exc.ended}, status_code=exc.status,
+                            headers=_NO_STORE)
+    for member in parts(orch, session_id):
+        forget_skill_loads(member)              # H326: as for an archived chat
+    return JSONResponse({"ok": True, "session": session_id, "archived": True, **done}, headers=_NO_STORE)
+
+
 @router.post("/sessions/{session_id}/unarchive", dependencies=[Depends(user_guard)])
 async def unarchive_session(session_id: str, req: Request):
     """H218 — bring an archived conversation back to the list (a pinned one too)."""
@@ -1150,7 +1174,7 @@ async def change_session_heartbeat(session_id: str, body: SessionHeartbeatReques
 
 
 @router.get("/sessions/{session_id}/context", dependencies=[Depends(admin_guard)])
-async def get_session_context(session_id: str):
+async def get_session_context(session_id: str, principal: Annotated[Principal, Depends(owner_web_principal)]):
     """H412 — the context meter: what fills the model's window for this conversation
     (system, tools, skills, memory, history, attachments), against the window and the
     compaction tiers of the policy the loop itself uses. Read-only; estimates."""
@@ -1160,10 +1184,11 @@ async def get_session_context(session_id: str):
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
     from agents.core import session_runtime
-    from agents.core.context_meter import MeterUnavailable, breakdown
+    from agents.core.context_meter import MeterUnavailable, as_a_message_of, breakdown
 
     try:
-        with session_runtime.peek(orch, channel="web", session=session_id):
+        with (session_runtime.peek(orch, channel="web", session=session_id),
+              as_a_message_of(orch, principal, session_id)):
             return JSONResponse(await breakdown(orch, session_id), headers=_NO_STORE)
     except MeterUnavailable as exc:
         return JSONResponse({"error": str(exc)}, status_code=409, headers=_NO_STORE)

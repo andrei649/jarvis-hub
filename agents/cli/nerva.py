@@ -1463,6 +1463,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("unpin", "unpin the whole conversation lineage"),
         ("archive", "archive the whole conversation lineage; clears loaded skills, nothing is deleted"),
         ("unarchive", "restore the whole conversation lineage to the active list"),
+        ("close", "end what the conversation still runs, then archive it; nothing is deleted"),
     ):
         stamp = session_verbs.add_parser(action, help=explanation, description=explanation)
         if action == "archive":
@@ -9169,7 +9170,7 @@ def cmd_sessions(ns: argparse.Namespace, ctx: Context) -> int:
     if getattr(ns, "session_action", None) == "archive" and (ns.prune_apply or ns.visitors or session_words.fields(ns)):
         ctx.err.write("Give a conversation id or a filter, not both.\n")
         return EXIT_USAGE
-    if getattr(ns, "session_action", None) in {"rename", "pin", "unpin", "archive", "unarchive"}:
+    if getattr(ns, "session_action", None) in {"rename", "pin", "unpin", "archive", "unarchive", "close"}:
         return _organize_session(ns, ctx)
     if getattr(ns, "session_action", None) == "transcript":
         return _export_session_transcript(ns, ctx)
@@ -9410,7 +9411,7 @@ def _organize_session(ns: argparse.Namespace, ctx: Context) -> int:
     except HubError as exc:
         if exc.status in (401, 403):
             return not_let_in(ctx, exc, "Session organization request refused.")
-        reason = f" ({exc.reason})" if exc.reason in ("title_taken", "title_reserved") else ""
+        reason = f" ({exc.reason})" if exc.reason in ("title_taken", "title_reserved", "still_running", "session_busy") else ""
         ctx.err.write(f"Session organization request refused{reason}.\n")
         return EXIT_FAILED
     except (ValueError, TypeError, RecursionError):
@@ -9422,6 +9423,8 @@ def _organize_session(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.say(f"Renamed {ns.session_id}: {title}")
     else:
         ctx.say(f"Confirmed {action} for conversation {ns.session_id}.")
+        if ended := receipt.get("ended"):
+            ctx.say("Ended: " + ", ".join(f"{count} {(what if count != 1 else what.removesuffix('s')).replace('_', ' ')}" for what, count in ended.items()) + ".")
     return EXIT_OK
 
 

@@ -42,7 +42,7 @@ class Model(FakeBackend):
             said = on_token(piece)
             if asyncio.iscoroutine(said):
                 await said
-            if number == 1 and "go on" in asked:
+            if number == 1 and "go on" in asked and "briefly" not in prompt:
                 try:
                     await asyncio.Event().wait()
                 finally:
@@ -374,3 +374,14 @@ def test_the_other_doors_say_what_they_cannot_do_and_no_channel_was_added(hub):
         reply = hub.client.post("/chat", json={"message": command}).json()
         assert text in json.dumps(reply)
     assert time.monotonic() - started < 10 and len(hub.calls) == before
+
+
+def test_the_owner_redirects_an_answer_and_the_same_one_goes_on_with_the_message(hub):
+    """H236, through the bot's own lane: a guest cannot, and the owner's words reach the model at once."""
+    say(hub, {"text": "please go on"}, "comes.")
+    ended = len(hub.model.ended)
+    asked = len(hub.model.calls)
+    hub._arrives({"text": "/redirect briefly", "from": {"id": GUEST}}, GUEST)
+    calls = hub.send({"text": "/redirect briefly"}, lambda c: said(c, "goes on with your message now") and said(c, "Done."))
+    assert said(calls, "Done.") and len(hub.model.ended) == ended + 1 and len(hub.model.calls) == asked + 1
+    settled(hub)

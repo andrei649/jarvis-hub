@@ -156,8 +156,11 @@ def _stop(params: dict) -> _Call:
 
 
 def _steer(params: dict) -> _Call:
-    _only(params, "turn", "message")
-    return _Call("POST", "/chat/steer", {"turn_id": _named(params, "turn", _TURN), "message": params.get("message")})
+    _only(params, "turn", "message", "now")
+    if not isinstance(params.get("now", False), bool):
+        raise WireError(-32602, "invalid now")
+    return _Call("POST", "/chat/steer", {"turn_id": _named(params, "turn", _TURN), "message": params.get("message"),
+                                         **({"now": True} if params.get("now") else {})})
 
 
 def _questions(params: dict) -> _Call:

@@ -187,6 +187,16 @@ def test_a_program_started_again_belongs_to_the_conversation_of_the_first(hub, c
     assert hub.here(a) == [second, left["id"]]
 
 
+def test_closing_a_conversation_ends_its_programs_and_no_others(hub, chats):
+    """H236: ``nerva sessions close`` is the same door as **close** in Sessions."""
+    (a, left), (_b, right) = chats
+    code, out, _err = hub.nerva("sessions", "close", a)
+    assert code == 0 and "Confirmed close" in out and "Ended: 1 program." in out
+    assert hub.record(left["id"])["why"] == "owner" and hub.record(right["id"])["status"] == "running"
+    archived = hub.get("/sessions/page", params={"archived": True})["sessions"]
+    assert a in [row.get("session_id") or row.get("id") for row in archived]
+
+
 # ── in the chat, and for an agent ────────────────────────────────────────────
 
 def test_the_chat_command_names_and_stops_what_this_conversation_runs(hub, chats):

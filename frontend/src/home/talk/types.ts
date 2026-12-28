@@ -196,8 +196,9 @@ export interface InputBarProps {
   readonly inspectBlend?: React.RefObject<((file: File) => boolean) | null>;
   readonly turnActive?: boolean;
   readonly canContinue?: () => boolean;
-  /** H395: deliver mid-turn guidance to the active turn without stopping it (`POST /chat/steer`). */
-  readonly onSteer?: (text: string, stillInComposer: () => boolean) => Promise<boolean>;
+  /** H395: deliver mid-turn guidance to the active turn without stopping it (`POST /chat/steer`). H236: with *now* the
+      model stops writing and the same answer goes on with these words at once. */
+  readonly onSteer?: (text: string, stillInComposer: () => boolean, now?: boolean) => Promise<boolean>;
 }
 
 /** home: Home's conversation register · chat: /v2/chat at full width · floating: the 420 × 620

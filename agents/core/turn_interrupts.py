@@ -8,7 +8,8 @@ caller's own credential that match the supplied session or the exact
 turn id its client chose and sent in the ``X-Nerva-Turn-Id`` header
 (the first turn of a chat has no session id the client knows yet). A request that
 names neither stops nothing. Another credential's turn is not found, not refused, so
-a caller cannot even learn that it exists.
+a caller cannot even learn that it exists. The owner finds every turn, as with ``/stop``:
+a reply that was started at the desk can be stopped from the phone (H236).
 
 Cancelling is the same thing the hub already does when the HTTP client goes away
 (``http_chat_binding``'s disconnect watcher, ``/chat/stream``'s runner): the turn's
@@ -127,11 +128,13 @@ def interrupt(actor: str | None, session_id: str | None = None, turn_id: str | N
     return len(_cancel(matching(actor, session_id, turn_id)))
 
 
-def matching(actor: str | None, session_id: str | None = None, turn_id: str | None = None) -> list[LiveTurn]:
-    """*actor*'s turns that :func:`interrupt` would stop."""
+def matching(actor: str | None, session_id: str | None = None, turn_id: str | None = None, *,
+             owner: bool = False) -> list[LiveTurn]:
+    """*actor*'s turns that :func:`interrupt` would stop; for the *owner*, those of every credential."""
     if not actor or (session_id is None and turn_id is None):
         return []
-    return [turn for turn in tuple(_live.get(actor, ()))
+    mine = tuple(_live.get(actor, ())) if not owner else tuple(turn for turns in _live.values() for turn in turns)
+    return [turn for turn in mine
             if (session_id is None or session_id in turn.sessions)
             and (turn_id is None or turn.turn_id == turn_id) and _stoppable(turn)]
 

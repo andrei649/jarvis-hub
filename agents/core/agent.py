@@ -1432,21 +1432,29 @@ class Agent:
         from .llm.moa import MoACommitteeBackend
         from .llm.turn_retry import ask, empty_replies
         from .llm.usage_context import text_usage_scope
-        from .steering import prepare_steering_rows
+        from .steering import Redirected, cut_off, handing_over, prepare_steering_rows, redirectable
         from .token_calibration import CALIBRATION
         from .turn_outcome import record_agent_observation, record_model_completion
 
         agent_id = getattr(self, "id", "")
         steering = None
+        # H236: where the person redirected the answer: after how many of their messages, and what they had read.
+        cuts: list[tuple[int, str]] = []
+        written: list[str] = []
+        apart = False        # the next words begin again, below the ones that were cut
         nudged = False       # H392: the model answered with nothing and is asked once more
 
         def stage_prompt(text=prompt):
             nonlocal steering
             # Rebuild from the original so a retry includes new guidance without duplicating the prefix.
             steering = prepare_steering_rows(agent_id)
-            if not steering.rows and not nudged:
+            if not steering.rows and not nudged and not cuts:
                 return text
-            return "\n\n".join([text, *(row["content"] for row in steering.rows), *([NUDGE] if nudged else [])])
+            rows = [row["content"] for row in steering.rows]
+            for at, words in reversed(cuts):
+                if words:
+                    rows.insert(min(at, len(rows)), "Your answer so far:\n" + cut_off(words))
+            return "\n\n".join([text, *rows, *([NUDGE] if nudged else [])])
 
         final_prompt = stage_prompt()
         check_final_request(final_prompt)
@@ -1467,12 +1475,41 @@ class Agent:
             final_prompt = staged
             return True
 
+        def begin_again() -> None:
+            """H236: the person redirected the answer. The next request says what they had read, then their message."""
+            nonlocal final_prompt, seen, apart
+            from .conversation_clock import CompactionClockRefused
+            from .route_compaction import RouteRefused
+
+            words = "".join(written).strip()
+            cuts.append((len(steering.rows), words))
+            written.clear()
+            finishes.clear()
+            answer.shown, apart, seen = False, apart or bool(words), None
+            try:
+                final_prompt = stage_prompt()
+                check_final_request(final_prompt)
+            except (CompactionClockRefused, RouteRefused):
+                cuts[:] = [(at, "") for at, _words in cuts]          # their message matters more than ours
+                final_prompt = stage_prompt()
+                check_final_request(final_prompt)
+
+        async def going_on(send):
+            while True:
+                try:
+                    return await redirectable(agent_id, send, steering)
+                except Redirected:
+                    begin_again()
+
         check = getattr(getattr(self, "llm_router", None), "check_data_handling", None)
         guard = (lambda: check(backend, model)) if callable(check) else None
         streaming = on_token and hasattr(backend, "generate_stream")
         generate = backend.generate_stream if streaming else backend.generate
 
         async def primary(emit):
+            return await going_on(lambda: ask_primary(emit))
+
+        async def ask_primary(emit):
             async def send(*, request_check=None):
                 if request_check is not None:
                     check_final_request(final_prompt)
@@ -1518,15 +1555,21 @@ class Agent:
                     meter(usage)
 
             async def watched(piece):
-                answer.shown = answer.shown or bool(str(piece).strip())
-                emitted = on_token(piece)
-                if inspect.isawaitable(emitted):
-                    await emitted
+                nonlocal apart
+                if str(piece).strip():
+                    answer.shown = True
+                    if apart:
+                        apart, piece = False, f"\n\n{piece.lstrip()}"
+                with handing_over():
+                    written.append(str(piece))
+                    emitted = on_token(piece)
+                    if inspect.isawaitable(emitted):
+                        await emitted
 
             with text_usage_scope(counted):
                 response = await plain_text(
                     self, backend, model, stage_prompt, system, max_tokens, temperature,
-                    primary, watched if streaming else None, compaction, deadline, order, answer,
+                    primary, watched if streaming else None, compaction, deadline, order, answer, going_on,
                 )
         response = named(response, answer.finish)
         tell_cut_off(response, answer.finish)
