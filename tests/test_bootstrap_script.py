@@ -25,7 +25,7 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
 sys.path.insert(0, str(repo_root / "agents"))
 
-from scripts import bootstrap  # noqa: E402
+from scripts import bootstrap, partner_settings  # noqa: E402
 
 
 class FakeProc:
@@ -555,7 +555,8 @@ def partner(tmp_path_factory):
     made = PartnerInstall(tmp_path_factory.mktemp("partner"))
     options = ("--partner", "--grants", "social_x:veronica,writeback_github:stark") if os.name == "nt" else ("--partner",)
     # a wrong agent and a wrong plugin are asked again; a plugin can be named by its number
-    made.status = made.install(*options, typed="nobody\nveronica\nsocial_z\nsocial_x\nStark\n8\n\n")
+    made.number = list(partner_settings.held_back()).index("writeback_github") + 1    # grows with the catalogue
+    made.status = made.install(*options, typed=f"nobody\nveronica\nsocial_z\nsocial_x\nStark\n{made.number}\n\n")
     return made
 
 
@@ -575,6 +576,7 @@ def test_partner_option_leaves_the_posture_and_a_key_nobody_was_shown(partner):
     assert "Keep a copy away from this computer" in partner.output
     if os.name != "nt":
         assert (partner.home / ".env").stat().st_mode & 0o777 == 0o600
+        assert f"  {partner.number:>2}  writeback_github " in partner.output       # the number a person reads there
         assert "'nobody' is not an agent" in partner.output and "'social_z' is not a plugin" in partner.output
     for path in partner.home.rglob("*"):                        # and it is in no other file
         if path.is_file() and path.name != ".env":
