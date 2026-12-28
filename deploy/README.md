@@ -36,6 +36,8 @@ does not pin can be written either way. The full list is in
 For supported OS / Python / runtime versions and the upgrade/deprecation contract,
 see [`docs/COMPATIBILITY.md`](../docs/COMPATIBILITY.md).
 
-> **Containers / Docker:** `docker-compose.yml` (repo root) runs the hub and its
-> runtime coordinator. A first-class app container image + signed release artifacts are
-> tracked under **H23.13** (release engineering) — not yet shipped here.
+**Start, stop, back up, restore, update and remove**, for each of these and for Docker, side by side:
+[`docs/SERVICE_LIFECYCLE.md`](../docs/SERVICE_LIFECYCLE.md). It also says which other formats are not supported.
+
+**In a container:** [`docs/CONTAINER.md`](../docs/CONTAINER.md), with the compose files in the root of the
+repository and the start scripts in [`docker/`](docker/).

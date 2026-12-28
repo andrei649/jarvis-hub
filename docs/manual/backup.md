@@ -72,6 +72,7 @@ To uninstall, press **show what would be removed**, choose one of the three, typ
 
 - [Backup and recovery](../backup-rehearsal.md): exact restore, damaged indexes, more than one key
 - [Update, and go back](../UPGRADE.md): each step, trust, and the repair by hand
+- [Nerva in a container](../CONTAINER.md), and [the same steps for each kind of service](../SERVICE_LIFECYCLE.md)
 - [Troubleshooting](../TROUBLESHOOTING.md): what each row of the doctor means
 - [Make Nerva forget](../memory-removal.md): one thing and not everything
 - [Several profiles](../profile-lifecycle.md)

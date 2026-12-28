@@ -28,7 +28,8 @@ python scripts/install_smoke.py --json # ~30s self-test: boot + /readyz + one fa
 
 - Health probes: `GET /healthz` (liveness) · `GET /readyz` (readiness).
 - Run as a service: `deploy/systemd/` (Linux) or `deploy/windows/install-service.ps1`
-  (NSSM) — both documented in [`deploy/README.md`](../deploy/README.md).
+  (NSSM) — both documented in [`deploy/README.md`](../deploy/README.md). Start, stop, restore and
+  remove for each of them and for Docker: [`SERVICE_LIFECYCLE.md`](SERVICE_LIFECYCLE.md).
 - The production box is Windows + RTX 5090, LM Studio serving the local model
   **[owner: verify current model + LM Studio autostart setup]**.
 - Stop: Ctrl+C / service stop — shutdown is bounded and drains in-flight requests

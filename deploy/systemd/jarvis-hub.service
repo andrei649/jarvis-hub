@@ -86,6 +86,8 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 # strict ProtectSystem makes the FS read-only except these — the data root must
 # be writable (SQLite DBs, logs, tokens). Add others if you relocate JARVIS_HOME.
 ReadWritePaths=/var/lib/jarvis-hub
+# Where "forget me" puts its one copy: beside the data root, never in it (README.md, Install, step 3).
+ReadWritePaths=-/var/lib/jarvis-hub-forget-archives
 
 [Install]
 WantedBy=multi-user.target

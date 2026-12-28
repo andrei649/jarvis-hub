@@ -72,6 +72,22 @@ apply it before <expires_at>", and the jarvis-runtime coordinator (if you run on
 paused for `JARVIS_RUNTIME_RESTORE_GRACE_SECONDS`. Re-run `install-service.ps1` once to add
 the marker, or `Restart-Service JarvisHub` after each approved restore.
 
+When the hub does not start any more, restore with the service stopped, in an elevated PowerShell in the folder of
+Nerva and with the data folder of the service:
+
+```powershell
+Stop-Service JarvisHub
+$env:JARVIS_HOME = "C:\ProgramData\jarvis-hub"
+$env:JARVIS_KEY_DIR = "$env:SystemRoot\System32\config\systemprofile\.config\jarvis"
+.\.venv\Scripts\python.exe scripts\nerva.py backup restore ARCHIVE --confirm RESTORE
+Start-Service JarvisHub
+```
+
+The second `$env:` line names the folder where a service that runs as the system account keeps the key of its backups.
+Leave it out when `.env` sets `NERVA_BACKUP_KEY`, or when the service runs as an account of yours.
+
+Every other step, beside the other ways to run Nerva: [`docs/SERVICE_LIFECYCLE.md`](../../docs/SERVICE_LIFECYCLE.md).
+
 The packaged `nerva.exe` (Start Menu) and `python serve.py` in a terminal restart by
 starting a successor in a new console and exiting; the successor waits for the old
 process to be gone (at most `JARVIS_RESTART_PREDECESSOR_WAIT_SECONDS`, default 60) before

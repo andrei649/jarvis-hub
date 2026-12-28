@@ -21,8 +21,8 @@ sudo mkdir -p /etc/jarvis-hub
 sudo cp deploy/systemd/jarvis-hub.env /etc/jarvis-hub/jarvis.env
 sudoedit /etc/jarvis-hub/jarvis.env
 
-# 3. ensure the data root is writable by the service user
-sudo install -d -o jarvis -g jarvis /var/lib/jarvis-hub
+# 3. ensure the data root, and the folder for the copy that "forget me" makes, are writable by the service user
+sudo install -d -o jarvis -g jarvis /var/lib/jarvis-hub /var/lib/jarvis-hub-forget-archives
 
 # 4. enable + start
 sudo systemctl daemon-reload
@@ -84,6 +84,31 @@ from one started by hand while the unit is installed (`… is installed but stop
 hub runs outside it`, or `… installed and active but not managing this hub` when the unit
 runs another one). With no hub answering on this machine it still says whether the unit
 is installed and stopped.
+
+## Restore a backup
+
+While the hub runs, restore on **Settings → Backup**, or as the service's account with its data folder, and accept the
+card. The hub restarts itself and systemd sees the same process go on:
+
+```bash
+as_nerva() { sudo -H -u jarvis env JARVIS_HOME=/var/lib/jarvis-hub \
+             /opt/jarvis-hub/.venv/bin/python /opt/jarvis-hub/scripts/nerva.py "$@"; }
+as_nerva backup list
+as_nerva backup restore ARCHIVE
+as_nerva approvals accept 1
+```
+
+When the hub does not start any more, restore with both units stopped:
+
+```bash
+sudo systemctl stop jarvis-hub jarvis-runtime
+as_nerva backup restore ARCHIVE --confirm RESTORE
+sudo systemctl start jarvis-hub jarvis-runtime
+```
+
+If the env file sets `NERVA_ADMIN_TOKEN`, `NERVA_BACKUP_KEY` or `NERVA_KEY_DIR`, the function needs the same values
+behind `env`. Every other step of the life of the service, beside the other ways to run Nerva:
+[`docs/SERVICE_LIFECYCLE.md`](../../docs/SERVICE_LIFECYCLE.md).
 
 ## Rename the services
 
@@ -158,7 +183,8 @@ sudo systemctl daemon-reload
 ```
 
 This removes the service registration only — it does not touch `/var/lib/jarvis-hub`
-(or wherever you pointed `JARVIS_HOME`), the dedicated service user, or the install
+(or wherever you pointed `JARVIS_HOME`), the copy of a forget in
+`/var/lib/jarvis-hub-forget-archives`, the dedicated service user, or the install
 directory's `.venv/`. For those: `./uninstall.sh` (software footprint; add `--purge-data`
 to also erase your data) from the install directory, then remove the directory itself and
 `sudo userdel jarvis` if you created the dedicated user.
