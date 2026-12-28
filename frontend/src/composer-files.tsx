@@ -25,7 +25,8 @@ const FILE_STRINGS = defineStrings({
     use: 'Send with the message', leave: 'Leave out', remove: 'Delete', removeAll: 'Delete all files', until: 'kept until', close: 'Close',
     gone: 'A chosen file is no longer kept. Attach it again.', notDeleted: 'The file could not be deleted.',
     where: 'The agent gets the text of the chosen files; when a cloud model answers, the text goes to it. The copy stays on Nerva’s computer.',
-    images: 'Send images and files in separate messages.', sending: 'Still reading the files…', command: 'A command that starts with / cannot carry files or images. Write an ordinary message, or leave them out.',
+    images: 'Send images and files in separate messages.', vault: 'Not attached: vault notes are open for this message. Close them under Attach, or send the message first.',
+    other: 'Not attached: this message already carries a passage or a result from elsewhere. Send it or take that out first.', sending: 'Still reading the files…', command: 'A command that starts with / cannot carry files or images. Write an ordinary message, or leave them out.',
   },
   ro: {
     title: 'Fișiere pentru mesaj', whole: 'Fișier întreg (PDF, Office, text)', saved: 'Fișierele păstrate ale conversației',
@@ -36,7 +37,8 @@ const FILE_STRINGS = defineStrings({
     use: 'Trimite cu mesajul', leave: 'Scoate din mesaj', remove: 'Șterge', removeAll: 'Șterge toate fișierele', until: 'păstrat până la', close: 'Închide',
     gone: 'Un fișier ales nu mai este păstrat. Atașează-l din nou.', notDeleted: 'Fișierul nu a putut fi șters.',
     where: 'Agentul primește textul fișierelor alese; dacă răspunde un model din cloud, textul ajunge la el. Copia rămâne pe calculatorul Nervei.',
-    images: 'Trimite imaginile și fișierele în mesaje separate.', sending: 'Se citesc fișierele…', command: 'O comandă care începe cu / nu poate duce fișiere sau imagini. Scrie un mesaj obișnuit sau scoate-le.',
+    images: 'Trimite imaginile și fișierele în mesaje separate.', vault: 'Nu s-a atașat: notele din vault sunt deschise pentru acest mesaj. Închide-le din Atașează sau trimite întâi mesajul.',
+    other: 'Nu s-a atașat: mesajul duce deja un pasaj sau un rezultat din altă parte. Trimite-l sau scoate-l întâi pe acela.', sending: 'Se citesc fișierele…', command: 'O comandă care începe cu / nu poate duce fișiere sau imagini. Scrie un mesaj obișnuit sau scoate-le.',
   },
 });
 const words = (ro: boolean) => pick(FILE_STRINGS, ro ? 'ro' : 'en');
@@ -143,7 +145,7 @@ export function useChatFiles(agent: string, session: string, blocked: boolean, l
     active: chosen.length > 0 || reading.length > 0,
     why: reading.length ? s.sending : tooMuch ? s.tooMuch : null,
     references: (): FileReference[] => chosen.map(file => ({ name: file.name, kept: file.id })),
-    say: (text: string) => setProblems([text]), hide: () => { setKept(null); setProblems([]); } };
+    say: (text: string) => setProblems([text]), unsay: (text: string) => setProblems(current => current.length === 1 && current[0] === text ? [] : current), hide: () => { setKept(null); setProblems([]); } };
 }
 export type FilesDraft = ReturnType<typeof useChatFiles>;
 

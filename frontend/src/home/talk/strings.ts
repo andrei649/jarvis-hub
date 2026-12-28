@@ -44,6 +44,8 @@ export const TALK_STRINGS = defineStrings({
     // …and once that reply has ended (finished or stopped), still unanswered: nothing switches by itself
     switchEnded: 'The reply from {current} has ended. Write to {agent}?',
     switchEndedNone: 'The reply has ended. Write to {agent}?',
+    // …or text that another window handed over was written to someone else than the text here
+    switchMoved: 'The text brought here from the other window was written to {agent}. Choose who gets everything in the message box.',
     switchStay: 'Stay with {current}',
     switchStayNone: 'Not now',
     // …while the hub does not serve the roster: the question stays, and only its switch waits
@@ -70,6 +72,7 @@ export const TALK_STRINGS = defineStrings({
     recipientSignIn: 'The sign-in changed, so the agent chosen before is not used. Nothing is sent until you choose who to write to.',
     recipientConversation: 'No agent is chosen for this conversation. Nothing is sent until you choose who to write to.',
     recipientUnverified: 'The agent chosen before could not be verified, so it is not used. Nothing is sent until you choose who to write to.',
+    recipientWindow: 'The text brought here from the other window does not say who it was written to. Nothing is sent until you choose who to write to.',
     mode: 'Mode',
     modeAuto: 'Auto',
     modeAsk: 'Ask',
@@ -326,6 +329,7 @@ export const TALK_STRINGS = defineStrings({
     switchCancelNone: 'Lasă răspunsul să se termine',
     switchEnded: 'Răspunsul lui {current} s-a încheiat. Îi scrii lui {agent}?',
     switchEndedNone: 'Răspunsul s-a încheiat. Îi scrii lui {agent}?',
+    switchMoved: 'Textul adus din cealaltă fereastră a fost scris pentru {agent}. Alege cine primește tot ce e în câmpul de mesaj.',
     switchStay: 'Rămâi la {current}',
     switchStayNone: 'Nu acum',
     switchHeld: 'Hubul nu a trimis lista agenților, așa că agentul {agent} nu poate fi ales până nu o trimite.',
@@ -341,6 +345,7 @@ export const TALK_STRINGS = defineStrings({
     recipientSignIn: 'Autentificarea s-a schimbat, așa că agentul ales înainte nu mai este folosit. Nu se trimite nimic până nu alegi cui îi scrii.',
     recipientConversation: 'Pentru această conversație nu este ales niciun agent. Nu se trimite nimic până nu alegi cui îi scrii.',
     recipientUnverified: 'Agentul ales înainte nu a putut fi verificat, așa că nu este folosit. Nu se trimite nimic până nu alegi cui îi scrii.',
+    recipientWindow: 'Textul adus din cealaltă fereastră nu spune pentru cine a fost scris. Nu se trimite nimic până nu alegi cui îi scrii.',
     mode: 'Mod',
     modeAuto: 'Auto',
     modeAsk: 'Întreabă',

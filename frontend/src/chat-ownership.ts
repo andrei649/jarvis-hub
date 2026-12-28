@@ -38,8 +38,11 @@ export interface ChatClaimHooks {
   /** The unsent text, and what to do once another window has it. Text that came from a separate
    *  window stands below what was typed here, and only that part leaves again. */
   draft(): string;
+  /** The agent that text is written to, or '' while none is chosen. */
+  recipient?(): string;
   draftMoved(text: string): void;
-  onDraft(text: string): void;
+  /** `recipient` is '' when the other window did not say whom its text was written to. */
+  onDraft(text: string, recipient: string): void;
   onChanged(): void;
 }
 
@@ -56,6 +59,8 @@ export function ownershipSupported(): boolean {
   return typeof navigator !== 'undefined' && !!navigator.locks && typeof BroadcastChannel !== 'undefined'
     && typeof crypto !== 'undefined' && !!crypto.subtle && typeof crypto.randomUUID === 'function';
 }
+
+const named = (value: unknown) => typeof value === 'string' ? value : '';
 
 async function digest(parts: readonly string[]): Promise<string> {
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(parts)));
@@ -81,9 +86,9 @@ export function claimChat(scope: { principal: string; session: string; instance:
   let free: (() => void) | null = null;
   let name = '';
   let channel: BroadcastChannel | null = null;
-  let answer: ((reply: { refused: boolean; draft: string }) => void) | null = null;
+  let answer: ((reply: { refused: boolean; draft: string; recipient: string }) => void) | null = null;
   let freedAt = -Infinity;
-  let left: { text: string; at: number } | null = null;   // text of a separate window that closed
+  let left: { text: string; recipient: string; at: number } | null = null;   // text of a separate window that closed
   let given = left;                                       // the same text, once it is in the message box here
   const leaveQueue = new AbortController();
   let known!: (state: Ownership) => void;
@@ -95,12 +100,13 @@ export function claimChat(scope: { principal: string; session: string; instance:
     hooks.onState(next);
   };
   const owns = () => state === 'owner';
-  const receive = (text: string) => { given = { text, at: Date.now() }; hooks.onDraft(text); };
+  const receive = (text: string, recipient: string) => { given = { text, recipient, at: Date.now() }; hooks.onDraft(text, recipient); };
+  const recipient = () => hooks.recipient?.() ?? '';
   /** What a separate window left here, unless it was edited or sent since. */
   const unread = () => {
-    const text = given && Date.now() - given.at < RELOAD_MS ? given.text : '', now = hooks.draft();
+    const last = given && Date.now() - given.at < RELOAD_MS ? given : null, now = hooks.draft();
     given = null;
-    return text && (now === text || now.endsWith(`\n${text}`)) ? text : '';
+    return last?.text && (now === last.text || now.endsWith(`\n${last.text}`)) ? last : null;
   };
   const post = (message: Record<string, unknown>) => { try { channel?.postMessage({ ...message, from: me }); } catch { /* closed */ } };
   const lost = () => {
@@ -134,16 +140,16 @@ export function claimChat(scope: { principal: string; session: string; instance:
     void request({ signal: leaveQueue.signal }, () => {
       queued = false;
       freedAt = Date.now();
-      const text = left && freedAt - left.at < CLOSING_MS ? left.text : '';
+      const last = left && freedAt - left.at < CLOSING_MS ? left : null;
       left = null;
-      if (text) receive(text);
+      if (last?.text) receive(last.text, last.recipient);
     });
   }
   const take = async ({ soft = false, draft = false, reloaded = false } = {}) => {
     if (stopped) return false;
     if (owns()) return true;
     if (answer) return false;
-    const reply = await new Promise<{ refused: boolean; draft: string } | null>(resolve => {
+    const reply = await new Promise<{ refused: boolean; draft: string; recipient: string } | null>(resolve => {
       const timer = setTimeout(() => { answer = null; resolve(null); }, ANSWER_MS);
       answer = value => { clearTimeout(timer); answer = null; resolve(value); };
       post({ type: 'take', soft, draft, reloaded });
@@ -154,7 +160,7 @@ export function claimChat(scope: { principal: string; session: string; instance:
     await new Promise<void>(resolve => {
       void request({ steal: true }, resolve).finally(resolve);
     });
-    if (reply?.draft) hooks.onDraft(reply.draft);
+    if (reply?.draft) hooks.onDraft(reply.draft, reply.recipient);
     return owns();
   };
   /** Gives the replies up, and goes on with them if nobody takes the lock. */
@@ -168,18 +174,19 @@ export function claimChat(scope: { principal: string; session: string; instance:
     if (stopped || !message || message.from === me) return;
     if (message.type === 'take' && owns()) {
       if (!hooks.canMove() || (message.soft && !hooks.yields())) { post({ type: 'refused', to: message.from }); return; }
-      sentDraft = message.draft === true ? hooks.draft() : message.reloaded === true ? unread() : '';
+      const back = message.draft !== true && message.reloaded === true ? unread() : null;
+      sentDraft = message.draft === true ? hooks.draft() : back?.text ?? '';
       release(GRANT_MS);   // the window that asked can close before it takes the lock
-      post({ type: 'granted', to: message.from, draft: sentDraft });
+      post({ type: 'granted', to: message.from, draft: sentDraft, recipient: back ? back.recipient : recipient() });
     } else if (message.to === me && (message.type === 'granted' || message.type === 'refused')) {
-      answer?.({ refused: message.type === 'refused', draft: typeof message.draft === 'string' ? message.draft : '' });
+      answer?.({ refused: message.type === 'refused', draft: named(message.draft), recipient: named(message.recipient) });
     } else if (message.type === 'left' && typeof message.draft === 'string') {
-      if (owns() && Date.now() - freedAt < CLOSING_MS) receive(message.draft);
-      else left = { text: message.draft, at: Date.now() };
+      if (owns() && Date.now() - freedAt < CLOSING_MS) receive(message.draft, named(message.recipient));
+      else left = { text: message.draft, recipient: named(message.recipient), at: Date.now() };
     } else if (message.type === 'changed' && state === 'peer') hooks.onChanged();
   };
   const leaving = () => {
-    if (scope.popout && owns()) { const text = hooks.draft(); if (text.trim()) post({ type: 'left', draft: text }); }
+    if (scope.popout && owns()) { const text = hooks.draft(); if (text.trim()) post({ type: 'left', draft: text, recipient: recipient() }); }
   };
   void digest([gatewayChannel('nerva.chat'), scope.principal, scope.session, scope.instance]).then(async key => {
     if (stopped) return;

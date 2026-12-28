@@ -311,7 +311,8 @@ function Message({ m, agentMap }) {
         ),
       ),
     ),
-    h('div', { className: 'msg-body' }, m.text),
+    h('div', { className: 'msg-body' }, m.text,
+      (m.lines || []).map((line, i) => h('div', { key: i }, line))),
   );
 }
 

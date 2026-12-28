@@ -56,7 +56,7 @@ On this computer the page now asks you to sign in with the owner text. On the ot
 
 ## Limits
 
-- As shipped there is no owner token. Every person and program on this computer then counts as you. Once you set one, a terminal needs it too: set `NERVA_ADMIN_TOKEN` there before a `nerva` command.
+- As shipped there is no owner token. Every person and program on this computer then counts as you. Once you set one, a terminal needs it too: set `NERVA_ADMIN_TOKEN` there before a `nerva` command. The page at `localhost` then sends the token with settings and approvals, but not with an ordinary message: `/new`, `/compress` and the other commands that are only yours are refused there. Give them in `nerva chat`.
 - With a user token and no owner token Nerva keeps nobody apart: whoever has the user token sees your conversations. Always set both. Without any token Nerva refuses to start on an address that others can reach.
 - Everybody who has the user token shares one side: Nerva cannot tell them apart, and they see each other's conversations. On your own phone that token opens the guests' side too, not your conversations.
 - Signing in as the owner from another device needs `https`, for example with Tailscale or Caddy, and so does the microphone. You set that up yourself. Do not open Nerva's port to the internet.

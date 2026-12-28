@@ -280,3 +280,53 @@ it('takes a request from the fragment, cuts it at 2,000 characters, and reads ea
   history.replaceState(null, '', '/v2/chat?learn=/learn%20twice');
   expect(takeLearnSeed()?.text).toBe('/learn twice');
 });
+
+const picture = () => new File(['image'], 'shot.png', { type: 'image/png' });
+const pdf = () => new File(['%PDF'], 'one.pdf', { type: 'application/pdf' });
+const paste = (data: object) => fireEvent.paste(composerField(), { clipboardData: { files: [], items: [], types: ['Files'], ...data } });
+const refusal = async () => (await screen.findByText(/^(Not attached|Send images)/)).textContent;
+
+it.each([
+  ['among the files', { files: [picture()] }],
+  ['only among the items, as some browsers do', { items: [{ kind: 'file', type: 'image/png', getAsFile: picture }] }],
+])('says why a picture pasted %s stays out of a message that carries whole files', async (_where, data) => {
+  answer = ({ path, method }) => path.startsWith('/api/chat/attachments') && method === 'POST' ? Response.json(kept(1)) : undefined;
+  bar();
+  drop(pdf());
+  await screen.findByText('file-1.pdf');
+  paste({ items: [{ kind: 'string', type: 'text/plain' }], types: ['text/plain'] });
+  expect(screen.queryByRole('alert')).toBeNull();      // ordinary text is only text
+  paste(data);
+  expect(await refusal()).toBe('Send images and files in separate messages.');
+  expect(screen.getByText('file-1.pdf')).toBeTruthy();
+  expect(screen.queryByRole('img', { name: 'shot.png' })).toBeNull();
+});
+
+it('says why a file dropped or pasted while vault notes are open is not attached, and takes it once they are closed', async () => {
+  answer = ({ path, method }) => path.includes('/brain/retrieve') ? Response.json({ ok: true, attachments: [{ name: 'Plans.md', text: 'Oak.' }] })
+    : path.startsWith('/api/chat/attachments') && method === 'POST' ? Response.json(kept(1)) : undefined;
+  bar();
+  type('Which wood?');
+  const notes = () => { openComposerMenu('attach'); fireEvent.click(screen.getByRole('button', { name: 'Find vault notes' })); };
+  for (const bring of [() => drop(pdf()), () => paste({ files: [pdf()] })]) {
+    notes();
+    await screen.findByRole('checkbox', { name: 'Plans.md' });
+    bring();
+    expect(await refusal()).toBe('Not attached: vault notes are open for this message. Close them under Attach, or send the message first.');
+    expect(asked('/api/chat/attachments')).toEqual([]);
+    notes();
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Plans.md' })).toBeNull());
+    expect(screen.queryByRole('alert')).toBeNull();
+  }
+  drop(pdf());
+  expect(await screen.findByText('file-1.pdf')).toBeTruthy();
+});
+
+it('says why nothing is attached to a message that carries a passage from elsewhere', async () => {
+  bar({ workshopCard: { board: 'default', task_id: 't_1', version: 1 } });
+  for (const bring of [() => paste({ files: [picture()] }), () => drop(pdf()), () => drop(picture())]) {
+    bring();
+    expect(await refusal()).toBe('Not attached: this message already carries a passage or a result from elsewhere. Send it or take that out first.');
+  }
+  expect(asked('/api/chat/attachments')).toEqual([]);
+});

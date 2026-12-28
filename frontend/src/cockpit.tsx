@@ -683,6 +683,10 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   const learn = seedWords(lang);
   // A description goes to the agent with the message; a command would run without it.
   const describesForCommand = draft.enabled && draft.destination?.input_mode === 'described' && hubCommand;
+  // What holds the message already and takes nothing beside it, in the words that say so.
+  const carriesOther = passageActive || boardInUse || !!currentHistory;
+  const filesWait = carriesOther ? files.words.other : vault.open ? files.words.vault : '';
+  useEffect(() => () => { if (filesWait) files.unsay(filesWait); }, [filesWait]);
   // What is dropped or pasted: images to their review, any other file to the whole files.
   const takeTransfer = (event: React.DragEvent | React.ClipboardEvent, data: DataTransfer) => {
     const given = Array.from(data.files || []).filter(file => !file.type.startsWith('image/'));
@@ -690,8 +694,20 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
     event.preventDefault();
     if (draft.enabled || Array.from(data.files).length > given.length) files.say(files.words.images);
     else if (command) files.say(files.words.command);
-    else if (!files.blocked) void files.add(given);
+    else if (filesWait) files.say(filesWait);
+    else void files.add(given);
     return true;
+  };
+  const onTransfer = (event: React.DragEvent | React.ClipboardEvent, data: DataTransfer, dropped: boolean) => {
+    // Some browsers name a pasted picture only among the items.
+    const some = !!data.files?.length || Array.from(data.items || []).some(item => item.kind === 'file');
+    if (dropped && (some || carriesOther)) event.preventDefault();
+    if (!some) return;
+    if (carriesOther) files.say(files.words.other);
+    else if (takeTransfer(event, data)) return;
+    else if (files.active) files.say(files.words.images);
+    else if (dropped) draft.onDrop(event as React.DragEvent);
+    else draft.onPaste(event as React.ClipboardEvent);
   };
   const refs=useContextRefs(val);   // H579: @file: completion
   const slash = useSlashComplete(val, next => { draftEdit.current++; setVal(next); }, { agent, on: selectedTurn && !demo && !draft.enabled });   // H243
@@ -1094,11 +1110,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   const chevron = <svg className="n-composer__chev-sm" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3.5 6l4.5 4.5L12.5 6" /></svg>;
   return (
     <div className={`n-composer-wrap n-composer-wrap--${variant}`} data-composer-root="" data-composer-variant={variant}
-      style={{position:'relative',display:'flex',flexDirection:'column',minHeight:0,flexShrink:1}} onPaste={boardInUse || currentHistory || passageActive ? undefined : event => { if (!takeTransfer(event, event.clipboardData) && !files.active) draft.onPaste(event); }} onDrop={boardInUse || currentHistory || passageActive ? event => event.preventDefault() : event => {
-        if (takeTransfer(event, event.dataTransfer)) return;
-        if (!files.active) draft.onDrop(event);
-        else if (event.dataTransfer.files.length) { event.preventDefault(); files.say(files.words.images); }
-      }} onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files'))event.preventDefault();}}>
+      style={{position:'relative',display:'flex',flexDirection:'column',minHeight:0,flexShrink:1}} onPaste={event => onTransfer(event, event.clipboardData, false)} onDrop={event => onTransfer(event, event.dataTransfer, true)} onDragOver={event=>{if(Array.from(event.dataTransfer.types).includes('Files'))event.preventDefault();}}>
       {selectedTurn && !demo && <UnsentCopies instance={draftInstance} draft={val} agent={agent} session={sessionId || ''} held={heldFollowups || []} attached={attachedNames}
         lang={lang} open={copiesOpen} onClose={() => { setCopiesOpen(false); if (copiesOpen) optionsButton.current?.focus(); }}/>}
       {jobsOpen && !demo && (variant === 'chat' || variant === 'floating') && <ChatJobsDialog lang={lang} opener={optionsButton.current} onClose={() => setJobsOpen(false)}
@@ -1283,7 +1295,7 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
           <RecipientPicker agent={agent} agents={agents} demo={demo} recipientStatus={recipientStatus}
             onSelectAgent={onSelectAgent} inFlight={turnActive} lang={lang}
             pending={switchKept ? (recipientSwitch ? recipientSwitch.id : null) : undefined}
-            pendingName={switchKept && recipientSwitch ? recipientSwitch.name : undefined} unconfirmed={hold}
+            pendingName={switchKept && recipientSwitch ? recipientSwitch.name : undefined} pendingMoved={!!recipientSwitch?.moved} unconfirmed={hold}
             onDropped={(id) => setOwnDropped({ id, from: agent, demo })}
             onPendingChange={onSwitchChange} whyId={switchWhyId} onChosen={() => composerInput.current?.focus()}/>
           <ComposerMode reading={approvalMode} agentName={recipientName} lang={lang}/>

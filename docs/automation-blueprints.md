@@ -13,8 +13,9 @@ Each automation below can be scheduled in four ways, with the same fields and th
   so it is also refused when a text has a character that does not show on screen. The exceptions are the marks
   some writing needs: one after an emoji that sets its style, one joiner between two emoji, and one joiner
   between two letters of a script such as Arabic, Persian or Hindi. Line breaks and spaces count as shown,
-  except the spaces you could not tell apart: a rare width, two kinds side by side, or a space or tab at the
-  end of a line. A text the link leaves blank stays blank for you to write.
+  except most of those you could not tell apart: a rare width, two kinds side by side, or a space or tab at the
+  end of a line. A no-break space (U+00A0 or U+202F) between two words still passes, and looks like an ordinary
+  one. A text the link leaves blank stays blank for you to write.
 - **In a terminal:** `nerva jobs create --blueprint <name> --param field=value`.
 
 Give the schedule as `time` and `days`, or in your own words as `schedule_text`, not both. A value with

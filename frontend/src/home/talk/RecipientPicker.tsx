@@ -89,6 +89,7 @@ export function recipientRefusalText(refusal: RecipientRefusal | null | undefine
     case 'signin': return s.recipientSignIn;
     case 'conversation': return s.recipientConversation;
     case 'unverified': return s.recipientUnverified;
+    case 'window': return s.recipientWindow;
     default: return null;
   }
 }
@@ -116,6 +117,8 @@ export interface RecipientPickerProps {
   /** The last name the hub's roster gave the agent the question asks about (App's RecipientSwitch
    *  `name`): while the roster is not served, the question names the agent as the owner knew it. */
   pendingName?: string;
+  /** The question is about text another window handed over (App's RecipientSwitch `moved`). */
+  pendingMoved?: boolean;
   /** The selected agent App keeps but cannot confirm (TalkInput.recipientHold), while `recipientStatus`
    *  is 'checking': the To names it "not confirmed" and offers Jarvis. */
   unconfirmed?: RecipientHold | null;
@@ -124,7 +127,7 @@ export interface RecipientPickerProps {
   onDropped?: (id: string) => void;
 }
 
-export function RecipientPicker({ agent, agents, demo, recipientStatus, onSelectAgent, inFlight, lang, pending, onPendingChange, whyId, onChosen, pendingName, unconfirmed = null, onDropped }: RecipientPickerProps) {
+export function RecipientPicker({ agent, agents, demo, recipientStatus, onSelectAgent, inFlight, lang, pending, onPendingChange, whyId, onChosen, pendingName, pendingMoved = false, unconfirmed = null, onDropped }: RecipientPickerProps) {
   const s = talkStrings(lang);
   const id = useId();
   const warnId = useId();
@@ -194,8 +197,9 @@ export function RecipientPicker({ agent, agents, demo, recipientStatus, onSelect
   const askedName = open ? agentDisplayName(open, agents, kept ? pendingName : undefined) : '';
   // While the reply is being written the question says the change would stop it; once that reply
   // has ended it asks without that clause, and nothing has switched meanwhile.
-  const sentence = inFlight ? fmt(s.switchWarn, { agent: askedName })
-    : fmt(current ? s.switchEnded : s.switchEndedNone, { agent: askedName, current });
+  const moved = kept && pendingMoved ? fmt(s.switchMoved, { agent: askedName }) : '';
+  const sentence = inFlight ? [moved, fmt(s.switchWarn, { agent: askedName })].filter(Boolean).join(' ')
+    : moved || fmt(current ? s.switchEnded : s.switchEndedNone, { agent: askedName, current });
   const take = fmt(inFlight ? s.switchConfirm : s.writeTo, { agent: askedName });
   const keep = current ? fmt(inFlight ? s.switchCancel : s.switchStay, { current })
     : inFlight ? s.switchCancelNone : s.switchStayNone;

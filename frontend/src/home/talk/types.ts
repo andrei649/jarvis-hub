@@ -264,6 +264,9 @@ export interface RecipientSwitch {
   readonly demo: boolean;
   readonly at: number;
   readonly name?: string;
+  /** Asked because unsent text written to `id` came from another window into a message box that
+   *  already held something for `from`. */
+  readonly moved?: boolean;
 }
 
 /** The selected agent App keeps but cannot confirm (TalkInput.recipientHold): `agent`, named `name`,
@@ -290,11 +293,12 @@ export interface RecipientSwitchDropped {
  *    conversation  another conversation was selected: a choice belongs to its conversation
  *    unverified    the saved choice could not be checked (no digest on this connection, or the
  *                  tab was reloaded before the check was stored)
+ *    window        unsent text came from another window that did not say whom it was written to
  *  Whatever the reason, nothing is sent until the owner chooses again: the message never goes to a
  *  substitute. `name` is the last display name the hub's roster gave `agent` (an agent that left the
  *  roster is named as the owner knew it, not by its id), when one is known. */
 export interface RecipientRefusal {
-  readonly reason: 'unavailable' | 'signin' | 'conversation' | 'unverified';
+  readonly reason: 'unavailable' | 'signin' | 'conversation' | 'unverified' | 'window';
   readonly agent?: string;
   readonly name?: string;
 }

@@ -85,7 +85,10 @@ function ThreadMessages({ threadId, version, from, preview }: { threadId: string
         {messages.some((m)=>m.direction==='in' && m.answers_kept===false) && <>Some of these messages are from before Nerva's answers were kept here: an answer to them may be missing. </>}
         {got.group && <>This was written in a group: only what this sender wrote and the answers to it are listed. </>}
         <div>Not listed: approval requests with buttons, the reason asked for and given after a refusal,
-          answers given by pressing a button, and messages Nerva did not take because too many came at once.</div>
+          answers given by pressing a button, a picture, a place or a file sent without words that Nerva could not read,
+          a /deny that was not accepted, a pairing link, an answer that was stopped while it was being written,
+          and messages Nerva did not take because too many came at once. Nerva's short reply to some of these is
+          listed on its own.</div>
       </div>
     )}
   </>);

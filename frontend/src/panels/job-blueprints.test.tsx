@@ -1,6 +1,8 @@
 /* H458: the desktop form is drawn from the hub's own catalog, and reads a link as the hub reads
    the same values. Both fixtures are the hub's own answers (scripts/gen_blueprint_docs.py);
    tests/test_h458_blueprints.py fails when they differ from the live ones. */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -186,6 +188,14 @@ describe('blueprint form', () => {
       expect((screen.getByLabelText('blueprint') as HTMLSelectElement).value, JSON.stringify(text)).toBe('');
     }
     expect(posts()).toEqual([]);
+  });
+
+  it('the guide names the spaces that a link still takes between two words and that look like an ordinary one', () => {
+    const read = (text: string) => readBlueprintLink(String(new URLSearchParams({blueprint: 'ask_agent', prompt: text})), CATALOG.blueprints as Blueprint[]);
+    const taken = Array.from({length: 0x3001}, (_, code) => code).filter(code => /\s|\p{Zs}/u.test(cp(code)) && !('error' in read(`my${cp(code)}day`)!));
+    expect(taken.map(code => code.toString(16))).toEqual(['9', 'a', 'd', '20', 'a0', '202f', '3000']);
+    const guide = readFileSync(resolve(process.cwd(), '../docs/automation-blueprints.md'), 'utf8').replace(/\s+/g, ' ');
+    expect(guide).toContain('A no-break space (U+00A0 or U+202F) between two words still passes, and looks like an ordinary one.');
   });
 
   it('a link with any code point that Unicode has not assigned opens no form, in the emoji ranges too', () => {

@@ -1408,6 +1408,10 @@ function App({ floating = false }: {
   }, [demo, readSelected, selectSession, runTurn]);
   continueLiveNow.current = continueLive;
   const handedBack = useRef(() => {});
+  // Unsent text goes from window to window with the agent it was written to (set below).
+  const draftRecipient = useRef<() => string>(() => '');
+  const draftArrived = useRef<(text: string, recipient: string) => void>(addDraft);
+  const draftLeft = useRef<(text: string) => void>(() => {});
   const returning = useRef<string | null>(null);   // the chat being opened here for that
   useEffect(() => {
     ownershipNow.current = null;
@@ -1437,11 +1441,13 @@ function App({ floating = false }: {
         && !(composerDraft.current?.read() ?? waitingDraft.current).trim(),
       release: () => { for (const turn of [...textTurns.current.values()]) turn.handOver(); },
       draft: () => composerDraft.current?.read() ?? waitingDraft.current,
+      recipient: () => draftRecipient.current(),
       draftMoved: text => {
         if (composerDraft.current) composerDraft.current.clear(text);
         else if (waitingDraft.current === text) waitingDraft.current = '';
+        draftLeft.current(text);
       },
-      onDraft: addDraft,
+      onDraft: (text, recipient) => draftArrived.current(text, recipient),
       onChanged: () => { void refreshPeer.current(); },
     });
     chatClaim.current = claim;
@@ -1627,10 +1633,12 @@ function App({ floating = false }: {
     if (!recipientSwitch || liveSwitch) return;
     if (switchGone) {
       const name = knownNames.current.get(recipientSwitch.id) ?? recipientSwitch.name;
-      setSwitchDropped({ id: recipientSwitch.id, ...(name ? { name } : {}), from: recipientSwitch.from, demo: recipientSwitch.demo });
+      // Text written to an agent that is gone does not go to the one shown here instead.
+      if (recipientSwitch.moved) clearRecipient({ reason: 'unavailable', agent: recipientSwitch.id, name });
+      else setSwitchDropped({ id: recipientSwitch.id, ...(name ? { name } : {}), from: recipientSwitch.from, demo: recipientSwitch.demo });
     }
     setRecipientSwitch(null);
-  }, [recipientSwitch, liveSwitch, switchGone]);
+  }, [recipientSwitch, liveSwitch, switchGone, clearRecipient]);
   const liveDropped = switchDropped && switchDropped.from === activeId && switchDropped.demo === demo ? switchDropped : null;
   useLayoutEffect(() => { if (switchDropped && !liveDropped) setSwitchDropped(null); }, [switchDropped, liveDropped]);
   const askRecipientSwitch = useCallback((id: string | null) => {
@@ -1639,6 +1647,32 @@ function App({ floating = false }: {
     const name = id === null ? undefined : knownNames.current.get(id);
     setRecipientSwitch(id === null ? null : { id, from: activeId, demo, at: Date.now(), ...(name ? { name } : {}) });
   }, [activeId, demo]);
+  // Text another window hands over keeps the agent it was written to. An empty message box takes that
+  // agent too, checked as any choice is. A box that already holds something asks who gets it all, and
+  // Send waits for the answer. Text that comes with no agent waits until the owner chooses one.
+  const arrived = useRef<{ text: string; before: string; generation: number } | null>(null);
+  draftRecipient.current = () => liveSwitch ? '' : initialRecipient.current?.agent ?? activeId;
+  draftArrived.current = (text, recipient) => {
+    const here = initialRecipient.current?.agent ?? activeId;
+    const empty = composerDraft.current?.idle() !== false && !waitingDraft.current && !textTurns.current.size && !liveSwitch;
+    addDraft(text);
+    arrived.current = null;
+    if (recipient && recipient === here) return;
+    if (recipient && empty) {
+      rememberRecipient(recipient);
+      arrived.current = { text, before: here, generation: recipientGeneration.current };
+    } else if (recipient && activeId) {
+      const name = knownNames.current.get(recipient);
+      setRecipientSwitch({ id: recipient, from: activeId, demo, at: Date.now(), moved: true, ...(name ? { name } : {}) });
+    } else clearRecipient({ reason: 'window' });
+  };
+  // The window it came from was only reloaded and takes it back: the message box is as it was before.
+  draftLeft.current = text => {
+    const last = arrived.current;
+    arrived.current = null;
+    setRecipientSwitch(current => current?.moved ? null : current);
+    if (last?.before && last.text === text && last.generation === recipientGeneration.current) rememberRecipient(last.before);
+  };
   const submit=useCallback((text:string,vision?:VisionDraft,excerpts?:ChatAttachment[],directReply=false,options?:HistorySend | { awaitAdmission: true; workshopCard?: WorkshopCardRef; allowWorkshopCloud?: boolean } | BoardSend | CloudHistorySend | { turnModel: TurnModel; awaitAdmission: true }, releasing?: HeldFollowup, holdNow=false)=>{
     const local = windowCommand(text);
     if (local && !demo) {

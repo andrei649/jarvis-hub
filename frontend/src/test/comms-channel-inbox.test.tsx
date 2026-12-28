@@ -202,6 +202,10 @@ describe('CommsMode — the whole message and the earlier replies are readable b
     expect(missing).toMatch(/approval requests with buttons/);
     expect(missing).toMatch(/the reason asked for and given after a refusal/);
     expect(missing).toMatch(/answers given by pressing a button/);
+    expect(missing).toMatch(/a picture, a place or a file sent without words that Nerva could not read/);
+    expect(missing).toMatch(/a \/deny that was not accepted, a pairing link/);
+    expect(missing).toMatch(/an answer that was stopped while it was being written/);
+    expect(missing).toMatch(/Nerva's short reply to some of these is listed on its own/);
     expect(missing).toMatch(/messages Nerva did not take because too many came at once/);
     expect(screen.queryByText(/in a group/i)).toBeNull();
     threads['telegram:abc'].thread = { count: 3, reply: { chat_id: -100 } };

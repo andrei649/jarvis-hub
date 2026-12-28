@@ -425,6 +425,61 @@ async def test_what_the_page_names_as_not_listed_is_not_in_the_thread(rig):
     assert turns(hub_.inbox.messages(thread["thread_id"])) == [("in", "hello"), ("out", ANSWER)]
 
 
+async def _arrives(hub_, message_id, shown, **what):
+    """One update from the paired sender, until the chat shows *shown* messages."""
+    await hub_.adapter._handle_update({"update_id": message_id, "message": {
+        "message_id": message_id, "date": int(time.time()), "from": {"id": OWNER_USER},
+        "chat": {"id": OWNER_CHAT, "type": "private"}, **what}})
+    for _ in range(200):
+        if len(hub_.api.texts()) >= shown:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError(hub_.api.texts())
+
+
+async def test_of_what_nerva_could_not_take_only_its_short_reply_is_in_the_thread(rig):
+    """The page says that the sender's half of these is missing: a picture, a place or a file sent
+    without words and not read, a /deny with nothing to deny, a pairing link that is not valid."""
+    hub_ = rig()
+    await write(hub_, "hello")
+    await _arrives(hub_, 2, 2, photo=[{"file_id": "p", "file_unique_id": "p", "width": 1, "height": 1, "file_size": 10}])
+    await _arrives(hub_, 3, 3, location={"latitude": 1.0, "longitude": 2.0})
+    await _arrives(hub_, 4, 4, document={"file_id": "d", "file_unique_id": "d", "file_name": "a.bin",
+                                         "mime_type": "application/octet-stream", "file_size": 10})
+    await _arrives(hub_, 5, 5, text="/deny because")
+    await _arrives(hub_, 6, 6, text="/start not-a-link")
+
+    (thread,) = hub_.inbox.threads()
+    kept = turns(hub_.inbox.messages(thread["thread_id"]))
+    assert kept[:2] == [("in", "hello"), ("out", ANSWER)]
+    assert [way for way, _text in kept[2:]] == ["out"] * 5
+    assert [text for _way, text in kept[2:]] == hub_.api.texts()[1:]
+    assert "not-a-link" not in str(kept) and "because" not in str(kept)
+
+
+async def test_an_answer_stopped_while_it_is_written_is_not_in_the_thread_as_the_page_says(rig):
+    waits, never = asyncio.Event(), asyncio.Event()
+
+    async def begins(_text):
+        return "unused"
+
+    hub_ = rig(begins, stream=True)
+
+    async def streamed(text, channel="voice", on_token=None, **_kwargs):
+        await on_token("Friday works ")
+        waits.set()
+        await never.wait()
+
+    hub_.orch.handle_input_stream = streamed
+    turn = asyncio.create_task(write(hub_, "Are you free?"))
+    await asyncio.wait_for(waits.wait(), 5)
+    turn.cancel()
+    await asyncio.gather(turn, return_exceptions=True)
+    (thread,) = hub_.inbox.threads()
+    assert turns(hub_.inbox.messages(thread["thread_id"])) == [("in", "Are you free?")]
+    assert "Friday works" in hub_.api.texts()[0]
+
+
 async def test_a_file_sent_between_two_messages_is_named(rig):
     hub_ = rig()
     await write(hub_, "save this")

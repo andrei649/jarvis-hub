@@ -111,7 +111,7 @@ function HealthMode({ t }){
 function KnowledgeMode({ t }){
   const K = V2.KNOWLEDGE;
   return (
-    <PageSection title={t.knowledge} meta="Vision · OSINT">
+    <PageSection title={t.knowledge} meta="Vision · Research">
       <div className="admin-grid">
         <div>
           <SubH4>RESEARCH QUEUE</SubH4>

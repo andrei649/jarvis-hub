@@ -105,3 +105,13 @@ describe('Comms keeps its two-column inbox', () => {
     expect(container.querySelectorAll('.comms-body').length).toBe(1);
   });
 });
+
+describe('the sample a demo clip films', () => {
+  it('offers no product or channel that was removed, in the Knowledge heading or in the data', () => {
+    const removed = /osint|worldview|discord|slack|whatsapp|matrix|ntfy/i;
+    const { container } = render(<KnowledgeMode t={t} />);
+    expect(container.textContent).toContain('Vision · Research');
+    expect(container.textContent).not.toMatch(removed);
+    expect(JSON.stringify(V2)).not.toMatch(removed);
+  });
+});
