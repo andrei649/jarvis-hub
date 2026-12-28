@@ -39,7 +39,7 @@ const SENTENCES = {
   create_task: ['Creates a task in Todoist or Notion.', 'Creează o sarcină în Todoist sau Notion.'],
   'media.image': ['Asks for a cloud image. No provider makes one from this request yet.', 'Cere o imagine din cloud. Deocamdată niciun furnizor nu o face din această cerere.'],
   'media.thumbnail': ['Asks for a cloud thumbnail. No provider makes one from this request yet.', 'Cere o miniatură din cloud. Deocamdată niciun furnizor nu o face din această cerere.'],
-  'media.video': ['Asks for a cloud video. No provider makes one from this request yet.', 'Cere un videoclip din cloud. Deocamdată niciun furnizor nu îl face din această cerere.'],
+  'media.video': ['Joins pictures and clips you have into one video on this computer. If it lists none, no provider makes a video from it yet.', 'Unește imagini și clipuri pe care le ai într-un singur videoclip, pe acest calculator. Dacă nu listează niciunul, deocamdată niciun furnizor nu face un videoclip din ea.'],
   'media.present': ['Plays or shows media on one of your devices.', 'Redă sau arată conținut media pe unul dintre dispozitivele tale.'],
   'media.restore': ['Brings back what a device played before, or stops it.', 'Readuce ce reda un dispozitiv înainte sau îl oprește.'],
   'a2a.task': ['Lets an agent answer a task that another agent sent.', 'Lasă un agent să răspundă la un task trimis de alt agent.'],

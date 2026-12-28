@@ -453,12 +453,15 @@ def hook_lines(task: dict) -> list[str]:
 
 
 def media_lines(task: dict) -> list[str]:
-    """All that a media card approves: what plays or stops, on which device, and how."""
+    """All that a media card approves: what plays or stops, on which device, and how; or the pictures
+    and clips that become one video."""
     from types import SimpleNamespace
 
+    from agents.core.creative import render_job
     from agents.core.media_approval import card_lines
 
-    rows = card_lines(SimpleNamespace(**{key: task.get(key) for key in ("kind", "title", "payload")}))
+    shown = SimpleNamespace(**{key: task.get(key) for key in ("kind", "title", "payload")})
+    rows = render_job.card_lines(shown) or card_lines(shown)
     return [line for name, value in rows for line in (f"{name}:", GUTTER + card_safe(value))]
 
 

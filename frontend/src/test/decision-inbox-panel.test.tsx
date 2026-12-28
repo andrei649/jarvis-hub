@@ -421,6 +421,17 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     expect(region.textContent).toContain('Desk player (desk)');
   });
 
+  it('shows each picture and clip a storyboard render joins, and nothing extra on another video card', async () => {
+    mockFetch({ tasks: [
+      { id: 9, title: 'Join 2 scenes', kind: 'media.video', risk_tier: 2, status: 'blocked',
+        payload: { render: 'vr-0123456789abcdef', preview: { 'scene 1': 'picture md-aaaaaaaaaaaa, 2 s', 'scene 2': 'clip md-bbbbbbbbbbbb, 5 s' } } },
+      { id: 10, title: 'A cloud video', kind: 'media.video', risk_tier: 2, status: 'blocked', payload: { preview: { 'scene 1': 'made up' } } }] });
+    render(<DecisionInboxPanel />);
+    const region = await screen.findByRole('region', { name: 'Media request' });
+    expect(region.textContent).toContain('picture md-aaaaaaaaaaaa, 2 s');
+    expect(region.textContent).toContain('clip md-bbbbbbbbbbbb, 5 s');
+  });
+
   it.each(['skills.publish', 'skills.publish_target', 'ui_plugins.install', 'git.action'])('the preview of a %s card shows every line of what goes to GitHub', async (kind) => {
     const effects = ['repository', 'folder', 'licence', 'file', 'file', 'check'].map((field, i) => ({ field, value: `value ${i}` }));
     mockFetch({ tasks: [{ id: 7, title: 'Publish', kind, risk_tier: 3, status: 'blocked' }], summary: 'Read it', effects });

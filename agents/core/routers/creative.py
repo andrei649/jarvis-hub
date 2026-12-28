@@ -8,6 +8,10 @@ one timeline and their captions per language. `POST /api/creative/export-packs` 
 it names an approved `cut` from the media catalog, renders those packs from it as local files
 (`creative/export_render.py`) and says `generated: true` for each file that was measured.
 
+`POST /api/creative/render` turns such scenes into one video (`creative/render_job.py`): each names a
+picture or clip of the media catalog, or the words for a new clip. The render waits for a yes, and so
+does each clip that a service has to make.
+
 Honest + offline: the plan never generates media, and nothing here publishes. Generating a clip
 (image/video models) is owner-gated; releasing a finished campaign is an irreversible
 side-effect the Action Kernel QUEUEs for approval, so nothing goes out on your behalf. There is
@@ -15,6 +19,7 @@ no uploader: the owner publishes the finished file by hand, on the platform itse
 """
 
 import asyncio
+import logging
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
@@ -24,6 +29,7 @@ from agents.core.app_state import get_orch
 from agents.core.routers._deps import user_guard
 from agents.core.web_helpers import nocache_json
 
+logger = logging.getLogger("jarvis.routers.creative")
 router = APIRouter(tags=["creative"])
 
 
@@ -43,6 +49,27 @@ class BriefBody(BaseModel):
     inputs: list[str] = Field(default_factory=list, max_length=200)
     scenes: list[SceneBody] = Field(default_factory=list, max_length=200)
     #: The language the captions are written in, and those a translation is still needed for.
+    base_lang: str = Field("en", max_length=12)
+    target_langs: list[Annotated[str, Field(max_length=12)]] = Field(default_factory=list, max_length=20)
+
+
+class RenderSceneBody(SceneBody):
+    """A scene with what it shows: something of the media catalog, or the words for a new clip."""
+
+    #: Catalog id (``md-…``) of a picture or a clip, or the id of a picture on the Images page.
+    source: str = Field("", max_length=64)
+    #: A clip is made from these words, each on a paid card of its own.
+    prompt: str = Field("", max_length=2000)
+    #: With `prompt`: the picture to animate, or the pictures to follow.
+    image: str = Field("", max_length=64)
+    references: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list, max_length=7)
+    model: str = Field("", max_length=128)
+
+
+class RenderBody(BaseModel):
+    title: str = Field("", max_length=120)
+    aspect: Literal["16:9", "9:16", "1:1"] = "16:9"
+    scenes: list[RenderSceneBody] = Field(..., min_length=1, max_length=32)
     base_lang: str = Field("en", max_length=12)
     target_langs: list[Annotated[str, Field(max_length=12)]] = Field(default_factory=list, max_length=20)
 
@@ -101,6 +128,55 @@ async def creative_export_packs(body: ExportBody):
         ))
     except ExportRefused as exc:
         return nocache_json({"error": exc.message, "reason": exc.code}, status_code=exc.status)
+
+
+# ── H516: a storyboard becomes one video ─────────────────────────────────────
+
+async def _render_answer(work, asked: bool = False):
+    """What *work* answers, off the event loop, or its refusal in its own words."""
+    from agents.core.creative.export_render import ExportRefused
+    from agents.core.creative.render_job import RenderJobs, off_the_loop
+    from agents.core.session_access import kept_apart
+
+    try:
+        # H435: what the hub made is the owner's; a guest is not told whether it exists.
+        if kept_apart():
+            raise ExportRefused("render_not_found", "There is no such render.", 404)
+        return nocache_json(await off_the_loop(lambda: work(RenderJobs.of(get_orch()))), status_code=202 if asked else 200)
+    except ExportRefused as exc:
+        return nocache_json({"error": exc.message, "reason": exc.code}, status_code=exc.status)
+    except (OSError, ValueError) as exc:
+        logger.warning("storyboard: the record or the queue failed (type=%s)", type(exc).__name__)
+        return nocache_json({"error": "The renders cannot be read or written now. The hub's log has the cause.",
+                             "reason": "store_unavailable"}, status_code=503)
+
+
+@router.post("/api/creative/render", dependencies=[Depends(user_guard)], responses={
+    202: {"description": "Checked; its clips, or the render itself, wait for the owner's yes"},
+})
+async def creative_render(body: RenderBody):
+    """Check a storyboard and ask for the clips it still needs, or for its render."""
+    return await _render_answer(lambda jobs: jobs.start(body.model_dump()), asked=True)
+
+
+@router.get("/api/creative/render", dependencies=[Depends(user_guard)])
+async def creative_renders():
+    """The newest storyboard renders with their state."""
+    return await _render_answer(lambda jobs: {"renders": jobs.recent()})
+
+
+@router.get("/api/creative/render/{render_id}", dependencies=[Depends(user_guard)])
+async def creative_render_state(render_id: str):
+    """One storyboard render: its scenes, what each waits for, its cost and its video."""
+    return await _render_answer(lambda jobs: jobs.one(render_id))
+
+
+@router.post("/api/creative/render/{render_id}/continue", dependencies=[Depends(user_guard)], responses={
+    202: {"description": "What was declined, failed or not asked for waits for the owner's yes again"},
+})
+async def creative_render_continue(render_id: str):
+    """Ask again for the clips and the render that were declined, failed or never asked for."""
+    return await _render_answer(lambda jobs: jobs.go_on(render_id), asked=True)
 
 
 # ── T-0.50 publish readiness (never publishes) ───────────────────────────────

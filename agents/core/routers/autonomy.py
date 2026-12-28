@@ -119,14 +119,20 @@ def _docket_parts(text: str) -> list[str]:
 
 
 def _review_media(preview: dict, task) -> None:
-    """The whole path or address a media card plays, in the parts Docket shows uncut."""
+    """The whole path or address a media card plays, or each file a storyboard joins, in the parts
+    Docket shows uncut."""
+    from agents.core.creative import render_job
     from agents.core.media_approval import card_lines
 
-    lines = card_lines(task)
-    if not lines:
+    lines = render_job.card_lines(task)
+    if lines:
+        preview["target"] = "this computer"
+        preview["summary"] = "Read which pictures and clips become one video before approving."
+    elif lines := card_lines(task):
+        preview["target"] = dict(lines)["device"]
+        preview["summary"] = "Read what plays and where before approving."
+    else:
         return
-    preview["target"] = dict(lines)["device"]
-    preview["summary"] = "Read what plays and where before approving."
     preview["effects"] = [
         {"field": name if index == 1 else f"{name} ({index})", "value": part}
         for name, value in lines for index, part in enumerate(_docket_parts(value), 1)]

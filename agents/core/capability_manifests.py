@@ -940,8 +940,19 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
             ),
             implementation="agents.core.media_gen:refuse_without_a_maker",
         )
-        for _kind in ("media.image", "media.thumbnail", "media.video")
+        for _kind in ("media.image", "media.thumbnail")
     },
+    "media.video": _action(
+        "media.video",
+        "Join the pictures and clips of a storyboard into one video on this computer. A card that asks a "
+        "cloud provider for a video is refused: no provider makes one from it, and nothing is paid.",
+        supports=("propose", "render"),
+        rollback=RollbackContract(
+            mode="none",
+            description="The video is a new local file beside its pictures and clips; none of them is changed.",
+        ),
+        implementation="agents.core.creative.render_job:RenderJobs.run",
+    ),
     "a2a.task": _action(
         "a2a.task",
         "Let an agent of this hub answer a task that another agent sent, as a guest from outside.",

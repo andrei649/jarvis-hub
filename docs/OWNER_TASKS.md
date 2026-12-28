@@ -1080,13 +1080,15 @@ Unblocks: T-0.39 and the finance part of TASK-2. The other parts of TASK-2 are o
 5. Now a change of a picture, with a receipt. In a second PowerShell window in the same folder run `python scripts\media_acceptance.py --receipt picture-receipt.json`, and approve the two cards it asks for, one after the other. While the second one is being made, run `nvidia-smi` once: the chat model must be gone from the card, and back after it.
 6. Only if you decide to pay for one picture: set the key of a service under **Connect → Integrations**, start the hub with `$env:JARVIS_TASK_MEDIATION = "enforce"` too, and run `python scripts\media_acceptance.py --no-local --provider openai --receipt paid-receipt.json`. The card says what is paid for. `--video` in place of `--provider openai` orders one video of 5 seconds from the service you chose for videos.
 
+7. Only if you decide to pay for three clips of 2 seconds, about 0.60 dollars in all: this is the live test of each way to make a video. Set the key of xAI and press **use for videos** under **Connect → Integrations**, and start the hub as in step 6. Open **Build**, then **Creative**, **Render a storyboard**, and make three scenes of 2 seconds with **a new clip from words**. In the second scene fill in **animate this picture**, in the third **follow these pictures**; the id of the picture from step 3 is on the **Images** page. Press **ask for the video**, read and approve the three clips in the Decision Inbox, and then the render. It worked if the page says **done** and the video lasts 6 seconds and shows the three clips. Write down what xAI charged and whether each clip did what you wrote.
+
 It worked if the picture appears after you approved and not before, **Download PNG** saves it, and the script ends with `All checks held.` If the card runs out of memory, the page must say that it failed.
 
 To undo: close that window. Leave the records in `media\image_approvals` of the data folder where they are.
 
 Record: date, revision, card, name of the checkpoint, how long the picture took, yes or no, and the receipt.
 
-Unblocks: the picture half of T-0.47, and the live halves of H515 and H312. Its video half is step 6 with `--video`.
+Unblocks: the picture half of T-0.47, and the live halves of H515 and H312. Its video half is step 6 with `--video`. Step 7 is the live half of H516.
 
 <a id="step-howard"></a>
 ### Howard - your exported chats, on your computer only

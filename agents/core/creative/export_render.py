@@ -23,9 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import math
 import shutil
-import subprocess  # nosec B404 - fixed ffprobe argv, shell=False, local file protocol only
 import sys
 import tempfile
 import threading
@@ -41,7 +39,13 @@ from ..media_catalog import MediaCatalog
 from ..media_library import catalog_snapshot, read_catalog_blob
 from ..paths import data_root
 from .pipeline import EXPORT_TARGETS, build_export_packs
-from .video_renderer import VideoRenderError, _minimal_env, _run_posix_ffmpeg, _run_windows_ffmpeg
+from .video_renderer import (
+    VideoRenderError,
+    _minimal_env,
+    _run_posix_ffmpeg,
+    _run_windows_ffmpeg,
+    probe_media,
+)
 
 logger = logging.getLogger("jarvis.creative.export_render")
 
@@ -52,7 +56,6 @@ BACKEND = "local:export-pack"
 MAX_PACK_BYTES = MAX_UPLOAD
 #: Per file. A ten-minute cut at 1080p has to fit on a slow computer.
 RENDER_SECONDS = 900.0
-_PROBE_SECONDS = 20.0
 #: Encoders round a length to whole frames; more than this is a different length.
 _LENGTH_SLACK = 0.5
 _MAX_CUT_PIXELS = 7680 * 4320
@@ -79,28 +82,8 @@ def _megabytes(count: int) -> str:
 def _probe(ffprobe: str, path: Path) -> dict:
     """What ffprobe reads in a video: picture size, codec, container, length and sound."""
     try:
-        run = subprocess.run(  # nosec B603
-            [ffprobe, "-v", "error", *LOCAL_INPUT, "-show_entries",
-             "stream=codec_type,codec_name,width,height,avg_frame_rate,duration:format=duration,format_name",
-             "-of", "json", str(path)],
-            stdin=subprocess.DEVNULL, capture_output=True, shell=False, timeout=_PROBE_SECONDS,
-            check=False, env=_minimal_env(ffprobe))
-        found = json.loads(run.stdout.decode("utf-8", errors="replace") or "{}")
-        streams = found.get("streams") or []
-        picture = next(s for s in streams if s.get("codec_type") == "video")
-        seconds = float(found["format"]["duration"])
-        over, under = (picture.get("avg_frame_rate") or "0/1").split("/")
-        rate = float(over) / float(under) if float(under) else 0.0
-        if run.returncode != 0 or not math.isfinite(seconds) or seconds <= 0:
-            raise ValueError("no length")
-        return {"width": int(picture["width"]), "height": int(picture["height"]),
-                "codec": str(picture.get("codec_name") or ""),
-                "container": str(found["format"].get("format_name") or ""),
-                "seconds": round(seconds, 3), "rate": rate,
-                # The sound can outlast the picture. WebM names no length per stream.
-                "picture_seconds": min(seconds, float(picture.get("duration") or seconds)),
-                "sound": any(s.get("codec_type") == "audio" for s in streams)}
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, StopIteration):
+        return probe_media(ffprobe, path)
+    except VideoRenderError:
         raise ExportRefused("unreadable_video", "The video's size and length cannot be read.") from None
 
 

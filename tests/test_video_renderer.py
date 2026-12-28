@@ -103,7 +103,7 @@ def test_real_local_ffmpeg_renders_two_scene_plan_and_subtitle_sidecars(tmp_path
         subprocess.run(
             [
                 ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
-                "-f", "lavfi", "-i", f"color=c={color}:s=160x120:d=0.6:r=12",
+                "-f", "lavfi", "-i", f"color=c={color}:s=160x120:d=1.6:r=12",
                 "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
                 str(target),
             ],
@@ -113,8 +113,8 @@ def test_real_local_ffmpeg_renders_two_scene_plan_and_subtitle_sidecars(tmp_path
     plan = build_video_plan({
         "title": "Nerva Sprint 3 Local Cut",
         "scenes": [
-            {"id": "intro", "source": str(clip_a), "seconds": 0.5},
-            {"id": "outro", "source": str(clip_b), "seconds": 0.5, "transition": "fade"},
+            {"id": "intro", "source": str(clip_a), "seconds": 1.5},
+            {"id": "outro", "source": str(clip_b), "seconds": 1.5, "transition": "fade"},
         ],
         "effects": [{"name": "color_grade", "intensity": 0.1}],
         "base_lang": "en",
@@ -135,6 +135,7 @@ def test_real_local_ffmpeg_renders_two_scene_plan_and_subtitle_sidecars(tmp_path
     assert receipt["generated"] is True
     assert receipt["published"] is False
     assert receipt["release_held"] is True
+    assert receipt["planned_seconds"] == 2.0 and abs(receipt["runtime_seconds"] - 2.0) < 0.1
     assert out_mp4.is_file() and out_mp4.stat().st_size > 200
     assert len(receipt["sha256"]) == 64
     assert receipt["provenance"]["output_sha256"] == receipt["sha256"]

@@ -2803,6 +2803,9 @@ class AutonomyCoordinator:
 
         for kind in media_kinds:
             executor.register(f"media.{kind}", refuse_without_a_maker)
+        from .creative.render_job import wire_storyboard_render  # H516: this one card has a maker, on this computer
+
+        wire_storyboard_render(self._orch, executor)
 
         # Safe system recovery remediation handler (H6 / Antigravity recovery)
         from .autonomy.remediation import RemediationRunner

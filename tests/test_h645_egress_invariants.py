@@ -34,7 +34,7 @@ NOT_HELD = {
         skills/package_scan.py voice/cue.py web_benchmark.py workspace/extract.py
         workspace/extract_process.py workspace/ocr_parts.py""",
     "a media tool on a local file, which may be no playlist or manifest (local_media)": """
-        blender_preview.py channels/audio_container.py channels/inbound_video.py creative/export_render.py
+        blender_preview.py channels/audio_container.py channels/inbound_video.py
         creative/video_renderer.py desktop_drivers/capture.py video_analysis.py""",
     "the timer of the operating system, told when the hub is needed": """
         autonomy/jobs_wake.py""",

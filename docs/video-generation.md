@@ -63,6 +63,43 @@ Without a chat, a program orders one with `POST /api/media/generate`: `kind: "vi
 if you like, `model` and `duration` (1 to 30 seconds). It makes the same card. `python scripts/media_acceptance.py
 --no-local --video` does that for 5 seconds, waits for your yes and writes down what came back.
 
+### Which service does what
+
+The most a clip of 5 seconds at 720p can cost, from the prices Nerva has checked. "No" is refused before a card.
+
+| Service | From words | From a still image | Following reference images |
+|---|---|---|---|
+| FAL, Pixverse v6 (its default) | $0.30 | $0.31 | no |
+| FAL, other models | $0.30 to $2.10 | $0.51 (Wan 3.0), $0.64 (Kling 3.0); Veo 3.1 makes 4 seconds for $1.61 | no |
+| xAI | $0.35 | $0.71 | $0.36 |
+| DeepInfra (name the model) | $0.50 to $1.00 | $0.51 to $1.01 | no |
+| Your own backend | nothing | no | no |
+
+## A storyboard becomes one video
+
+HUD → Build → **Creative** → **Render a storyboard**. Each scene has a length, and shows either a picture or clip that Nerva
+keeps (by the id in the media gallery or under a picture on the Images page) or a new clip made from your words. For a new clip you can name a picture to animate or, with xAI, pictures
+to follow. Press **ask for the video**.
+
+- **Checked first.** Nerva names what cannot be made before you are asked for anything: a missing picture, a clip shorter
+  than its scene, a price it does not know, ffmpeg that is not installed.
+- **One yes for each new clip**, on the same card as in a chat, with the most it can cost. A service makes certain lengths
+  only; Nerva orders the shortest one that fills the scene and uses its first seconds.
+- **One yes for the render.** Its card comes when every clip is there and names each file. ffmpeg on this computer makes the
+  video: nothing is sent, and nothing is published.
+- **Transitions:** `cut`, `dissolve` (0.5 s) and `fade` (1 s) blend one picture into the next, `fadeblack` (1 s) goes through
+  black, `wipe` and `slide` (0.5 s) come from the right. Both scenes run during a transition, so the video is that much
+  shorter. A transition longer than one of its two scenes is refused.
+- **The clips keep their sound.** Captions are not written into the picture; the page shows them as subtitles.
+- The video is 1280×720, 720×1280 or 720×720, lasts at most 180 seconds and has at most 16 MB. The page plays it, the media
+  gallery lists it with `NERVA_MEDIA_CATALOG=1`, and the export files on the same page can be made from it.
+- When you decline a clip, or one fails, the render stops and says why. **Continue** asks again for that one only. What was
+  paid for is kept and is not ordered twice, also after a restart.
+
+A program does the same with `POST /api/creative/render` (`title`, `aspect`, and `scenes` with `seconds`, `transition`,
+`caption` and either `source` or `prompt`, `image`, `references`, `model`), `GET /api/creative/render/{id}` and
+`POST /api/creative/render/{id}/continue`.
+
 ## Where the video goes
 
 The file is kept only if it is an MP4, QuickTime or WebM of at most 16 MiB. It lands in the media
@@ -83,8 +120,8 @@ store and the media gallery (kind `video`); open it from the gallery or
 
 ## Limits
 
-- Tested against a stand-in only; no live video was generated. The command above is the live test, and it costs what its
-  card says.
+- Tested against stand-ins only; no live video was generated. A live test of all three ways is a storyboard with xAI of three
+  new clips of 2 seconds: one from words, one that animates a picture, one that follows pictures. It costs at most $0.58.
 - No OpenRouter video provider (its Hermes plugin needs Hermes's own credential resolver).
 - DeepInfra has no live model list in Nerva: name the model (and the duration).
 - The provider manifests ship disabled; choosing a provider is what lets its requests out.

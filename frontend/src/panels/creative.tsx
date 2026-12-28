@@ -10,7 +10,8 @@
       provenance.note "plan only — render/publish are owner-gated". Only
       /api/creative/export-packs with an approved `cut` makes files, and only a pack whose
       file was measured comes back `generated: true` (creative/export_render.py); a refused
-      pack carries `refused.reason`, printed verbatim. There is no publish route, so there is
+      pack carries `refused.reason`, printed verbatim. The storyboard render makes the cut itself
+      (storyboard-render.tsx). There is no publish route, so there is
       no publish button. The generated tag on each row is read off the response, not assumed.
 
    2. SILENT PLATFORM SUBSTITUTION. plan_pipeline keeps only youtube|instagram|readme
@@ -59,6 +60,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useApi, arr, mono, note, asLive, Card, Row, Tag, act, inpS, taS, Json } from '../panel-kit';
 import { IDENT, LABEL } from '../theme/type';
 import { BinaryCard } from './binary-artifacts';
+import { StoryboardRender } from './storyboard-render';
 
 /* The backend's export table keys (pipeline.py:26-35), in table order for the chips and
    alphabetical in the "supported:" sentence. Matching is EXACT and lowercase. */
@@ -412,9 +414,9 @@ export function CreativePanel() {
         sub={plan ? `${String(plan.slug ?? '')} · ${String(plan.format ?? '')}` : 'planner'}
       >
         <Note>
-          A pipeline planner, a delivery-spec table, and the export files of one approved cut.
-          A plan comes back with <b>generated: false</b>; only a rendered and measured file
-          says true. Nothing here publishes.
+          A pipeline planner, the render of a storyboard, a delivery-spec table, and the export
+          files of one approved cut. A plan comes back with <b>generated: false</b>; only a
+          rendered and measured file says true. Nothing here publishes.
         </Note>
 
         <Head>BRIEF · <span style={IDENT}>POST /api/creative/plan</span></Head>
@@ -544,6 +546,8 @@ export function CreativePanel() {
             {showRaw && <Json v={plan} max={200} />}
           </>
         )}
+
+        <StoryboardRender />
 
         {/* ── export specs and files — own title, own targets, no substitution ── */}
         <Head>EXPORT SPECS · <span style={IDENT}>POST /api/creative/export-packs</span></Head>

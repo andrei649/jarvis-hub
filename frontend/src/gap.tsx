@@ -4816,9 +4816,11 @@ function PictureToSend({ task }) {
   );
 }
 
-/** The whole of what a media card plays or stops, and on which device, before the decision. */
+/** The whole of what a media card plays or stops and on which device, or each picture and clip that
+    becomes one video, before the decision. */
 function MediaToPlay({ task }) {
-  const lines = ['media.present', 'media.restore'].includes(task.kind) ? task.payload?.preview : null;
+  const lines = ['media.present', 'media.restore'].includes(task.kind) || (task.kind === 'media.video' && task.payload?.render)
+    ? task.payload?.preview : null;
   if (!lines || typeof lines !== 'object') return null;
   return (
     <div role="region" aria-label="Media request" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>
