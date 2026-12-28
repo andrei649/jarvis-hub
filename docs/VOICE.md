@@ -73,7 +73,7 @@ cases, `frontend/src/test/voice-control-cases.json`.
 |---------|---------|---------|
 | `voice.stop_phrases` | `stop`, `gata`, `oprește-te`, `stop listening` | Said alone, one ends the conversation. Case, accents and punctuation do not count; one more word makes it a question. Empty: none does. |
 | `voice.cues` | on | The tones. **TONES** in the ⚙ popover overrides it for one browser. |
-| `voice.talk_key` | `mod+shift+space` | `mod` is Ctrl, on a Mac also Cmd. `alt` with a letter does not work on a Mac, where Option types another sign. Empty: no key. The Keyboard shortcuts panel (`mod+/`) overrides it for one browser. |
+| `voice.talk_key` | `mod+shift+m` | `mod` is Ctrl, on a Mac also Cmd. `alt` with a letter does not work on a Mac, where Option types another sign. Empty: no key. The Keyboard shortcuts panel (`mod+/`) overrides it for one browser. |
 | `voice.silence_ms` | 0 | The pause that ends a sentence. 0 is 1100 ms on a page and 1500 ms at the hub's microphone. |
 
 - **A stop phrase only ends things.** `POST /api/voice/stt` adds `"stop": true` to such a transcript and the client sends
@@ -90,7 +90,10 @@ cases, `frontend/src/test/voice-control-cases.json`.
   loses the focus throw the recording away. It does nothing in a text field, while the shortcuts panel is open, or while
   Nerva is muted, and says so in that last case. In Cinema it also needs a current trust status with the microphone on.
   While a question waits for its answer it records nothing; if the answer is being read, the reading stops.
-  It is a key of the page: no other program's window passes it on.
+  It is a key of the page: no other program's window passes it on, and a program that registered the same keys with the
+  system takes them before the page sees them. The desktop app does that with `CommandOrControl+Shift+Space` (Quick Entry,
+  `NERVA_DESKTOP_QUICK_ENTRY`), so the two are shipped with different keys; set to the same ones, only Quick
+  Entry answers. A line at the bottom of the page or of the desktop app's floating window says what the key does.
 
 ### Backend endpoints (`agents/web.py`)
 

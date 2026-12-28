@@ -62,8 +62,9 @@ const SHARED_ACTIONS: ShortcutAction[] = [
   { id: 'cinema.orb', category: 'View', label: 'Cinema: the voice orb', chord: 'o', scope: 'cinema' },
   { id: 'cinema.mesh', category: 'View', label: 'Cinema: the neural mesh', chord: 'n', scope: 'cinema' },
   { id: 'cinema.brain', category: 'View', label: 'Cinema: the briefing wall', chord: 'b', scope: 'cinema' },
+  // Not a chord the desktop app takes from every program (Quick Entry, desktop/src-tauri/src/hotkey.rs).
   // A key pressed in a field stays the field's, so this one is not `inInputs` (talk-key.tsx).
-  { id: 'voice.talk', category: 'Session', label: 'Talk: hold and speak', chord: 'mod+shift+space', scope: 'global' },
+  { id: 'voice.talk', category: 'Session', label: 'Talk: hold and speak', chord: 'mod+shift+m', scope: 'global' },
   { id: 'composer.focus', category: 'Composer', label: 'Focus the message box', chord: '/', scope: 'global' },
   { id: 'session.palette', category: 'Session', label: 'Command palette', chord: 'mod+k', scope: 'global', inInputs: true },
   { id: 'session.shortcuts', category: 'Session', label: 'Keyboard shortcuts', chord: 'mod+/', scope: 'global', inInputs: true },

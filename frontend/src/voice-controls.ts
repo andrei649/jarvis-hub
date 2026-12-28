@@ -11,7 +11,7 @@ export interface VoiceConfig {
 }
 
 export const SHIPPED: VoiceConfig = {
-  talk_key: 'mod+shift+space', cues: true, stop_phrases: ['stop', 'gata', 'oprește-te', 'stop listening'],
+  talk_key: 'mod+shift+m', cues: true, stop_phrases: ['stop', 'gata', 'oprește-te', 'stop listening'],
   silence_ms: 1100,        // the pause (after speech) that ends what somebody says
   speech_level: 0.025,     // how loud (RMS) somebody speaks into the microphone
   max_utterance_ms: 15000, // the longest sentence

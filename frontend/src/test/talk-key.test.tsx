@@ -1,5 +1,7 @@
 /* H532, T-0.24: one talk key on every page of the HUD. The real App with its real voice hook; the browser's
    sound (support/voice-room.ts) and the hub are stand-ins, and the clock is the test's. */
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +16,7 @@ vi.mock('../api/live', () => ({ PREVIEW_MODE_LIVE_KEYS: {}, useLiveModes: () => 
 vi.mock('../analytics', () => ({ initAnalytics: () => {}, trackPageview: () => {} }));
 
 import App from '../app';
-import { publishDefault, STORAGE_KEY } from '../shortcuts';
+import { ACTIONS, normalizeChord, publishDefault, STORAGE_KEY } from '../shortcuts';
 import { resetPolling } from '../signals/poll';
 import cases from './voice-control-cases.json';
 import { Room } from './support/voice-room';
@@ -27,7 +29,7 @@ let config: any;
 
 const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-const KEY = { key: ' ', code: 'Space', ctrlKey: true, shiftKey: true };
+const KEY = { key: 'M', code: 'KeyM', ctrlKey: true, shiftKey: true };
 const down = (init: any = {}, at: any = document.body) => fireEvent.keyDown(at, { ...KEY, ...init });
 const up = (init: any = {}, at: any = document.body) => fireEvent.keyUp(at, { ...KEY, ...init });
 const note = () => document.querySelector('[data-talk-note]')?.textContent;
@@ -96,10 +98,26 @@ describe('the talk key', () => {
     expect(asked).toEqual(['what is on today']);
   });
 
-  it('works in the floating window of the desktop app', async () => {
+  it('works in the floating window of the desktop app, and says there what it does', async () => {
     await open('/v2/chat', undefined, undefined, true);
-    down(); await tick(500); await speak(); up(); await tick(500);
+    down(); await tick(500);
+    expect(note()).toBe('Listening. Let go to send, Esc throws it away.');
+    await speak(); up(); await tick(500);
     expect(asked).toEqual(['what is on today']);
+    await tick(3000);
+    down(); await tick(500); await speak();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(note()).toBe('Thrown away. Nothing was sent.');
+    up(); await tick(1000);
+    expect([recordings, asked.length]).toEqual([1, 1]);
+  });
+
+  it('muted says so in the floating window too, and posts nothing', async () => {
+    await open('/v2/chat', { mic: 'off' }, undefined, true);
+    down(); await tick(500);
+    expect(note()).toBe('The microphone is muted. Unmute Nerva to talk.');
+    await speak(); up(); await tick(1000);
+    expect([recordings, asked.length, room.recorders.length]).toEqual([0, 0, 0]);
   });
 
   it('muted says so, posts nothing and opens nothing', async () => {
@@ -204,7 +222,7 @@ describe('the talk key', () => {
     expect(room.recorders).toHaveLength(0);
   });
 
-  it('ends when any key of the chord is let go: a Mac reports no key-up of Space while Cmd is down', async () => {
+  it('ends when any key of the chord is let go: a Mac reports no key-up of a letter while Cmd is down', async () => {
     await open();
     down({ ctrlKey: false, metaKey: true }); await tick(500); await speak();
     fireEvent.keyUp(document.body, { key: 'Meta', code: 'MetaLeft' });
@@ -212,10 +230,29 @@ describe('the talk key', () => {
     expect(asked).toEqual(['what is on today']);
   });
 
+  it.each([
+    ['', { mic: 'on' }, ['what is on today']],
+    [', muted', { mic: 'off' }, []],
+  ])('let go in any order starts nothing else: the letter that still repeats is not the key of Cinema%s', async (_how, trust, sent) => {
+    await open('/v2/trust', trust);
+    down(); await tick(500); await speak();
+    fireEvent.keyUp(document.body, { key: 'Control', code: 'ControlLeft', shiftKey: true });
+    for (let i = 0; i < 3; i++) { down({ ctrlKey: false, repeat: true }); await tick(30); }
+    fireEvent.keyUp(document.body, { key: 'Shift', code: 'ShiftLeft' });
+    down({ key: 'm', ctrlKey: false, shiftKey: false, repeat: true });
+    up({ key: 'm', ctrlKey: false, shiftKey: false });
+    await tick(500);
+    expect(document.querySelector('.cinema')).toBeNull();
+    expect(asked).toEqual(sent);
+    down({ key: 'm', ctrlKey: false, shiftKey: false });       // pressed anew it is
+    await tick(100);
+    expect(document.querySelector('.cinema')).not.toBeNull();
+  });
+
   it('pressed shortly switches the conversation on and off, and a stop phrase ends it too', async () => {
     await open();
     down(); await tick(100); up(); await tick(400);
-    expect(note()).toBe('Listening. Press Ctrl+Shift+Space again to end.');
+    expect(note()).toBe('Listening. Press Ctrl+Shift+M again to end.');
     await speak(); await tick(3000);
     expect(asked).toEqual(['what is on today']);
     await tick(1500);
@@ -268,7 +305,7 @@ describe('the talk key', () => {
   it('that is a bare Space presses the button that has the focus', async () => {
     config = { ...cases.defaults, talk_key: 'space' };
     await open();
-    const SPACE = { ctrlKey: false, shiftKey: false };
+    const SPACE = { key: ' ', code: 'Space', ctrlKey: false, shiftKey: false };
     const button = document.querySelector('button') as HTMLElement;
     expect(down(SPACE, button)).toBe(true);
     up(SPACE, button); await tick(100);
@@ -288,6 +325,15 @@ describe('the talk key', () => {
     await speak(); up(); await tick(500);
     expect([recordings, asked.length]).toEqual([1, 1]);
   });
+});
+
+it('no key of the page is as shipped the one that the desktop app takes from every program for Quick Entry', () => {
+  // The system gives a global hotkey to the program that registered it, and the page in front never hears of it.
+  const shell = readFileSync(resolve(process.cwd(), '../desktop/src-tauri/src/hotkey.rs'), 'utf8');
+  const quickEntry = normalizeChord(/pub const DEFAULT: &str = "([^"]+)";/.exec(shell)![1].replace('CommandOrControl', 'mod').replace(/Control|Super/, 'mod'));
+  expect(quickEntry).toMatch(/^mod\+/);
+  expect(ACTIONS.filter((action) => action.chord === quickEntry).map((action) => action.id)).toEqual([]);
+  expect(cases.defaults.talk_key).not.toBe(quickEntry);        // what the hub gives every client (tests/test_h532_voice_control.py)
 });
 
 it('"stop" over an answer that may be written to its end stops the hub from writing it', async () => {

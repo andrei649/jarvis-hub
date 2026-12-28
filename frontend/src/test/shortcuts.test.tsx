@@ -25,7 +25,7 @@ describe('the registry — H209', () => {
       'mode.build': '6', 'mode.interop': '7', 'mode.observe': '8', 'mode.admin': '9', 'mode.chat': '0',
       'view.console': '`', 'view.ambient': 'a', 'view.cinema': 'm',
       'cinema.orb': 'o', 'cinema.mesh': 'n', 'cinema.brain': 'b',
-      'composer.focus': '/', 'session.palette': 'mod+k', 'session.shortcuts': 'mod+/', 'session.screen': 'mod+shift+x', 'voice.talk': 'mod+shift+space',
+      'composer.focus': '/', 'session.palette': 'mod+k', 'session.shortcuts': 'mod+/', 'session.screen': 'mod+shift+x', 'voice.talk': 'mod+shift+m',
       'terminal.toggle': 'mod+`', 'terminal.new': 'mod+~', 'terminal.previous': 'mod+shift+arrowup', 'terminal.next': 'mod+shift+arrowdown',
       'terminal.close': 'mod+shift+w',
     });

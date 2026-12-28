@@ -28,7 +28,7 @@ async function open(page: Page, path: string, transcripts: any[]): Promise<Seen>
   for (const { holder } of devices) await page.request.post('/api/voice/mic/stop', { data: { surface: holder.surface } });
   const config = page.waitForResponse('**/api/voice/config');
   await page.goto(path, { waitUntil: 'domcontentloaded' });
-  expect(await (await config).json()).toMatchObject({ talk_key: 'mod+shift+space', cues: true });      // the hub's own answer
+  expect(await (await config).json()).toMatchObject({ talk_key: 'mod+shift+m', cues: true });      // the hub's own answer
   return seen;
 }
 const note = (page: Page) => page.locator('[data-talk-note]');
@@ -50,14 +50,14 @@ const pitchIn = (page: Page, recording: Buffer, hz: number) => page.evaluate(asy
 }, { bytes: [...recording], hz });
 
 async function holdAndTalk(page: Page, room: Room) {
-  await page.keyboard.down('Control'); await page.keyboard.down('Shift'); await page.keyboard.down('Space');
+  await page.keyboard.down('Control'); await page.keyboard.down('Shift'); await page.keyboard.down('KeyM');
   await expect(note(page)).toContainText('Listening. Let go to send');
   await expect.poll(() => tones(page)).toEqual([660, 880]);      // "speak now"
   await page.waitForTimeout(500);
   await room.person(PERSON);
   await page.waitForTimeout(1500);
 }
-async function letGo(page: Page) { await page.keyboard.up('Space'); await page.keyboard.up('Shift'); await page.keyboard.up('Control'); }
+async function letGo(page: Page) { await page.keyboard.up('KeyM'); await page.keyboard.up('Shift'); await page.keyboard.up('Control'); }
 
 test('one key talks from the Trust page and from the wall, and what was said is sent once', async ({ page }) => {
   test.setTimeout(180_000);                        // the answer is written slowly, and this waits until it has been read
@@ -97,7 +97,7 @@ test('hands-free listening ends when somebody says only stop, and asks nothing',
   const room = await furnish(page);
   try {
     const seen = await open(page, '/v2/trust', [{ text: 'Stop.', stop: true }]);
-    await page.keyboard.press('Control+Shift+Space');            // a short press
+    await page.keyboard.press('Control+Shift+KeyM');            // a short press
     await expect(note(page)).toContainText('again to end');
     await expect.poll(() => tones(page)).toEqual([660, 880]);
     await page.waitForTimeout(500);

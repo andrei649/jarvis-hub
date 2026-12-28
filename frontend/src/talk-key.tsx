@@ -57,13 +57,14 @@ export function useTalkKey({ voice, overrides, mic, trusted, room = false, disab
   const [mine, setMine] = useState(false);           // the key began the conversation that goes on
   const [note, setNote] = useState<Note | null>(null);
   const hold = useRef<Hold | null>(null);
+  const tail = useRef<Hold | null>(null);            // the hold that is over: its key may be down still, and repeat
   const sent = useRef(false);                        // the key was let go: whatever is heard counts
   const again = useRef(false);                       // what goes on is ended only to begin anew
   const refused: Note | null = mic === 'off' ? 'muted' : room && !(trusted && mic === 'on') ? 'unknown' : null;
   const now = useRef<any>(null);
   now.current = { voice, overrides, refused, disabled };
 
-  const end = () => { hold.current = null; setHeld(false); };
+  const end = () => { tail.current = hold.current ?? tail.current; hold.current = null; setHeld(false); };
   const press = (e: KeyboardEvent) => {
     const { voice: v, refused: why } = now.current;
     const waits = !!v.active && !!v.busy;
@@ -107,6 +108,9 @@ export function useTalkKey({ voice, overrides, mic, trusted, room = false, disab
         else if (e.repeat || String(e.key || '').toLowerCase() === hold.current.key) taken();
         return;
       }
+      // Ctrl let go before the letter: what repeats now is spelled "m", which is another key of the page.
+      if (e.repeat && tail.current && (e.code ? e.code === tail.current.code : String(e.key || '').toLowerCase() === tail.current.key)) { taken(); return; }
+      if (!e.repeat) tail.current = null;
       if (e.key === 'Escape' && sent.current && v?.status === 'transcribing') {     // let go, and not a question yet
         taken(); sent.current = false; v.stop(); setMine(false); setNote('thrown');
         return;

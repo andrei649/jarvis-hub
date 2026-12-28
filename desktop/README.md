@@ -140,6 +140,10 @@ capture typing) and cannot use Escape. When another program already holds it, or
 Wayland (compositors do not grant global shortcuts), Quick Entry stays off and the app
 says so on stderr; `desktop_capabilities` reports `globalShortcut` truthfully.
 
+The system gives the accelerator to this app alone, so no page gets it while the app runs,
+neither in its own windows nor in a browser. Keep it different from the
+[talk key](../docs/VOICE.md#stop-phrases-tones-and-the-talk-key-h532), `Ctrl+Shift+M` by default.
+
 ## Decision notifications (H181)
 
 The main HUD window watches the pending approvals it can already read with your

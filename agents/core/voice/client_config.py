@@ -20,7 +20,7 @@ from typing import Any
 
 logger = logging.getLogger("jarvis.voice.client_config")
 
-TALK_KEY = "mod+shift+space"
+TALK_KEY = "mod+shift+m"
 STOP_PHRASES = ("stop", "gata", "oprește-te", "stop listening")
 MAX_PHRASES = 20
 MAX_PHRASE_LEN = 60
@@ -82,7 +82,7 @@ def normal_key(raw: Any) -> str | None:
 def setting_problem(key: str, value: Any) -> str | None:
     """Why *value* cannot be the setting ``voice.<key>``, or None. Its kind has been checked."""
     if key == "talk_key" and normal_key(value) is None:
-        return ("talk_key: a key such as mod+shift+space, mod+shift+l or f8 (mod is Ctrl, on a Mac also Cmd), or empty for none. "
+        return ("talk_key: a key such as mod+shift+m, mod+shift+l or f8 (mod is Ctrl, on a Mac also Cmd), or empty for none. "
                 "Escape is taken: it throws a recording away")
     if key == "stop_phrases":
         if len(value) > MAX_PHRASES:

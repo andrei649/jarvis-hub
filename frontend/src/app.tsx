@@ -2320,6 +2320,7 @@ function App({ floating = false }: {
         awaitingAnswer={!!question}
         notices={<><SettingsScope lang={frameLang} demo={demo} route={route} />{appearanceNotice}<Notices lang={frameLang} hub={hub} page={pageForRoute(route)} demo={demo} onExitDemo={exitDemo} />
           <ChatEdits lang={frameLang} demo={demo} signs={false} /></>} />
+      <TalkNote text={talkNote} />
       {provModal && <ProvModal prov={provModal} onClose={() => setProvModal(null)} />}
     </div></RouteBoundary></AppearanceProvider>;
 

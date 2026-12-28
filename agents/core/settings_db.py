@@ -236,6 +236,8 @@ _CHANGED_DEFAULTS: tuple[tuple[str, str, str, Any, Any], ...] = (
     ("llm.guest_tools+todo", "llm", "guest_tools", ["echo", "time"], ["echo", "time", "todo"]),
     # H316: a question from Nerva is part of a turn, not a preview.
     ("channels.pending_inputs_enabled+on", "channels", "pending_inputs_enabled", False, True),
+    # T-0.24: the desktop app takes the first one from every program (Quick Entry, desktop/src-tauri/src/hotkey.rs).
+    ("voice.talk_key+free", "voice", "talk_key", "mod+shift+space", "mod+shift+m"),
 )
 
 #: A setting a later build split off another one: {new: the one it was part of}. A store that
@@ -439,7 +441,7 @@ DEFAULTS: list[dict[str, Any]] = [
     # H532 — how every voice client is steered (agents/core/voice/client_config.py).
     dict(category="voice",   key="stop_phrases",     value=["stop", "gata", "oprește-te", "stop listening"], label="Phrases that end a voice conversation when you say nothing else (empty: none does)", kind="tags"),
     dict(category="voice",   key="cues",             value=True,                 label="Play short tones in a voice conversation: speak now, heard, still working, over", kind="toggle"),
-    dict(category="voice",   key="talk_key",         value="mod+shift+space",    label="Key to talk on every page: hold it and speak (mod is Ctrl, on a Mac also Cmd; empty: none)", kind="text"),
+    dict(category="voice",   key="talk_key",         value="mod+shift+m",        label="Key to talk on every page: hold it and speak (mod is Ctrl, on a Mac also Cmd; empty: none)", kind="text"),
     dict(category="voice",   key="silence_ms",       value=0,                    label="Pause that ends what you say, in milliseconds (500 to 5000; 0: 1100 on a page, 1500 at the hub's own microphone)", kind="number"),
     dict(category="voice",   key="sentence_streaming", value=False,               label="Sentence-level TTS streaming (H5.16) — speak the reply sentence-by-sentence so audio starts sooner", kind="toggle"),
     dict(category="voice",   key="dictation_cleanup", value=False,                label="Dictation cleanup (0.24) — strip fillers/stutters + spoken punctuation from STT transcripts", kind="toggle"),

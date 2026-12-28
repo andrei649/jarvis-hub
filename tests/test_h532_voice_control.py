@@ -364,6 +364,27 @@ def test_a_key_is_written_in_one_way_and_one_that_no_keyboard_sends_is_refused(a
     assert settings_db.get_value("voice", "talk_key", "?") == ""
 
 
+@pytest.mark.parametrize("by", ["boot", "nerva config migrate"])
+@pytest.mark.parametrize("stored, after", [("mod+shift+space", CASES["defaults"]["talk_key"]), ("f8", "f8"), ("", "")])
+def test_a_store_with_the_first_shipped_key_gets_the_one_the_desktop_app_leaves_free(tmp_path, monkeypatch, stored, after, by):
+    from agents.core import settings_db, settings_migrate
+
+    monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
+    settings_db.init_db(force=True)
+    with settings_db.get_conn() as conn:
+        conn.execute("DELETE FROM settings_migrations WHERE name LIKE 'voice.talk_key%'")
+        conn.execute("UPDATE settings SET value=? WHERE category='voice' AND key='talk_key'", (json.dumps(stored),))
+    conn.close()
+    if by == "boot":
+        settings_db.init_db()
+    else:
+        settings_migrate.apply(settings_migrate.plan())
+    assert settings_db.get_value("voice", "talk_key") == after
+    settings_db.put_category("voice", {"talk_key": "mod+shift+space"})
+    settings_db.init_db()
+    assert settings_db.get_value("voice", "talk_key") == "mod+shift+space"       # chosen since: it is kept
+
+
 @pytest.mark.parametrize("bad", [{"stop_phrases": ["..."]}, {"stop_phrases": ["x" * 61]}, {"stop_phrases": ["a"] * 21},
                                  {"silence_ms": 100}, {"silence_ms": 60_000}, {"cues": "loud"}])
 def test_words_and_pauses_that_cannot_work_are_refused(app, bad):  # noqa: F811
