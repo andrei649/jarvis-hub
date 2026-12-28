@@ -44,6 +44,7 @@ RISKY_SPELLINGS = [
     "watch 'rm -rf ~/projects'", "watch -n 5 'rm -rf ~/projects'", "watch -x sh -c 'rm -rf ~/projects'",
     "script -c 'rm -rf ~/projects'", "script -qc 'rm -rf ~/projects' /dev/null", "script --command='rm -rf ~/projects' log",
     "alias x='rm -rf ~/projects'; x", "flock /tmp/lock -c 'rm -rf ~/projects'",
+    "flock -w 5 /tmp/lock rm -rf ~/projects",
     "sh -c 'rm -rf ~/projects'", "sh -c \"sh -c 'rm -rf ~/projects'\"", "/bin/rm -rf ~/projects",
 ]
 
@@ -67,6 +68,7 @@ CATASTROPHES = [
     ("watch 'rm -rf /'", "recursive_root_removal"), ("watch -dn2 'reboot'", "power_cycle"),
     ("watch --interval 2 -- 'mkfs.ext4 /dev/sda'", "mkfs"), ("script -c 'rm -rf /'", "recursive_root_removal"),
     ("script -qec 'rm -rf /' /dev/null", "recursive_root_removal"), ("alias x='rm -rf /'; x", "recursive_root_removal"),
+    ("flock -xn /tmp/lock reboot", "power_cycle"), ("flock -E 3 /tmp/lock --command 'rm -rf /'", "recursive_root_removal"),
     ("bomb() { bomb | bomb & }; bomb", "fork_bomb"), ("b(){ b|b& };b", "fork_bomb"),
     ("function bomb { bomb | bomb & }\nbomb", "fork_bomb"), ("b() { b & b & }; b", "fork_bomb"),
 ]
@@ -80,6 +82,7 @@ ORDINARY = [
     "python -c 'halt = 1\nreboot = 2'", "ssh pi sudo reboot", "PATH=/x:$PATH make", "taskset -p 1 2",
     "watch -n 1 'df -h /'", "script -q log", "script -c 'make reboot-test' log", "alias rm='rm -i'; alias ll='ls -l'",
     "serve() { log | tee x & }; serve", "f() { g | f2 & }; f", "watch grep reboot notes",
+    "flock /tmp/lock grep -c reboot /var/log/syslog", "flock /tmp/lock python -c 'halt = 1\nreboot = 2'", "flock -u 9",
 ]
 
 

@@ -38,6 +38,13 @@ class Waits(set):
         else:
             self.add(name)
 
+    def at_once(self, name: str, was: Any) -> None:
+        """*name* was changed from *was* to what counts without a restart; what the start used stays
+        known, because a change back to that counts at once too."""
+        if name not in self:
+            self._in_use.setdefault(name, self._digest(was))
+        self.discard(name)
+
     def applied(self, names: Iterable[str]) -> None:
         """What *names* hold now is in use, without a restart."""
         for name in names:

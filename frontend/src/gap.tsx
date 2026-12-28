@@ -3991,12 +3991,15 @@ export function SettingsPanel() {
   // vendor that trains on prompts) keeps its edits and opens a confirmation; confirming sends
   // the category again with the owner's flags.
   const guard = useSelectionGuard();
+  // What was saved waits when this answer says so: one put back as the hub started with it does not.
+  const stillAtRestart = (keys: string[], waiting: string[]) =>
+    setAtRestart((p) => [...new Set([...p.filter((name) => !keys.includes(name)), ...waiting])]);
   const saveGuarded = (cat: string, values: Record<string, any>) => (flags: GuardFlags) =>
     apiPut('/api/admin/settings/' + cat, { values, ...flags }, { admin: true })
       .then((r: any) => {
         setSaved((r && r.updated) || 0); setSavedKeys(storedKeys(cat, values, r)); setRefused([]);
         setSent(sentFor(cat, r)); setRetentionTick((n) => n + 1);
-        setAtRestart((p) => [...new Set([...p, ...arr(r, 'restart_required')])]); setCounts(whenItCounts([r]));
+        stillAtRestart(storedKeys(cat, values, r), arr(r, 'restart_required')); setCounts(whenItCounts([r]));
         setDirty((p) => {                            // drop what was saved; a later edit stays
           const rest = { ...(p[cat] || {}) };
           for (const k of Object.keys(values)) if (JSON.stringify(rest[k]) === JSON.stringify(values[k])) delete rest[k];
@@ -4033,7 +4036,7 @@ export function SettingsPanel() {
         guard.catchGuard(saveGuarded(cat, dirty[cat]), (e) => why.push(`${cat}: ${refusedWhy(e, 'not saved')}`))(err);
       }
     }
-    setSaved(n); setSavedKeys(stored); setRefused(why); setSent(queued); setAtRestart((p) => [...new Set([...p, ...restart])]); setCounts(whenItCounts(answers)); setDirty(kept); setRetentionTick((t) => t + 1); reload();
+    setSaved(n); setSavedKeys(stored); setRefused(why); setSent(queued); stillAtRestart(stored, restart); setCounts(whenItCounts(answers)); setDirty(kept); setRetentionTick((t) => t + 1); reload();
   };
   return <>
     <div role="tablist" aria-label="Settings sections" style={{ display: 'flex', gap: 8, marginBottom: 8 }}>

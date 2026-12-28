@@ -16,7 +16,7 @@
 - A sub-agent that works in the background finishes its task after the answer that started it. Before, it stopped after its first tool and said that its context was too large.
 - A setting that you put back as it was when Nerva started is no longer listed as waiting for a restart.
 - `nerva config set` and the Configuration page can change a `.env` file that starts with a byte order mark, as some Windows editors write it.
-- The approval card reads the command inside `watch '…'`, `script -c '…'`, `flock … -c '…'` and `alias x='…'`. One that Nerva never runs, such as `rm -rf /`, is refused there too, and so is a fork bomb of any name.
+- The approval card reads the command inside `watch '…'`, `script -c '…'`, `flock <file> …` and `alias x='…'`. One that Nerva never runs, such as `rm -rf /`, is refused there too, and so is a fork bomb of any name.
 - Keys of GitLab, Hugging Face, npm and NVIDIA are masked where they stand alone, and so are `AccountKey=…`, `echo … | sudo -S` and `parola wifi: …`.
 - The hub answers other pages while it masks a long list, such as many waiting approvals.
 - A skill that tells you to run `docker compose run -u user:group …`, or `docker run` with the options on several lines, is no longer kept on this computer as if that were a password.

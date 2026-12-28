@@ -1155,6 +1155,9 @@ async def _put_in_effect(changes: dict) -> dict:
         when[name] = owner_config.NOW if switched_off or (code == owner_config.SOON and loaded) else code
     waiting = sorted(name for name, code in when.items() if code == owner_config.RESTART)
     owner_config.note_restart(waiting, now={name: value for name, (_cat, _key, value) in names.items()})
+    still = set(owner_config.pending_restart())         # one put back as this hub uses it waits no longer
+    when.update(dict.fromkeys(set(waiting) - still, owner_config.NOW))
+    waiting = [name for name in waiting if name in still]
     out = {"applies": {name: {"when": when[name], "text": owner_config.APPLIES_TEXT[when[name]]}
                        for name in sorted(when)}}
     if waiting:

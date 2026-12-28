@@ -97,7 +97,7 @@ _SHORT_FLAG = re.compile(
 # echo VALUE | sudo -S
 _TO_SUDO = re.compile(
     rf"(?P<keep>{_B}(?:echo|printf)[ \t]+(?:-[neE]+[ \t]+|{_Q}?%s(?:\\+n)?{_Q}?[ \t]+)?){_VALUE}"
-    r"(?=[ \t]*\|[ \t]*sudo[ \t]+(?:-[^\s|;&]+[ \t]+){0,8}-[A-Za-z]*S\b)")
+    r"(?=[ \t]*\|[ \t]*sudo[ \t]+(?:-[^\s|;&]+[ \t]+(?:[^\s|;&-][^\s|;&]*[ \t]+)?){0,8}(?:-[A-Za-z]*S|--stdin)\b)")
 # set -x GH_TOKEN VALUE, setx GH_TOKEN VALUE
 _SET = re.compile(rf"(?P<keep>{_B}set(?:x|[ \t]+-[A-Za-z]+)?[ \t]+{_CAPITALS}[ \t]+){_VALUE}")
 _FIELD = r"[A-Za-z0-9_.\- ]{0,60}?(?:token|secret|pass(?:word|wd|phrase|code)?|pwd|key|authorization|cookie)"

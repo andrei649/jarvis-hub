@@ -74,7 +74,8 @@ def test_a_known_key_that_stands_alone_is_found_in_a_sentence_and_inside_json(ki
 @pytest.mark.parametrize("before,word,after", [
     ("DefaultEndpointsProtocol=https;AccountName=a;AccountKey=", "zebra4471", ""),
     ("parola wifi: ", "zebra4471", ""), ("Parola de la router: ", "zebra4471", ""),
-    ("echo ", "zebrastripe", " | sudo -S apt update"), ("printf '%s\\n' '", "zebra stripe", "' | sudo -kS ls")])
+    ("echo ", "zebrastripe", " | sudo -S apt update"), ("printf '%s\\n' '", "zebra stripe", "' | sudo -kS ls"),
+    ("echo ", "zebrastripe", " | sudo -u root -S ls"), ("echo ", "zebrastripe", " | sudo --stdin ls")])
 def test_a_value_whose_place_says_what_it_is_is_masked(before, word, after):
     shown = scrub_stored_text(before + word + after)
     assert word not in shown and shown.startswith(before) and shown.endswith(after)

@@ -31,8 +31,6 @@ _MAX_WORK = 300_000
 
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "fish", "csh", "tcsh"})
 _SWITCH_USER = frozenset({"su", "runuser"})
-#: Programs that give the text behind their ``-c`` to a shell.
-_TAKES_A_COMMAND = frozenset({"script", "flock"})
 #: What the shell reads as the start of a new command; one inside a word is data.
 _POSITION_RE = re.compile(r"[;&|(`]|\{(?=\s|$)")
 _IFS_RE = re.compile(r"\$\{IFS\b[^}]*\}|\$IFS\b")
@@ -174,8 +172,10 @@ def _payloads(words: Sequence[str]) -> list[str]:
                 found.append(word.partition("=")[2])
     elif name == "watch":
         found += _watched(words)
-    elif name in _TAKES_A_COMMAND:
+    elif name == "script":
         found += _after_c(words)
+    elif name == "flock":
+        found += _locked(words)
     elif name == "alias":                # what the name stands for, whether or not it is used on this line
         found += [word.partition("=")[2] for word in words[1:] if "=" in word]
     elif name == "env":
@@ -200,6 +200,19 @@ def _watched(words: Sequence[str]) -> list[str]:
         index += word in ("--interval", "--equexit") or bool(re.fullmatch(r"-[a-zA-Z]*[nq]", word))
     rest = list(words[index:])
     return [shlex.join(rest) if as_they_are else " ".join(rest)] if rest else []
+
+
+def _locked(words: Sequence[str]) -> list[str]:
+    """What ``flock`` runs while it holds the lock on a file: a text for a shell behind ``-c``, or
+    the words behind the file as they are. A ``-c`` further on belongs to that program."""
+    index = 1
+    while index < len(words) and words[index].startswith("-"):
+        index += 1 + (words[index] in ("--wait", "--timeout", "--conflict-exit-code")
+                      or bool(re.fullmatch(r"-[a-zA-Z]*[wE]", words[index])))
+    rest = list(words[index + 1:])
+    if rest and rest[0] in ("-c", "--command"):
+        return rest[1:2]
+    return [shlex.join(rest)] if rest else []
 
 
 def _after_c(words: Sequence[str]) -> list[str]:

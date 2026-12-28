@@ -171,3 +171,41 @@ async def test_a_plugin_waits_for_a_restart_only_while_it_is_not_as_the_hub_runs
     finally:
         gate.plugins["weather"].enabled = True
         owner_config.reset_for_tests()
+
+
+async def test_a_tool_put_back_as_the_hub_started_with_it_does_not_wait_for_a_restart(chat):
+    """``delegate_task`` was on at the start, so it is offered again at once; ``execute_code`` was not."""
+    from agents.core import owner_config
+
+    owner_config.reset_for_tests()
+    offered = []
+
+    def model(row):
+        offered.append({tool["function"]["name"] for tool in row.body.get("tools") or []})
+        return _say(row, "Noted.")
+
+    async def put(category="llm", **values):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=chat.web.app, client=("127.0.0.1", 43133)),
+                                     base_url="http://127.0.0.1:8080", headers={"X-Admin-Token": "owner-value"}) as http:
+            answer = await http.put(f"/api/admin/settings/{category}", json={"values": values})
+            assert answer.status_code == 200, answer.text
+            waiting = (await http.get("/api/admin/config/names")).json()["pending_restart"]
+        assert answer.json().get("restart_required", []) == waiting       # the settings page says the same
+        await chat.ask(message="Hello.")
+        return waiting
+
+    chat.orch.llm_router._claude_available = False
+    chat.answers = {"lm-studio": model}
+    turns = settings_db.get_value("memory", "max_turns", 100)
+    try:
+        assert await put(delegate_task=False) == [] and "delegate_task" not in offered[-1]
+        assert await put(delegate_task=True) == [] and "delegate_task" in offered[-1]
+        assert await put(execute_code=True) == ["llm.execute_code"] and "execute_code" not in offered[-1]
+        assert await put(execute_code=False) == []
+        assert await put("memory", max_turns=turns + 1) == ["memory.max_turns"]
+        assert await put("memory", max_turns=turns) == []
+    finally:
+        settings_db.put_category("llm", {"delegate_task": True, "execute_code": False})
+        settings_db.put_category("memory", {"max_turns": turns})
+        chat.orch.load_runtime_settings()
+        owner_config.reset_for_tests()

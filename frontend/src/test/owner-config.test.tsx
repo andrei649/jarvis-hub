@@ -172,6 +172,18 @@ describe('Settings → Configuration', () => {
     await waitFor(() => expect(screen.getByTestId('restart-required').textContent).toMatch(/restart the hub to apply: plugins\.weather/));
   });
 
+  it('a value that is saved as it was at the start is taken off the list of what waits for a restart', async () => {
+    const answers = [{ restart_required: ['plugins.weather'] }, {}];
+    answer = () => reply(200, { ok: true, updated: 1, category: 'plugins', ...answers.shift() });
+    render(<SettingsPanel />);
+    fireEvent.click(await screen.findByRole('checkbox'));
+    fireEvent.click(screen.getByText(/save 1 change/));
+    await waitFor(() => expect(screen.getByTestId('restart-required').textContent).toMatch(/plugins\.weather/));
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(await screen.findByText(/save 1 change/));
+    await waitFor(() => expect(screen.queryByTestId('restart-required')).toBeNull());
+  });
+
   it('the settings save says when the other saved values count, in the hub\'s own words', async () => {
     const applies = { 'plugins.weather': { when: 'now', text: 'in effect now' },
       'llm.channel_tools': { when: 'next_message', text: 'a tool taken away is refused from its next call on' },

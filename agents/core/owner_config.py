@@ -764,6 +764,13 @@ def note_restart(names, *, was: Mapping[str, Any] | None = None, now: Mapping[st
             _PENDING.change(name, (was or {}).get(name, UNKNOWN), (now or {}).get(name, UNKNOWN))
 
 
+def switched_off(name: str, was: Any) -> None:
+    """A tool of :data:`_SCRIPT_TOOLS` was switched off: refused at once, and offered again at once
+    when the start registered it."""
+    with _PENDING_LOCK:
+        _PENDING.at_once(name, was)
+
+
 def applied(names) -> None:
     """H017: *names* are in use now without a restart (a channel was activated)."""
     with _PENDING_LOCK:
