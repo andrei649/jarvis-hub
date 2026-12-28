@@ -605,6 +605,9 @@ MACHINE_FACING: dict[str, str] = {
     "/api/workshop/boards/{board_id}/tasks/{task_id}": (
         "Programmatic board-task clients poll one task by ID. The Workshop uses the batch board feed."),
     "/api/kg/map": "H206: the knowledge graph alone, for scripts; the memory map reads it inside /api/learning/graph (H445)",
+    "/autonomy/tasks/{task_id}/sudo-password": (
+        "H226: `nerva chat` and `nerva approvals accept` hand over the `sudo` password typed with the yes to one "
+        "command; no page asks for that password"),
     "/chat/interrupt": "H224: Ctrl+C in `nerva chat -i` stops the caller's own running /chat turn",
     "/api/acp/sessions":"G11/H542: `nerva acp` opens, loads, forks (POST) and lists (GET) editor conversations (ACP session/new, load, resume, fork, list)",
     "/api/acp/sessions/{session_id}": "G11: `nerva acp` closes an editor session and its MCP servers",

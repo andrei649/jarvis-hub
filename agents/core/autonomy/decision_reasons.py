@@ -32,18 +32,37 @@ def normalize_reason(reason: str | None) -> str | None:
 @dataclass(frozen=True)
 class Responder:
     """Who answered (the verified principal, in the ``principal_key`` form the consent and
-    chat-outcome records use) and on which surface (``web``, ``telegram``, ``chat``)."""
+    chat-outcome records use) and on which surface (``web``, ``terminal``, ``editor``,
+    ``telegram``, ``chat``)."""
 
     principal_key: str
     surface: str
 
     @classmethod
-    def owner_web(cls, surface: str = "web") -> Responder:
+    def owner_web(cls, surface: str | None = None) -> Responder:
+        """The owner behind an HTTP route, on the client that sent the request
+        (:func:`note_client`), or *surface* when that names none."""
+        surface = _CLIENT.get() or surface or "web"
         return cls(json.dumps(["web-owner"], separators=(",", ":")), surface)
 
     @classmethod
     def telegram(cls, sender: object, chat: object, surface: str = "telegram") -> Responder:
         return cls(json.dumps(["telegram", str(sender), str(chat)], separators=(",", ":")), surface)
+
+
+#: H226: what a client may call itself (``X-Nerva-Client``). It says where an answer was given,
+#: next to the credential that gave it, and grants nothing; anything else counts as a page.
+CLIENTS = frozenset({"terminal", "editor"})
+_CLIENT: ContextVar[str | None] = ContextVar("approval_client", default=None)
+
+
+def note_client(name: object) -> None:
+    """Remember which client sent the request in flight. The route guards call it."""
+    _CLIENT.set(name if name in CLIENTS else None)
+
+
+def current_client() -> str:
+    return _CLIENT.get() or "web"
 
 
 _RESPONDER: ContextVar[Responder | None] = ContextVar("approval_responder", default=None)

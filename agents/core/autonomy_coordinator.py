@@ -1539,6 +1539,8 @@ class AutonomyCoordinator:
                 holds_key=getattr(getattr(self._orch, "credential_boundary", None),
                                   "holds_known_value", None),
                 processes=getattr(self._orch, "processes", None) if line is None else line,
+                password=partial(worker.sudo_passwords.take, approved)
+                if approved is not None and getattr(worker, "sudo_passwords", None) is not None else None,
             )
             from .action_origin import bind_action_origin, reset_action_origin
 
@@ -2008,6 +2010,10 @@ class AutonomyCoordinator:
             from .autonomy.command_rules import CommandRules
 
             worker.command_rules = CommandRules(self._orch, self._target_registry)
+            # H226: the password the owner types with the yes to a `sudo` command.
+            from .environments.sudo_password import SudoPasswords
+
+            worker.sudo_passwords = SudoPasswords(self._target_registry)
             worker.chat_trust = self._session_trust_check()   # H485: read by the guardian
 
         async def _file_mutation_review(name, task_id):

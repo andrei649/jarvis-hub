@@ -225,6 +225,11 @@ class HubClient:
         self._profile_run: str | None = None
         #: Set by the terminal's chat: a reply is shown as it stands, so the model is told where it is read.
         self.shows_text = False
+        #: H226: what this client is, for the hub's record of who answered where.
+        self.surface = "terminal"
+        #: H226: the prompts beside a question this terminal answers while a turn waits
+        #: (``approval``, ``confirm``). Empty when nobody is there to read one.
+        self.answers: tuple[str, ...] = ()
         #: Called once, before the first request that edits settings. The name it returns
         #: goes with every such request.
         self.before_edit: Callable[[], str | None] | None = None
@@ -309,6 +314,9 @@ class HubClient:
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         if self.shows_text:
             headers["X-Nerva-Terminal"] = "1"
+        headers["X-Nerva-Client"] = self.surface
+        if self.answers:
+            headers["X-Nerva-Answers"] = ",".join(self.answers)
         if self.admin_token and self._sends_admin_token():
             headers["x-admin-token"] = self.admin_token
         if self.user_token:

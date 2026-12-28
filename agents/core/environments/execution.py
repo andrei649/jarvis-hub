@@ -122,6 +122,7 @@ class GovernedTargetRunner:
         checkpoint_origin_lookup: Callable[[int], tuple[str, str | None] | None] | None = None,
         holds_key: Callable[[str], bool] | None = None,
         processes: Any = None,
+        password: Callable[[], str | None] | None = None,
     ) -> None:
         if not isinstance(registry, TargetRegistry):
             raise ValueError("registry must be a TargetRegistry")
@@ -165,6 +166,8 @@ class GovernedTargetRunner:
         self._checkpoint_origin_lookup = checkpoint_origin_lookup
         self._holds_key = holds_key
         self._processes = processes
+        #: H226: the `sudo` password the owner typed for this very command, asked for as it starts.
+        self._password = password
         self._target: TerminalTarget | None = None      # as it was when this command came
 
     async def run(
@@ -785,7 +788,13 @@ class GovernedTargetRunner:
                 source_kind, source_key, base["target"],
             )
         held = {"limits": limits} if limits.watched else {}
-        with context:
+        password = (self._password() if callable(self._password) and background is None
+                    and type(transport) is LocalHostTransport else None)
+        from .sudo_password import answering
+
+        with context, answering(argv, password) as asking:
+            if password is not None:
+                held["asking"] = asking
             if checkpoint_intent is not None:
                 result = await transport.run(argv, cwd=str(workdir), timeout=bounded,
                                              checkpoint_intent=checkpoint_intent, **held)

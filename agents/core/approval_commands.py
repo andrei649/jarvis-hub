@@ -47,7 +47,7 @@ def responder_for(principal: Any):
     if principal.channel == "telegram":
         return Responder.telegram(principal.sender, principal.chat)
     if principal.channel == "web":
-        return Responder.owner_web("chat")
+        return Responder.owner_web("chat")      # or the terminal it was typed in
     return Responder(json.dumps([str(principal.channel), str(principal.sender or "owner")],
                                 separators=(",", ":")), str(principal.channel))
 

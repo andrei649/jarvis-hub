@@ -14,10 +14,17 @@ with ``POST /chat/pending/{id}/answer``, the routes the HUD's non-streaming turn
   and never to the turn: the pending prompt is answered with the marker ``"stored"``,
   which the hub accepts only once the broker holds the name. The value is never
   printed, logged, written to the usage receipt or put in the conversation.
-* Confirmations and sudo-class commands are approval cards in Nerva: a turn that
-  needs one queues it and stops. `nerva chat` shows each card it queued and decides it
-  through ``POST /autonomy/tasks/{id}/decision`` (admin-guarded), the route the HUD's
-  decision inbox and `nerva approvals` use. There is no local bypass and no batch accept.
+* An action that needs a yes is an approval card. While the turn that asked for it waits,
+  the card is shown here and decided through ``POST /autonomy/tasks/{id}/decision``
+  (admin-guarded), the route the HUD's decision inbox and `nerva approvals` use, and the
+  turn goes on with what came of it. Enter leaves it queued. There is no local bypass and
+  no batch accept.
+* A ``sudo`` command is such a card too. With the yes, the owner may type the password
+  (never echoed) for that one command: ``POST /autonomy/tasks/{id}/sudo-password`` holds it
+  in the hub's memory for two minutes at most, and it is used once.
+* A yes before ``/new``, ``/reset`` or ``/undo`` is asked here when the owner switched that on.
+
+Each prompt says how long it is waited for. A line typed after that is not used as an answer.
 
 Every string the model or the hub wrote is untrusted on the terminal (G4 review M2/M3):
 it is stripped of control, format (bidi, zero-width), separator, surrogate and
@@ -33,6 +40,7 @@ import getpass
 import inspect
 import json
 import re
+import select
 import threading
 import time
 import unicodedata
@@ -85,6 +93,13 @@ def _bounded(text: str, width: int) -> str:
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
+def _cut(text: str, width: int) -> str:
+    """*text*, or its start and how much of it is not shown: what a yes covers is never cut in silence."""
+    if len(text) <= width:
+        return text
+    return f"{text[:width]}… ({len(text) - width} more characters not shown; the Decision Inbox shows it whole)"
+
+
 def untrusted_lines(text: Any, *, width: int = 300, max_lines: int = 12) -> list[str]:
     """Model-written text as gutter lines: each source line made card-safe, bounded."""
     raw = str("" if text is None else text).replace("\r\n", "\n").replace("\r", "\n")
@@ -121,13 +136,73 @@ def _say(ctx, text: str = "") -> None:
         pass
 
 
-def _readline(ctx, prompt: str) -> str | None:
-    """One line from the terminal, or None at end of input."""
+#: What :func:`_readline` answers once the hub no longer waits: the time has passed, or somebody
+#: answered on another surface.
+OVER = object()
+#: How often a terminal that waits for a line looks whether the prompt still stands.
+_LOOK_SECONDS = 2.0
+
+
+def _until(question: dict) -> float | None:
+    """When the hub stops waiting for *question*, on this machine's clock; None: it says no time."""
+    left = question.get("expires_in")
+    return time.monotonic() + left if type(left) in (int, float) and left >= 0 else None
+
+
+def _duration(seconds: float) -> str:
+    whole = max(0, int(seconds))
+    if whole < 90:
+        return f"{whole} seconds"
+    return f"{round(whole / 60)} minutes" if whole < 5400 else f"{round(whole / 3600)} hours"
+
+
+def _say_window(ctx, until: float | None, then: str) -> None:
+    if until is not None and until > time.monotonic():
+        _say(ctx, f"Waits {_duration(until - time.monotonic())} for you; {then}.")
+
+
+def _still_waits(client, question: dict) -> Callable[[], bool]:
+    """Whether the hub still waits for *question*; a hub that does not say is taken to."""
+    def look() -> bool:
+        try:
+            listed = _pending(client, None, strict=True)
+        except (HubError, _PollRefused):
+            return True
+        return listed is None or any(row.get("id") == question.get("id") for row in listed)
+
+    return look
+
+
+def _say_over(ctx, until: float | None, then: str) -> None:
+    _say(ctx)
+    late = until is not None and time.monotonic() >= until
+    _say(ctx, f"{'time is up' if late else 'this no longer waits: it was answered elsewhere, or its turn ended'}; {then}")
+
+
+def _line_in_time(ctx, until: float, still: Callable[[], bool]) -> bool:
+    """Whether a line can be read while the prompt stands. Where the terminal cannot be watched (Windows, a
+    test's text), the read is simply started, and the hub refuses an answer that comes late."""
+    try:
+        handle = ctx.inp.fileno()
+        while (left := until - time.monotonic()) > 0:
+            if select.select([handle], [], [], min(left, _LOOK_SECONDS))[0]:
+                return True
+            if not still():
+                return False
+        return False
+    except (AttributeError, OSError, ValueError, TypeError):
+        return True
+
+
+def _readline(ctx, prompt: str, until: float | None = None, still: Callable[[], bool] = lambda: True) -> Any:
+    """One line from the terminal, None at end of input, or OVER."""
     try:
         ctx.err.write(prompt)
         ctx.err.flush()
     except (AttributeError, OSError, ValueError):
         pass
+    if until is not None and not _line_in_time(ctx, until, still):
+        return OVER
     try:
         line = ctx.inp.readline()
     except (OSError, ValueError):
@@ -205,9 +280,14 @@ def _answer_clarify(ctx, client, question: dict, session_id: str | None = None) 
         _say(ctx, "Type your answer. /cancel declines.")
     _say(ctx, "Never type a password or key here: Nerva asks for secrets only with its own "
               "'Nerva needs the key' prompt, which does not show what you type.")
+    until = _until(question)
+    _say_window(ctx, until, "then the turn goes on without an answer")
     path = f"/chat/pending/{quote(prompt_id, safe='')}/answer"
     for _ in range(_MAX_ATTEMPTS):
-        text = _readline(ctx, "answer> ")
+        text = _readline(ctx, "answer> ", until, _still_waits(client, question))
+        if text is OVER:
+            _say_over(ctx, until, "nothing is sent from here")
+            return "gone"
         if text is None or text.strip().casefold() in _CANCEL:
             status, _ = _post(client, path, {"cancel": True})
             if status in _AWAY:
@@ -272,6 +352,7 @@ def _answer_secret(ctx, client, question: dict, read_secret: Callable[[str], str
     _say(ctx, f"Type the value of {name}. It is not shown, goes only to the hub's secret "
               "store, and the conversation sees the name, never the value. Never type a "
               "Nerva token here. An empty line declines.")
+    _say_window(ctx, _until(question), "then the turn goes on without it")
     try:
         value = read_secret(f"{name}: ")
     except (EOFError, KeyboardInterrupt, OSError):
@@ -304,6 +385,71 @@ def _answer_secret(ctx, client, question: dict, read_secret: Callable[[str], str
         return _unreached(ctx, f"{name} is stored, but the word of it")
     _say(ctx, f"stored {name}, but the question was no longer waiting")
     return "gone"
+
+
+def _answer_confirmation(ctx, client, question: dict, session_id: str | None = None) -> str:
+    """A yes or a no to one change of the conversation. Anything but a yes is a no."""
+    path = f"/chat/pending/{quote(str(question.get('id', '')), safe='')}/answer"
+    until = _until(question)
+    _say(ctx)
+    _say(ctx, f"! {_bounded(card_safe(question.get('question', '')), 300)}")
+    origin = _origin_line(question, session_id)
+    if origin:
+        _say(ctx, origin)
+    _say_window(ctx, until, "then nothing changes")
+    text = _readline(ctx, "[y]es, or Enter for no> ", until, _still_waits(client, question))
+    if text is OVER:
+        _say_over(ctx, until, "nothing is sent from here")
+        return "gone"
+    agreed = isinstance(text, str) and text.strip().casefold() in {"y", "yes"}
+    status, _ = _post(client, path, {"answer": "once"} if agreed else {"cancel": True})
+    if status == 200:
+        return "answered" if agreed else "cancelled"
+    if status in _AWAY:
+        return _unreached(ctx, "your answer")
+    _say(ctx, "this question is no longer waiting; nothing changed")
+    return "gone"
+
+
+def _answer_approval(ctx, client, question: dict, read_secret: Callable[[str], str],
+                     session_id: str | None = None) -> str:
+    """The card of an action the waiting turn asked for. The card's own route decides it; the turn
+    sees that and goes on. Left alone, it stays queued and the turn is let go."""
+    path = f"/chat/pending/{quote(str(question.get('id', '')), safe='')}/answer"
+    task_id = question.get("task_id")
+    if type(task_id) is not int or task_id <= 0:
+        return "gone"
+    until, unsettled = _until(question), []
+    if until is not None and time.monotonic() >= until:
+        return "gone"
+    origin = _origin_line(question, session_id)
+    if origin:
+        _say(ctx, origin)
+    decided = decide_queued(ctx, [task_id], unsettled=unsettled, until=until, read_secret=read_secret,
+                            still=_still_waits(client, question))
+    if unsettled:
+        return UNREACHED
+    if decided.get(task_id) in ("accept", "reject"):
+        _say(ctx, "the turn goes on" if until is None or time.monotonic() < until
+             else "the turn had already ended; the hub acts on your decision by itself")
+        return "answered"
+    if until is not None and time.monotonic() >= until:
+        return "gone"
+    status, _ = _post(client, path, {"cancel": True})
+    return "cancelled" if status == 200 else UNREACHED if status in _AWAY else "gone"
+
+
+def answer_question(ctx, client, question: dict, read_secret: Callable[[str], str],
+                    session_id: str | None = None) -> str:
+    """Ask the person at this terminal what the waiting turn asks, by its kind."""
+    kind = question.get("kind")
+    if kind == "secret":
+        return _answer_secret(ctx, client, question, read_secret, session_id)
+    if kind == "approval":
+        return _answer_approval(ctx, client, question, read_secret, session_id)
+    if kind == "confirmation":
+        return _answer_confirmation(ctx, client, question, session_id)
+    return _answer_clarify(ctx, client, question, session_id)
 
 
 class _PollRefused(Exception):
@@ -340,8 +486,10 @@ def _post_turn(client, body: dict) -> Any:
     return post("/chat", body)
 
 
-def run_turn(ctx, body: dict, *, read_secret: Callable[[str], str] | None = None) -> Any:
-    """``POST /chat`` while answering the turn's questions on this terminal."""
+def run_turn(ctx, body: dict, *, read_secret: Callable[[str], str] | None = None,
+             cards: set[int] | None = None) -> Any:
+    """``POST /chat`` while answering the turn's questions on this terminal. *cards* receives the
+    approval cards that were shown here on the way: they are not shown again after the turn."""
     client = ctx.client()
     reader = read_secret or (lambda prompt: getpass.getpass(prompt, stream=ctx.err))
     box: dict[str, Any] = {}
@@ -389,10 +537,9 @@ def run_turn(ctx, body: dict, *, read_secret: Callable[[str], str] | None = None
             if not prompt_id or prompt_id in seen:
                 continue
             seen.add(prompt_id)
-            if question.get("kind") == "secret":
-                result = _answer_secret(ctx, client, question, reader, session_id)
-            else:
-                result = _answer_clarify(ctx, client, question, session_id)
+            result = answer_question(ctx, client, question, reader, session_id)
+            if cards is not None and result != UNREACHED and type(question.get("task_id")) is int:
+                cards.add(question["task_id"])
             if result == UNREACHED:
                 seen.discard(prompt_id)      # asked again once the hub lists it again
     if "error" in box:
@@ -400,17 +547,27 @@ def run_turn(ctx, body: dict, *, read_secret: Callable[[str], str] | None = None
     return box.get("reply")
 
 
+#: The longest command a card can hold is 4000 characters: it is drawn whole, whatever it says.
+_WHOLE = 5000
+
+
 def _payload_summary(payload: dict) -> list[str]:
+    args = payload.get("args")
+    if payload.get("tool") == "terminal_run" and isinstance(args, dict) and isinstance(args.get("command"), str):
+        rest = {key: value for key, value in args.items() if key != "command" and value is not None}
+        return ["command:", *untrusted_lines(args["command"], width=_WHOLE, max_lines=_WHOLE),
+                *(line for key, value in sorted(rest.items())
+                  for line in (f"{card_safe(key)}:", GUTTER + _bounded(card_safe(value), 1100)))]
     for key in ("command", "cmd", "argv", "path", "url"):
         if key in payload:
             value = payload[key]
             shown = " ".join(str(v) for v in value) if isinstance(value, list) else value
-            return [f"{key}:", GUTTER + _bounded(card_safe(shown), 600)]
+            return [f"{key}:", GUTTER + _cut(card_safe(shown), 600)]
     try:
         text = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
     except (TypeError, ValueError):
         text = str(payload)
-    return ["payload:", GUTTER + _bounded(card_safe(text), 600)] if payload else []
+    return ["payload:", GUTTER + _cut(card_safe(text), 600)] if payload else []
 
 
 def message_lines(task: dict) -> list[str]:
@@ -568,6 +725,8 @@ def render_card(ctx, task: dict) -> None:
     mode = task.get("approval_mode")
     if isinstance(mode, dict) and mode.get("mode"):
         _say(ctx, f"approval mode: {card_safe(mode.get('mode'))[:20]}")
+    for line in expiry_lines(task):
+        _say(ctx, line)
     if task.get("consent_offer"):
         _say(ctx, "a reusable consent is offered for this card: decide it with `nerva approvals consent`")
     rollback = task.get("rollback")
@@ -576,11 +735,47 @@ def render_card(ctx, task: dict) -> None:
         _say(ctx, GUTTER + _bounded(card_safe(rollback.get("description")), 300))
 
 
+def expiry_lines(task: Any) -> list[str]:
+    """Until when the card may be answered, when it has a time limit."""
+    until = task.get("approval_deadline_at") if isinstance(task, dict) else None
+    if not until:
+        return []
+    from .owner_time import shown
+
+    return [f"expires: {card_safe(shown(until))[:40]}; unanswered, it does not run"]
+
+
+def give_sudo_password(ctx, client, task_id: int, read_secret: Callable[[str], str]) -> None:
+    """Offer to hand over the `sudo` password for the command about to be approved (H226)."""
+    if not carries_secrets(str(getattr(client, "base_url", ""))):
+        _say(ctx, "sudo may ask for a password, and the hub is reached over plain http on another machine: "
+                  "none is sent from here")
+        return
+    _say(ctx, "The command runs `sudo`. If it needs your password on the hub's computer, type it now: it is not "
+              "shown, goes to the system's own sudo for this one command, and is kept for two minutes at most. "
+              "Enter: approve without one.")
+    try:
+        value = read_secret("sudo password: ")
+    except (EOFError, KeyboardInterrupt, OSError):
+        value = ""
+    if not value:
+        return
+    try:
+        status, _ = _post(client, f"/autonomy/tasks/{task_id}/sudo-password", {"password": value})
+    finally:
+        value = ""  # noqa: F841 — drop the only local reference as soon as it is sent
+    if status != 200:
+        _say(ctx, "the password was not taken; without one the command may fail")
+
+
 def decide_queued(ctx, pending_ids: list[Any], *, listed_at: str = "/autonomy/approvals",
-                  unsettled: list[int] | None = None) -> dict[int, str]:
+                  unsettled: list[int] | None = None, until: float | None = None,
+                  read_secret: Callable[[str], str] | None = None,
+                  still: Callable[[], bool] = lambda: True) -> dict[int, str]:
     """Show each approval card this turn queued and decide it here, one at a time. *listed_at* is
     where the hub lists the cards. *unsettled* receives those the hub was out of reach for: their
-    cards were not shown, or nothing says whether the decision arrived."""
+    cards were not shown, or nothing says whether the decision arrived. *until*: when the turn that
+    waits for the card goes on without it (H226)."""
     ids = [i for i in pending_ids if type(i) is int and i > 0]
     if not ids:
         return {}
@@ -608,18 +803,26 @@ def decide_queued(ctx, pending_ids: list[Any], *, listed_at: str = "/autonomy/ap
                 _say(ctx, f"#{task_id} no longer waits for a decision: it was decided or put off, or its time ran out")
             continue
         render_card(ctx, task)
+        _say_window(ctx, until, "then the turn ends and the card stays queued")
         choice = None
         for _ in range(_MAX_ATTEMPTS):
-            text = _readline(ctx, "[a]ccept, [r]eject, [d]efer, or Enter to leave it queued> ")
+            text = _readline(ctx, "[a]ccept, [r]eject, [d]efer, or Enter to leave it queued> ", until, still)
+            if text is OVER:
+                _say_over(ctx, until, "nothing was decided here")
+                break
             if text is None or not text.strip():
                 break
             choice = actions.get(text.strip().casefold())
             if choice is not None:
                 break
             _say(ctx, "type a, r or d")
+        if text is OVER:
+            continue
         if choice is None:
             _say(ctx, f"#{task_id} stays queued — `nerva approvals`")
             continue
+        if choice == "accept" and task.get("sudo_password") is True and read_secret is not None:
+            give_sudo_password(ctx, client, task_id, read_secret)
         status, reply = _post(client, f"/autonomy/tasks/{task_id}/decision", {"action": choice})
         if status == 200:
             state = (reply or {}).get("task", {}).get("status", "done") if isinstance(reply, dict) else "done"
@@ -634,6 +837,10 @@ def decide_queued(ctx, pending_ids: list[Any], *, listed_at: str = "/autonomy/ap
             if unsettled is not None:
                 unsettled.extend(ids[index:])
             break                                # nor would the next card get there
+        elif status == 409:
+            why = f": {card_safe(reply)[:200]}" if isinstance(reply, str) and reply else ""
+            _say(ctx, f"#{task_id} not decided{why}. It may have expired or been answered elsewhere; "
+                      "`nerva approvals` lists what still waits")
         else:
             _say(ctx, f"#{task_id} not decided (HTTP {status}); it stays queued")
     return decided

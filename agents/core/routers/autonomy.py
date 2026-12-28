@@ -29,6 +29,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from agents.core.autonomy.decision_reasons import Responder, responder_scope
+from agents.core.environments.sudo_password import KEEP_SECONDS
 from agents.core.routers._deps import user_guard, admin_guard
 from agents.core.routers._component import require_component
 
@@ -724,6 +725,35 @@ async def autonomy_decide(task_id: int, body: AutonomyDecisionBody):
     return shown_json({"ok": True, "task": task.to_dict()})
 
 
+@router.post("/autonomy/tasks/{task_id}/sudo-password", dependencies=[Depends(admin_guard)])
+async def autonomy_sudo_password(task_id: int, request: Request):
+    """Hold the `sudo` password the owner typed for one waiting command (H226).
+
+    It decides nothing. It stays in memory for two minutes at most, for this exact request, and is
+    used once if the owner approves it. The answer and every refusal name no part of it."""
+    from agents.core.channels.pending_owner import note_prompt
+
+    orch = get_orch()
+    held = getattr(getattr(orch, "autonomy", None), "sudo_passwords", None)
+    if held is None:
+        return JSONResponse({"error": "not initialized"}, status_code=503)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    task = orch.autonomy_queue.get(task_id)
+    if task is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    if str(getattr(task.status, "value", task.status)) not in _WAITING_STATUSES or not held.asks(task):
+        return JSONResponse({"error": "this request takes no password"}, status_code=409)
+    try:
+        held.keep(task, body.get("password") if isinstance(body, dict) else None)
+    except ValueError:
+        return JSONResponse({"error": "password: one line of at most 1024 characters"}, status_code=400)
+    await note_prompt(orch, "sudo", "answered", session=None)
+    return nocache_json({"ok": True, "keeps_seconds": int(KEEP_SECONDS)})
+
+
 def _consent_admin_current(request: Request, orch) -> bool:
     """Recheck the existing admin credential policy at the queue mutation seam."""
     from agents.core.routers._deps import _web
@@ -984,6 +1014,10 @@ def _approval_projection(task, judge=None) -> dict:
     risk = task_risk(task)   # H481: what the command on this card would do, in every spelling
     if risk is not None:
         d["command_risk"] = risk
+    # H226: the terminal that approves this card may hand over the `sudo` password it needs.
+    held = getattr(getattr(get_orch(), "autonomy", None), "sudo_passwords", None)
+    if held is not None and held.asks(task):
+        d["sudo_password"] = True
     return d
 
 

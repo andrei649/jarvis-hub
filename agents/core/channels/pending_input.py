@@ -45,11 +45,12 @@ class Prompt:
     command: str | None = None
     deadline: float | None = None
     secret_name: str | None = None
+    task_id: int | None = None
 
 
 #: A secret prompt resolves to this marker, never to the secret itself.
 SECRET_STORED = "stored"  # nosec B105 — a status marker, not a credential
-_KINDS = ("clarify", "confirmation", "secret")
+_KINDS = ("clarify", "confirmation", "secret", "approval")
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,12 +367,40 @@ class PendingInputs:
             )
         )
 
+    def register_approval(
+        self, key: PendingKey, task_id: int, question: str, timeout_seconds: float = 600
+    ) -> Prompt:
+        """Wait beside the owner's card *task_id* (H226). The card's own route decides it, never
+        an answer to this prompt: no answer resolves it, it can only be let go."""
+        key = self._key(key)
+        if type(task_id) is not int or task_id <= 0:
+            raise ValueError("task_id must be a positive integer")
+        question = self._text(question, "question", 1024)
+        duration = self._duration(timeout_seconds, clarify=False)
+        return self._register(
+            Prompt(
+                id=uuid.uuid4().hex,
+                key=key,
+                kind="approval",
+                question=question,
+                task_id=task_id,
+                deadline=self._deadline(duration),
+            )
+        )
+
+    def seconds_left(self, prompt: Prompt) -> int | None:
+        """Whole seconds until *prompt* is given up, or None when it has no time limit."""
+        return None if prompt.deadline is None else max(0, int(prompt.deadline - self._now()))
+
+    def out_of_time(self, prompt: Prompt) -> bool:
+        return prompt.deadline is not None and self._now() >= prompt.deadline
+
     def pending(self, key: PendingKey, kind: str | None = None) -> Prompt | None:
         """The oldest live prompt of *kind*. Without a kind only clarify and
         confirmation are considered: typed channel text can never reach a secret prompt."""
         key = self._key(key)
         if kind not in (None, *_KINDS):
-            raise ValueError("kind must be clarify, confirmation or secret")
+            raise ValueError("kind must be clarify, confirmation, secret or approval")
         self._expire_all()
         buckets = self._order.get(key, {})
         for candidate in (kind,) if kind else ("clarify", "confirmation"):
@@ -410,6 +439,8 @@ class PendingInputs:
             if not isinstance(value, str) or value not in ("once", "always", "cancel"):
                 return False
             answer = Answer(value, value)
+        elif prompt.kind == "approval":
+            return False
         elif prompt.kind == "secret":
             # The caller has checked that the broker now holds the secret.
             if value != SECRET_STORED:

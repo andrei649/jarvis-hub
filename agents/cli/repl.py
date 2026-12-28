@@ -559,6 +559,7 @@ class Repl:
         self._one: Outgoing | None = None
         #: (kind, payload, session) — the session is the asking turn's, not the current one
         self.asks: collections.deque[tuple[str, Any, str | None]] = collections.deque()
+        self._cards_shown: set[int] = set()            # approval cards the person answered or left queued here
         self.running = False
         #: The turn on the wire: its session and turn id as sent, the switch generation
         #: it was sent in, its kind. A /switch during it never retargets Ctrl+C (review M2)
@@ -2053,6 +2054,14 @@ class Repl:
             self.say(f"your message was not sent; {waiting} waiting here. Enter sends to the conversation you are "
                      "in now, /queue clear drops")
 
+    def _terminal_client(self) -> Any:
+        """The hub's client, saying what this terminal shows and which prompts it answers (H226)."""
+        client = self.ctx.client()
+        with contextlib.suppress(AttributeError):
+            client.shows_text = True
+            client.answers = ("approval", "confirmation")
+        return client
+
     def _chat_turn(self, item: Outgoing, session: str | None, generation: int, turn_id: str) -> None:
         from .chat_prompts import POLL_SECONDS, TURN_TIMEOUT_SECONDS, _pending, _PollRefused
         from .client import HubError, HubUnavailable
@@ -2072,9 +2081,7 @@ class Repl:
             body["model"] = self.asked_model
         if self.asked_provider:
             body["provider"] = self.asked_provider
-        client = self.ctx.client()
-        with contextlib.suppress(AttributeError):
-            client.shows_text = True
+        client = self._terminal_client()
         if (self._stream_ok is not False and callable(getattr(client, "stream", None))
                 and self._stream_turn(client, body, session, generation, turn_id)):
             return
@@ -2116,9 +2123,7 @@ class Repl:
                 prompt_id = str(question.get("id", ""))
                 if prompt_id and prompt_id not in seen:
                     seen.add(prompt_id)
-                    with self._lock:
-                        self.asks.append(("question", question, session))
-                    self.say("? the turn asks you something — press Enter to answer it")
+                    self._asked(question, session)
         if "error" in box:
             exc = box["error"]
             if isinstance(exc, HubUnavailable):
@@ -2169,6 +2174,8 @@ class Repl:
             self.say(f"Attached [{len(self.files)}] {file['name']} ({size_words(file['size'])}) · "
                      f"/attached {len(self.files)} saves it")
         pending, _ = _pending_ids(reply.get("pending_approvals"))
+        with self._lock:                               # H226: those shown while it ran are not shown again
+            pending = [card for card in pending if card not in self._cards_shown]
         if pending:
             with self._lock:
                 self.asks.append(("approvals", list(pending), None))
@@ -2226,9 +2233,7 @@ class Repl:
                         self.say(line)
                 elif kind == "clarify" and isinstance(event.get("id"), str):
                     # A hub that ignored the poll header asks in the stream instead.
-                    with self._lock:
-                        self.asks.append(("question", event, session))
-                    self.say("? the turn asks you something — press Enter to answer it")
+                    self._asked(event, session)
                 elif kind == "end":
                     reply = {"reply": event.get("text"), "session_id": event.get("session_id"),
                              "pending_approvals": event.get("pending_approvals"),
@@ -2290,7 +2295,7 @@ class Repl:
 
         if kept["generation"] != str(generation):
             return                                     # the person went to another conversation first
-        client = self.ctx.client()
+        client = self._terminal_client()
         body = {"session_id": kept["session"], "expected_session_instance": kept["instance"]}
         try:
             if self._stream_turn(client, body, kept["session"], generation, kept["turn_id"],
@@ -2329,9 +2334,7 @@ class Repl:
                 prompt_id = str(question.get("id", ""))
                 if prompt_id and prompt_id not in seen:
                     seen.add(prompt_id)
-                    with self._lock:
-                        self.asks.append(("question", question, session))
-                    self.say("? the turn asks you something — press Enter to answer it")
+                    self._asked(question, session)
 
     def vision_turn(self, item: Outgoing) -> None:
         import argparse
@@ -2348,8 +2351,18 @@ class Repl:
 
             self.say(f"the image turn failed: {_plain(exc, 200)}")
 
+    def _asked(self, question: dict[str, Any], session: str | None) -> None:
+        """What the running turn waits for goes to the keyboard, and the screen says so."""
+        with self._lock:
+            self.asks.append(("question", question, session))
+        self.say("! the turn waits for your approval of an action — press Enter to decide it here"
+                 if question.get("kind") == "approval" else
+                 "? the turn asks you something — press Enter to answer it")
+
     def answer_asks(self) -> None:
-        from .chat_prompts import UNREACHED, _answer_clarify, _answer_secret, decide_queued
+        from .chat_prompts import UNREACHED, answer_question, decide_queued
+
+        reader = self.ctx.secret_reader or _getpass(self.ctx)
 
         while True:
             with self._lock:
@@ -2361,15 +2374,14 @@ class Repl:
                 if kind == "question":
                     if payload.get("again") and not self._still_asked(payload, session):
                         continue
-                    if payload.get("kind") == "secret":
-                        result = _answer_secret(self.ctx, self.ctx.client(), payload,
-                                                self.ctx.secret_reader or _getpass(self.ctx), session)
-                    else:
-                        result = _answer_clarify(self.ctx, self.ctx.client(), payload, session)
+                    result = answer_question(self.ctx, self.ctx.client(), payload, reader, session)
                     again = {**payload, "again": True} if result == UNREACHED else None
+                    if result in {"answered", "cancelled"} and type(payload.get("task_id")) is int:
+                        with self._lock:
+                            self._cards_shown.add(payload["task_id"])
                 else:
                     unsettled: list[int] = []
-                    decide_queued(self.ctx, payload, listed_at=CARDS, unsettled=unsettled)
+                    decide_queued(self.ctx, payload, listed_at=CARDS, unsettled=unsettled, read_secret=reader)
                     again = unsettled or None
             except KeyboardInterrupt:
                 self.say("(skipped)")

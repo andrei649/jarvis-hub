@@ -77,6 +77,14 @@ def shows_questions(request: Request) -> bool:
             or "x-nerva-turn-id" in request.headers)
 
 
+def answers_here(request: Request) -> frozenset[str]:
+    """What this client answers beside a question while its turn waits (H226): the card of an action
+    the turn asked for (``approval``), and the yes to a change of the conversation
+    (``confirmation``). A client that names neither is asked for neither."""
+    named = request.headers.get("x-nerva-answers", "")[:200].lower().split(",")
+    return frozenset(word.strip() for word in named) & {"approval", "confirmation"}
+
+
 @asynccontextmanager
 async def http_chat_binding(orch, request: Request, session_id):
     actor = http_actor(request)
@@ -96,7 +104,7 @@ async def http_chat_binding(orch, request: Request, session_id):
                 return
 
     with runtime.bind_http(actor, session_id, None, lambda: http_actor(request) == actor, poll=True,
-                           owner=lambda: http_owner(request)):
+                           owner=lambda: http_owner(request), answers=answers_here(request)):
         watcher = asyncio.create_task(disconnect(), name="chat-pending-disconnect")
         try:
             yield
@@ -168,7 +176,8 @@ async def list_pending(request: Request,
                             headers={"Cache-Control": "no-store"})
     runtime = getattr(get_orch(), "__dict__", {}).get("_pending_inputs")
     actor = http_actor(request)
-    questions, has_more = (runtime.http_questions(actor, session_id=session_id, offset=offset, limit=limit)
+    questions, has_more = (runtime.http_questions(actor, session_id=session_id, offset=offset, limit=limit,
+                                                   answers=answers_here(request))
                            if runtime is not None and actor is not None else ([], False))
 
     async def acknowledged():
@@ -210,10 +219,15 @@ async def answer_pending(request: Request, body: PendingAnswer,
     orch = get_orch()
     runtime = getattr(orch, "__dict__", {}).get("_pending_inputs")
     actor = http_actor(request)
+    asked = runtime.http_prompt(prompt_id) if runtime is not None else None
     result = (runtime.answer_http(prompt_id, actor, body.answer, other=body.other, cancel=body.cancel,
                                   owner=http_owner(request))
               if runtime is not None and actor is not None else "unavailable")
     status = {"resolved": 200, "invalid": 422, "unavailable": 404}[result]
+    if result == "resolved" and asked is not None:
+        from ..channels.pending_owner import note_prompt
+
+        await note_prompt(orch, asked[0], "declined" if body.cancel else "answered", session=asked[1])
     return JSONResponse({"ok": result == "resolved", "status": result}, status_code=status,
                         headers={"Cache-Control": "no-store"})
 

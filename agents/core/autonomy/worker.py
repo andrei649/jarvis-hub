@@ -37,6 +37,7 @@ from ..ambient.policy import AttentionDeliveryBroker, AttentionLedger
 from ..first_action import note_decision
 from ..security import store_seal, taint
 from . import irreversible
+from .decision_reasons import responder_fields
 from .mediation import (
     CANNOT_BE_SIGNED,
     DetachedHMACSigner,
@@ -889,6 +890,7 @@ class AutonomyWorker:
         self.approval_judge = None
         self.chat_edits = None   # H066: the owner's timed file-edit permission, bound at boot
         self.command_rules = None   # H482: the owner's command rules, bound at boot
+        self.sudo_passwords = None  # H226: typed with the yes to a `sudo` command, bound at boot
         self.chat_trust = None   # H485: a chat's standing (``session_trust``), bound at boot
         self._mediation_kernel = kernel
         self._mediation_signer = mediation_signer or DetachedHMACSigner(None)
@@ -3578,10 +3580,13 @@ class AutonomyWorker:
     def _audit(self, event: str, task: Task, detail: str) -> None:
         if not self.audit:
             return
+        # H226: a decision says on which surface it was given (the terminal, a page, Telegram).
+        where = responder_fields().get("surface") if event.startswith("autonomy.decision.") else None
         try:
             self.audit.log(
                 event,
                 {"task_id": task.id, "agent": task.agent, "kind": task.kind, "detail": detail,
+                 **({"surface": where} if where else {}),
                  **({"human_decision": dict(task.human_decision)}
                     if event.startswith("autonomy.decision.") and task.human_decision
                     and task.human_decision.get("reason") else {})},

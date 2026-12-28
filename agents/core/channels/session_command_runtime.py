@@ -156,10 +156,8 @@ class SessionCommandRuntime:
                 return EphemeralReply("This conversation change is denied; nothing changed.")
             choice = None
             if status != "allow":
-                question = (f"Undo the last {change.count} exchanges?" if operation == "undo" and change.count > 1
-                            else "Undo the last exchange?" if operation == "undo"
-                            else "Start a new conversation? Your existing conversation stays saved.")
-                choice = await self.pending.confirmation(operation, question)
+                choice = await self.pending.confirmation(
+                    operation, session_commands.asks_first(change if operation == "undo" else None))
                 if choice not in {"once", "always"}:
                     return EphemeralReply("Conversation change cancelled; nothing changed.")
             async with AsyncExitStack() as locks:

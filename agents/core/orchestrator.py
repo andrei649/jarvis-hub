@@ -3780,6 +3780,20 @@ class Orchestrator:
         held = await ask_about(text, orch=self, principal=current_principal(), session=base)      # H080
         if held is not None:
             return held.reply
+        from .channels.pending_owner import confirm_in_turn, confirms
+
+        clock = None
+        if change.kind in {"new", "reset", "undo"} and confirms(self):
+            # H226: asked in the terminal, outside the lease: nothing waits behind the question.
+            async with self.turn_lease(base) as acquired:
+                if not acquired:
+                    return turn_runtime.refusal_reply(TURN_BUSY_REPLY)
+                from .after_turn import settled
+
+                await settled(self, base)
+                clock = Orchestrator._conversation_clock(self, base)
+            if not await confirm_in_turn(self, change.kind, session_commands.asks_first(change)):
+                return "Conversation change cancelled; nothing changed."
         from .foreign_history import ForeignHistoryRefused
         from .memory.manager import RewindRefused
         from .session_continuation import ContinuationRefused
@@ -3791,6 +3805,8 @@ class Orchestrator:
                 from .after_turn import settled
 
                 await settled(self, base)       # H426: what is left, copied or undone is on disk first
+                if clock is not None and Orchestrator._conversation_clock(self, base) != clock:
+                    return "The conversation went on while you were asked; nothing changed."
                 if change.kind == "open":
                     return await Orchestrator._open_direct_session(self, base, change)
                 return await Orchestrator._replace_direct_session(self, base, change)
@@ -3805,6 +3821,14 @@ class Orchestrator:
             self.session_id = base
             return session_commands.not_done(
                 change, "Conversation change unavailable; the previous conversation remains selected.")
+
+    def _conversation_clock(self, session_id: str):
+        """What moves when this conversation does, to see that a yes still fits what it was given for."""
+        read = getattr(getattr(self, "checkpoints", None), "clock_snapshot", None)
+        conversation = getattr(getattr(self, "memory", None), "conversation", None)
+        return (read(session_id) if callable(read) else None,
+                getattr(conversation, "instances", {}).get(session_id),
+                getattr(conversation, "revisions", {}).get(session_id))
 
     async def _replace_direct_session(self, base: str, change):
         """Put what *change* keeps of *base* into a new session and select that one."""

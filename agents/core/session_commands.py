@@ -195,6 +195,13 @@ def parse(text: str) -> SessionChange | None:
     return None
 
 
+def asks_first(change: SessionChange | None) -> str:
+    """The question before *change* (an ``/undo``; anything else starts anew), where the owner wants one."""
+    if change is None or change.kind != "undo":
+        return "Start a new conversation? Your existing conversation stays saved."
+    return f"Undo the last {change.count} exchanges?" if change.count > 1 else "Undo the last exchange?"
+
+
 def is_retry(text: str) -> bool:
     parsed = _words(text)
     return parsed is not None and parsed[0] == "retry"

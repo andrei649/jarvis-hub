@@ -627,7 +627,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="channels", key="keep_interrupted_replies", value=True, label="Keep on this hub the words of a chat reply that was cut off, for you to read when you open the chat again", kind="toggle"),
     dict(category="channels", key="keep_model_thinking", value=True, label="Keep on this hub what a model said it was thinking, beside its reply in the chat, for you alone to read", kind="toggle"),
     dict(category="channels",key="pending_inputs_enabled", value=True, label="Let an agent ask you a question in the chat and wait for your answer", kind="toggle"),
-    dict(category="channels",key="confirm_conversation_changes", value=False, label="Ask for a yes before /new, /reset or /undo changes a Telegram chat (needs the questions above)", kind="toggle"),
+    dict(category="channels",key="confirm_conversation_changes", value=False, label="Ask for a yes before /new, /reset or /undo changes a Telegram chat or a terminal chat (needs the questions above)", kind="toggle"),
     dict(category="channels", key="directory", value={}, label="Named channels: the owner's names for Telegram chats and topics, and \"home\" for Nerva's own messages (/sethome, /channels)", kind="json"),
     dict(category="channels", key="inbound_rules", value={}, label="Who is answered on a channel, in one chat or in one forum topic, and at what hours (Channels edits it; shape: docs/FLAGS.md)", kind="json"),
     dict(category="channels", key="config", value={}, label="Channel settings set in the HUD Channels panel (no secrets; .env wins; restart to apply)", kind="json"),

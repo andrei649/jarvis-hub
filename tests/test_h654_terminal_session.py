@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import re
 import threading
 
 import pytest
@@ -83,6 +84,7 @@ def test_one_open_chat_streams_picks_a_lost_reply_up_approves_and_stops(hub, lin
     written = hub.folder / "list.txt"
     hub.model.play(["The first line.\nThen the ", HOLD, "second line."],
                    tool("file_write", path=str(written), content="milk"),
+                   ["It is on your list."],
                    ["Never ", HOLD, "finished."],
                    ["Still the same chat."])
     settings_db.put_category("llm", {"tool_loop_enabled": False})
@@ -100,15 +102,17 @@ def test_one_open_chat_streams_picks_a_lost_reply_up_approves_and_stops(hub, lin
         hub.model.go.clear()
         hub.model.held.clear()
         chat.send("write my list")
-        chat.shows("queued 1 approval(s)")
+        chat.shows("the turn waits for your approval of an action")
         assert not written.exists()
-        chat.send("now something long")
-        chat.shows("Enter to leave it queued>")                # the card, while the next reply is written
-        assert hub.model.held.wait(20), chat.screen
+        chat.send("")
+        chat.shows("Enter to leave it queued>")
         chat.send("a")
-        chat.shows("accepted → approved")                      # nor does the decision wait for that reply
-        carry_out(hub)
-        assert written.read_text(encoding="utf-8") == "milk" and not hub.model.go.is_set()
+        chat.shows("accepted → approved")
+        chat.shows("It is on your list.")                      # the same turn went on with what was done
+        assert written.read_text(encoding="utf-8") == "milk"
+        assert "queued 1 approval(s)" not in chat.screen       # nothing is left to decide after it
+        chat.send("now something long")
+        assert hub.model.held.wait(20), chat.screen
 
         chat.type("\x03")
         chat.shows("Interrupted. Nothing more was done for this message.")
@@ -143,12 +147,23 @@ def test_a_question_answered_while_the_hub_is_away_is_asked_again_when_it_is_bac
         assert chat.leaves() == 0
 
 
+class OpenedAgain(Chat):
+    """A chat opened while its turn still waits: its first prompt may already say "(running)"."""
+
+    def shows(self, text, times=1):
+        if text.strip() != "nerva>":
+            return super().shows(text, times)
+        until(lambda: re.search(r"nerva( \(running\))?>", self.screen), said=lambda: self.screen)
+        return self.screen
+
+
 def test_an_approval_outlives_a_lost_line_and_a_killed_terminal(hub, line, tmp_path):
-    written = hub.folder / "kept.txt"
-    hub.model.play(tool("file_write", path=str(written), content="x"))
+    written, again = hub.folder / "kept.txt", hub.folder / "again.txt"
+    hub.model.play(tool("file_write", path=str(written), content="x"), ["Written."],
+                   tool("file_write", path=str(again), content="y"))
     with Chat(line, tmp_path) as chat:
         chat.send("write it")
-        chat.shows("queued 1 approval(s)")
+        chat.shows("the turn waits for your approval of an action")
         line.down()
         chat.send("")
         chat.shows("the hub cannot be reached to show 1 approval(s)")
@@ -162,14 +177,31 @@ def test_an_approval_outlives_a_lost_line_and_a_killed_terminal(hub, line, tmp_p
     line.up()
     assert not written.exists()
     session = hub.client.get("/sessions", headers=OWNER).json()["sessions"][0]["resume_id"]
-    with Chat(line, tmp_path, "-r", session) as chat:
+    with OpenedAgain(line, tmp_path, "-r", session) as chat:
+        chat.shows("the turn waits for your approval of an action")      # it waited for the terminal to come back
+        chat.send("")
+        chat.shows("Enter to leave it queued>")
+        chat.send("a")
+        chat.shows("accepted → approved")
+        chat.shows("Written.")
+        assert written.exists()
+        chat.send("write it again")
+        chat.shows("the turn waits for your approval of an action", times=2)
+        chat.send("")
+        chat.shows("Enter to leave it queued>", times=2)
+        chat.send("")
+        chat.shows("stays queued — `nerva approvals`")
+        chat.shows("I paused the tool loop")
+        chat.kill()
+    assert not again.exists()
+    with Chat(line, tmp_path, "-r", session) as chat:          # left queued: offered when the chat is opened again
         chat.shows("! 1 approval(s) asked for in this conversation still wait: press Enter to decide them here")
         chat.send("")
         chat.shows("Enter to leave it queued>")
         chat.send("a")
         chat.shows("accepted → approved")
         carry_out(hub)
-        assert written.exists()
+        assert again.exists()
         chat.send("/exit")
         assert chat.leaves() == 0
     with Chat(line, tmp_path, "-r", session) as chat:          # decided: not offered again

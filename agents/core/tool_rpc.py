@@ -1307,6 +1307,9 @@ class ToolRPCServer:
                         if type(reviewed) is dict:
                             note_tool_answer(name, reviewed)
                             return reviewed
+                decided = await self._decided_in_turn(name, spec, task_id, attempt)
+                if decided is not None:
+                    return decided
                 # The caller of the *turn* only ever sees the loop's prose reply, so
                 # the id is noted here too — where it is known — for the collector the
                 # turn holds. Reporting only: the row stays proposed either way.
@@ -1394,11 +1397,6 @@ class ToolRPCServer:
                 logger.warning("tool-rpc gated enqueue failed", exc_info=True)
                 return refused("enqueue_failed")
             self._record("toolrpc.gated", name, agent=effective_actor)
-            record_pending_approval(task_id)
-            from .turn_outcome import record_tool_queued
-
-            if type(task_id) is int and task_id > 0:
-                record_tool_queued()
             # H594: once approved it runs outside any turn; what it touches counts for this session.
             project_context.note_task(task_id)
             on_queued = self._on_queued.get(name)
@@ -1407,6 +1405,14 @@ class ToolRPCServer:
                     on_queued(task_id)
                 except Exception:
                     logger.warning("tool '%s' could not note the chat its request came from", name, exc_info=True)
+            decided = await self._decided_in_turn(name, spec, task_id, attempt)
+            if decided is not None:
+                return decided
+            record_pending_approval(task_id)
+            from .turn_outcome import record_tool_queued
+
+            if type(task_id) is int and task_id > 0:
+                record_tool_queued()
             answer = {"ok": False, "reason": "approval_required", "tool": name, "task_id": task_id}
             # H507: the caller is told the code warnings too, not only the owner's card —
             # a gated call ends the model's turn, so this answer is where it reads them.
@@ -1681,6 +1687,28 @@ class ToolRPCServer:
         return {"status": "ok", "tool": name, "result": self._scrub(result)}
 
     # ── internals ────────────────────────────────────────────────────────────
+
+    async def _decided_in_turn(self, name: str, spec: dict, task_id: object, attempt) -> dict | None:
+        """H226: what the card just queued became, when the owner decides it in the terminal the
+        turn runs from. ``None``: it waits in the queue, and the call says so."""
+        from .channels.pending_owner import decide_in_turn, waits_for_card
+
+        try:
+            if not waits_for_card():
+                return None
+            if attempt:
+                await attempt.save()        # the task link outlives a crash while the owner reads
+            decided = await decide_in_turn(task_id, name, live=lambda: self._tools.get(name) is spec)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("the card of a tool call could not be waited for in its turn", exc_info=True)
+            return None
+        if decided is not None:
+            from .llm.auxiliary_routes import note_tool_answer
+
+            note_tool_answer(name, decided)
+        return decided
 
     async def _invoke_handler(self, spec: dict, args: dict, actor: str = "", *, name: str = ""):
         task = asyncio.current_task()

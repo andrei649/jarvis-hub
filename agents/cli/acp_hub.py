@@ -49,6 +49,7 @@ STOP_TURN_SECONDS = 3.0
 class HubBackend:
     def __init__(self, client: HubClient, *, opener=hub_open) -> None:
         self.client = client
+        client.surface = "editor"            # H226: an answer given in the editor is recorded as its own
         self._opener = opener
         #: session id -> the binding's holder token the hub handed back (H542 review m1).
         self._holders: dict[str, str] = {}

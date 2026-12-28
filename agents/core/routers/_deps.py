@@ -22,6 +22,7 @@ from fastapi import Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from agents.core import own_messages
+from agents.core.autonomy.decision_reasons import note_client
 from agents.core.host_policy import direct_loopback
 from agents.core.security import socket_tickets
 from agents.core.security.auth_audit import submit_auth_event
@@ -39,7 +40,12 @@ PROFILE_HEADER = "x-nerva-profile"
 _READS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
+#: H226: how a program that is no page names itself, for the record of who answered where.
+CLIENT_HEADER = "x-nerva-client"
+
+
 async def user_guard(request: Request):
+    note_client(request.headers.get(CLIENT_HEADER))
     admitted = await _web()._user_guard(request)
     same_profile(request)
     # H064: read only when the route runs a turn that names no speaker of its own.
@@ -49,6 +55,7 @@ async def user_guard(request: Request):
 
 
 async def admin_guard(request: Request):
+    note_client(request.headers.get(CLIENT_HEADER))
     await _web()._admin_guard(request)
     same_profile(request)
     await _conversation_saved(request)

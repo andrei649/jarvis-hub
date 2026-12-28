@@ -5063,6 +5063,28 @@ def _cmd_approvals_test(ns: argparse.Namespace, ctx: Context) -> int:
     return EXIT_OK
 
 
+def _secret_reader(ctx: Context) -> Callable[[str], str]:
+    if ctx.secret_reader is not None:
+        return ctx.secret_reader
+    import getpass
+
+    return lambda prompt: getpass.getpass(prompt, stream=ctx.err)
+
+
+def _offer_sudo_password(ctx: Context, task_id: int) -> None:
+    """H226: the `sudo` password for the waiting command *task_id*, when it is one."""
+    from .chat_prompts import give_sudo_password
+
+    try:
+        listed = ctx.client().get("/autonomy/approvals?kind=toolrpc.terminal_run&postponed=true")
+    except HubError:
+        return                                   # the decision itself says what is wrong
+    cards = listed.get("pending") if isinstance(listed, Mapping) else None
+    if any(isinstance(card, Mapping) and card.get("id") == task_id and card.get("sudo_password") is True
+           for card in cards or []):
+        give_sudo_password(ctx, ctx.client(), task_id, _secret_reader(ctx))
+
+
 def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
     if ns.action == "test":
         return _cmd_approvals_test(ns, ctx)
@@ -5184,6 +5206,8 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
         body["reason"] = reason
     if payload:
         body["payload"] = payload
+    if ns.action == "accept" and not payload and not ns.json and _is_tty(ctx.inp):
+        _offer_sudo_password(ctx, ns.task_id)
     reply = ctx.client().post(f"/autonomy/tasks/{ns.task_id}/decision", body)
     if ns.json:
         ctx.dump(reply)
@@ -10479,11 +10503,14 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                        and not getattr(ns, "no_prompts", False))
         if isinstance(ctx.client(), HubClient):
             ctx.client().shows_text = not ns.json
+            if interactive:                             # H226: decided here, while the turn waits
+                ctx.client().answers = ("approval", "confirmation")
+        seen_cards: set[int] = set()
         try:
             if interactive:
                 from .chat_prompts import run_turn
 
-                reply = run_turn(ctx, body, read_secret=ctx.secret_reader)
+                reply = run_turn(ctx, body, read_secret=ctx.secret_reader, cards=seen_cards)
             elif isinstance(ctx.client(), HubClient):      # H316: a script reads no question
                 reply = ctx.client().post("/chat", body, headers={"X-Nerva-Pending": "none"})
             else:
@@ -10554,10 +10581,10 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 # H064: also that /retry moved the conversation; a script that goes on with the old id would not know.
                 for line in _notice_lines(reply):
                     _write_answer(ctx, line, stream=ctx.err)
-            if interactive and pending:
+            if interactive and set(pending) - seen_cards:
                 from .chat_prompts import decide_queued
 
-                decide_queued(ctx, pending)
+                decide_queued(ctx, [i for i in pending if i not in seen_cards], read_secret=_secret_reader(ctx))
             status = "queued_for_approval" if queued else "refused" if incomplete else "completed"
             if unsaved:
                 return finish(EXIT_FAILED, status="failed", reason=unsaved, pending=pending)
@@ -10570,10 +10597,10 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
             if (why := _no_model_answer(reply)) and why not in reason:
                 reason = f"{reason}: {why}"
             decided: dict[int, str] = {}
-            if interactive and pending:
+            if interactive and set(pending) - seen_cards:
                 from .chat_prompts import decide_queued
 
-                decided = decide_queued(ctx, pending)
+                decided = decide_queued(ctx, [i for i in pending if i not in seen_cards], read_secret=_secret_reader(ctx))
             if decided:
                 # The decision is made, but the action runs later on the hub: the turn still
                 # did not complete, and the receipt says what was decided here.

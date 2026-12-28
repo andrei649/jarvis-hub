@@ -271,6 +271,7 @@ class LocalHostTransport:
         process_group: bool = False,
         background: Callable[..., Awaitable[dict]] | None = None,
         limits: TargetLimits | None = None,
+        asking: tuple[list[str], dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         """Execute ``argv`` verbatim; every refusal is a named reason, never an exception.
 
@@ -283,7 +284,9 @@ class LocalHostTransport:
         its output, and what it answers is the result; no time limit of a command applies to it. It
         is told the ``mark`` in the program's environment, by which what it started is known later.
         ``limits`` (H280) are those of the target: the command, in a group of its own, is ended with all it
-        started once it passes one, and what it left running is ended with it."""
+        started once it passes one, and what it left running is ended with it. ``asking`` (H226) is how the
+        same command is started when the owner typed a `sudo` password for it
+        (``sudo_password.answering``): every check here reads ``argv``."""
         if stdin_data is not None and (not isinstance(stdin_data, bytes) or checkpoint_intent is not None):
             return {"ok": False, "reason": "invalid_stdin"}
         if background is not None and (checkpoint_intent is not None or stdin_data is not None):
@@ -316,6 +319,8 @@ class LocalHostTransport:
         env = prepare_python_child_env(self._env_source())
         fingerprint = argv_fingerprint(argv_list)
         started = argv_list
+        if asking is not None and self._shut_in is None and background is None:
+            started, env = asking[0], {**env, **asking[1]}
         if self._shut_in is not None:
             from agents.core.codeintel.lsp.confine import ConfinementRefused
 

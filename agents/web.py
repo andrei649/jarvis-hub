@@ -2828,7 +2828,7 @@ _CHAT_STREAM_PING_SECONDS = 15.0
 
 async def _chat_event_stream(orch, message: str, agent: str, agent_override, principal=None, reasoning=None, session_id=None,
                              attached=None, own_words=None, pending_actor=None, pending_current=None, refused=None,
-                             tool_events=False, turn_id=None, pending_poll=False, pending_shows=True, pending_owner=None, board_sources=None,
+                             tool_events=False, turn_id=None, pending_poll=False, pending_answers=(), pending_shows=True, pending_owner=None, board_sources=None,
                              disclosure=None, local_projects=False, still_bound=None, expected_session_instance=None,
                              save_partial="off", save_tool_outcomes=False, entry=None, message_model=None, read_as="",
                              turn_events=False):
@@ -3058,7 +3058,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                     elif pending_poll:
                         # H223: questions go through GET /chat/pending, as on POST /chat.
                         binding = runtime.bind_http(pending_actor, bound_session, None, pending_current,
-                                                    poll=True, owner=pending_owner)
+                                                    poll=True, owner=pending_owner, answers=pending_answers)
                     else:
                         binding = runtime.bind_http(pending_actor, bound_session, on_clarify, pending_current,
                                                     shows=pending_shows)
@@ -3323,7 +3323,8 @@ async def _stream_turn(req: ChatRequest, request: Request, run=None):
         if prefix:
             message = prefix + message
     from agents.core import turn_interrupts
-    from agents.core.routers.chat_pending import http_actor, http_owner, reads_questions, shows_questions
+    from agents.core.routers.chat_pending import (
+        answers_here, http_actor, http_owner, reads_questions, shows_questions)
     from agents.core.routers._deps import direct_local_owner
     actor = http_actor(request)
     # H223: `nerva chat -i` asks for the POST /chat question path (GET /chat/pending, which
@@ -3348,7 +3349,7 @@ async def _stream_turn(req: ChatRequest, request: Request, run=None):
                            refused=refused, tool_events=req.tool_events,
                            turn_id=(run.id if run is not None else
                                     turn_interrupts.turn_id_from(request.headers.get(turn_interrupts.TURN_ID_HEADER))),
-                           pending_poll=pending_poll, pending_shows=run is not None or shows_questions(request), pending_owner=lambda: http_owner(request),
+                           pending_poll=pending_poll, pending_answers=answers_here(request), pending_shows=run is not None or shows_questions(request), pending_owner=lambda: http_owner(request),
                             local_projects=direct_local_owner(request), still_bound=binding,
                             expected_session_instance=req.expected_session_instance,
                             entry=_held_entry(req, request),

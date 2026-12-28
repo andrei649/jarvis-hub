@@ -3046,6 +3046,36 @@ least one check had an answer. In your quiet hours (`ambient.quiet_hours_start` 
 `ambient.quiet_hours_end`) and under the emergency stop nothing is sent, also not later. That can be your agenda and the subjects of your mails. What
 Frigga, Ultron and Howard find is never sent.
 
+### In a terminal chat (H226)
+
+`nerva chat` answers what a turn waits for while it waits. Each prompt says how long it is waited
+for; after that the turn goes on without an answer, and a line typed later is not taken as one.
+
+| Prompt | Where the answer goes | How long |
+|---|---|---|
+| a question (`clarify`) | `POST /chat/pending/{id}/answer` | `agents.clarify_timeout_seconds` |
+| the key of a skill (`secret`) | the secret broker; the turn hears only that it is stored | the same |
+| an approval card (`approval`) | `POST /autonomy/tasks/{id}/decision`, as from every other surface | the same, or the card's own limit if that is shorter |
+| a yes before `/new`, `/reset` or `/undo` (`confirmation`), when `channels.confirm_conversation_changes` is on | `POST /chat/pending/{id}/answer` | 5 minutes |
+| the `sudo` password | `POST /autonomy/tasks/{id}/sudo-password`, just before the yes | kept 2 minutes |
+
+After a yes the approved action runs at once, with every check it always has, and the same turn reads
+the result. Enter, or no answer in time, leaves the card in the queue and the turn ends. A request of
+a sub-agent, a board worker or a scheduled job is not waited for in this way. A client takes part by
+sending `X-Nerva-Answers: approval,confirmation`; one that does not send it sees neither prompt.
+
+The password is asked for only when the approved command is `sudo` and a program, with no option but
+`-u`, `-g` and `-H`, on this computer, and no untrusted text asked for it. The hub keeps it in memory for
+that exact request, hands it to the system's `sudo` through its askpass helper, and starts `sudo` with
+`-k`, so that no later command goes without one. It is not written down anywhere, and
+over plain http to another machine it is not sent. A program under your own account could still read it
+while `sudo` asks, as it could watch you type it in a shell.
+
+The signed audit log names the surface of each decision in `surface`: `web`, `terminal`, `editor`,
+`telegram` or `chat`. A client says which it is in `X-Nerva-Client`; the credential decides what it may
+do, never that name. How a prompt ended is a row of its own, `chat.prompt.<kind>`, with `answered`,
+`declined` or `expired` and none of the words.
+
 ### `autonomy.telegram_tool_cards`
 
 Default off. On, a waiting tool card is announced in the owner's Telegram chat, inside the

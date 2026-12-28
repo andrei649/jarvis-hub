@@ -50,6 +50,8 @@ class _Binding:
     shows: bool = True                # the client shows questions, as far as the request tells
     unread: bool = False              # it left one unread or unanswered: this turn asks no more
     microphone: object = None
+    #: H226: the prompts beside a question that this client says it answers while the turn waits.
+    answers: frozenset = frozenset()
 
     def owner_now(self) -> bool:
         """The turn's credential is still the owner's (re-evaluated, never cached)."""
@@ -72,6 +74,9 @@ UNREAD_SECONDS = 30.0
 UNSHOWN_SECONDS = 60.0
 #: The longest a question asked aloud waits, whatever the answer time of a chat is.
 SPOKEN_SECONDS = 120.0
+#: H226: what only the owner's own terminal answers while its turn waits: the card of an action
+#: the turn asked for, and the yes to a change of the conversation.
+OWNER_PROMPTS = frozenset({"approval", "confirmation"})
 ENABLED_SETTING = "channels.pending_inputs_enabled"
 UNAVAILABLE = {"ok": False, "reason": "clarify_context_unavailable"}
 SECRET_UNAVAILABLE = {"ok": False, "reason": "secret_prompt_unavailable_here"}
@@ -187,6 +192,8 @@ class ChannelPendingRuntime:
                     or self._card_generations[prompt.id]
                     is not getattr(adapter, "_pending_callback_generation", None)):
                 return False
+        if prompt.kind in OWNER_PROMPTS and binding.source.channel == "web":
+            return binding.http_poll and prompt.kind in binding.answers and binding.owner_now()
         if prompt.kind == "secret":
             # Only the owner's own HTTP poll turn (a terminal, or any client that
             # polls) may be asked for a secret; no chat channel ever carries one.
@@ -270,6 +277,12 @@ class ChannelPendingRuntime:
         self._delivered[prompt.id] = binding
         return True
 
+    async def _note_unanswered(self, prompt, binding):
+        if self.inputs.out_of_time(prompt):
+            from .pending_owner import note_prompt
+
+            await note_prompt(self.orch, prompt.kind, "expired", session=binding.source.thread_id)
+
     def _retire(self, prompt):
         self._delivered.pop(prompt.id, None)
         self._offered.pop(prompt.id, None)
@@ -318,7 +331,7 @@ class ChannelPendingRuntime:
             return False
 
     @contextmanager
-    def bind_http(self, actor, session_id, send, current, *, poll=False, owner=None, shows=True):
+    def bind_http(self, actor, session_id, send, current, *, poll=False, owner=None, shows=True, answers=()):
         if (not isinstance(actor, str) or len(actor) != 64
                 or not isinstance(session_id, str) or not session_id
                 or (not callable(send) and not (poll is True and send is None))
@@ -327,7 +340,8 @@ class ChannelPendingRuntime:
         source = SessionSource(channel="web", sender=actor, thread_id=session_id,
                                explicit_session_id=session_id, chat_type="private")
         binding = _Binding(self, source, {}, http_send=send, http_current=current, http_poll=poll is True,
-                           http_owner=owner if callable(owner) else None, shows=shows is True)
+                           http_owner=owner if callable(owner) else None, shows=shows is True,
+                           answers=frozenset(answers) & OWNER_PROMPTS)
         token = _CURRENT.set(binding)
         try:
             yield
@@ -335,8 +349,9 @@ class ChannelPendingRuntime:
             binding.active = False
             _CURRENT.reset(token)
 
-    def http_questions(self, actor, *, session_id=None, offset=0, limit=20):
-        """Only poll bindings owned by this current credential can be exposed."""
+    def http_questions(self, actor, *, session_id=None, offset=0, limit=20, answers=()):
+        """Only poll bindings owned by this current credential can be exposed. An approval or a
+        confirmation (H226) is listed only for a client that says it answers those."""
         questions = []
         for prompt_id, binding in {**self._offered, **self._delivered}.items():
             if (not binding.http_poll or binding.source.sender != actor
@@ -346,15 +361,19 @@ class ChannelPendingRuntime:
             prompt = self._live_prompt(binding, prompt_id)
             if prompt is None:
                 continue
-            if prompt.kind == "secret":
+            if prompt.kind in OWNER_PROMPTS and prompt.kind not in answers:
+                continue
+            shown = {"id": prompt.id, "session_id": binding.source.thread_id, "kind": prompt.kind,
+                     "expires_in": self.inputs.seconds_left(prompt)}
+            if prompt.kind != "clarify":
                 if not self._card_eligible(prompt):
                     continue
-                questions.append({"id": prompt.id, "session_id": binding.source.thread_id,
-                                  "kind": "secret", "name": prompt.secret_name,
-                                  "question": prompt.question})
+                questions.append({**shown, "question": prompt.question,
+                                  **({"name": prompt.secret_name} if prompt.kind == "secret" else {}),
+                                  **({"task_id": prompt.task_id} if prompt.kind == "approval" else {}),
+                                  **({"command": prompt.command} if prompt.kind == "confirmation" else {})})
                 continue
-            questions.append({"id": prompt.id, "session_id": binding.source.thread_id,
-                              "kind": "clarify",
+            questions.append({**shown,
                               "question": prompt.question, "choices": list(prompt.choices or ()),
                               "multi_select": prompt.multi_select})
         return questions[offset:offset + limit], len(questions) > offset + limit
@@ -362,10 +381,15 @@ class ChannelPendingRuntime:
     def _live_prompt(self, binding, prompt_id):
         """The live prompt *prompt_id* if it is the oldest of its kind on *binding*."""
         active = self.inputs._active.get(prompt_id)
-        if active is None or active.kind not in {"clarify", "secret"}:
+        if active is None or (active.kind == "confirmation" and binding.source.channel != "web"):
             return None
         prompt = self.inputs.pending(pending_key(binding.source), active.kind)
         return prompt if prompt is not None and prompt.id == prompt_id else None
+
+    def http_prompt(self, prompt_id):
+        """``(kind, conversation)`` of a delivered prompt, for the record of how it ended."""
+        binding, prompt = self._delivered.get(prompt_id), self.inputs._active.get(prompt_id)
+        return (prompt.kind, binding.source.thread_id) if binding is not None and prompt is not None else None
 
     def http_waiting(self, prompt_id) -> bool:
         """Whether a streamed question is still open, so a replayed page may show it again."""
@@ -406,6 +430,13 @@ class ChannelPendingRuntime:
             if other or value != SECRET_STORED or not self._secret_stored(prompt.secret_name):
                 return "invalid"
             return "resolved" if self.inputs.resolve(prompt.id, key, SECRET_STORED) else "invalid"
+        if prompt.kind in OWNER_PROMPTS:
+            if owner is not True:
+                return "unavailable"
+            if prompt.kind == "confirmation" and (cancel or value == "once"):
+                return "resolved" if self.inputs.resolve(prompt.id, key, "cancel" if cancel else "once") else "unavailable"
+            if not cancel:
+                return "invalid"            # a card is decided by its own route, never by an answer here
         if cancel:
             return "resolved" if self.inputs.cancel_prompt(prompt.id, key) else "unavailable"
         if other and (not isinstance(value, str) or not value.strip() or len(value) > 16384
@@ -619,6 +650,7 @@ class ChannelPendingRuntime:
                 answer = await waiter
             if answer is None:
                 binding.unread = not binding.shows
+                await self._note_unanswered(prompt, binding)
                 return {"ok": False, "reason": "clarify_cancelled_or_timed_out"}
             return {
                 "ok": True,
@@ -783,6 +815,7 @@ class ChannelPendingRuntime:
                     await asyncio.wait({waiter}, timeout=0.5)
                 answer = await waiter
             if answer is None or not self._secret_stored(name):
+                await self._note_unanswered(prompt, binding)
                 return {"ok": False, "reason": "secret_not_provided"}
             return {"ok": True, "name": name, "reference": reference, "stored": True}
         finally:
