@@ -36,7 +36,7 @@ version diffs (`v1..vN`) with 1-click rollback, inline margin review comments co
 targeted AI revisions, and live `H011` file-checkpoint diff inspection.
 
 ### Windows, macOS, or Linux?
-All three. **Windows is first-class** (one-click `INSTALL.bat` / `START.bat`); Python 3.12+
+All three. **Windows is first-class** (one-click `INSTALL.bat` / `START.bat`; [what works there and in WSL 2](WINDOWS.md)); Python 3.12+
 is the floor (see [`COMPATIBILITY.md`](COMPATIBILITY.md)). **Apple Silicon (M-series)** is
 supported. On macOS, CI runs only the parts that touch the system itself; the rest is
 checked by the community, and a report from a real run on an M-series Mac is still wanted.

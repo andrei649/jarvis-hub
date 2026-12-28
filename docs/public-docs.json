@@ -54,6 +54,7 @@
     {"slug": "extensions", "title": "Extensions", "path": "docs/EXTENSIONS.md", "group": "Guides"},
     {"slug": "hooks", "title": "Hooks", "path": "docs/HOOKS.md", "group": "Guides"},
     {"slug": "extending", "title": "Extend Nerva with your own code", "path": "docs/EXTENDING.md", "group": "Guides"},
+    {"slug": "windows", "title": "Windows and WSL 2", "path": "docs/WINDOWS.md", "group": "Guides"},
     {"slug": "phone-access", "title": "Nerva from your phone", "path": "docs/PHONE_ACCESS.md", "group": "Guides"},
     {"slug": "voice-guide", "title": "Voice", "path": "docs/VOICE.md", "group": "Guides"},
     {"slug": "web-search", "title": "Search the web", "path": "docs/WEB_SEARCH.md", "group": "Guides"},

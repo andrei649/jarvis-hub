@@ -88,6 +88,7 @@ task_mediation      advisory   DRA-59: would signed task mediation (``JARVIS_TAS
 smoke               advisory   the install smoke (only with ``--smoke``; ~30s) failed
 data_root_private   advisory   on Windows, the runtime-data root DACL grants access beyond
                                this user, SYSTEM and Administrators (``--fix-acl`` repairs it)
+                               and in WSL, the data lies on a drive of Windows
 host_resources      advisory   this computer (or its container) is short of memory, or a
                                disk Nerva uses is nearly full (D14); read here, so it
                                also answers while the hub is down
@@ -526,11 +527,24 @@ def _is_windows() -> bool:
     return os.name == "nt"
 
 
+def _data_root_beside_wsl(root: Path, env=None) -> Check:
+    """Under WSL a data folder on a drive of Windows has no file rights and no safe database locks (H626)."""
+    try:
+        from agents.core import wsl_paths
+
+        if wsl_paths.running_under_wsl() and wsl_paths.on_windows_drive(target := str(resolve_data_root(root, env))):
+            return _result("data_root_private", False, "data_root_on_windows_drive",
+                           f"{target}; stop Nerva and move it to a folder of this Linux (docs/WINDOWS.md)")
+    except (ImportError, SyntaxError, RuntimeError):      # a broken install, which other rows name
+        pass
+    return Check("data_root_private", SKIP, "skipped:not_windows", "Windows DACL check")
+
+
 def check_data_root_private(root: Path, env=None) -> Check:
     """Windows DACL check on the runtime-data root: warns when another local account has
     allowing ACEs on the directory (so the settings lease refuses private-store writes)."""
     if not _is_windows():
-        return Check("data_root_private", SKIP, "skipped:not_windows", "Windows DACL check")
+        return _data_root_beside_wsl(root, env)
     try:
         target = resolve_data_root(root, env)
     except RuntimeError as exc:

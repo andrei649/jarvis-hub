@@ -326,6 +326,16 @@ async def test_a_command_runs_in_a_folder_named_the_way_of_windows(pasted, monke
 
 
 @posix
+def test_a_hub_starts_with_folders_written_the_way_of_windows_only_under_wsl(pasted, monkeypatch):
+    from agents.core.boot_guards import _folders_problem
+
+    assert _folders_problem("C:\\dev,/home/me") is None
+    assert "entry 2" in _folders_problem("C:\\dev,\\\\wsl$\\Debian\\home")
+    monkeypatch.setattr(wsl_paths, "running_under_wsl", lambda: False)
+    assert "entry 1" in _folders_problem("C:\\dev,/home/me")
+
+
+@posix
 def test_company_data_stays_closed_when_its_folder_is_written_the_way_of_windows(pasted, monkeypatch):
     from agents.core.workspace import config
 

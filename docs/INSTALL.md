@@ -90,6 +90,8 @@ before running `INSTALL.bat`).
 For the packaged executable (built with `scripts\build_exe.py`), use
 `packaging\windows\install.ps1 -Launch` — see [`PACKAGING.md`](PACKAGING.md).
 
+What works on Windows itself and what in its Linux, and how to set up WSL 2: [`WINDOWS.md`](WINDOWS.md).
+
 ## Docker (quickstart)
 
 ```bash
