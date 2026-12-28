@@ -70,12 +70,14 @@ caller's own kept replies with the seconds each is kept unread
 start with a new `X-Nerva-Reconnect` key, and `POST /chat/stream/resume`
 continues after `Last-Event-ID` with the key the page already has. Add
 `X-Nerva-Replay: 1` there if the client can draw a long reply again from its
-start; otherwise falling too far behind answers 409. A client that prefers one
+start; otherwise falling too far behind answers 409. While a kept reply says nothing, the
+hub sends the comment `: ping` every 2 seconds, without an event number: a client that
+hears nothing for about 7 seconds has lost the connection and can resume. A client that prefers one
 two-way connection can use the [chat wire](chat-wire.md).
 
 ### In the terminal and in an editor
 
-`nerva chat` and an editor connected through `nerva acp` pick up a dropped
+`nerva chat -i` and an editor connected through `nerva acp` pick up a dropped
 connection by themselves. The terminal says that the connection dropped and
 goes on with the same reply; it prints nothing twice. After each drop both keep
 trying for up to 5 minutes, also while the hub is unreachable. After that, or if
@@ -83,6 +85,9 @@ the hub restarted, they say that the reply stopped. **Stop** in the editor and `
 in the terminal still end the turn on the hub at once. If the terminal is
 killed instead, the hub goes on with the reply for the time described above, and
 the next `nerva chat -i` [offers to read it on](cli-chat-receipts.md#after-a-crash-h223).
+
+A single question, `nerva chat "..."`, and an image sent from the terminal use one
+plain connection, without this. If it drops, look at the conversation before you ask again.
 
 If the conversation open in `nerva chat -i` was deleted in another window, the
 terminal says so at your next message. That message was not sent and waits, with

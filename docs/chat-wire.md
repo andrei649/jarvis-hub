@@ -9,7 +9,7 @@ the hub restarts.
 
 The wire is a second way in, not a second set of rules. Each method is carried
 out by the hub's own HTTP route, with the same sign-in, rate limit, approvals
-and owner checks. Desktop Chat and `nerva chat` keep using that HTTP stream and
+and owner checks. Desktop Chat and `nerva chat -i` keep using that HTTP stream and
 recover a dropped connection [in their own way](chat-reconnect.md). A reply
 started on one can be continued on the other.
 

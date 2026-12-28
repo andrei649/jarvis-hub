@@ -36,6 +36,9 @@ GRACE = 1800
 GRACE_SETTING = "channels.web_detached_seconds"
 MAX_GRACE = 3600
 _START = 10  # seconds a response has to begin, whatever the setting says
+# A silent reply still says that often that the connection lives. The page gives up on one
+# after 7 seconds of nothing, the terminal and an editor after 10.
+HEARTBEAT_SECONDS = 2
 _MAX_STREAMS = 16
 _MAX_BYTES = 2 * 1024 * 1024
 _MAX_FRAMES = 2048
@@ -349,7 +352,7 @@ class _Turn:
             else:
                 self.changed.clear()
                 try:
-                    await asyncio.wait_for(self.changed.wait(), 2)
+                    await asyncio.wait_for(self.changed.wait(), HEARTBEAT_SECONDS)
                 except TimeoutError:
                     yield b": ping\n\n"
 
