@@ -1259,6 +1259,7 @@
   "POST /sessions/resume": "resume_session_sessions_resume_post",
   "POST /sessions/search": "search_session_messages_sessions_search_post",
   "POST /sessions/stats": "session_stats_sessions_stats_post",
+  "POST /sessions/worktree": "worktree_session_sessions_worktree_post",
   "POST /sessions/{session_id}/archive": "archive_session_sessions__session_id__archive_post",
   "POST /sessions/{session_id}/background": "change_background_sessions__session_id__background_post",
   "POST /sessions/{session_id}/branch": "copy_session_branch_sessions__session_id__branch_post",
