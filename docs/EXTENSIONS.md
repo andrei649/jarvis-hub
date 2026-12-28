@@ -314,7 +314,8 @@ downgrade), and a card that is no longer waiting expires with its proposal. Acce
 records the permanent owner decision and runs the existing
 install (receipt re-check, signing, rollback archive). The signing key is made once, on the
 console's **Build**, **Acquisition** page. If it is lost while something it signed is
-there, the page names the folder to put back and makes no other. The package installs as the
+there, the page names the folder to put back and makes no other. A card accepted without a
+usable key installs nothing and says so; ask for the extension again once the key is there. The package installs as the
 descriptor's version and with provenance `owner-submitted`, which is never registered
 as a generic acquired tool: **installing grants nothing**, and the extension's surface
 appears only after `consent` and `activate`.

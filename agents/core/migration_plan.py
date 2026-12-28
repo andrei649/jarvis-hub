@@ -131,6 +131,7 @@ class Plan:
     home: str
     sources: tuple[dict, ...]
     items: tuple[Item, ...]
+    not_read: tuple[dict, ...] = ()
 
     @property
     def digest(self) -> str:
@@ -139,7 +140,7 @@ class Plan:
 
     def public(self) -> dict[str, Any]:
         return {"plan": self.digest, "home": self.home, "sources": list(self.sources),
-                "sections": [{"id": name, "next": NEXT[name]} for name in SECTIONS],
+                "not_read": list(self.not_read), "sections": [{"id": name, "next": NEXT[name]} for name in SECTIONS],
                 "items": [item.public() for item in self.items], "max_cards": MAX_CARDS}
 
 
@@ -185,7 +186,16 @@ def sources() -> dict[str, Any]:
     """Which assistants are installed here, without reading what is in them."""
     from agents.core.skills.importer import detect_sources
 
-    return {"home": str(Path.home()), "sources": [_source(found) for found in detect_sources()]}
+    return {"home": str(Path.home()), "sources": [_source(found) for found in detect_sources()],
+            "not_read": _not_read()}
+
+
+def _not_read() -> list[dict[str, str]]:
+    """The installs that are here and are not read, because their folder is a link, and what to do."""
+    from agents.core.skills.importer import linked_reason, linked_sources
+
+    return [{"id": source, "label": LABELS[source], "root": str(root), "reason": linked_reason(root, target)}
+            for source, root, target in linked_sources()]
 
 
 def _source(found: Any) -> dict[str, str]:
@@ -206,7 +216,8 @@ def build(hub: Hub) -> Plan:
         items += reader.read()
     order = {name: place for place, name in enumerate(SECTIONS)}
     items.sort(key=lambda item: order[item.section])
-    return Plan(str(Path.home()), tuple(_source(source) for source in found), tuple(items))
+    return Plan(str(Path.home()), tuple(_source(source) for source in found), tuple(items),
+                tuple(_not_read()))
 
 
 class _Reader:

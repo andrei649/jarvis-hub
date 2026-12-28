@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- A ZIP with a folder around the skill installs and loads. Before, it was placed where Nerva never read it, and the next try said that another skill was in the way. Installing the ZIP again repairs such a copy.
+- A skill that you signed and then edited is listed under Pending Skills with the reason, as an approved one is. Before, the agents were no longer offered one without code, and nothing said so.
+- A skill source whose card you declined or let expire can be added again at once. It no longer stands on the list as waiting.
+- **Move in** and `nerva import` name an assistant whose folder is a link as found and not read, and say what to do. Before, they said that none is installed.
+- An extension that you accept while the hub's signing key is missing says so and can be asked for again, instead of only `install_failed`.
+- A settings write that names a setting Nerva does not have is refused with the name, and nothing of it is saved. Before, it was answered as if it had worked.
+- **Start** on another hub waits when an update was just accepted there, so no second hub starts next to the one that restarts.
+- After you edit a waiting skill of facts to rely on, Nerva no longer remarks that no step checks the result.
 - **`nerva desktop` starts the desktop app (H043).** It tells the app which Nerva folder to run, waits until the hub is ready and the window did not fail, and otherwise says what went wrong and where the log is. A second call brings the open app to the front. The uninstaller now also finds an AppImage named Nerva, and names the right package to remove on Linux.
 - **Go from nothing to a Nerva that sees your screen, and have it proved (H044).** `nerva desktop setup` goes through what is missing, opens the right page of the Mac's System Settings, waits for your switch and then tries it: one look at the controls in sight and one picture, which are thrown away. `nerva desktop verify` and a button on **Build → Host readiness** do only the last part. A permission that is on but gives an empty picture no longer counts. On Linux with X11 a screenshot needs no extra library now.
 - **A committee of models has one budget for an answer (H419).** Give a preset seconds, output tokens and dollars under Agents → Committees or with `nerva moa set … --max-seconds --max-output-tokens --max-cost`; its advisors and its writer share them. A cloud model that no longer fits is not asked, and the reply says so. The line under the reply shows what was used and is no longer cut off with many advisors, and who advised and who wrote stays with the reply when you open the chat again. New presets get 600 seconds and 65,536 output tokens; the ones you have keep no limit until you set one.

@@ -111,4 +111,13 @@ describe('MigrationPanel', () => {
     expect((await screen.findByRole('status')).textContent).toContain('/home/owner');
     expect(screen.queryByRole('button', { name: /Read the plan/ })).toBeNull();
   });
+
+  it('names an assistant that is here and is not read, instead of saying that none is installed', async () => {
+    const reason = '/home/owner/.claude is a link to /home/owner/dotfiles/claude. Put the folder itself in the place of the link.';
+    hub({ '/sources': { home: '/home/owner', sources: [], not_read: [{ id: 'claude-code', label: 'Claude Code', root: '/home/owner/.claude', reason }] } });
+    render(<MigrationPanel />);
+    expect((await screen.findByText(reason)).closest('span')?.parentElement?.textContent).toContain('Claude Code not read');
+    expect(screen.queryByText(/None of them is installed/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Read the plan/ })).toBeNull();
+  });
 });

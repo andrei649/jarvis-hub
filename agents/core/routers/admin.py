@@ -1043,6 +1043,13 @@ async def admin_put_category(category: str, body: AdminPutBody):
     # 422 before it can corrupt a setting the rest of the system reads back + trusts.
     # review-H329 F1: a row only its own route writes (the skill switches) is refused here.
     errors = validate_category(category, body.values) + route_only_problems(category, body.values)
+    # A name that is no setting is refused like a wrong value: answered 200, a mistyped one read as saved.
+    try:
+        errors += [f"{safe_reflect(key)}: unknown setting"
+                   for key in await asyncio.to_thread(settings_db.unknown_keys, category, list(body.values))
+                   if not any(line.startswith(f"{key}:") for line in errors)]
+    except Exception as exc:
+        return _selection_write_refusal(exc)
     if errors:
         return JSONResponse({"error": "invalid settings", "details": errors}, status_code=422)
     # G1 — a setting an administrator pinned is refused before any guard or approval sees

@@ -248,7 +248,7 @@ nerva skills tap add https://docs.example.com --kind well-known   # a website's 
 nerva skills tap add https://example.com/SKILL.md --kind url      # one skill at an address
 nerva skills tap add owner/repo/skill --kind skills.sh            # one skill skills.sh lists
 nerva skills tap add owner/skill --kind clawhub                   # one skill published on ClawHub
-nerva skills tap refresh owner--repo              # after you accept the card
+nerva skills tap refresh owner--repo              # after you accept the card; declined or expired: add it again
 nerva skills tap remove owner--repo
 nerva skills search mail                          # every trusted source, ranked
 nerva skills search mail --registry skills.sh     # ask a public registry (your words go to it)

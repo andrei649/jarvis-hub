@@ -18,6 +18,8 @@ type Line = {
   details: string[]; left_behind: string[]; flags: string[];
 };
 type Source = { id: string; label: string; root: string };
+/* Found and not read: its folder is a link. The hub says so and what to do. */
+type NotRead = Source & { reason: string };
 type Plan = { plan: string; home: string; sources: Source[]; sections: { id: string; next: string }[]; items: Line[]; max_cards: number };
 type RunItem = { id: string; section: string; source: string; name: string; state: string; reason: string; now: string };
 type Run = { id: string; started_at: string; sources: string[]; chosen: number; undoable: boolean; items: RunItem[] };
@@ -143,6 +145,7 @@ export function MigrationPanel() {
   const [busy, setBusy] = useState('');
   const [said, setSaid] = useState<Said>(null);
   const sources: Source[] = arr(found.d, 'sources');
+  const notRead: NotRead[] = arr(found.d, 'not_read');
   const runs: Run[] = arr(made.d, 'runs');
 
   const read = async () => {
@@ -191,8 +194,9 @@ export function MigrationPanel() {
     <Card title="Move in" sub="from another assistant" onReload={() => { found.reload(); made.reload(); }}>
       <p style={{ marginTop: 0 }}>Read what Hermes, OpenClaw, Claude Code or Codex keeps on this computer, tick what you want, and approve it again here. Reading changes nothing, there or here.</p>
       <State e={found.e} loading={found.loading && !found.d} n={found.d ? 1 : 0} />
-      {found.d && sources.length === 0 && <div role="status" style={quiet}>None of them is installed in {found.d.home}, the home folder of the account Nerva runs as.</div>}
+      {found.d && sources.length === 0 && notRead.length === 0 && <div role="status" style={quiet}>None of them is installed in {found.d.home}, the home folder of the account Nerva runs as.</div>}
       {sources.map((source) => <Row key={source.id}><span style={wrap}>{source.label} <span style={quiet}>{source.root}</span></span></Row>)}
+      {notRead.map((source) => <Row key={source.id}><span style={wrap}>{source.label} <Tag c="var(--amber)">not read</Tag> <span style={quiet}>{source.reason}</span></span></Row>)}
       {sources.length > 0 && <button type="button" className="tool-btn" disabled={!!busy} onClick={read}>{busy === 'plan' ? 'Reading…' : plan ? 'Read the plan again' : 'Read the plan'}</button>}
       <SaidLine said={said} />
       {plan && plan.items.length === 0 && <div role="status" style={quiet}>There is nothing in them to bring over.</div>}

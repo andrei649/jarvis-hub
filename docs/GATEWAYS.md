@@ -52,7 +52,8 @@ This hub is always in the list and cannot be removed.
 
 For an SSH gateway you can also save the **folder of Nerva on that machine** (and a profile, when
 that hub runs one). Then **Start** starts Nerva there when no hub answers on that port yet, and
-tests the gateway. A hub that runs already is left as it is.
+tests the gateway. A hub that runs already is left as it is. While an update waits or runs there
+and the hub does not answer, **Start** is refused for up to three minutes, because it may be restarting.
 
 - Saving the folder is what allows it: without one, this hub never runs a command on that machine.
 - What runs is fixed: the `serve.py` of that folder with the Python in its `.venv`, as the SSH

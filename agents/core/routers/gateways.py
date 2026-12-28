@@ -275,8 +275,7 @@ async def gateways_start(gateway_id: str, request: Request):
                                         "this hub runs no command there.", 409)
     await _may_control(request, "start", address(entry))
     async with updates.alone(entry):       # a second press waits, and then finds the hub running
-        if await _do(updates.busy, entry):
-            raise GatewayError("update_running", "That hub is restarting for an update. Wait for it.", 409)
+        await updates.hold_start(entry)
         await _do(updates.audit, "gateway.start.requested", entry, f"start of {entry['ssh']['hub_dir']} asked for")
         async with links.once(entry, *access) as link:
             state = await link.start_there()

@@ -107,9 +107,10 @@ def parse(answer: str) -> tuple[str, list[str]]:
     return description, steps
 
 
-def advice(description: str, steps: list[str], kind: str = "procedure") -> list[str]:
+def advice(description: str, steps: list[str], kind: str = "") -> list[str]:
     """What the standard asks and these words do not do, in plain sentences. Advice stops
-    nothing; what the form refuses says so."""
+    nothing; what the form refuses says so. Without *kind* (a saved skill does not say whether it
+    holds steps or facts to rely on) what is asked of steps alone is left out."""
     from agents.core.day_report import default_redactor
 
     found = []

@@ -574,6 +574,12 @@ def install_id_of(folder: Path) -> str:
     return ""
 
 
+def _broken_key_signature(signature_reason: str) -> bool:
+    """Whether a signature made with a key lies there and does not fit. (Without a key here, a
+    mismatch is one of a plain digest, which says nothing about who wrote the files.)"""
+    return signature_reason == "signature-mismatch" and signing.signing_key_configured()
+
+
 def _external_skill_may_import(
     path: Path,
     signature_reason: str,
@@ -1495,7 +1501,8 @@ class SkillLoader:
             # scored before any of them loads.
             checked = load_check.check(
                 path, snapshot, vouched=skill.owner_vouched,
-                approved_before=self._approval_store.tracks_path(path), project=bool(self.project_root))
+                approved_before=self._approval_store.tracks_path(path), project=bool(self.project_root),
+                signed_before=not self.project_root and _broken_key_signature(skill.signature_reason))
             skill.scan, skill.hold = checked.report, checked.hold
             if skill.hold:
                 skill.sandboxed = True
@@ -2156,7 +2163,7 @@ def register(skill):
         # also before a message or a reload has held it.
         # H342 — and so is one that is used as a page, whose own scripts nobody has approved.
         held = (bool(registered is not None and (registered.hold or unapproved_scripts(registered)))
-                or self.changed_since_approval(skill_dir))
+                or self.review_hold(skill_dir))
         if not pending_marker.exists() and not legacy_reapproval and not held:
             return False
         if not isinstance(expected_fingerprint, str) or not expected_fingerprint.startswith("sha256:"):
@@ -2257,6 +2264,25 @@ def register(skill):
             return True
         return not _external_skill_may_import(path, reason, self._approval_store, snapshot)
 
+    def review_hold(self, path: Path) -> str:
+        """Why the skill in ``path`` is up for review by what its folder holds now, also before a
+        message or a reload has held it: ``CHANGED``, ``SIGNATURE`` or ``""``."""
+        from .load_check import CHANGED, SIGNATURE
+
+        path = Path(path)
+        if self.changed_since_approval(path):
+            return CHANGED
+        if (path / "PENDING_REVIEW").exists() or self._approval_store.tracks_path(path):
+            return ""
+        try:
+            # Most folders have no signature: then nothing is read. A shipped skill is not reviewed.
+            if not (path / signing.SIG_FILENAME).is_file() or not _is_external_skill(path):
+                return ""
+            _, reason = signing.verify_skill(path)
+        except (OSError, ValueError):
+            return ""
+        return SIGNATURE if _broken_key_signature(reason) else ""
+
     # ── H331: the owner reads a quarantined skill whole, and can discard it ──────────
 
     #: Bounds on one review answer: files listed, characters shown per file and in all.
@@ -2278,7 +2304,7 @@ def register(skill):
         slug), or None when no such skill awaits review. Only a real folder directly under
         a discovery root (the shipped tree or the owner's) holding a plain ``PENDING_REVIEW``,
         one the load check holds (H343), one with scripts nobody approved (H342) or one whose
-        approved files changed since (:meth:`changed_since_approval`), qualifies, so neither a crafted name nor a
+        files are not the approved or signed ones (:meth:`review_hold`), qualifies, so neither a crafted name nor a
         symlink reaches outside the skills trees."""
         name = str(name or "")
         if not name or name in {".", ".."} or any(c in name for c in ("/", "\\", "\x00")):
@@ -2297,7 +2323,7 @@ def register(skill):
                 marker = skill_dir / "PENDING_REVIEW"
                 if marker.is_symlink() or not (marker.is_file() or self._held_at(skill_dir)
                                                or self._scripts_unapproved_at(skill_dir)
-                                               or self.changed_since_approval(skill_dir)):
+                                               or self.review_hold(skill_dir)):
                     continue
                 parent = skill_dir.resolve().parent
                 if any(parent == root.resolve() for root in roots):
@@ -2338,9 +2364,9 @@ def register(skill):
         try:
             note = (skill_dir / "PENDING_REVIEW").read_text(encoding="utf-8", errors="replace")[:4096]
         except OSError:
-            from .load_check import CHANGED, HOLD_TEXT
+            from .load_check import HOLD_TEXT
 
-            note = HOLD_TEXT.get(self._held_at(skill_dir) or (CHANGED if changed else ""), "")
+            note = HOLD_TEXT.get(self._held_at(skill_dir) or self.review_hold(skill_dir), "")
         from . import package_scan
         from .install_preview import shown_privileges
 

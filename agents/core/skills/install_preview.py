@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import stat
 import tempfile
 from pathlib import Path
@@ -22,6 +23,8 @@ from .validate import declared_name, require_valid
 
 logger = logging.getLogger("jarvis.skills.install_preview")
 
+#: The folder the Mac's Finder adds beside the one it compresses.
+_MAC_EXTRAS = "__MACOSX"
 #: Names listed per kind; a package can declare more (``more`` counts them).
 MAX_LISTED = 50
 
@@ -98,11 +101,24 @@ def _more_than(asked: dict[str, list[str]], before: dict[str, list[str]]) -> dic
 
 
 def unpack(zip_bytes: bytes, package: Path) -> tuple[tuple[str, ...], bytes, str]:
-    """Use exactly the same extraction limits, manifest and name for preview and install."""
+    """Use exactly the same extraction limits, manifest and name for preview and install.
+
+    A folder around the whole skill (what a file manager puts in a ZIP of a folder) is taken off:
+    the loader reads only a SKILL.md at the top. ``_find_manifest`` has made sure that nothing lies
+    beside that folder, so no file is lost. The one exception is ``__MACOSX``, in which the Mac keeps
+    icons and tags of those files: beside such a folder it is left out."""
     from .marketplace import SKILL_PACKAGE_LIMITS, SkillMarketplace
 
     written = archive_safe.extract_zip_bytes(zip_bytes, package, limits=SKILL_PACKAGE_LIMITS)
+    if not any(len(name) == 1 for name in written) and any(name[0] != _MAC_EXTRAS for name in written):
+        written = [name for name in written if name[0] != _MAC_EXTRAS]
     parts = SkillMarketplace._find_manifest(written)
+    if len(parts) > 1:
+        wrapped = package.with_name(package.name + ".wrapped")
+        os.replace(package, wrapped)
+        os.replace(wrapped.joinpath(*parts[:-1]), package)
+        shutil.rmtree(wrapped, ignore_errors=True)
+        parts = parts[-1:]
     manifest = package.joinpath(*parts).read_bytes()
     require_valid(manifest)
     return parts, manifest, declared_name(manifest) or ""

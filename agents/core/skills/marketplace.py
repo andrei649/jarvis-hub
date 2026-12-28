@@ -188,6 +188,11 @@ class StaleMarketplaceRevision(ValueError):
     """The selected package, review state, or local source changed."""
 
 
+class PackageLayout(ValueError):
+    """Where the package has its SKILL.md is wrong. The text is one of a few fixed sentences,
+    nothing of the package's own, so it is shown to the owner."""
+
+
 class SkillMarketplace:
     # H507 — what the last install's code looks like (warn-only; never blocks).
     last_install_warnings = mutation_ledger.PerThread(list)
@@ -949,14 +954,14 @@ class SkillMarketplace:
         top = [parts for parts in written
                if len(parts) == 1 and parts[0].split(":")[0].rstrip(". ").casefold() == "skill.md"]
         if any(parts != ("SKILL.md",) for parts in top):
-            raise ValueError("The file at the top of the package must be named SKILL.md.")
+            raise PackageLayout("The file at the top of the package must be named SKILL.md.")
         found = [parts for parts in written if parts[-1] == "SKILL.md"]
         if not found:
-            raise ValueError("SKILL.md manifest file missing in ZIP package.")
+            raise PackageLayout("SKILL.md manifest file missing in ZIP package.")
         manifest = min(found, key=len)
         folder = manifest[:-1]
         if any(parts[:len(folder)] != folder for parts in written):
-            raise ValueError("The package has files outside the folder of its SKILL.md.")
+            raise PackageLayout("The package has files outside the folder of its SKILL.md.")
         return manifest
 
     def _sweep_abandoned_staging(self, *, now: Optional[float] = None) -> None:
@@ -1022,7 +1027,7 @@ class SkillMarketplace:
                     raise StaleMarketplaceRevision("local skill target changed") from exc
             else:
                 target_dir = self._safe_skill_dir(skill_name)
-            if target_dir.exists() and not self._holds_skill(target_dir.joinpath(*manifest_parts), skill_name):
+            if target_dir.exists() and not self._holds_skill(target_dir, skill_name):
                 # A reinstall replaces its own folder; another skill's is never swapped out.
                 raise SkillDocumentInvalid([Problem(
                     "name", f"{skill_name!r} would replace the folder {target_dir.name!r}, which holds "
@@ -1177,9 +1182,14 @@ class SkillMarketplace:
         except OSError:
             return ""
 
-    @staticmethod
-    def _holds_skill(skill_md: Path, name: str) -> bool:
-        """Whether the installed *skill_md* declares *name* (so an install is a reinstall)."""
+    @classmethod
+    def _holds_skill(cls, folder: Path, name: str) -> bool:
+        """Whether the installed *folder* declares *name* (so an install is a reinstall). An
+        earlier version placed a package with a folder around it as it came, where it never
+        loaded: such a copy of the marketplace's own is replaced as well."""
+        skill_md = folder / "SKILL.md"
+        if not skill_md.is_file() and cls._installed_here(folder):
+            skill_md = min(folder.rglob("SKILL.md"), key=lambda path: len(path.parts), default=skill_md)
         try:
             installed = declared_name(skill_md.read_bytes())
         except OSError:

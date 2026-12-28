@@ -69,7 +69,7 @@ Before a curator pass archives, restores or changes a skill, Nerva records the w
 What it does not do:
 
 - A change made by another program is not recorded as it happens. Another program is, for example, an editor, a terminal command or script (also one that Nerva ran for you), a skill's own code, an update of Nerva itself, or a backup you restore. Nerva notices the difference at its next own change to that skill or the next snapshot of the skills folder, and records it then as an external change. Two such edits in between count as one. This works only for a skill the record already holds: until Nerva has changed a skill once, or a snapshot has covered it, an outside edit leaves no trace.
-- A skill folder that is a link to another place is not recorded. Nerva's own skill commands refuse to change it, and an edit of the files where they really are is not listed.
+- A skill folder that is a link to another place is not recorded. Nerva's own skill commands refuse to change it. An edit of the files where they really are is not listed here, also when Nerva made it with its file tool. The file tool keeps a copy of its own from before each change and can put it back.
 - Bundles, switches, pins, opt-outs and catalog entries are separate and stay as they are.
 - A skill folder with more than 5,000 files or 256 MiB cannot be recorded, so Nerva refuses to change it.
 - `nerva import apply --skills-dir` can write to a folder the hub does not use. Those imports are listed and cannot be undone.
@@ -89,7 +89,7 @@ Your approval of a skill counts for the exact files you reviewed. When one of th
 - The changed files are not used until you approve them. The skill is listed at once; the next message, or `/reload-skills`, also takes the copy out that was loaded before the change ([how that check works](#a-skill-is-checked-again-before-it-loads)).
 - An approval counts for the files that were on the screen. If they change once more before you press **Approve**, it is refused and you review them again.
 - If you put the approved files back, the skill is used again and the entry goes away, at the latest with the next message or `/reload-skills`.
-- This covers skills you approved here. A skill you wrote in the folder yourself and never approved is listed only when the check holds it.
+- This covers skills you approved here or signed with your own key. A signed one says that its signature does not fit its files. A skill you wrote in the folder yourself and never approved or signed is listed only when the check holds it.
 
 ## What the comparison covers
 
@@ -146,6 +146,7 @@ The [browser trial](../frontend/e2e/routing-consent.spec.ts) changes a local fil
 A skill that did not come with this release is scored every time the hub is about to load bytes it has not scored before: at a start, on `/reload_skills`, after an install, and at the beginning of a message when a file of an installed skill changed since it was loaded. The result is kept by content, so an unchanged skill is not scored twice. The signature and the review marker files count too, although an approval does not cover them.
 
 - **You approved the skill and its files changed.** It is not used. It stands under Pending Skills with the reason; review the new files and approve them, or put the old files back exactly as they were.
+- **You signed the skill with your own key and its files changed.** It is not used either and stands there with that reason. So does a skill whose signature was made with another key than the one this hub has.
 - **It has code that you never approved.** A skill with a `main.py`, also one you wrote or installed yourself, is not used until you approve its files under Pending Skills. One that you signed with your own key needs no approval.
 - **A dangerous line is found.** The skill is not used and cannot be approved or signed until the line is gone.
 - **The check could not run.** The skill is not used until `/reload_skills` checks it. A skill you approved stays in use when only its unchanged, approved files could not be scored.

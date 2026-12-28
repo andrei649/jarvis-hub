@@ -61,7 +61,7 @@ async def taps_list():
     from agents.core.skills import taps
 
     try:
-        return nocache_json(await asyncio.to_thread(taps.listing))
+        return nocache_json(await asyncio.to_thread(taps.listing, get_orch()))
     except taps.TapRefused as exc:
         return _tap_refusal(exc)
 
@@ -346,7 +346,7 @@ async def skill_updates():
     imported = {"imported": await asyncio.to_thread(importer.list_imported),
                 "updates_opted_out": await asyncio.to_thread(_opted_out_of_updates, importer)}
     try:
-        listing = await asyncio.to_thread(taps.listing)
+        listing = await asyncio.to_thread(taps.listing, orch)
     except taps.TapRefused as exc:
         return _tap_refusal(exc)
     behind, unchecked = await asyncio.to_thread(source_check.compare, imported, listing)

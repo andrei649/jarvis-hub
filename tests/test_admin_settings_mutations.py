@@ -135,17 +135,23 @@ def test_reseed_without_token_denied(monkeypatch):
     assert resp.status_code == 401
 
 
-def test_put_unknown_keys_returns_skipped_list(admin_client):
-    resp = admin_client.put(
-        "/api/admin/settings/general",
-        json={"values": {"totally_unknown_key_xyz": "value"}},
-        headers=_HDR,
-    )
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["updated"] == 0
-    assert "skipped" in data
-    assert "totally_unknown_key_xyz" in data["skipped"]
+@pytest.mark.parametrize("values", [
+    {"totally_unknown_key_xyz": "value"}, {"wake_words": ["friday"], "totally_unknown_key_xyz": 1}])
+def test_a_setting_that_does_not_exist_is_refused_by_name_and_nothing_is_saved(admin_client, values):
+    def stored():
+        rows = admin_client.get("/api/admin/settings/general", headers=_HDR).json()["general"]
+        return {row["key"]: row["value"] for row in rows}
+
+    before = stored()
+    resp = admin_client.put("/api/admin/settings/general", json={"values": values}, headers=_HDR)
+    assert resp.status_code == 422
+    assert resp.json()["details"] == ["totally_unknown_key_xyz: unknown setting"]
+    assert stored() == before
+
+
+def test_a_setting_of_a_category_that_does_not_exist_is_refused(admin_client):
+    resp = admin_client.put("/api/admin/settings/no_such_category", json={"values": {"x": 1}}, headers=_HDR)
+    assert resp.status_code == 422 and resp.json()["details"] == ["x: unknown setting"]
 
 
 def test_put_no_unknown_keys_omits_skipped_field(admin_client):

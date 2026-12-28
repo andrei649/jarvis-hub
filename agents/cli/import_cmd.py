@@ -16,9 +16,12 @@ from agents.core.skills.importer import (
     DetectedSource,
     detect_sources,
     install_root,
+    linked_reason,
+    linked_sources,
     rescan_imported,
 )
 
+NOTHING_FOUND = "no Hermes / OpenClaw / Claude Code / Codex install detected"
 _SECTIONS = ("skills", "persona", "memory", "tokens", "mcp", "schedules")
 _DEFAULT_ONLY = "skills,persona,memory"          # the others are brought over only when --only names them
 _ONLY_HELP = (f"comma list: {','.join(_SECTIONS)} (default {_DEFAULT_ONLY}: tokens, MCP servers and schedules are "
@@ -125,6 +128,14 @@ async def _run_migration(ns: argparse.Namespace, ctx, *, apply: bool) -> int:
         return 1
 
 
+def _say_linked(ctx, home: Path | None, source: str = "all") -> bool:
+    """Name each install that is a link and so is not read, on stderr: ``--json`` stays data."""
+    linked = linked_sources(home, None if source == "all" else source)
+    for _source, root, target in linked:
+        ctx.err.write(f"not read: {linked_reason(root, target, command=True)}\n")
+    return bool(linked)
+
+
 async def _migrate(ns: argparse.Namespace, ctx, ni, sections: tuple[str, ...], data_root: Path, *, apply: bool) -> int:
     home = Path(ns.home) if ns.home else None
     detected = detect_sources(home, None if ns.source == "all" else ns.source)
@@ -135,8 +146,9 @@ async def _migrate(ns: argparse.Namespace, ctx, ni, sections: tuple[str, ...], d
         for name in in_scope:
             if name not in present and rescan_imported(skills_dir, name, home=home):
                 detected.append(DetectedSource(source=name, root=install_root(name, home)))
+    linked = _say_linked(ctx, home, ns.source)
     if not detected:
-        ctx.err.write("no Hermes / OpenClaw / Claude Code / Codex install detected\n")
+        ctx.err.write(NOTHING_FOUND + (" that can be read\n" if linked else "\n"))
         return 2
 
     secret_store = None
@@ -311,13 +323,16 @@ def run(ns: argparse.Namespace, ctx) -> int:
             "supported_sources": list(MIGRATION_SOURCES),
             "codex_mapping": CODEX_MIGRATION_MAPPING,
             "detected": [d.as_dict() for d in detected],
+            "not_read": [{"source": source, "root": str(root), "reason": linked_reason(root, target, command=True)}
+                         for source, root, target in linked_sources(home)],
         }
         if getattr(ns, "json", False):
             ctx.dump(payload)
             return 0
         ctx.say(f"Supported migration sources: {', '.join(MIGRATION_SOURCES)}")
+        _say_linked(ctx, home)
         if not detected:
-            ctx.say("Detected installs: none")
+            ctx.say("Detected installs: none" + (" that can be read" if payload["not_read"] else ""))
             return 0
         for item in detected:
             ctx.say(
@@ -340,8 +355,9 @@ def run(ns: argparse.Namespace, ctx) -> int:
         ni = _load_import_module()
         home = Path(ns.home) if ns.home else None
         detected = detect_sources(home, None if ns.source == "all" else ns.source)
+        linked = _say_linked(ctx, home, ns.source)
         if not detected:
-            ctx.err.write("no Hermes / OpenClaw / Claude Code / Codex install detected\n")
+            ctx.err.write(NOTHING_FOUND + (" that can be read\n" if linked else "\n"))
             return 2
         dry = not bool(ns.apply)
         confirmed = bool(ns.confirm)

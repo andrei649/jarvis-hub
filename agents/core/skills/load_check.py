@@ -36,7 +36,9 @@ logger = logging.getLogger("jarvis.skills.load_check")
 #: Why a skill is held. ``CHANGED``: the owner approved other bytes at this place.
 #: ``DOUBTFUL`` holds a project's skill only: nobody reviewed it when it arrived.
 #: ``UNAPPROVED``: it carries a ``main.py`` that Nerva would run inside itself, and the owner never said yes.
+#: ``SIGNATURE``: a signature with a key lies beside other bytes than the ones it was made for.
 CHANGED, DANGEROUS, DOUBTFUL, UNAPPROVED = "changed", "dangerous", "doubtful", "unapproved"
+SIGNATURE = "signature"
 UNSCANNED, PENDING_SCAN = "unscanned", "pending_scan"
 
 HOLD_TEXT = {
@@ -44,6 +46,8 @@ HOLD_TEXT = {
     DANGEROUS: "the package check found a dangerous line; it cannot be approved until that line is gone",
     DOUBTFUL: "the package check found lines that need your review before it can load",
     UNAPPROVED: "it has code of its own that you have not approved: review its files, then approve them",
+    SIGNATURE: "its signature does not fit its files (they changed after it was signed, or another key signed "
+               "it): review them and approve them",
     UNSCANNED: "the package check could not run, so it is not loaded: run /reload_skills to try again",
     PENDING_SCAN: "it is not checked yet: the next message goes on with it, or run /reload_skills",
 }
@@ -104,13 +108,14 @@ def _report(files: list[package_scan.PackageFile]) -> dict[str, Any] | None:
 
 
 def check(path: Path, snapshot: signing.SkillSourceSnapshot, *, vouched: bool, approved_before: bool,
-          project: bool) -> LoadCheck:
+          project: bool, signed_before: bool = False) -> LoadCheck:
     """Whether the skill at ``path`` may load with these bytes.
 
     ``vouched``: the owner approved exactly these bytes, or signed them with the owner's
     key. They load, and the report is kept with the skill. (The hub gives neither to a
     package the scan calls dangerous.) The control files are in neither, so those are judged
-    also then. ``approved_before``: an approval of other bytes exists for this place."""
+    also then. ``approved_before``: an approval of other bytes exists for this place.
+    ``signed_before``: the folder has a signature with a key that does not fit these bytes."""
     if vouched:
         return _vouched(path, snapshot)
     try:
@@ -124,6 +129,8 @@ def check(path: Path, snapshot: signing.SkillSourceSnapshot, *, vouched: bool, a
         return LoadCheck(DANGEROUS, report)
     if approved_before:
         return LoadCheck(CHANGED, report)
+    if signed_before:
+        return LoadCheck(SIGNATURE, report)
     if project and report["verdict"] != package_scan.SAFE:
         return LoadCheck(DOUBTFUL, report)
     return LoadCheck("", report)
@@ -241,5 +248,5 @@ def _replace(loader: Any, name: str, old: Any, fresh: Any) -> None:
     loader.skills = {**rest, **({fresh.name: fresh} if fresh is not None else {})}
 
 
-__all__ = ["CHANGED", "DANGEROUS", "DOUBTFUL", "HOLD_TEXT", "PENDING_SCAN", "UNSCANNED", "LoadCheck", "check",
+__all__ = ["CHANGED", "DANGEROUS", "DOUBTFUL", "HOLD_TEXT", "PENDING_SCAN", "SIGNATURE", "UNSCANNED", "LoadCheck", "check",
            "disk_stamp", "package_files", "refresh", "report_for"]

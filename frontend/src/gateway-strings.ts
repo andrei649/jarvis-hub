@@ -91,7 +91,9 @@ const en = {
   e_ssh_lost: 'The SSH connection ended. Try again.',
   e_start_off: 'Save the folder of Nerva on that machine first. Without it this hub runs no command there.',
   e_invalid_folder: 'Enter the full path of the folder, or one that starts with ~/.',
-  e_update_running: 'An update of that hub is already under way.', e_plan_changed: 'The update changed since you looked. Look at it again.',
+  e_update_running: 'An update of that hub is already under way.',
+  e_away_for_update: 'An update waits on that hub, and it does not answer: it may be restarting for that update. If it still does not answer in 3 minutes, start it then.',
+  e_plan_changed: 'The update changed since you looked. Look at it again.',
 };
 
 const ro: Translation<typeof en> = {
@@ -180,7 +182,9 @@ const ro: Translation<typeof en> = {
   e_ssh_lost: 'Conexiunea SSH s-a încheiat. Încearcă din nou.',
   e_start_off: 'Salvează întâi dosarul Nerva de pe acel calculator. Fără el, hub-ul acesta nu rulează nicio comandă acolo.',
   e_invalid_folder: 'Introdu calea completă a dosarului sau una care începe cu ~/.',
-  e_update_running: 'O actualizare a acelui hub este deja în curs.', e_plan_changed: 'Actualizarea s-a schimbat de când ai privit-o. Privește-o din nou.',
+  e_update_running: 'O actualizare a acelui hub este deja în curs.',
+  e_away_for_update: 'O actualizare așteaptă pe acel hub, iar el nu răspunde: poate repornește pentru ea. Dacă nu răspunde nici peste 3 minute, pornește-l atunci.',
+  e_plan_changed: 'Actualizarea s-a schimbat de când ai privit-o. Privește-o din nou.',
 };
 
 export const GATEWAY_STRINGS = defineStrings({ en, ro });

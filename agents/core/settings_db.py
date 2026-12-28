@@ -2658,6 +2658,21 @@ def put_category(cat: str, data: dict[str, Any], *,
     return updated, [*skipped, *managed]
 
 
+def unknown_keys(cat: str, keys: Any) -> list[str]:
+    """Those of *keys* that name no setting of *cat*: neither declared nor stored. A write leaves
+    them out (:func:`put_category`), so the settings route refuses them first."""
+    undeclared = [key for key in keys if (cat, key) not in _SPEC]
+    if not undeclared:
+        return []
+    _ensure_init()
+    conn = get_conn()
+    try:
+        stored = {row["key"] for row in conn.execute("SELECT key FROM settings WHERE category=?", (cat,))}
+    finally:
+        conn.close()
+    return [key for key in undeclared if key not in stored]
+
+
 def _put_category_fenced(cat: str, data: dict[str, Any], *,
                          expected_pair_revision: int | None = None) -> tuple[int, list[str]]:
     _ensure_init()

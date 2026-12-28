@@ -87,6 +87,8 @@ from agents.core.skills.importer import (  # noqa: E402
     SkillImporter,
     detect_sources,
     install_root,
+    linked_reason,
+    linked_sources,
     rescan_imported,
 )
 from scripts import import_inactive  # noqa: E402
@@ -1503,8 +1505,11 @@ async def _run_command(args, sections: tuple[str, ...]) -> int:
         for name in in_scope:
             if name not in present and rescan_imported(skills_dir, name, home=home):
                 detected.append(DetectedSource(source=name, root=install_root(name, home)))
+    linked = linked_sources(home, None if args.source == "all" else args.source)
+    for _source, root, target in linked:
+        print(f"not read: {linked_reason(root, target, command=True)}", file=sys.stderr)
     if not detected:
-        print("✗ no Hermes / OpenClaw / Claude Code / Codex install detected")
+        print("✗ no Hermes / OpenClaw / Claude Code / Codex install detected" + (" that can be read" if linked else ""))
         return 2
 
     if getattr(args, "cleanup", False):

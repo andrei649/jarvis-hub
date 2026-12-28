@@ -34,7 +34,7 @@ from agents.core import app_state
 from agents.core.app_state import get_orch
 from agents.core.skills import catalog_package, hermes_catalog, pinned_update
 from agents.core.skills.authoring import MAX_TOPIC
-from agents.core.skills.marketplace import BrokerOnlyInstall, StaleMarketplaceRevision
+from agents.core.skills.marketplace import BrokerOnlyInstall, PackageLayout, StaleMarketplaceRevision
 from agents.core.skills.mutation_ledger import SkillLedgerError
 from agents.core.skills.bundles import MAX_MEMBER_PATH_CHARS
 from agents.core.skills.load_check import CHANGED, HOLD_TEXT
@@ -1876,6 +1876,8 @@ async def marketplace_install_zip(body: InstallZipBody):
     except package_scan.PackageRefused as exc:
         payload, status = _scan_refusal(exc.reason, exc.as_dict())
         return JSONResponse(payload, status_code=status)
+    except PackageLayout as exc:
+        return JSONResponse({"error": f"skill package rejected: {exc}"}, status_code=400)
     except (PermissionError, ValueError):
         # Rejected by the zip-slip guard or the signature gate (H12.12).
         logger.warning("Skill zip install rejected (unsafe path or signature policy)")
@@ -1910,6 +1912,8 @@ async def marketplace_zip_preview(body: InstallZipBody):
         return await asyncio.to_thread(inspect)
     except SkillDocumentInvalid as e:
         return _invalid_skill_md(e, "the package's SKILL.md is not valid, so it cannot be installed")
+    except PackageLayout as exc:
+        return JSONResponse({"error": f"this is not a skill package that can be installed: {exc}"}, status_code=422)
     except (PermissionError, ValueError):
         logger.warning("Skill zip preview refused (unsafe path or not a package)")
         return JSONResponse({"error": "this is not a skill package that can be installed"}, status_code=422)
@@ -2403,18 +2407,19 @@ async def list_pending_skills():
     """CDX-8: skills awaiting owner review — quarantined, NOT yet executable: the generated and
     imported ones, and (H343) an installed one held because its files changed or are dangerous.
     SW-04: the folders of approved skills are read here, so an edit is listed at once, before a
-    message or a reload has held the skill (``changed_since_approval``). A held skill whose folder
-    is gone holds nothing to review."""
+    message or a reload has held the skill (``changed_since_approval``); so is one that was signed
+    with the owner's key and edited since. A held skill whose folder is gone holds nothing to review."""
     orch = get_orch()
     if not orch:
         return JSONResponse({"error": "not initialized"}, status_code=503)
 
     def read() -> list[dict]:
-        changed = getattr(orch.skills, "changed_since_approval", None)
+        now = getattr(orch.skills, "review_hold", None)
         rows = []
         for name, s in list(orch.skills.skills.items()):
-            edited = bool(callable(changed) and getattr(s, "external", False) and changed(s.path))
-            hold = s.hold if _held(s) and Path(s.path).is_dir() else (CHANGED if edited else "")
+            found = now(s.path) if callable(now) and getattr(s, "external", False) else ""
+            edited = found == CHANGED
+            hold = s.hold if _held(s) and Path(s.path).is_dir() else found
             if hold or getattr(s, "signature_reason", "") == _PENDING_REASON:
                 rows.append({"name": name, "description": getattr(s, "description", ""),
                              "agents": getattr(s, "agents", []), "changed_since_approval": edited,
@@ -2532,7 +2537,7 @@ async def edit_pending_skill(name: str, body: PendingWordsBody):
         logger.warning("the edit of a pending skill could not be saved", exc_info=True)
         return _procedure_reply({"error": "the skill could not be saved", "reason": "write_failed"}, 503)
     return _procedure_reply({"ok": True, "skill": name, "fingerprint": saved.fingerprint,
-                             "advice": advice(saved.description, saved.steps)})
+                             "advice": advice(saved.description, saved.steps)})      # the skill does not record its kind
 
 
 @router.post("/api/skills/{name}/discard", dependencies=[Depends(admin_guard)])

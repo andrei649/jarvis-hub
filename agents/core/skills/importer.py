@@ -1511,6 +1511,32 @@ def detect_sources(home: Optional[Path] = None, only: Optional[str] = None) -> l
     return detected
 
 
+def linked_sources(home: Optional[Path] = None, only: Optional[str] = None) -> list[tuple[str, Path, Path]]:
+    """The installs :func:`detect_sources` leaves out because their folder is a link, as
+    ``(source, folder, where the link leads)``. Nothing in them is read; a caller names them, so
+    that nobody is told that the assistant is not installed."""
+    found = []
+    for source in MIGRATION_SOURCES:
+        root = install_root(source, home)
+        if only not in (None, source):
+            continue
+        try:
+            if root.is_symlink() and root.is_dir():
+                found.append((source, root, root.resolve()))
+        except (OSError, RuntimeError):            # a link that leads nowhere, or in a circle
+            continue
+    return found
+
+
+def linked_reason(root: Path, target: Path, *, command: bool = False) -> str:
+    """Why a linked install is not read and what the owner can do; ``command`` adds what
+    ``nerva import`` can do about it."""
+    way = "To bring things over, put the folder itself in the place of the link."
+    if command and target.name == root.name:
+        way += f" Or name the folder it stands in: --home {target.parent}"
+    return f"{root} is a link to {target}, and Nerva does not follow a link in the place of an assistant's folder. {way}"
+
+
 def _admit(slug: str, source: str, content: dict[str, bytes], trust: str) -> "package_scan.Admission | ImportOutcome":
     """The package scan's answer for these files (H332), or the refusal to report. Every
     caller's own path has crossed ``skill.install`` or installs the vendored catalog."""

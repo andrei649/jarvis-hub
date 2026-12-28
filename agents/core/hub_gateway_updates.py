@@ -247,17 +247,47 @@ def alone(entry: dict) -> asyncio.Lock:
     return _starting.setdefault((asyncio.get_running_loop(), checkout(entry) or entry["id"]), asyncio.Lock())
 
 
-def busy(entry: dict) -> bool:
-    """Whether this hub is away because it restarts onto an update: starting a second one next
-    to it would race it. A hub that stays away longer than a restart takes may be started."""
-    for row in [entry, *_siblings(entry)]:
-        record = record_of(row["id"])
-        if record is None or record["phase"] not in ("updating", "restoring"):
+async def hold_start(entry: dict) -> None:
+    """Refuse to start this hub while it is away because it restarts onto an update: a second one
+    next to it would race it. A hub that stays away longer than a restart takes may be started.
+
+    A card that waits there is looked at every ``LATER`` seconds only, so it can be accepted and
+    the hub gone before that is noted. While one waits, the hub is asked here and now."""
+    for row in [entry, *await asyncio.to_thread(_siblings, entry)]:
+        record = await asyncio.to_thread(record_of, row["id"])
+        if record is None or record["phase"] == "done":
             continue
         since = (record["trouble"] or {}).get("since")
-        if since is None or time.time() - since < RESTART_SECONDS:
-            return True
-    return False
+        if record["phase"] in ("updating", "restoring"):
+            if since is None or time.time() - since < RESTART_SECONDS:
+                raise GatewayError("update_running", "That hub is restarting for an update. Wait for it.", 409)
+        elif time.time() - await _away_since(record) < RESTART_SECONDS:
+            raise GatewayError(
+                "away_for_update", "An update waits on that hub, and it does not answer: it may be restarting for "
+                f"that update. If it still does not answer in {round(RESTART_SECONDS / 60)} minutes, start it then.", 409)
+
+
+async def _away_since(record: dict) -> float:
+    """Since when no hub listens where an update still waits, 0 when one does or when that cannot
+    be told from here (then the start itself meets the same trouble and names it)."""
+    known = record["trouble"] or {}
+    if known.get("code") == "hub_not_running":
+        return known["since"]
+    try:
+        await _ask(record["gateway"], "GET", "/healthz")
+    except GatewayError as exc:
+        if exc.code != "hub_not_running":
+            return 0.0
+        await asyncio.to_thread(_note_away, record, _trouble(exc))
+        return time.time()
+    return 0.0
+
+
+def _note_away(record: dict, trouble: dict) -> None:
+    """Write down since when it is away, unless the follower wrote something newer meanwhile."""
+    with _file_lock:
+        if record_of(record["gateway"]) == record:
+            _save({**record, "trouble": trouble})
 
 
 async def start(gid: str, to: str) -> dict:

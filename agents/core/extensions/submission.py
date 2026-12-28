@@ -644,6 +644,33 @@ def _settle(path: Path, proposal_id: str, status: str) -> None:
         logger.warning("extension install request could not be settled")
 
 
+#: What the owner is told when an accepted card cannot be signed. The page that makes the key says
+#: which folder is concerned; a result can also be read in a chat, so none is named here.
+_NO_KEY = {
+    "signing_store_unavailable": ("The key this hub signs packages with cannot be used, so nothing was installed. "
+                                  "Build → Acquisition says why and how to bring it back. Then ask for the "
+                                  "extension again."),
+    "managed_signing_key_required": ("This hub has no key to sign packages with yet, so nothing was installed. Create "
+                                     "it under Build → Acquisition, then ask for the extension again."),
+}
+
+
+def _key_refusal(broker: Any) -> str:
+    """Why the package could not be signed, or "" when it can. Asked before the permanent decision
+    is recorded, so the extension can be asked for again once the key is there."""
+    from agents.core.acquisition.first_key import key_lost
+    from agents.core.acquisition.managed_signing import SigningError
+
+    signing = broker.packages.signing
+    if key_lost(signing):
+        return "signing_store_unavailable"
+    try:
+        signing.active_identity()
+    except SigningError:
+        return "managed_signing_key_required"
+    return ""
+
+
 async def apply_approved(task: Any, orch: Any) -> dict:
     """A person accepted the card (``irreversible.execute`` checked who decided): record the
     permanent owner decision on exactly that proposal and run the existing install."""
@@ -686,6 +713,9 @@ async def apply_approved(task: Any, orch: Any) -> dict:
             or proposal.name != expected["extension"] or proposal.status != "pending"):
         _settle(path, proposal_id, "refused")
         return {"status": "refused", "reason": "proposal_changed"}
+    if unsigned := _key_refusal(broker):
+        _settle(path, proposal_id, "pending")
+        return {"status": "refused", "reason": unsigned, "detail": _NO_KEY[unsigned]}
     try:
         _require_free_name(SimpleNamespace(id=expected["extension"]), broker.tool_rpc)
     except SubmissionError as exc:

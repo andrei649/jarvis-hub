@@ -303,10 +303,19 @@ def source_url(repo: str, commit: str, path: str) -> str:
     return f"https://github.com/{repo}/tree/{commit}/{path}"
 
 
-def listing() -> dict:
+def _over(orch: Any, row: dict) -> bool:
+    """Whether the card of a waiting source ended without being applied (declined, expired): the
+    row then stands for nothing, and the source can be asked for again."""
+    from .publish_targets import card_over
+
+    return row["status"] == "pending" and card_over(orch, row.get("task_id"))
+
+
+def listing(orch: Any = None) -> dict:
+    """Every source. With ``orch``, one whose card is over is left out: nobody can accept it."""
     with _LOCK:
         data = _read()
-    return {"taps": builtin_taps() + [_public(t) for t in data["taps"]],
+    return {"taps": builtin_taps() + [_public(t) for t in data["taps"] if not _over(orch, t)],
             "pin_alignment": pin_alignment(), "trust_levels": list(TRUST_LEVELS)}
 
 
@@ -380,6 +389,7 @@ def _ask(orch: Any, row: dict, requested_by: str, *, title: str, about: dict) ->
 
     with _LOCK:
         data = _read()
+        data["taps"] = [t for t in data["taps"] if not _over(orch, t)]
         if _find(data, row["id"]) is not None:
             raise TapRefused("exists", f"{row['id']} is on your list already; remove it first to approve another state of it")
         if len(data["taps"]) >= MAX_TAPS:
