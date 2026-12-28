@@ -18027,7 +18027,7 @@ export interface paths {
         put?: never;
         /**
          * Heartbeat Run
-         * @description Run a heartbeat immediately.
+         * @description Run a heartbeat immediately and answer with what its checks said.
          */
         post: operations["heartbeat_run_heartbeat__agent_id__run_post"];
         delete?: never;

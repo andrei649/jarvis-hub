@@ -3434,6 +3434,10 @@ def request_review(
                         "latest changes_requested event is missing or "
                         "malformed); pass reviewer= explicitly",
                     )
+                if reviewer == trow["assignee"] and trow["current_run_id"] is None:
+                    # The card is with its last reviewer already: that one made what is handed in, and
+                    # must stay on record as the implementer, or changes could not be requested.
+                    reviewer = None
             reviewer = _canonical_assignee(reviewer)
             # The actor is the run that did the work. ``assignee`` is the actor
             # only while a worker holds the card; on a never-claimed card it is

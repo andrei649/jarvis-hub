@@ -1053,10 +1053,11 @@ def _annotate_board(meta: dict) -> dict:
 
 def _shown_board(meta: dict) -> dict:
     """:func:`_annotate_board` of a board as it is, for a page. A folder that is gone since says nothing
-    about the board or about what was just done to it; a new card there is refused with the reason."""
+    about the board or about what was just done to it; a new card there is refused with the reason.
+    Nor does a project that cannot be looked up (its database is damaged)."""
     try:
         return _annotate_board(meta)
-    except HTTPException:
+    except (HTTPException, sqlite3.Error):
         return {**meta, "default_workspace_kind": None, "project_name": None}
 
 

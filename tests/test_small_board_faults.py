@@ -51,7 +51,7 @@ async def test_a_board_that_leads_outside_is_listed_as_unreadable_and_the_others
     assert current == selected and set(boards) == {"default", "alpha", "beta"}
     assert boards[selected]["is_current"] and boards["beta"]["total"] == 0
     assert (boards["alpha"]["total"], boards["alpha"]["dispatch_paused"]) == (None, None)
-    assert "outside" not in json.dumps(boards) and "secret plan" not in json.dumps(boards), "nothing is read from there"
+    assert "outside" not in json.dumps(boards) and "secret plan" not in json.dumps(boards), "nothing it holds is shown"
     assert (await house.client.get("/api/kanban/board", params={"board": "alpha"})).status_code == 403
 
 
@@ -71,6 +71,17 @@ async def test_a_board_whose_folder_or_project_is_gone_stays_in_the_list(house, 
     # A pause is done, so it is not answered with a refusal.
     paused = await house.client.patch("/api/kanban/boards/alpha", json={"dispatch_paused": True})
     assert paused.is_success and paused.json()["board"]["dispatch_paused"] is True, paused.text
+
+
+@pytest.mark.asyncio
+async def test_a_project_that_cannot_be_looked_up_leaves_the_boards_in_the_list(house):  # noqa: F811
+    await house.says("boards", "create", "alpha")
+    file = house.controller.home / "kanban" / "boards" / "alpha" / "board.json"
+    file.write_text(json.dumps({"name": "Alpha", "project_id": "p_1"}), encoding="utf-8")
+
+    (house.controller.home / "projects.db").write_bytes(b"not a database " * 400)
+    _current, boards = await _boards(house)
+    assert boards["alpha"]["name"] == "Alpha" and boards["alpha"]["project_name"] is None
 
 
 @pytest.mark.asyncio
@@ -119,6 +130,20 @@ async def test_the_newest_hand_in_names_the_reviewer_and_none_stays_none(hub):  
     assert hub.card(tid)["assignee"] == "oracle", "a name that is given wins"
 
 
+@pytest.mark.asyncio
+async def test_a_card_that_is_already_with_its_reviewer_can_still_be_sent_back(hub):  # noqa: F811
+    tid = (await hub.post("/tasks", {"title": "Report", "assignee": "jarvis"})).json()["task"]["id"]
+    handed_in(hub, tid, reviewer="reviewer")
+    assert (await owner(hub, "page", tid, "reopen"))[0]
+    await hub.client.patch(f"/api/kanban/tasks/{tid}", json={"assignee": "reviewer"})       # it finishes the card itself
+    assert (await owner(hub, "page", tid, "request_review"))[0]
+    assert (hub.card(tid)["assignee"], hub.events(tid, "review_requested")[-1]["implementer"]) == ("reviewer", "reviewer")
+    with kanban_routes.kanban_scope(kanban_routes.KanbanContext(hub.controller.home, "reviewer", can_mutate=True)), \
+            kb.connect_closing() as conn:
+        run = kb.claim_review_task(conn, tid).current_run_id
+        assert kb.request_changes(conn, tid, reason="Add totals", expected_run_id=run) == (True, "reviewer")
+
+
 # ── the event socket ────────────────────────────────────────────────────────
 
 
@@ -156,11 +181,16 @@ def test_the_event_socket_makes_no_board_that_nobody_made(house, socket):  # noq
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("damage", ["broken", "torn"])
+@pytest.mark.parametrize("damage", ["broken", "torn", "folder"])
 async def test_the_event_socket_closes_on_a_board_that_cannot_be_read(house, socket, damage):  # noqa: F811
     await house.says("boards", "create", "alpha")
-    whole = (house.controller.home / "kanban" / "boards" / "alpha" / "kanban.db").read_bytes()
-    house.damage("alpha", *([whole[:100] + b"\xff" * (len(whole) - 100)] if damage == "torn" else []))
+    database = house.controller.home / "kanban" / "boards" / "alpha" / "kanban.db"
+    if damage == "folder":                                    # a name that no database can be opened under
+        _forget(house, database.parent)
+        database.mkdir()
+    else:
+        whole = database.read_bytes()
+        house.damage("alpha", *([whole[:100] + b"\xff" * (len(whole) - 100)] if damage == "torn" else []))
     with pytest.raises(WebSocketDisconnect) as caught, socket("?board=alpha"):       # closed, not a crash
         pass
     assert caught.value.code in (1008, 1011)
