@@ -2954,6 +2954,17 @@ its own list whatever this setting says.
 **Cost/benefit:** `deny` on a door that strangers can reach keeps them out of your inbox; it also
 means you never see what they asked for, except in the audit log.
 
+### `autonomy.heartbeat_weather_news` and `autonomy.heartbeat_channels`
+
+Both leave a heartbeat as quiet as shipped: the first is off, the second names no place.
+With `heartbeat_weather_news` on, a check about the weather, the news or the brief asks wttr.in
+and the feed of a news site at the hour of the heartbeat; both see your public IP address. Agents
+that work only on this computer never ask them. `heartbeat_channels` is a list like
+`autonomy.brief_channels`: what a heartbeat found goes there when its `HEARTBEAT.md` says
+`silent_by_default: false` (as shipped Jarvis, daily at 7:00, and Pepper, Sunday at 20:00) and at
+least one check had an answer. That can be your agenda and the subjects of your mails. What
+Frigga, Ultron and Howard find is never sent.
+
 ### `autonomy.telegram_tool_cards`
 
 Default off. On, a waiting tool card is announced in the owner's Telegram chat, inside the

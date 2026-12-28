@@ -1051,6 +1051,15 @@ def _annotate_board(meta: dict) -> dict:
         raise _error(400, str(exc)) from exc
 
 
+def _shown_board(meta: dict) -> dict:
+    """:func:`_annotate_board` of a board as it is, for a page. A folder that is gone since says nothing
+    about the board or about what was just done to it; a new card there is refused with the reason."""
+    try:
+        return _annotate_board(meta)
+    except HTTPException:
+        return {**meta, "default_workspace_kind": None, "project_name": None}
+
+
 def _board_workspace_updates(payload, current: dict) -> dict:
     """Validate the complete prospective metadata before any board write."""
     changes = {}
@@ -1082,17 +1091,22 @@ def _board_workspace_updates(payload, current: dict) -> dict:
 @router.get("/boards")
 def list_boards(include_archived: bool = False):
     _scope()
-    boards = []
+    _managed_board(kb.DEFAULT_BOARD)                 # the folder of all boards: nothing is listed from another one
+    boards, current = [], kb.get_current_board()
     for meta in kb.list_boards(include_archived=include_archived):
-        slug = _managed_board(meta["slug"])
+        slug = meta["slug"]
+        counts, paused, total = {}, None, None       # one board that cannot be read leaves the others on the page
         try:
-            counts, paused = _board_counts(slug), wakes.board_is_paused(slug)
-            total = sum(n for status, n in counts.items() if status != "archived")
-        except (sqlite3.Error, RuntimeError, OSError):       # one damaged board leaves the others on the page
-            counts, paused, total = {}, None, None
-        meta.update(is_current=(slug == _board(None)), counts=counts, dispatch_paused=paused, total=total)
-        boards.append(_annotate_board(meta))
-    return {"boards": boards, "current": _board(None)}
+            _managed_board(slug)
+        except HTTPException:                        # it leads out of the data home: only its name here is told
+            meta = {"slug": slug, "name": slug, "archived": False}
+        else:
+            with suppress(sqlite3.Error, RuntimeError, OSError):
+                counts, paused = _board_counts(slug), wakes.board_is_paused(slug)
+                total = sum(n for status, n in counts.items() if status != "archived")
+            meta = _shown_board(meta)
+        boards.append({**meta, "is_current": slug == current, "counts": counts, "dispatch_paused": paused, "total": total})
+    return {"boards": boards, "current": current}
 
 
 @router.post("/boards")
@@ -1124,7 +1138,7 @@ def rename_board(slug: str, payload: RenameBoardBody):
     if payload.model_fields_set == {"dispatch_paused"}:
         # board.json stays as it is: an approval covers it, and a pause must not void one.
         set_pause()
-        return {"board": {**_annotate_board(kb.read_board_metadata(slug)), "dispatch_paused": wakes.pause_shown(slug)}}
+        return {"board": {**_shown_board(kb.read_board_metadata(slug)), "dispatch_paused": wakes.pause_shown(slug)}}
     updates = _board_workspace_updates(payload, kb.read_board_metadata(slug))
     was = kb.read_board_metadata(slug)
     try:                                  # H495: as the board was shown, with its credentials masked
@@ -1887,6 +1901,16 @@ def events_page(
         more, rows = len(rows) > _EVENT_PAGE, rows[:_EVENT_PAGE]
         return {"board": slug, "cursor": int(rows[-1]["id"]) if more else latest, "more": more,
                 "events": [_event_view(row) for row in rows]}
+
+
+def make_database(board: str | None) -> None:
+    """Make the database of a board that has none yet, as the page of the board does. Its own scope may write."""
+    with _conn(board, mutate=True):
+        pass
+
+
+def has_database(board: str | None) -> bool:
+    return kb.kanban_db_path(_board(board)).is_file()
 
 
 class _EventTail:

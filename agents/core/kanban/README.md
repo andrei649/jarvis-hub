@@ -97,7 +97,8 @@ run itself (`expected_run_id`) ends it, or `KanbanDispatcher.force_review`, whic
 `recover_interrupted(stop_active=True)` with a `ReviewHandoff`. The end of the run, the move, `nerva_hub_recovery` and
 `review_forced` (`by`, `reason`, `run_id`, `worker`, `how`, `submission_id`) are one write; the worker's turn is stopped
 after it. `by` is the profile of the scope, never text of the caller, and no board tool can force. The owner's verdict
-is `request_changes(owner=...)` on a card that waits in `review`; it never ends a reviewer's run. A verdict writes its
+is `request_changes(owner=...)` on a card that waits in `review`; it never ends a reviewer's run. A hand-in that names no
+reviewer goes to the one before it (`_prior_reviewer`), also after a plain reopen. A verdict writes its
 event, its run and the `CHANGES REQUESTED:` comment together. `reviewed_event` binds a decision to the
 `review_requested` event that was read. After a move through review `withdraw_proposals` rejects what the queue still
 asks the owner for the lane the card has left. An owner who finishes or archives a card with a folder passes

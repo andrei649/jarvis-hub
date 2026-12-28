@@ -126,7 +126,7 @@ export function BoardSwitcher({ boards, current, projects, paused: boardPaused, 
     : k.ui.importArchive;
   return <div className="kb-switcher">
     <label>{k.board} <select aria-label={k.board} value={current} onChange={e => selectAndPersistBoard(e.target.value)}>
-      {boards.map(b => <option key={b.slug} value={b.slug}>{b.name || b.slug}{typeof b.total === 'number' ? ` · ${b.total}` : ''}</option>)}
+      {boards.map(b => <option key={b.slug} value={b.slug}>{b.name || b.slug}{typeof b.total === 'number' ? ` · ${b.total}` : b.total === null ? ` · ${k.ui.boardUnreadable}` : ''}</option>)}
     </select></label>
     <button type="button" onClick={() => setDialog('new')}>{k.newBoard}</button>
     <button type="button" disabled={!currentBoard} onClick={() => setDialog('settings')}>{k.ui.boardSettings}</button>

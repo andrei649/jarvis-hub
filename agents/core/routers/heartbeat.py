@@ -52,9 +52,9 @@ async def heartbeat_stop(agent_id: str):
 
 @router.post("/heartbeat/{agent_id}/run", dependencies=[Depends(admin_guard)])
 async def heartbeat_run(agent_id: str):
-    """Run a heartbeat immediately."""
+    """Run a heartbeat immediately and answer with what its checks said."""
     orch = get_orch()
     if agent_id not in orch.agents:
         raise HTTPException(status_code=404, detail=f"Agent '{agent_id}' not found")
-    await orch.heartbeat_scheduler.run_now(agent_id, orch)
-    return nocache_json({"agent_id": agent_id, "status": "executed"})
+    status, said = await orch.heartbeat_scheduler.run_now(agent_id, orch)
+    return nocache_json({"agent_id": agent_id, "status": status, "result": said})

@@ -781,6 +781,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="autonomy", key="approval_expiry_minutes", value=0, label="Approval requests expire unanswered after (minutes, 0 = never)", kind="number"),
     dict(category="autonomy", key="escalation_channels", value=[], label="Channels that may get a request for your decision while you are away, such as telegram (empty = every connected one)", kind="tags"),
     dict(category="autonomy", key="brief_channels", value=["telegram"], label="Where the morning brief and the evening retro go: telegram (your home channel, else your own chat), web, voice, or a chat you named, such as #family, where everyone in it reads them (empty = nowhere)", kind="tags"),
+    dict(category="autonomy", key="heartbeat_channels", value=[], label="Where what a heartbeat found goes, when its file says silent_by_default: false: telegram, web, voice, or a chat you named, such as #family, where everyone in it reads your agenda and mail subjects (empty = nowhere; the page Heartbeats shows it when you run one)", kind="tags"),
+    dict(category="autonomy", key="heartbeat_weather_news", value=False, label="Let heartbeats ask wttr.in for the weather and a news site for headlines at their hours (they see your public IP and can infer your approximate location)", kind="toggle"),
     dict(category="autonomy", key="presence_ttl", value=900, label="Take you for gone or here for this long after the last report of your desk (seconds, 60-86400, restart to apply)", kind="number"),
     dict(category="autonomy", key="learning_loop_interval_hours", value=168, label="Look for agents and prompts that did better every (hours, 0-720, 0 = never, restart to apply); each finding waits for your yes", kind="number"),
     # H487: requests that wait outside the task queue (an MCP server's question, an older
@@ -2420,10 +2422,10 @@ def validate_category(cat: str, data: dict[str, Any], *, references: bool = True
         if err is None and (cat, key) == ("autonomy", "escalation_channels") and (
                 len(value) > 20 or not all(re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name) for name in value)):
             err = "escalation_channels: expected up to 20 names of channels, such as telegram"
-        if err is None and (cat, key) == ("autonomy", "brief_channels"):
+        if err is None and cat == "autonomy" and key in ("brief_channels", "heartbeat_channels"):
             from .channels.outbound import places_problem
 
-            err = places_problem(value)        # H115: channel ids and the owner's #names
+            err = places_problem(value, key)   # H115: channel ids and the owner's #names
         if err is None and (cat, key) == ("mcp", "oauth_secret") and value and len(value) < 32 and not _references_only(value):
             err = "oauth_secret: expected 32 characters or more, or empty for the key the hub made"
         if err is None and (cat, key) == ("desktop", "app_launchers"):

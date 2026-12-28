@@ -711,8 +711,8 @@ tool loop (`llm.tool_loop_enabled`) are on too. The board says which of them is 
    to the agent that made it, which reads what you wrote; **Reopen without a comment** sends it back as it is;
    **Accept as done** finishes it. The folder of the card is left as it is.
 
-The hub also asks you whether an agent may review the card: the one that was named as reviewer or, when nobody was
-named, the agent the card is assigned to, which is usually the one that made it. When you decide first, that question
+The hub also asks you whether an agent may review the card: the one that was named as reviewer, now or the last time
+it was handed in, or, when nobody was ever named, the agent the card is assigned to, which is usually the one that made it. When you decide first, that question
 is withdrawn. While a reviewer is at work the card is its own: wait, or terminate its run and unblock the card, which
 is then in review again. When the card was handed in again since you opened it, the buttons under **Review** refuse
 your decision and ask you to read the new result. Dragging the card, its status menu and the terminal do not check that.

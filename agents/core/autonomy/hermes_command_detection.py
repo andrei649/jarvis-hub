@@ -7,6 +7,7 @@ This module classifies text only; it confers no approval or execution authority.
 
 from __future__ import annotations
 
+import bisect
 import functools
 import logging
 import os
@@ -347,6 +348,10 @@ DANGEROUS_PATTERNS = [
     (rf'\b(?:{_SHELL_NAMES_RE})\s+<\s*<?\s*\(\s*(curl|wget)\b', "execute remote script via process substitution"),
     # eval/source/. $(curl ...) — equivalent to piping remote content to a shell.
     (r'(?:\beval\b|\bsource\b|\.)\s*(?:\$\(\s*|`\s*)(?:curl|wget)\b', "execute remote content via command substitution"),
+    # The same shapes with another reader of the file, with options before it, and in quotes (Nerva).
+    (rf'(?:\b(?:{_SHELL_NAMES_RE}|source)|(?:^|[\s;&|(])\.)\s+(?:-\S+\s+)*<\s*<?\s*\(\s*(?:curl|wget)\b',
+     "execute remote script via process substitution"),
+    (r'\beval\s+"\s*(?:\$\(\s*|`\s*)(?:curl|wget)\b', "execute remote content via command substitution"),
     # Cloud instance-metadata (IMDS) credential endpoints — deterministic containment-escape
     # detection. On a cloud VM these serve live IAM/service-account credentials to ANY local
     # process with no auth, so a fetch is credential exfiltration unless the operator expects it.
@@ -704,6 +709,9 @@ _BASH_SHORT_OPTION_LETTERS = frozenset("ilrsDcabefhkmnptuvxBCEHPTOo")
 _MAX_DETECTION_COMMAND_CHARS, _MAX_SEPARATOR_FREE_COMMAND_CHARS, _MAX_DETECTION_SEGMENTS = 128_000, 4_096, 25_000
 _PARSER_LIMIT_DESCRIPTION = "command parser limit exceeded"
 _MALFORMED_EXEC_DESCRIPTION = "command parser limit or malformed executable payload"
+_RUN_DOWNLOADED_DESCRIPTION = "run a downloaded file"
+_PIPE_TO_SHELL_DESCRIPTION = "pipe remote content to shell"
+_CHMOD_RUN_DESCRIPTION = "chmod +x followed by immediate execution"
 _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION = "stop/restart hermes gateway via shell-spliced verb (kills running agents)"
 
 
@@ -1515,6 +1523,125 @@ def _command_detection_variants(command: str):
         pending = carry
 
 
+# ---- What is downloaded and run (Nerva) ----------------------------------------------------
+_DOWNLOADERS = {
+    # The options that name the file, and the short options that take a value.
+    "curl": ("--output", "o", "AbcCdDeEFhHKmPQrtTuUwxXyYz"), "wget": ("--output-document", "O", "aABDeiIloPQRtTUwX"),
+}
+_DOWNLOAD_RE = re.compile(r"\b(?:curl|wget)\b", re.IGNORECASE)
+_EXECUTABLE_MODE_RE = re.compile(r"[ugoa]*[+=][rwstX]*x[rwxstX]*(?:,.*)?|[0-7]*[1357][0-7]{0,2}")
+_PIPE_BEFORE_RE = re.compile(r"(?<!\|)\|&?[\s({]*\Z")
+
+
+def _file_path(word: str) -> str:
+    return re.sub(r"^(?:\./+)+", "", word.replace("\\", "/")).rstrip("/")
+
+
+def _names_file(word: str, paths: set[str]) -> bool:
+    """Whether *word* can be one of *paths*: the same path, or the same name where one of the two has no
+    folder (it was changed into)."""
+    wanted = _file_path(word)
+    if wanted in paths:
+        return True
+    name = wanted.rsplit("/", 1)[-1]
+    return name in paths or (name == wanted and any(path.rsplit("/", 1)[-1] == name for path in paths))
+
+
+def _downloaded_names(tool: str, args: list[str]) -> set[str]:
+    """The files a ``curl`` or ``wget`` command writes; not what only goes on in a pipe."""
+    long_option, short, with_value = _DOWNLOADERS[tool]
+    named, urls, own_name, index = [], [], tool == "wget", 0
+    while index < len(args):
+        word, following = args[index], args[index + 1] if index + 1 < len(args) else ""
+        index += 1
+        if word in (">", ">>", ">|", long_option):
+            named.append(following)
+            index += 1
+        elif word.startswith(long_option + "="):
+            named.append(word.partition("=")[2])
+        elif word in ("--remote-name", "--remote-name-all"):
+            own_name = True
+        elif word.startswith("-") and not word.startswith("--"):
+            for at, letter in enumerate(word[1:], start=2):
+                if tool == "curl" and letter == "O":
+                    own_name = True
+                elif letter == short or letter in with_value:
+                    if letter == short:
+                        named.append(word[at:] or following)
+                    index += not word[at:]
+                    break
+        elif not word.startswith("-"):
+            urls.append(re.split(r"[?#]", word, maxsplit=1)[0])
+    names = {_file_path(name) for name in named if name not in ("", "-", "/dev/null", "/dev/stdout")}
+    if own_name and not named:
+        names |= {url.rstrip("/").rsplit("/", 1)[-1] for url in urls}
+    return names - {""}
+
+
+def _script_operand(executable: str, args: list[str]) -> str | None:
+    """The file that a shell, ``source`` or an interpreter is told to run, or None."""
+    shell = executable in _SHELL_CARRIER_NAMES
+    family = None if shell else _interpreter_family(executable)
+    if (not shell and family is None) or executable == "eval":
+        return None
+    with_value = _BASH_OPTIONS_WITH_ARG if shell else _INTERPRETER_WITH_ARG[family]
+    skip = False
+    for index, word in enumerate(args):
+        if skip:
+            skip = False
+        elif word in (">", ">>", "2>"):
+            skip = True
+        elif word.startswith(("<", ">")) or (family == "python" and word == "-m"):
+            return args[index + 1] if word == "<" and index + 1 < len(args) else None
+        elif word in with_value:
+            skip = True
+        elif not word.startswith(("-", "+")):
+            return word
+    return None
+
+
+def _download_run_findings(command: str):
+    """Name what a command downloads and then runs, read statement by statement: a pipe into a shell in
+    any of its spellings (``|&``, a wrapper or a variable before the shell, a group), and a file that a
+    shell, an interpreter or its own path runs after it was downloaded or made executable."""
+    text = _normalize_command_for_detection(_mask_quoted_newlines(command))
+    download = _DOWNLOAD_RE.search(text)
+    if download is None and "chmod" not in text:
+        return
+    starts = sorted(_iter_shell_command_starts(text))
+    downloaded: set[str] = set()
+    executable: set[str] = set()
+    for start, end, word in sorted(_iter_shell_command_word_spans(text)):
+        program = _deobfuscate_shell_word_for_detection(word)
+        name = os.path.basename(program).lower()
+        if name in _SHELL_NAMES and download is not None and download.start() < start:
+            own = starts[bisect.bisect_right(starts, start) - 1]
+            if _PIPE_BEFORE_RE.search(text, max(0, own - 64), own):
+                yield _PIPE_TO_SHELL_DESCRIPTION
+        reads = name in _DOWNLOADERS or name == "chmod"
+        if not reads and not downloaded and not executable:
+            continue
+        runs = program if "/" in program else None
+        if reads or name in _SHELL_CARRIER_NAMES or _interpreter_family(program):
+            args = _shell_segment_tokens(_shell_command_segment(text, start), end - start) or []
+            if name in _DOWNLOADERS:
+                downloaded |= _downloaded_names(name, args)
+                continue
+            if name == "chmod":
+                words = [arg for arg in args if not arg.startswith("-")]
+                if words and _EXECUTABLE_MODE_RE.fullmatch(words[0]):
+                    executable |= {_file_path(arg) for arg in words[1:]} - {""}
+                continue
+            operand = _script_operand(name, args)
+            if operand is not None and _names_file(operand, downloaded):
+                yield _RUN_DOWNLOADED_DESCRIPTION
+                continue
+        if runs is not None and _names_file(runs, downloaded):
+            yield _RUN_DOWNLOADED_DESCRIPTION
+        elif runs is not None and _names_file(runs, executable):
+            yield _CHMOD_RUN_DESCRIPTION
+
+
 def _is_verification_artifact_cleanup(command: str) -> bool:
     """Return whether *command* only removes one Hermes ad-hoc temp script."""
     try:
@@ -1571,6 +1698,8 @@ def detect_dangerous_command(command: str) -> tuple:
                 return (True, description, description)
     normalized = _normalize_command_for_detection(command)
     for description, _ in _execution_flag_findings(normalized):
+        return (True, description, description)
+    for description in _download_run_findings(command):
         return (True, description, description)
     if _is_shell_token_spliced_gateway_lifecycle(command):
         return (True, _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION, _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION)

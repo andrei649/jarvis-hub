@@ -1,10 +1,10 @@
 ---
 summary: The sixteen agents of Nerva, how a message finds one, and how you change one, add your own, or give one its own model.
-pages: /v2/agents, /v2/chat, /v2/console/agent-autonomy, /v2/console/sub-agents, /v2/console/prompts, /v2/console/templates
+pages: /v2/agents, /v2/chat, /v2/console/agent-autonomy, /v2/console/sub-agents, /v2/console/prompts, /v2/console/templates, /v2/console/heartbeat
 commands: nerva agents list, nerva agents create, nerva agents rename, nerva agents retire, nerva agents restore, nerva agents config, nerva inspect
-settings: llm.agent_overrides, llm.delegate_task, llm.tool_loop_enabled, autonomy.subagent_timeout_seconds, autonomy.subagent_model, autonomy.subagent_worktrees
+settings: llm.agent_overrides, llm.delegate_task, llm.tool_loop_enabled, autonomy.subagent_timeout_seconds, autonomy.subagent_model, autonomy.subagent_worktrees, autonomy.heartbeat_weather_news, autonomy.heartbeat_channels
 variables: NERVA_PUBLIC_PROFILE, NERVA_DEEP_MODEL
-tests: tests/test_agent_roster_routes.py, tests/test_h260_agent_overrides.py, tests/test_soul_edit_route.py, tests/test_agent_chat_routing.py, tests/test_agent_opinions.py, tests/test_subagents_h20_6.py, tests/test_h402_child_tree_terminal.py, frontend/src/test/agent-roster.test.tsx, frontend/src/test/soul-edit.test.tsx
+tests: tests/test_agent_roster_routes.py, tests/test_h260_agent_overrides.py, tests/test_soul_edit_route.py, tests/test_agent_chat_routing.py, tests/test_agent_opinions.py, tests/test_subagents_h20_6.py, tests/test_h402_child_tree_terminal.py, tests/test_heartbeat_rounds.py, frontend/src/test/agent-roster.test.tsx, frontend/src/test/soul-edit.test.tsx
 ---
 # The agents
 
@@ -45,7 +45,7 @@ nerva agents restore gardener
 ## Limits
 
 - As shipped an agent answers from what it knows and from what Nerva puts beside your message. It cannot search the web or open a file by itself until you switch on `llm.tool_loop_enabled`, with a model that can call tools.
-- Do not count on **Work → Heartbeats**. It lists rounds that twelve agents make at fixed hours, but most of their checks do nothing yet, and Friday's look at the news and the weather ends with "skill not found". For a regular look at something, make a job: see [Automations](automations.md).
+- Do not count on **Work → Heartbeats** yet. It lists rounds that twelve agents make at fixed hours, but Nerva can answer only the checks about the weather, the news, your calendar, your mail, your health, this computer and its security; the others say "not run". **▶ now** shows what each check said. The weather and the news stay off until you turn on `autonomy.heartbeat_weather_news`, and nothing is sent to you until you name a place in `autonomy.heartbeat_channels`: see [what a heartbeat found](../automations-operations.md#get-what-a-heartbeat-found). For a regular look at something else, make a job: see [Automations](automations.md).
 - The choice by words knows English and Romanian, and only the words that are listed for each agent. Your own agents have no such words: write their name first, or choose them under **To**.
 - Frigga, Ultron and Howard use only a model on this computer. Athena uses only a provider, so without a key she does not answer. A model that you give to an agent cannot change this. See [What leaves this computer](local-and-cloud.md).
 - If Frigga, Hephaestus or Hercules answer only "Ollama does not have the model …", the file `.env` names a second model that you do not have. [Models](models.md) says what to change. The model under each agent on the page **Agents** is the one that a new conversation in the app would use now; a dash means that none can answer.

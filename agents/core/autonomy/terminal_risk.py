@@ -312,9 +312,11 @@ def _findings(command: str | Sequence[str], depth: int = 0) -> list[Finding]:
     except (Unreadable, RecursionError):
         add("it is nested or repeated past what can be checked", "high", None)
         return list(found.values())
-    descriptions: list[str] = []
+    # As it was written as well: what one line downloads another one runs.
+    descriptions: list[str] = list(detector._download_run_findings(command)) if isinstance(command, str) else []
     for text in reading.texts:
         descriptions += _pinned(text)
+        descriptions += detector._download_run_findings(text)
         descriptions += [finding.description for finding in scan_command_content(text)]
         if not _balanced(text):
             add("its quotes are not balanced, so it could not be read", "high", None)

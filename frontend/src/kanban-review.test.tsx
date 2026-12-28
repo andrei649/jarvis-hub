@@ -92,6 +92,16 @@ it('hands a ready card in to a named reviewer', async () => {
   await waitFor(() => expect(sent[0]?.body).toEqual({ action: 'request_review', summary: 'Built it', reviewer: 'ultron' }));
 });
 
+it('says who gets a card that comes back when nobody is chosen', async () => {
+  detail = card({ status: 'ready', assignee: 'jarvis' }, { events: [handedIn(4, 1, 'First draft'), { id: 5, kind: 'review_reopened', payload: null, created_at: 5 }] });
+  const page = await drawer();
+  const choice = page.getByLabelText('Reviewer') as HTMLSelectElement;
+  expect(choice.selectedOptions[0].textContent).toBe('ultron');
+  expect([...choice.options].map(option => option.textContent)).toEqual(['ultron', 'jarvis']);
+  fireEvent.click(button(page, 'Send to review'));
+  await waitFor(() => expect(sent[0]?.body).toEqual({ action: 'request_review' }));
+});
+
 it('takes a card from its worker only with a reason, and from the run that is on the page', async () => {
   detail = card({ status: 'running', current_run_id: 7 }, { events: [{ id: 1, kind: 'claimed', run_id: 7, payload: {}, created_at: 1 }],
     runs: [{ id: 7, status: 'running', ended_at: null }] });

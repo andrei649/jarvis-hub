@@ -527,7 +527,8 @@ job's configuration and its last attempts.
   `nerva jobs edit JOB_ID --deliver voice`. The job keeps its other options. With `--deliver none`,
   results stay in its run history.
 - `last_delivery_failed` — the channel refused or the transport failed: test the channel
-  with `nerva send --channel telegram "test"` and read `nerva logs -n 100`.
+  with `nerva send --channel telegram "test"` and read `nerva logs -n 100`. It is no longer reported once each
+  message of that run was sent again or acknowledged.
 - **Delivered but never seen** — the channel accepted the message and the target dropped
   it: the Telegram bot must be allowed to post in the target group or channel (in a
   channel, an admin with permission to post; in a group, not muted or restricted).

@@ -1,4 +1,9 @@
 {
+"Where what a heartbeat found goes, when its file says silent_by_default: false: telegram, web, voice, or a chat you named, such as #family, where everyone in it reads your agenda and mail subjects (empty = nowhere; the page Heartbeats shows it when you run one)": "Unde ajunge ce a găsit un puls, când fișierul lui spune silent_by_default: false: telegram, web, voice sau un chat căruia i-ai dat nume, cum ar fi #family, unde toți cei din el îți citesc agenda și subiectele mailurilor (gol = nicăieri; pagina Pulsuri îl arată când pornești tu unul)",
+"Let heartbeats ask wttr.in for the weather and a news site for headlines at their hours (they see your public IP and can infer your approximate location)": "Lasă pulsurile să întrebe wttr.in de vreme și un site de știri de titluri, la orele lor (văd adresa ta IP publică și pot deduce locul aproximativ)",
+"It has nothing to check, or it is turned off.": "Nu are nimic de verificat sau este oprit.",
+"Not run: Nerva is stopped or paused.": "Nu a rulat: Nerva este oprită sau în pauză.",
+"It did not finish. The log says why.": "Nu s-a terminat. Jurnalul spune de ce.",
 "History of turns": "Istoricul tururilor",
 "Traces sent to a collector": "Urme trimise la un colector",
 "These records stay on this computer, except the traces of turns. They go to {0}, as set under observability in Settings.": "Aceste înregistrări rămân pe acest calculator, în afară de urmele tururilor. Ele merg la {0}, cum este setat la observability în Setări.",

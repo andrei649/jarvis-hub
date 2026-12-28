@@ -495,9 +495,23 @@ nerva config set autonomy.brief_channels '["telegram", "#family"]'
 
 Everyone in a named group reads the titles of your tasks. A place that cannot be reached does not stop the others.
 
+### Get what a heartbeat found
+
+A heartbeat is the round an agent makes at the hours of its `HEARTBEAT.md`. **Work → Heartbeats** runs one now and
+shows what each check said: a check that did not run says why. What the rounds find at their own hours is sent only to
+the places you name, and only for an agent whose file says `silent_by_default: false`:
+
+```bash
+nerva config set autonomy.heartbeat_channels '["telegram"]'
+nerva config set autonomy.heartbeat_weather_news true
+```
+
+The second line lets the checks about weather, news and the brief ask wttr.in and a news site. The message can hold
+your agenda and the subjects of your mails. Quiet hours do not hold it back.
+
 ### See what sent a message
 
-Each attempt to deliver the text of a job, the brief or the retro is a `channel.send` row of the audit log.
+Each attempt to deliver the text of a job, the brief, the retro or a heartbeat is a `channel.send` row of the audit log.
 For a job it names the job, the run, the delivery, the place, why that place was chosen, and whether the message was
 sent. It holds neither the text nor a chat's number.
 
@@ -542,9 +556,10 @@ nerva jobs deliveries acknowledge DELIVERY_ID --revision REVISION
 
 `nerva jobs status JOB_ID` also gives `last_delivery_status`, one word for the job's newest run. It reads
 `unknown` while a message is being sent. If the hub is killed during that send, the word stays `unknown` until
-a later run has a message to deliver. Acknowledging the entry does not change the word. If you then retry another
-message of the same run, the word becomes `failed`, even when that retry is sent: the acknowledged message was
-never confirmed. The entry itself stays Unknown until you acknowledge it.
+you acknowledge the entry or a later run has a message to deliver. When every message of the run was sent or
+acknowledged, and at least one was acknowledged, the word is `settled`: nothing is left to do, and it is not `ok`,
+because what you acknowledged was never confirmed. The doctor then no longer reports `last_delivery_failed`. That the
+run itself ended as failed stays in its history, and the doctor names it (`last_run_failed`) until a later run succeeds.
 
 Choose one action for the revision you reviewed. Neither action runs the model,
 script or job again, changes a pause, consumes a repeat, rewrites run history or

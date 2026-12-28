@@ -233,7 +233,12 @@ class ScheduledText:
                 if not current or current["revision"] != revision:
                     raise ValueError("Delivery changed. Refresh before deciding.")
                 if action == "acknowledge":
-                    return self.public(self.receipts.acknowledge(receipt_id, revision))
+                    closed = self.public(self.receipts.acknowledge(receipt_id, revision))
+                    try:
+                        self._latest(row["job_id"], row["run_id"])
+                    except sqlite3.Error as exc:       # one word of the job; the message is closed
+                        logger.warning("a job's delivery status was not written: %s", type(exc).__name__)
+                    return closed
                 if row["status"] != "unsent":
                     raise ValueError("Only confirmed non-delivery can be retried")
                 destination = self._live(row, recovery=True)
@@ -487,8 +492,10 @@ class ScheduledText:
                 return
             states = {r[0] for r in conn.execute(
                 "SELECT status FROM job_deliveries WHERE job_id=? AND run_id=?", (job_id, run_id))}
+            # "settled": the owner closed what was never confirmed, so it is neither "ok" nor still a problem.
             status = ("unknown" if "sending" in states else "ok" if states == {"sent"}
-                      else "held" if states <= {"sent", "held"} else "failed")
+                      else "settled" if states <= {"sent", "acknowledged"}
+                      else "held" if states <= {"sent", "held", "acknowledged"} else "failed")
             conn.execute("UPDATE jobs SET last_delivery_status=? WHERE id=?", (status, job_id))
 
     async def flush_one(self, item):

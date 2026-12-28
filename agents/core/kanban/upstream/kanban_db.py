@@ -3379,7 +3379,7 @@ def request_review(
 
     Implementer and reviewer are recorded on the event so requested changes
     route back to the right profile; ``reviewer`` reassigns the task, and on
-    re-review defaults to the latest ``changes_requested`` provenance. A live
+    re-review defaults to the last one (:func:`_prior_reviewer`). A live
     claim is only cleared with proof of ownership (``expected_run_id``) or
     ``force=True``. Returns ``bool``, or ``(ok, reason)`` with ``with_reason``.
 
@@ -3505,9 +3505,16 @@ def request_review(
 
 
 def _prior_reviewer(conn: sqlite3.Connection, task_id: str):
-    """Reviewer recorded by the latest ``changes_requested`` run's event.
-    ``None`` = first review (no such run); ``False`` = a run exists but its
+    """The reviewer of a card that nobody names one for: the one its last hand-in named, and after
+    requested changes the one recorded by that run's event.
+    ``None`` = first review or nobody was named; ``False`` = a run exists but its
     provenance is missing/malformed."""
+    last = conn.execute(
+        "SELECT kind, payload FROM task_events WHERE task_id = ? AND kind IN ('changes_requested', 'review_requested') "
+        "ORDER BY id DESC LIMIT 1", (task_id,),
+    ).fetchone()
+    if last is not None and last["kind"] == "review_requested":     # reopened, or done and taken up again
+        return _nonblank_str(_json_dict(last["payload"]).get("reviewer"))
     changes_run = conn.execute(
         "SELECT id FROM task_runs "
         "WHERE task_id = ? AND outcome = 'changes_requested' "

@@ -117,8 +117,9 @@ function ReviewSection({ detail, reviewers, busy, onStep }: {
   const step = (action: ReviewStep['action'], more: Partial<ReviewStep> = {}) => void onStep({
     action, ...(handedIn && action !== 'request_review' ? { reviewed_event: handedIn.id } : {}), ...more,
   }).then(ok => { if (ok) setText(''); });
+  const before = typeof said.reviewer === 'string' ? said.reviewer : '';     // who gets it when nobody is chosen here
   const chooseReviewer = <label>{k.ui.reviewReviewer}<select value={reviewer} disabled={busy} onChange={e => setReviewer(e.target.value)}>
-    <option value="">{k.ui.reviewNobody}</option>{reviewers.map(name => <option key={name} value={name}>{name}</option>)}
+    <option value="">{before || k.ui.reviewNobody}</option>{reviewers.filter(name => name !== before).map(name => <option key={name} value={name}>{name}</option>)}
   </select></label>;
   const written = text.trim();
   if (task.status === 'review') return <Section title={k.ui.reviewSection}>

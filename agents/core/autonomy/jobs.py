@@ -324,11 +324,15 @@ def _owner_cron():
 
         every_hour = False
 
-        def __init__(self, *, timezone, **fields):
+        def __init__(self, *, timezone, jitter=None, **fields):
             super().__init__(timezone=timezone, **fields)
             self.wall = CronTrigger(timezone=UTC, **fields)      # the same schedule on a clock nobody changes
+            self.spread = jitter                                 # added to the time that was found, not while looking
 
         def get_next_fire_time(self, previous_fire_time, now):
+            return self._apply_jitter(self._due(previous_fire_time, now), self.spread, now)
+
+        def _due(self, previous_fire_time, now):
             start = now.astimezone(UTC)
             if previous_fire_time:
                 start = min(start, previous_fire_time.astimezone(UTC) + timedelta(microseconds=1))
@@ -369,6 +373,14 @@ def schedule_trigger(cron: str, timezone):
     kwargs = cron_kwargs(cron)
     trigger = _owner_cron()(**kwargs, timezone=timezone)
     trigger.every_hour = _field_values(kwargs["hour"], 0, 23) == 24
+    return trigger
+
+
+def hub_cron_trigger(timezone, **fields):
+    """The cron of one of the hub's own timers, from APScheduler's fields: it keeps to the clock in the
+    nights that clock is changed, as the owner's jobs do."""
+    trigger = _owner_cron()(timezone=timezone, **fields)
+    trigger.every_hour = _field_values(str(fields.get("hour", "*")), 0, 23) == 24
     return trigger
 
 

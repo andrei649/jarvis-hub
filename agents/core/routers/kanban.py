@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import sqlite3
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket
@@ -28,6 +30,7 @@ from ._deps import admin_guard, issue_owner_ticket, owner_web_principal, refuse_
 
 router = APIRouter(tags=["kanban"])
 SOCKET, PROTOCOL = "kanban", "nerva-kanban"
+logger = logging.getLogger("jarvis.kanban")
 
 
 def _enabled():
@@ -182,7 +185,11 @@ async def events(ws: WebSocket):
                                        or len(raw_cursor) > 19 or int(raw_cursor) > 2**63 - 1):
             raise HTTPException(400, "invalid event cursor")
         home = data_path("kanban")
-        with kanban_scope(KanbanContext(home, "owner", board=selected_board(home), can_mutate=False)):
+        board = selected_board(home)
+        with kanban_scope(KanbanContext(home, "owner", board=board, can_mutate=False)):
+            if not dashboard_api.has_database(ws.query_params.get("board")):       # nothing was put on it yet
+                with kanban_scope(KanbanContext(home, "owner", board=board, can_mutate=True)):
+                    await asyncio.to_thread(dashboard_api.make_database, ws.query_params.get("board"))
             # Pass the raw board to the strict validator, not the donor's lenient helper.
             tail = dashboard_api._EventTail(ws.query_params.get("board"))
             cursor = int(raw_cursor) if raw_cursor is not None else await tail.latest()
@@ -203,6 +210,10 @@ async def events(ws: WebSocket):
     except (HTTPException, ValueError, PermissionError, UnicodeError):
         await ws.close(code=1008)
         return   # leave explicitly: nothing past a refused guard runs (H511)
+    except sqlite3.Error as exc:
+        logger.warning("the board's events cannot be read: %s", type(exc).__name__)
+        await ws.close(code=1011)
+        return
     except WebSocketDisconnect:
         pass
     finally:

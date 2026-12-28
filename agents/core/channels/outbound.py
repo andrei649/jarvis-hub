@@ -67,6 +67,8 @@ MAX_COMPOSED_CHARS = 100_000
 
 #: Where the brief and the retro go (``autonomy.brief_channels``).
 BRIEF_SETTING = "autonomy.brief_channels"
+#: Where what a heartbeat found goes; as shipped to no place.
+HEARTBEAT_SETTING = "autonomy.heartbeat_channels"
 MAX_PLACES = 8
 
 #: A subject is a line, not a paragraph.
@@ -103,13 +105,13 @@ def _owner_chat_id(orch: Any, *, configured_owner: Any = _UNSET_OWNER_CHAT) -> s
     return str(get_setting(OWNER_CHAT_SETTING, "") or "").strip()
 
 
-def places_problem(value: Any) -> str | None:
+def places_problem(value: Any, name: str = "brief_channels") -> str | None:
     """Why *value* is not a list of places a brief can go to, or None. A name nobody declared
-    yet is accepted; the send says that it does not exist."""
+    yet is accepted; the send says that it does not exist. *name* is the setting that is told of."""
     good = isinstance(value, list) and len(value) <= MAX_PLACES and len(set(map(str, value))) == len(value) and all(
         isinstance(place, str) and (place in DIRECT_SEND_CHANNELS or (
             place.startswith("#") and _NAME.fullmatch(place[1:]) is not None)) for place in value)
-    return None if good else (f"brief_channels: expected up to {MAX_PLACES} different places, each one of "
+    return None if good else (f"{name}: expected up to {MAX_PLACES} different places, each one of "
                               f"{', '.join(DIRECT_SEND_CHANNELS)} or a chat you named, such as #family")
 
 
@@ -498,7 +500,7 @@ async def _send_files(orch: Any, manager: Any, record: dict[str, Any], body: str
 
 
 __all__ = [
-    "BRIEF_SETTING", "DIRECT_SEND_CHANNELS", "KEY_RULE", "KEY_WORDS_ONLY", "MAX_SUBJECT_CHARS", "MAX_TEXT_CHARS", "OWNER_CHAT_SETTING",
+    "BRIEF_SETTING", "HEARTBEAT_SETTING", "DIRECT_SEND_CHANNELS", "KEY_RULE", "KEY_WORDS_ONLY", "MAX_SUBJECT_CHARS", "MAX_TEXT_CHARS", "OWNER_CHAT_SETTING",
     "Target", "carried_length", "configured_names", "configured_targets", "ending", "places_problem", "resolve_destination",
     "resolve_target", "send_to_places", "send_to_target", "subject_problem", "valid_key",
 ]

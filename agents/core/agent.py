@@ -6,6 +6,7 @@ heartbeat, checkpointing, skill generation, and promotion/demotion tracking.
 import inspect
 import logging
 import os
+import re
 import time
 import unicodedata
 from functools import lru_cache
@@ -592,6 +593,16 @@ def read_identity(path=None) -> dict:
         _IDENTITY_CACHE.clear()
         _IDENTITY_CACHE[key] = dict(out)
     return out
+
+
+class HeartbeatMiss(str):
+    """What a heartbeat's check says when it did not run or had no answer: a reason, not a finding."""
+
+
+class HeartbeatRound(str):
+    """One line about a heartbeat, for the log's reader and the page; ``found`` is what its checks answered."""
+
+    found = ""
 
 
 class Agent:
@@ -1952,75 +1963,85 @@ class Agent:
         if not checklist:
             return None
 
-        results, logged = [], []
+        lines, logged, found, answered = [], [], [], set()
         for item in checklist:
+            check = self._heartbeat_check(str(item), orchestrator)
             try:
-                result = await self._execute_heartbeat_item(item, orchestrator)
-                results.append(f"[OK] {item}: {result}")
+                if check in answered:                          # two items of one round, one look
+                    state, said = "OK", "answered with an item above it"
+                else:
+                    said = await self._execute_heartbeat_item(str(item), orchestrator)
+                    state = "SKIP" if isinstance(said, HeartbeatMiss) else "OK"
+                    if state == "OK":
+                        found.append(f"{item}\n{said}")
+                        answered.add(check)
             except Exception as e:
-                results.append(f"[FAIL] {item}: {e}")
-            logged.append(f"[OK] {item}: not logged, it can hold private data"
-                          if self._optional_check(item) and results[-1].startswith("[OK]") else results[-1])
+                state, said = "FAIL", str(e)
+            lines.append(f"[{state}] {item}: {said}")
+            # What a check read can be the owner's mail, calendar, health or the ports of this machine.
+            logged.append(f"[OK] {item}: not logged, it can hold private data" if state == "OK" else lines[-1])
 
-        summary = f"{self.name} heartbeat: " + "; ".join(results)
         logger.info("%s heartbeat: %s", self.name, "; ".join(logged))
+        summary = HeartbeatRound(f"{self.name} heartbeat: " + "; ".join(lines))
+        summary.found = f"{self.name}:\n\n" + "\n\n".join(found) if found else ""
         return summary
 
-    #: The checks an optional skill answers, by the words of the item: the skill's folder, the
-    #: command to run, and whether it asks a service outside this computer and the home network.
-    _OPTIONAL_CHECKS = (
+    #: The skill that answers an item, by the words of the item: the skill's folder, the command
+    #: to run, and whether it asks a service outside this computer and the home network.
+    _CHECKS = (
         (("calendar", "agenda"), "calendar", "today", True),
-        (("health",), "health", "summary", False),
         (("email", "inbox", "triage"), "email_triage", "triage", True),
+        (("system",), "system_monitor", "status", False),
+        (("security",), "security_monitor", "security_status", False),
+        (("health",), "health", "summary", False),
     )
     #: With one of these, "health" is not the owner's: "Check vector store and database health".
-    _NOT_THE_BODY = ("database", "store", "pipeline", "system", "service", "server", "disk", "network")
+    _NOT_THE_BODY = ("database", "store", "pipeline", "service", "server", "disk", "network")
+    #: "Score morning readiness for the daily brief" is something for the brief, not the brief.
+    _FOR_THE_BRIEF = re.compile(r"\bfor the (?:\w+ )?brief")
+    #: The owner's yes to the checks that ask the weather service and the news sites.
+    HEARTBEAT_ONLINE = "autonomy.heartbeat_weather_news"
 
-    @classmethod
-    def _optional_check(cls, item: str) -> Optional[tuple[str, str, bool]]:
+    def _heartbeat_check(self, item: str, orchestrator=None) -> Optional[tuple[str, str, bool]]:
+        """``(skill's folder, command, whether it leaves the house)`` for an item, or None."""
         words = item.lower()
-        if any(word in words for word in ("brief", "morning", "weather", "news")):
-            return None                 # the shipped brief and weather skills answer these
-        return next((check[1:] for check in cls._OPTIONAL_CHECKS if any(word in words for word in check[0])), None)
+        if "brief" in words and not self._FOR_THE_BRIEF.search(words) or re.search(r"\bnews\b", words):
+            return "brief", "brief", True
+        if "weather" in words:
+            skill = self._skill_in(getattr(orchestrator, "skills", None), "weather")
+            # The shipped weather skill is a page for the model, without code; the brief asks the same service.
+            silent = skill is None or (getattr(skill, "commands", None) == {} and getattr(skill, "module", None) is None)
+            return ("brief", "brief", True) if silent else ("weather", "weather", True)
+        return next((check[1:] for check in self._CHECKS if any(word in words for word in check[0])), None)
 
     async def _execute_heartbeat_item(self, item: str, orchestrator=None) -> str:
-        """Execute a single heartbeat checklist item, routing to the right skill."""
-        item_lower = item.lower()
+        """Run the skill that answers one checklist item, or say in a :class:`HeartbeatMiss` why none did."""
+        # Read at each run, as in _strict_local_contributors.
+        from .llm.hybrid_router import LOCAL_ONLY_AGENTS
 
-        if "brief" in item_lower or "morning" in item_lower:
-            return await self._run_skill(orchestrator, "brief", "")
-
-        if "weather" in item_lower:
-            return await self._run_skill(orchestrator, "weather", "")
-
-        if "news" in item_lower:
-            return await self._run_skill(orchestrator, "brief", "")
-
-        check = self._optional_check(item)
-        if check:
-            # Read at each run, as in _strict_local_contributors.
-            from .llm.hybrid_router import LOCAL_ONLY_AGENTS
-
-            skill_name, command, leaves = check
-            if skill_name == "health" and any(word in item_lower for word in self._NOT_THE_BODY):
-                return "not run: the health skill reads the owner's own measurements, and this is about something else"
-            if leaves and self.id in LOCAL_ONLY_AGENTS:
-                return (f"not run: {self.name} works only on this computer and this check asks Google; "
-                        "put it on another agent's list")
-            return await self._run_skill(orchestrator, skill_name, command=command)
-
-        if "system" in item_lower or "status" in item_lower:
-            return await self._run_skill(orchestrator, "system_status", "")
-
-        if "security" in item_lower or "scan" in item_lower:
-            return await self._run_skill(orchestrator, "security_scan", "")
-
-        return f"checklist item executed: {item}"
+        check = self._heartbeat_check(item, orchestrator)
+        if check is None:
+            return HeartbeatMiss("not run: Nerva has no check for this yet")
+        skill_name, command, leaves = check
+        if skill_name == "health" and any(word in item.lower() for word in self._NOT_THE_BODY):
+            return HeartbeatMiss(
+                "not run: the health skill reads the owner's own measurements, and this is about something else")
+        if leaves and self.id in LOCAL_ONLY_AGENTS:
+            return HeartbeatMiss(f"not run: {self.name} works only on this computer and this check asks a service "
+                                 "outside it; put it on another agent's list")
+        if skill_name in ("brief", "weather") and orchestrator is not None:
+            allowed = getattr(orchestrator, "get_setting", None)
+            if not callable(allowed) or allowed(self.HEARTBEAT_ONLINE, False) is not True:
+                return HeartbeatMiss(f"not run: it asks wttr.in and a news site, which see your address on the "
+                                     f"internet; {self.HEARTBEAT_ONLINE} allows it")
+        return await self._run_skill(orchestrator, skill_name, command=command)
 
     @staticmethod
-    def _optional_skill(skills, folder: str):
-        """An installed optional skill by its folder: the registry holds it under the title of
-        its SKILL.md ("Email Triage"), which the owner's copy may word differently."""
+    def _skill_in(skills, folder: str):
+        """A loaded skill by its folder: the registry holds it under the title of its SKILL.md
+        ("Email Triage"), which the owner's copy may word differently."""
+        if skills is None:
+            return None
         found = skills.get_skill(folder)
         registered = getattr(skills, "skills", None)
         if found or not isinstance(registered, dict):
@@ -2028,23 +2049,26 @@ class Agent:
         return next((skill for skill in registered.values() if Path(skill.path).name == folder), None)
 
     async def _run_skill(self, orchestrator, skill_name: str, args: str = "", *, command: str = "") -> str:
-        """Execute a skill via the orchestrator's skill loader: the *command* of an optional
-        skill, or the one a shipped skill names after itself."""
+        """Execute the *command* of a skill (by default the one it names after itself) through the
+        orchestrator's skill loader. What is no answer comes back as a :class:`HeartbeatMiss`."""
         if not orchestrator:
-            return f"skill {skill_name} not available (no orchestrator)"
+            return HeartbeatMiss(f"skill {skill_name} not available (no orchestrator)")
 
         try:
-            skill = (self._optional_skill(orchestrator.skills, skill_name) if command
-                     else orchestrator.skills.get_skill(skill_name))
+            skill = self._skill_in(orchestrator.skills, skill_name)
             if skill:
                 from .skills import switches
 
                 asker = switches.bind_turn_agent(self.id)      # H204: the skill may be off for this agent
                 try:
-                    return await skill.execute(command or skill_name, args, {})
+                    said = await skill.execute(command or skill_name, args, {})
                 finally:
                     switches.reset_turn_agent(asker)
-            return f"skill {skill_name} not found"
+                # A skill that is off, waits for its setup or broke says so in brackets.
+                if not said or str(said).startswith("[skill:"):
+                    return HeartbeatMiss(said or f"skill {skill_name} had no answer")
+                return said
+            return HeartbeatMiss(f"skill {skill_name} not found")
         except Exception as e:
             logger.error(f"Heartbeat skill {skill_name} failed: {e}")
-            return f"skill {skill_name} error: {e}"
+            return HeartbeatMiss(f"skill {skill_name} error: {e}")

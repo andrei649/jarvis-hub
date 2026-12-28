@@ -74,10 +74,11 @@ it('pauses a board from its menu, says so on the page, and resumes it', async ()
 });
 
 it('offers what the board list says about a paused board until the board itself has loaded', () => {
-  const boards = [{ slug: 'alpha', dispatch_paused: true }, { slug: 'broken', dispatch_paused: null }];
+  const boards = [{ slug: 'alpha', total: 3, dispatch_paused: true }, { slug: 'broken', total: null, dispatch_paused: null }];
   const switcher = (current: string, paused?: boolean) =>
     <BoardSwitcher boards={boards} current={current} projects={[]} paused={paused} onSwitch={vi.fn()} onRefresh={async () => {}} onError={vi.fn()} />;
   const { rerender } = render(switcher('alpha'));
+  expect([...(screen.getByLabelText('Board') as HTMLSelectElement).options].map(o => o.textContent)).toEqual(['alpha · 3', 'broken · cannot be read']);
   fireEvent.click(screen.getByRole('button', { name: 'More board actions' }));
   expect(screen.getByRole('button', { name: 'Resume dispatch' })).toBeTruthy();
   rerender(switcher('alpha', false));                              // the board is read more often than the list

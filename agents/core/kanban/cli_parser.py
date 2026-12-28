@@ -355,7 +355,7 @@ _SPECS = [
     _cmd("request-review", [
         _TASK_ID,
         _arg("--summary", help="What was implemented and how it was verified — shown to the reviewer."),
-        _arg("--reviewer", help="Optional reviewer profile; reassigns the task before review dispatch."),
+        _arg("--reviewer", help="Who reviews it; the task is reassigned to them. Without it, the reviewer it had before."),
         _arg("--metadata", help="JSON object with structured reviewer handoff facts."),
         _arg("--force", action="store_true",
              help="Move the task to review although a worker is on it: its run is ended and its turn stopped. "

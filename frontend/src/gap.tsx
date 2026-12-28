@@ -2972,7 +2972,11 @@ function HeartbeatPanel() {
   const { d, e, loading, reload } = useApi('/heartbeat/status');
   const hbs = arr(d, 'heartbeats', 'agents') || Object.entries(d || {}).map(([k, v]) => ({ agent_id: k, ...(typeof v === 'object' ? v : { status: v }) }));
   const list = Array.isArray(hbs) ? hbs : [];
-  const hb = (id, op) => act('/heartbeat/' + encodeURIComponent(id) + '/' + op, {}, reload);
+  const [said, setSaid] = useState<{ id: string; text: string } | null>(null);
+  const hb = (id, op) => act('/heartbeat/' + encodeURIComponent(id) + '/' + op, {}, (r) => {
+    if (op === 'run') setSaid({ id, text: r?.result || (r?.status === 'executed' ? 'It has nothing to check, or it is turned off.' : r?.status === 'skipped' ? 'Not run: Nerva is stopped or paused.' : 'It did not finish. The log says why.') });
+    reload();
+  });
   return <Card title="HEARTBEATS" live={asLive(d)} sub={list.length} onReload={reload}>
     <State e={e} loading={loading} n={list.length} />
     {list.slice(0, 12).map((h, i) => { const id = h.agent_id || h.agent || h.id; const on = h.running ?? h.active ?? (h.status === 'running' || h.status === 'started'); return <Row key={i}>
@@ -2984,6 +2988,7 @@ function HeartbeatPanel() {
         {on ? <button className="tool-btn" title="stop schedule" onClick={() => hb(id, 'stop')}>⏹</button>
           : <button className="tool-btn" title="start schedule" onClick={() => hb(id, 'start')}>⏵</button>}
       </span></Row>; })}
+    {said && <div role="status" style={{ ...noteS, color: 'var(--ink-2)', marginTop: 6, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{said.id}: {said.text}</div>}
   </Card>;
 }
 /** What became of a transcript's action items: how many wait for the owner, and why the others do not. */

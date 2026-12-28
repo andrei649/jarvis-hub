@@ -354,6 +354,7 @@ type KanbanMessages = {
     wakeDateNote: string
     pauseDispatch: string
     resumeDispatch: string
+    boardUnreadable: string
     boardPaused: string
     reassign: string
     reviewSection: string
@@ -758,6 +759,7 @@ export const en: KanbanMessages = {
     wakeDateNote: 'On your clock. On that date the card is ready again, or waits for the cards it depends on. It still starts only after you approve it.',
     pauseDispatch: 'Pause dispatch',
     resumeDispatch: 'Resume dispatch',
+    boardUnreadable: 'cannot be read',
     boardPaused: 'Dispatch on this board is paused. Nothing on it is proposed or started, not even a card you approved. Resume it from the board actions.',
     reassign: 'Reassign',
     reviewSection: 'Review',
@@ -1162,6 +1164,7 @@ export const ro: KanbanMessages = {
     wakeDateNote: 'După ceasul tău. La acea dată cardul este din nou gata sau așteaptă cardurile de care depinde. Pornește tot numai după ce îl aprobi.',
     pauseDispatch: 'Oprește temporar pornirea lucrului',
     resumeDispatch: 'Reia pornirea lucrului',
+    boardUnreadable: 'nu poate fi citită',
     boardPaused: 'Pornirea lucrului pe acest panou este oprită temporar. Nimic nu se propune și nu pornește, nici un card aprobat de tine. O reiei din acțiunile panoului.',
     reassign: 'Realocă',
     reviewSection: 'Revizie',
@@ -1565,6 +1568,7 @@ const ja: KanbanMessages = {
     wakeDateNote: 'あなたの時計の時刻です。その日時にカードは準備完了に戻るか、依存するカードを待ちます。開始には引き続きあなたの承認が必要です。',
     pauseDispatch: 'ディスパッチを一時停止',
     resumeDispatch: 'ディスパッチを再開',
+    boardUnreadable: '読み取れません',
     boardPaused: 'このボードのディスパッチは一時停止中です。承認済みのカードも含め、何も提案・開始されません。ボードの操作から再開できます。',
     reassign: '再割り当て',
     reviewSection: 'レビュー',
@@ -1965,6 +1969,7 @@ const zh: KanbanMessages = {
     wakeDateNote: '按你的时钟。到时卡片会重新就绪，或等待它依赖的卡片。仍需你批准后才会开始。',
     pauseDispatch: '暂停调度',
     resumeDispatch: '恢复调度',
+    boardUnreadable: '无法读取',
     boardPaused: '此面板的调度已暂停。不会提议或启动任何内容，包括你已批准的卡片。可在面板操作中恢复。',
     reassign: '重新分配',
     reviewSection: '审核',
@@ -2365,6 +2370,7 @@ const zhHant: KanbanMessages = {
     wakeDateNote: '依你的時鐘。到時卡片會重新就緒，或等待它相依的卡片。仍需你核准後才會開始。',
     pauseDispatch: '暫停調度',
     resumeDispatch: '恢復調度',
+    boardUnreadable: '無法讀取',
     boardPaused: '此面板的調度已暫停。不會提議或啟動任何內容，包括你已核准的卡片。可在面板操作中恢復。',
     reassign: '重新指派',
     reviewSection: '審核',

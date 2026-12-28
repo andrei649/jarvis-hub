@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- **An agent's heartbeat runs the checks that Nerva has, and you can read what they said.** The checks about the weather, the news, this computer and its security named skills that do not exist. **▶ now** on Work → Heartbeats shows each answer, and a check that Nerva does not have says "not run" instead of "executed". The weather and the news stay off until you turn on `autonomy.heartbeat_weather_news`, and what a round found is sent to you only when you name a place in `autonomy.heartbeat_channels`.
+- The board page lists your boards also when one of them is a link to another place, or when the folder of one is gone.
+- A card that you reopen goes back to the reviewer it had, unless you choose another one. The card shows who that is.
+- The board page follows live changes on a new Nerva from the start, before the first card.
+- On the night after the clock goes forward, the daily spending limit starts again and a heartbeat set for just after midnight runs. When the clock goes back, the nightly backup runs once, not twice.
+- A job whose messages you have all sent again or closed is no longer reported as a failed delivery.
+- A command that downloads something and runs it is named as such in more spellings (`curl … |& sh`, `… | env A=1 bash`, `source <(curl …)`, `eval "$(curl …)"`), and also when the download, `chmod +x` and the run stand on lines of their own.
 - A command written under a photo, a video or a voice note on Telegram, such as `/status`, runs at once. Before, the file was downloaded and described first, and the description went into the command.
 - When a file named in a reply is not sent on Telegram, the thread on the Comms page says why, as the chat does. Before, it named every file as one to attach, sent or not.
 - You can delete a room, or the copy this hub keeps of another hub's room, on the Rooms page and with `nerva rooms delete`. A copy that no longer matches its room has the button beside it.

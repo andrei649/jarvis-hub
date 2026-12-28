@@ -19,6 +19,7 @@ def make_agent(agent_id="test_agent", heartbeat=True):
 
 def make_orchestrator_with_skills(skills_map=None):
     orch = MagicMock()
+    orch.get_setting = lambda key, default=None: key == "autonomy.heartbeat_weather_news"
     loader = MagicMock(spec=SkillLoader)
     if skills_map:
         def get_skill(name):
@@ -147,23 +148,21 @@ class TestExecuteHeartbeatItem:
     async def test_system_status_routing_graceful(self):
         agent, orch = self._make_agent_with_orch({})
         result = await agent._execute_heartbeat_item("Perform system status check", orch)
-        assert "system_status" in result.lower()
+        assert result == "skill system_monitor not found"
 
     async def test_security_routing_graceful(self):
         agent, orch = self._make_agent_with_orch({})
         result = await agent._execute_heartbeat_item("Run security scan", orch)
-        assert "security_scan" in result.lower()
+        assert result == "skill security_monitor not found"
 
-    async def test_unknown_item_defaults(self):
+    async def test_an_item_without_a_check_is_not_called_done(self):
         agent, orch = self._make_agent_with_orch({})
         result = await agent._execute_heartbeat_item("Do something random", orch)
-        assert "checklist item executed" in result
-        assert "Do something random" in result
+        assert result.startswith("not run")
 
     async def test_no_orchestrator(self):
         agent = make_agent("test")
         result = await agent._execute_heartbeat_item("Fetch weather", None)
-        assert "weather" in result.lower()
         assert "not available" in result.lower()
 
     async def test_skill_exception_graceful(self):

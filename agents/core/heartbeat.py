@@ -49,6 +49,16 @@ try:
 
         def wakeup(self):
             outside_any_turn().run(super().wakeup)
+
+        def add_job(self, func, trigger=None, *rest, **options):
+            """A timer armed by the word "cron" gets the owner's cron: APScheduler's own leaves out
+            the first hour of the day after the clock jumps, and runs a time that comes twice twice."""
+            if trigger == "cron":
+                from .autonomy.jobs import hub_cron_trigger
+
+                fields = {name: options.pop(name) for name in _CRON_FIELDS if name in options}
+                trigger = hub_cron_trigger(options.pop("timezone", None) or self.timezone, **fields)
+            return super().add_job(func, trigger, *rest, **options)
 except ImportError:
     AsyncIOScheduler = None
 
@@ -60,6 +70,9 @@ except ImportError:
 logger = logging.getLogger("jarvis.heartbeat")
 
 MIN_HEARTBEAT_INTERVAL = 3600
+#: What APScheduler's cron takes; the rest of ``add_job`` is about the job.
+_CRON_FIELDS = ("year", "month", "day", "week", "day_of_week", "hour", "minute", "second", "start_date", "end_date",
+                "jitter")
 JITTER_MIN = 15
 JITTER_MAX = 30
 
@@ -561,10 +574,39 @@ class HeartbeatScheduler:
             logger.warning("session loop scan failed", exc_info=True)
 
     async def _run_heartbeat(self, agent_id: str, orchestrator):
-        """Execute a single agent's heartbeat."""
+        """A round that is due: run it and send what it found to the places the owner chose."""
+        status, result = await self._round(agent_id, orchestrator)
+        if status == "executed" and await self._deliver(agent_id, orchestrator, result):
+            status = "failed"
+        return None if status == "executed" else {"_scheduler_status": status}
+
+    async def _deliver(self, agent_id: str, orchestrator, result) -> bool:
+        """Send what a round found to ``autonomy.heartbeat_channels``, which names no place as shipped.
+        Its file must say ``silent_by_default: false``, and what an agent found that works only on this
+        computer stays here. True when a place did not get it."""
+        from .channels.outbound import HEARTBEAT_SETTING, send_to_places
+        from .llm.hybrid_router import LOCAL_ONLY_AGENTS
+
+        found = getattr(result, "found", "")
+        if not found or agent_id in LOCAL_ONLY_AGENTS:
+            return False
+        places = orchestrator.get_setting(HEARTBEAT_SETTING, None)
+        silent = self._heartbeat_configs.get(agent_id, {}).get("silent_by_default") is not False
+        if silent or not isinstance(places, list) or not places:
+            return False
+        try:
+            problems = await send_to_places(orchestrator, places, found, source=f"heartbeat:{agent_id}")
+        except Exception as exc:
+            problems = [type(exc).__name__]
+        if problems:
+            logger.warning("Heartbeat %s: not sent everywhere: %s", agent_id, "; ".join(problems))
+        return bool(problems)
+
+    async def _round(self, agent_id: str, orchestrator) -> tuple[str, str]:
+        """Execute a single agent's heartbeat: ``("executed" | "skipped" | "failed", what it says)``."""
         from agents.core import estop
         if estop.check_paused(f"heartbeat:{agent_id}", logger):
-            return {"_scheduler_status": "skipped"}
+            return "skipped", ""
         try:
             result = await orchestrator.run_heartbeat(agent_id)
             if result:
@@ -572,7 +614,8 @@ class HeartbeatScheduler:
                 logger.info("Heartbeat %s: finished (%d characters)", agent_id, len(result))
         except Exception as e:
             logger.error(f"Heartbeat failed for {agent_id}: {e}")
-            return {"_scheduler_status": "failed"}
+            return "failed", ""
+        return "executed", result or ""
 
     def stop(self):
         if self.scheduler:
@@ -672,6 +715,5 @@ class HeartbeatScheduler:
             return False
 
     async def run_now(self, agent_id: str, orchestrator):
-        """Run a heartbeat immediately."""
-        await self._run_heartbeat(agent_id, orchestrator)
-        return True
+        """Run a heartbeat immediately: ``(status, what it says)``. The answer goes to who asked, nowhere else."""
+        return await self._round(agent_id, orchestrator)
