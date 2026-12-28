@@ -6,6 +6,7 @@ not yet active — core Python modules are still WIP") while the repo's real
 installer sits at the root. Nothing imported or invoked it. It is deleted; these
 guards keep it — and anything like it — from coming back.
 """
+import re
 import subprocess
 from pathlib import Path
 
@@ -39,3 +40,12 @@ def test_no_shipped_shell_script_advertises_itself_as_inactive():
     assert offenders == [], (
         f"shipped shell scripts announce themselves as non-functional: {offenders}"
     )
+
+
+def test_no_shell_script_glues_a_variable_to_a_letter_that_is_not_ascii():
+    """The bash of macOS (3.2) reads the bytes of "…" or "ă" as part of the name, and stops on an unbound variable."""
+    root = Path(__file__).resolve().parent.parent
+    glued = re.compile(rb"\$[A-Za-z_][A-Za-z0-9_]*[\x80-\xff]")
+    found = [f"{path.relative_to(root)}:{number}" for path in (*root.glob("*.sh"), *(root / "scripts").rglob("*.sh"))
+             for number, line in enumerate(path.read_bytes().splitlines(), 1) if glued.search(line)]
+    assert found == []

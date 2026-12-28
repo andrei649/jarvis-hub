@@ -55,10 +55,10 @@ if [ -z "$checkout" ]; then
     exit 1
   fi
   if [ -d "$NERVA_DIR/.git" ]; then
-    echo "[0/3] Updating the checkout in $NERVA_DIR…"
+    echo "[0/3] Updating the checkout in ${NERVA_DIR}…"
     git -C "$NERVA_DIR" pull --ff-only
   else
-    echo "[0/3] Cloning into $NERVA_DIR…"
+    echo "[0/3] Cloning into ${NERVA_DIR}…"
     git clone --depth 1 "$REPO_URL" "$NERVA_DIR"
   fi
   checkout="$NERVA_DIR"
