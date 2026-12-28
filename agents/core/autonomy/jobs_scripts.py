@@ -324,11 +324,14 @@ class ScriptRuntime:
         self._cursor = 0
 
     def finish(self, row, *, error=None):
-        from .jobs import MAX_FAILURES
+        from .jobs import MAX_FAILURES, tell_run
         from .jobs_incidents import safe_diagnostic
         if error:
             error = safe_diagnostic(error, broker=getattr(self.runner._orch, 'secret_broker', None))
         changed = self.attempts.finish(row, error=error)
+        if changed:
+            run = self.run_result(row['job_id'], row['id'])
+            tell_run(run.job_id, run.id, run.status, run.started_at, run.finished_at)
         job = self.runner.store.get(row['job_id']) if changed else None
         if job is not None:
             if not job.runnable:

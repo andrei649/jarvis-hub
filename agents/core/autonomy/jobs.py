@@ -84,6 +84,19 @@ class _ReadinessChanged(Exception):
     """A concurrent edit invalidated a proposed automatic pause."""
 
 
+def tell_run(job_id: str, run_id: int, status: str, started_at: str, finished_at: str) -> None:
+    """H408: a run of a job ended: tell the hooks, the extensions and the outbound webhooks which one and
+    how, never what it asked for or answered. A time that is not written in the usual way is left out."""
+    from ..extensions.events import tell
+
+    try:
+        took = int((datetime.fromisoformat(finished_at) - datetime.fromisoformat(started_at)).total_seconds() * 1000)
+    except (TypeError, ValueError):
+        took = None
+    tell("job.completed", job_id=str(job_id), run_id=int(run_id), status=status,
+         duration_ms=None if took is None else max(0, took))
+
+
 class JobRunTimeout(TimeoutError):
     """A plain cron run outlived ``jobs.run_timeout_seconds``."""
 
@@ -1627,6 +1640,7 @@ class JobStore:
             except BaseException:
                 conn.rollback()
                 raise
+        tell_run(job_id, int(cursor.lastrowid), STATUS_FAILED, started_at, finished_at)
         return JobRun(int(cursor.lastrowid), job_id, started_at, finished_at,
                       STATUS_FAILED, safe_error, safe_error), failures
 
@@ -1715,6 +1729,7 @@ class JobStore:
             except BaseException:
                 conn.rollback()
                 raise
+        tell_run(job_id, run_id, status, row["started_at"], finished)
         return JobRun(run_id, job_id, row["started_at"], finished, status, summary,
                       summary if status == STATUS_FAILED else None), failures
 

@@ -103,6 +103,15 @@
       "command",
       "description"
     ],
+    "approval.waiting": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "task_id",
+      "kind",
+      "agent_id",
+      "risk_tier"
+    ],
     "command.completed": [
       "event",
       "event_id",
@@ -115,6 +124,24 @@
       "event_id",
       "occurred_at",
       "command"
+    ],
+    "context.compacted": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "session_id",
+      "kind",
+      "method",
+      "messages_left_out"
+    ],
+    "job.completed": [
+      "event",
+      "event_id",
+      "occurred_at",
+      "job_id",
+      "run_id",
+      "status",
+      "duration_ms"
     ],
     "message.received": [
       "event",

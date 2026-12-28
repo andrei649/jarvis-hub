@@ -45,7 +45,7 @@
    size and masked with the approval events' scanners first.
 
 **The wire protocol** follows Hermes's shell hooks so scripts move between the two:
-stdin carries ``hook_event_name`` (the Hermes name, e.g. ``pre_tool_call``), ``event`` (the
+stdin carries ``hook_event_name`` (the Hermes name, e.g. ``pre_tool_call``, or the Nerva one for an event Hermes lacks), ``event`` (the
 Nerva name), ``tool_name``, ``tool_input`` (``tool.before`` only), ``session_id``, ``cwd`` and
 ``extra``. ``verify.before_stop`` (:func:`before_stop`) is answered the same way and holds the
 model's answer instead of a call. For ``tool.before`` a hook blocks the call with exit code 2, or with
@@ -396,7 +396,7 @@ def build_stdin(row: dict, event: str, fields: dict) -> bytes:
     if (text := spec.get("text")) is not None:
         extra[text], extra[f"{text}_exact"] = shown_text(str(fields.get(text) or ""))
     body = {
-        "hook_event_name": spec["hermes"], "event": event,
+        "hook_event_name": spec["hermes"] or event, "event": event,
         "tool_name": fields.get("tool_name"),
         "tool_input": _masked_input(fields.get("tool_input")) if event == "tool.before" else None,
         "session_id": str(fields.get("session_id") or ""),

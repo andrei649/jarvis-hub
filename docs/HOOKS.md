@@ -2,8 +2,8 @@
 
 An owner hook is a program you name that Nerva runs when something happens: before or after
 a tool call, before a slash command runs or a messenger's message is taken, before an answer over changed code goes out, when a message arrives or a turn ends, when a session starts or ends, after a
-slash command, when a model is asked, answers or fails, when a sub-agent or a card of the board begins or ends, and when
-an approval is asked for or decided. It is how you make Nerva fit
+slash command, when a model is asked, answers or fails, when a sub-agent or a card of the board begins or ends, when a job ran,
+when older messages leave what the model reads, and when an approval is asked for or decided. It is how you make Nerva fit
 your machine without writing a plugin: log every command the agent runs, ping your phone
 when a turn fails, or refuse a tool call your own script does not like.
 
@@ -90,6 +90,9 @@ Each event is of one of two kinds, and there is no third:
 | `session.ended` | `on_session_end` | watches | nothing |
 | `session.reset` | `on_session_reset` | watches | `previous_session_id`: a chat moved from that conversation to this one |
 | `command.completed` | `pre_command` | watches | `command`, `status` (a command that changes the conversation, such as `/new`, is told by the `session` events) |
+| `approval.waiting` | none | watches | `task_id`, `kind`, `agent_id`, `risk_tier`: a request began to wait in the decision inbox (never what it asks for) |
+| `job.completed` | none | watches | `job_id`, `run_id`, `status` (`ok`, `failed`, `unknown`), `duration_ms` in whole seconds (never what the job wrote) |
+| `context.compacted` | none | watches | `kind` (`turn`, `command`, `rolling`), `method`, `messages_left_out` (plus top-level `session_id`; never the summary) |
 | `reaction.changed` | `gateway_platform_event` | watches | `channel`, `chat_kind`, `chat_ref`, `message_ref`, `sender_ref`, `added`, `removed` (the emojis, with a space between them; never the message) |
 | `model.requested` | `pre_api_request` | watches | `request_id`, `turn_id`, `agent_id`, `provider`, `model` (never the prompt) |
 | `model.completed` | `post_api_request` | watches | the same: `request_id`, `turn_id`, `agent_id`, `provider`, `model`, and `http_status`, `duration_ms` (never the answer) |
@@ -106,7 +109,9 @@ Each event is of one of two kinds, and there is no third:
 model's request with its end. Each request has one end: `model.completed`, or `model.failed` with `timeout`,
 `connection`, `http_error` (see `http_status`), `stopped` (Nerva ended it: a Stop or a time limit) or `error`.
 Only a request for an answer that really leaves is told: not a list of models, an embedding or a request that your
-rules keep here. The two `approval` events come from the smart approval. The `task` events tell what the hub does with a
+rules keep here. `approval.requested` and `approval.decided` come from the smart approval; `approval.waiting` tells
+that a request waits for you, whoever may answer it first, and is the one to ping your phone with. There is no event
+for your answer. The `task` events tell what the hub does with a
 card, not a `nerva kanban` command that you run beside it.
 
 A reaction is told for Telegram only, and only when it came from a person Nerva answers, in a chat it listens to.
@@ -125,6 +130,9 @@ its run is killed and what waits for it is dropped.
 
 ### Where Hermes's 37 events are
 
+Three events have no name there: `approval.waiting`, `job.completed` and `context.compacted`. On stdin their
+`hook_event_name` is the Nerva name.
+
 | Hermes event | Here | What differs, or why there is none |
 |---|---|---|
 | `pre_tool_call` | `tool.before` | It may block a call; it cannot approve one or change its arguments |
@@ -141,7 +149,7 @@ its run is killed and what waits for it is dropped.
 | `on_session_reset` | `session.reset` | With both ids |
 | `pre_command` | `command.before` | It may stop a command, answer for it, or replace its words where they are only text; command.completed tells how it ended |
 | `pre_gateway_dispatch` | `message.before` | It may drop a message or replace its text; it cannot let anybody in: who may write to Nerva is decided by pairing and the channel's list |
-| `pre_approval_request` | `approval.requested` | It only watches; the smart approval's requests |
+| `pre_approval_request` | `approval.requested` | It only watches; the smart approval's requests. approval.waiting tells of every request that waits in the inbox |
 | `post_approval_response` | `approval.decided` | It only watches; the smart approval's decisions |
 | `subagent_start` | `subagent.started` | The ids, not the task |
 | `subagent_stop` | `subagent.stopped` | How it ended, not what it answered |

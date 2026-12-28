@@ -78,7 +78,7 @@ DECIDE, OBSERVE = "decide", "observe"
 #: stops it and gives the answer to show, ``REWRITE`` replaces the one text that the event is about.
 BLOCK, HANDLED, REWRITE = "block", "handled", "rewrite"
 
-#: The event catalogue. ``effect`` is the event's class. ``hermes`` names the Hermes event
+#: The event catalogue. ``effect`` is the event's class. ``hermes`` names the Hermes event (None: it has none)
 #: the same scripts subscribe to there (users copy hook scripts between agents; the whole
 #: map is ``hooks.upstream``). ``fields`` is exactly what the event carries in ``extra``
 #: (besides the top-level ``tool_name`` / ``tool_input`` / ``session_id``). A ``decide`` event
@@ -159,6 +159,24 @@ EVENTS: dict[str, dict[str, Any]] = {
         "effect": OBSERVE, "hermes": "post_approval_response", "matcher": None,
         "fields": ("request_id", "surface", "command", "description", "choice", "decided_by"),
         "doc": "That approval was decided.",
+    },
+    "approval.waiting": {
+        "effect": OBSERVE, "hermes": None, "matcher": None,
+        "fields": ("task_id", "kind", "agent_id", "risk_tier"),
+        "doc": "A request began to wait in the decision inbox: its number, what kind it is and who asked (never what "
+               "it asks for). Told also when it is one that the smart approval may answer first.",
+    },
+    "job.completed": {
+        "effect": OBSERVE, "hermes": None, "matcher": None,
+        "fields": ("job_id", "run_id", "status", "duration_ms"),
+        "doc": "A run of a job ended: ok, failed, or unknown when the hub stopped in the middle (never what it wrote). A "
+               "run that was skipped is not told.",
+    },
+    "context.compacted": {
+        "effect": OBSERVE, "hermes": None, "matcher": None,
+        "fields": ("session_id", "kind", "method", "messages_left_out"),
+        "doc": "Older messages of a conversation left what the model reads, in a turn or after /compress: how many, and "
+               "how their place was filled (never the summary).",
     },
     "session.reset": {
         "effect": OBSERVE, "hermes": "on_session_reset", "matcher": None,

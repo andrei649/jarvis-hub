@@ -128,6 +128,9 @@ _WORDS = {
     "task.claimed": "a card of the board is taken: its id, board and agent",
     "task.completed": "a card of the board is done: its id, board and agent",
     "task.blocked": "a card of the board is blocked: its id, board and agent",
+    "approval.waiting": "a request waits for you: its number, kind and agent",
+    "job.completed": "a run of a job ended: which job, status and time",
+    "context.compacted": "older messages left what the model reads: how many, and how",
     "reaction.changed": "somebody put an emoji on a message, or took one away: which ones",
 }
 

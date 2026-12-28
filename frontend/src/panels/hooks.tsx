@@ -27,7 +27,7 @@ type Hook = {
 };
 type Run = { at: number; hook: string; event: string; outcome: string; reason: string | null;
   blocked: boolean; fail_open: boolean; ignored: string | null; duration_ms: number; test: boolean };
-type EventSpec = { event: string; effect: 'decide' | 'observe'; blocking: boolean; hermes: string; matcher: boolean; doc: string;
+type EventSpec = { event: string; effect: 'decide' | 'observe'; blocking: boolean; hermes: string | null; matcher: boolean; doc: string;
   matches?: string | null; answers?: string[] };
 type Listing = { hooks: Hook[]; events: EventSpec[]; runs: Run[];
   status: { ready: boolean; blockers: string[]; max_timeout_s: number } };
@@ -151,7 +151,7 @@ export function HooksPanel() {
           {spec?.blocking && <label style={noteS}><input type="checkbox" checked={guard} onChange={(e) => setGuard(e.target.checked)} /> guard (block if it fails)</label>}
         </div>
         {spec && <div style={{ ...noteS, color: 'var(--ink-2)' }}>
-          {may(spec)}{spec.doc} (Hermes: {spec.hermes})
+          {may(spec)}{spec.doc}{spec.hermes ? ` (Hermes: ${spec.hermes})` : ''}
         </div>}
         <div style={{ display: 'flex', gap: 4 }}>
           <input aria-label="command" placeholder="/usr/bin/python3 /home/me/hooks/guard.py" value={command}

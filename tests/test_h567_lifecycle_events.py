@@ -73,6 +73,8 @@ def test_every_hermes_event_has_its_nerva_event_or_the_reason_there_is_none():
         assert event in store.EVENTS if event else len(note) > 20, name
     # The name that a ported script reads on stdin leads back to the same event.
     for event, spec in store.EVENTS.items():
+        if spec["hermes"] is None:
+            continue
         # command.completed keeps the name that its scripts read before command.before existed.
         assert UPSTREAM_EVENTS[spec["hermes"]][0] == ("command.before" if event == "command.completed" else event)
     page = (ROOT / "docs/HOOKS.md").read_text(encoding="utf-8")
@@ -171,7 +173,7 @@ def test_an_event_is_told_when_it_happens_with_its_fields_and_nothing_else(heard
     given = [payload for payload in by_extension if payload["event"] == named]
     assert given, "no extension was told"
     for body in by_hook[event]:
-        assert body["event"] == event and body["hook_event_name"] == store.EVENTS[event]["hermes"]
+        assert body["event"] == event and body["hook_event_name"] == (store.EVENTS[event]["hermes"] or event)
         assert set(body["extra"]) == set(store.EVENTS[event]["fields"]) - {"tool_name", "tool_input", "session_id"}
         assert body["tool_input"] is None
     for payload in given:
@@ -208,7 +210,8 @@ def test_a_request_that_fails_is_told_as_failed_and_never_as_completed(heard):
 
 def test_a_chat_that_moves_on_names_both_conversations(heard):
     by_hook, _ = heard
-    (moved,), (ended,), started = (by_hook[name] for name in ("session.reset", "session.ended", "session.started"))
+    # /new came before /compress, which moves a chat on as well.
+    (moved, *_), (ended, *_), started = (by_hook[name] for name in ("session.reset", "session.ended", "session.started"))
     assert moved["extra"]["previous_session_id"] == ended["session_id"] != moved["session_id"]
     assert moved["session_id"] in [body["session_id"] for body in started]
 

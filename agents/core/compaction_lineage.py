@@ -103,6 +103,15 @@ def _write(audit: Any, action: str, row: dict) -> bool:
     return audit.holds(kept, text)
 
 
+def _tell(row: dict) -> None:
+    """H408: the same event for the hooks, the extensions and the outbound webhooks: numbers and how it was
+    done, never a word of the conversation or of the summary."""
+    from .extensions.events import tell
+
+    tell("context.compacted", session_id=str(row.get("session") or ""), kind=str(row.get("kind") or ""),
+         method=str(row.get("method") or ""), messages_left_out=int(row.get("evicted_turns") or 0))
+
+
 def _record(audit: Any, receipt: Receipt) -> None:
     try:
         if receipt.load is not None:
@@ -110,6 +119,7 @@ def _record(audit: Any, receipt: Receipt) -> None:
             if stored is None:
                 return
             receipt.row = stored
+        _tell(receipt.row)
         logged = _write(audit, COMPACTED, receipt.row)
         receipt.confirmed = (logged and receipt.row.get("summary_sha256") == sha(receipt.text)
                              and (receipt.held is None or receipt.held()))

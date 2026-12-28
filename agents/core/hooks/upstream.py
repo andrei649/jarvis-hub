@@ -38,7 +38,8 @@ UPSTREAM_EVENTS: dict[str, tuple[str | None, str]] = {
                                       "text; command.completed tells how it ended"),
     "pre_gateway_dispatch": ("message.before", "it may drop a message or replace its text; it cannot let anybody in: who "
                                                "may write to Nerva is decided by pairing and the channel's list"),
-    "pre_approval_request": ("approval.requested", "it only watches; the smart approval's requests"),
+    "pre_approval_request": ("approval.requested", "it only watches; the smart approval's requests. approval.waiting tells of every request "
+                                                   "that waits in the inbox"),
     "post_approval_response": ("approval.decided", "it only watches; the smart approval's decisions"),
     "subagent_start": ("subagent.started", "the ids, not the task"),
     "subagent_stop": ("subagent.stopped", "how it ended, not what it answered"),

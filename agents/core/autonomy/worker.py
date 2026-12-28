@@ -1744,6 +1744,7 @@ class AutonomyWorker:
         else:
             self._audit("autonomy.recalled_by_floor", blocked,
                         f"a policy asks for {floor} since it was approved — returned to the owner")
+        self._tell_waiting(blocked)
         if blocked.attention_mode == "interrupt":
             self._schedule_push(blocked)
         return True
@@ -1802,6 +1803,7 @@ class AutonomyWorker:
             return True
         self._audit("autonomy.command_rule.recalled", blocked,
                     "the command rule no longer covers it — returned to the owner")
+        self._tell_waiting(blocked)
         if blocked.attention_mode == "interrupt":
             self._schedule_push(blocked)
         return True
@@ -1824,6 +1826,7 @@ class AutonomyWorker:
             return True
         self._audit("autonomy.chat_edits.recalled", blocked,
                     "the timed permission ended before the edit ran — returned to the owner")
+        self._tell_waiting(blocked)
         if blocked.attention_mode == "interrupt":
             self._schedule_push(blocked)
         return True
@@ -1846,6 +1849,7 @@ class AutonomyWorker:
             return True
         self._audit("autonomy.smart_approve.recalled", blocked,
                     "the guardian's approval no longer holds — returned to the owner")
+        self._tell_waiting(blocked)
         if blocked.attention_mode == "interrupt":
             self._schedule_push(blocked)
         return True
@@ -2035,10 +2039,20 @@ class AutonomyWorker:
                     return task.id
         except Exception:
             logger.warning('model approval grouping unavailable; independent task retained')
+        self._tell_waiting(task)
         self._schedule_approval_judge(task)
         if attention_mode == "interrupt":
             self._schedule_push(task)
         return task_id
+
+    @staticmethod
+    def _tell_waiting(task: Task) -> None:
+        """H408 — tell the owner's hooks, the extensions and the outbound webhooks that *task* waits in
+        the decision inbox now: which one and of what kind, never what it asks for."""
+        from ..extensions.events import tell
+
+        tell("approval.waiting", task_id=task.id, kind=str(task.kind), agent_id=str(task.agent or ""),
+             risk_tier=int(task.risk_tier))
 
     def _spawn_push(self, task: Task) -> asyncio.Task:
         """Start the decision push on the running loop. Loop thread only."""
@@ -2254,6 +2268,7 @@ class AutonomyWorker:
             )}
             policy['decision'] = decision.to_dict()
             self.queue.register_pending_group(task.id, context=grouping_context, policy=policy)
+        self._tell_waiting(task)
         self._schedule_approval_judge(task)
         if attention_mode == "interrupt":
             await self._maybe_push(task)

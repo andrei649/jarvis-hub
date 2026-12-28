@@ -78,6 +78,9 @@ FIELDS: dict[str, tuple[str, ...]] = {
     "task.completed": ("task_id", "board", "agent_id", "run_id"),
     "task.blocked": ("task_id", "board", "agent_id", "run_id"),
     "reaction.changed": ("channel", "chat_kind", "chat_ref", "message_ref", "sender_ref", "added", "removed"),
+    "approval.waiting": ("task_id", "kind", "agent_id", "risk_tier"),
+    "job.completed": ("job_id", "run_id", "status", "duration_ms"),
+    "context.compacted": ("session_id", "kind", "method", "messages_left_out"),
 }
 #: What an extension can do with any of them: see it. ``hooks.store`` names the other class.
 EFFECT = "observe"
@@ -366,7 +369,8 @@ OWNER_HOOK_EVENTS = {
     "approval.smart.decided": "approval.decided",
     **{name: name for name in (
         "message.received", "turn.completed", "session.reset", "model.requested", "model.completed", "model.failed",
-        "subagent.started", "subagent.stopped", "task.claimed", "task.completed", "task.blocked", "reaction.changed")},
+        "subagent.started", "subagent.stopped", "task.claimed", "task.completed", "task.blocked", "reaction.changed",
+        "approval.waiting", "job.completed", "context.compacted")},
 }
 
 

@@ -12,6 +12,7 @@ const EVENTS = new Set([
   'approval.smart.requested', 'approval.smart.decided', 'message.received', 'turn.completed', 'session.reset',
   'model.requested', 'model.completed', 'model.failed', 'subagent.started', 'subagent.stopped',
   'task.claimed', 'task.completed', 'task.blocked', 'reaction.changed',
+  'approval.waiting', 'job.completed', 'context.compacted',
 ]);
 const CAPABILITIES = new Set(['tools', 'commands', 'events.observe']);
 const REPORT_REASONS = new Set([

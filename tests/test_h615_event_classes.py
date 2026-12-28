@@ -36,7 +36,8 @@ OWNER = {"X-User-Token": "h615-user", "X-Admin-Token": "h615-owner"}
 CONSENT = "/api/plugins/extensions/consent"
 #: The events that H567 admitted to what an extension may watch.
 NEW = ["message.received", "turn.completed", "session.reset", "model.requested", "model.completed", "model.failed",
-       "subagent.started", "subagent.stopped", "task.claimed", "task.completed", "task.blocked", "reaction.changed"]
+       "subagent.started", "subagent.stopped", "task.claimed", "task.completed", "task.blocked", "reaction.changed",
+       "approval.waiting", "job.completed", "context.compacted"]
 WATCHED = sorted(name for name, spec in store.EVENTS.items() if spec["effect"] == store.OBSERVE)
 
 

@@ -240,6 +240,37 @@ class LifecycleHub:
                 results.append(finish(task))
         return results
 
+    def ask(self) -> str:
+        """Something asks for what only the owner may allow, and waits."""
+        async def go():
+            self.orch.loop_detector.reset()
+            return self.orch.autonomy.govern_enqueue("jarvis", "example.request", "A private title",
+                                                     {"what": "a private request"}, risk_tier=3)
+
+        return str(self.orch.autonomy_queue.get(self.client.portal.call(go)).status)
+
+    def run_a_job(self) -> str:
+        """A job of the owner's runs once, as his "run now" does it."""
+        jobs = self.orch.jobs
+        made = jobs.create(name="A private job", schedule_text="every day at 9",
+                           action={"type": "task", "kind": "example.job", "title": "A private title"})
+        try:
+            return self.client.portal.call(lambda: jobs.fire(made.id, force=True)).status
+        finally:
+            jobs.store.delete(made.id)
+
+    def compress(self) -> bool:
+        """A long conversation on the web, and ``/compress`` in it."""
+        async def fill():
+            session = self.orch._session_id_default
+            for number in range(4):
+                await self.orch.memory.add_turn(session, "user", f"a private question {number} " + "boat " * 200)
+                await self.orch.memory.add_turn(session, "assistant", f"a private reply {number} " + "sea " * 200,
+                                                agent_id="jarvis")
+
+        self.client.portal.call(fill)
+        return self.say("/compress --keep 1").startswith("Compressed")
+
     def judge(self) -> str:
         """The smart approval looks at a command that waits, and answers for it."""
         from agents.core.autonomy.approval_judge import ApprovalJudge
@@ -292,6 +323,9 @@ ACTIONS = {
     "delegate": lambda hub: _ended(hub.delegate()),
     "board": lambda hub: hub.board(),
     "react": lambda hub: hub.react("\N{THUMBS UP SIGN}"),
+    "ask": lambda hub: hub.ask(),
+    "job": lambda hub: hub.run_a_job(),
+    "compress": lambda hub: hub.compress(),
 }
 #: Which of them makes each event of the owner's hooks happen that is only watched.
 DRIVERS = {
@@ -302,7 +336,7 @@ DRIVERS = {
     "approval.requested": "judge", "approval.decided": "judge",
     "subagent.started": "delegate", "subagent.stopped": "delegate",
     "task.claimed": "board", "task.completed": "board", "task.blocked": "board",
-    "reaction.changed": "react",
+    "reaction.changed": "react", "approval.waiting": "ask", "job.completed": "job", "context.compacted": "compress",
 }
 
 
