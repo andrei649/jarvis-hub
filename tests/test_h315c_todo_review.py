@@ -489,7 +489,7 @@ async def test_reading_an_unchanged_plan_gets_advice_until_iteration_limit(fan):
     result = await runtime.run_result(agent_id="nerva", backend=backend, model="m", prompt="p",
                                       system="s", max_tokens=64, temperature=0.1,
                                       event_sink=events.append)
-    assert result.exit_reason == "iteration_limit" and backend.calls == 32
+    assert result.exit_reason == "iteration_limit" and backend.calls == 33   # 32 turns, then one last word (H416)
     assert store.read("s")["todos"][0]["content"] == "a step"
     assert any(e["event"] == "tool_loop_stall_notice" and "no_progress" in e["tracks"]
                for e in events)
