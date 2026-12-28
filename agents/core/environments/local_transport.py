@@ -118,11 +118,12 @@ def default_roots() -> list[str]:
     """Roots from the env, else the workspace under the runtime-data root.
 
     A configured root that would reach the Nerva Workspace's company data is dropped (with
-    one warning); when none is left, the default applies.
+    one warning); when none is left, the default applies. Each is written the way of this
+    system (H217), because jobs, goals and the consent check read them from here too.
     """
     configured = _configured_roots()
     if configured:
-        return configured
+        return [local_spelling(root) for root in configured]
     from agents.core.paths import data_path
 
     return [str(data_path("workspace"))]

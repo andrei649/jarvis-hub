@@ -93,6 +93,30 @@ async def test_a_word_that_cmd_would_read_as_a_command_is_refused_before_a_batch
 
 
 @posix
+@pytest.mark.parametrize("name", ["npm.cmd.", "npm.cmd ", "npm.bat. .", "whole file"])
+def test_a_batch_file_named_with_dots_or_spaces_at_its_end_is_one_all_the_same(armed, monkeypatch, name):
+    script = program(armed.folder / "node", "npm.bat" if "bat" in name else "npm.cmd")
+    armed.on("windows", armed.folder / "node")
+    exists = os.path.isfile
+    monkeypatch.setattr(host_programs.os.path, "isfile", lambda path: exists(str(path).rstrip(" .")))     # as Windows reads a name
+    named = f"{script}." if name == "whole file" else name
+    with pytest.raises(host_programs.ProgramRefused) as refused:
+        host_programs.ready([named, "a&calc"])
+    assert refused.value.reason == host_programs.UNSAFE_WORD
+    assert host_programs.ready([named, "test"])[0] == [str(script), "test"]
+
+
+@posix
+def test_the_refusal_names_the_sign_and_its_place_and_repeats_no_argument(armed):
+    program(armed.folder / "node", "npx.cmd")
+    armed.on("windows", armed.folder / "node")
+    for word, sign in (("Zx9!kd83jfQ1", "!"), ("Zx9kd\n83jfQ1", "line end")):          # it is written to the log for an MCP server
+        with pytest.raises(host_programs.ProgramRefused) as refused:
+            host_programs.ready(["npx", "server", "--key", word])
+        assert "Zx9" not in refused.value.detail and f"{sign} in word 4" in refused.value.detail
+
+
+@posix
 async def test_the_same_word_reaches_a_program_that_is_no_batch_file(armed):
     program(armed.folder / "tools", "say.exe", "got")
     armed.on("windows", armed.folder / "tools", "/usr/bin", "/bin")
@@ -323,6 +347,18 @@ async def test_a_command_runs_in_a_folder_named_the_way_of_windows(pasted, monke
     done = await transport.run(["pwd"], cwd="C:\\dev")
     assert done["stdout"].strip() == str(pasted.drive / "dev")
     assert (await transport.run(["pwd"], cwd="C:\\"))["reason"] == "cwd_outside_roots"
+
+
+@posix
+def test_everything_that_reads_the_folders_of_the_terminal_reads_them_the_way_of_windows(pasted, monkeypatch):
+    from agents.core.autonomy.jobs_workdir import validate_workdir
+    from agents.core.environments.local_transport import default_roots
+    from agents.core.execution_guidance_context import _local_roots
+
+    monkeypatch.setenv("JARVIS_TERMINAL_LOCAL_ROOTS", "C:\\dev")
+    here = str(pasted.drive / "dev")
+    assert default_roots() == [here] and _local_roots() == (here,)
+    assert validate_workdir(here) == here                                        # a job, and a goal's check, run there
 
 
 @posix

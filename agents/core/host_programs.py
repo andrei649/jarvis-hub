@@ -194,7 +194,8 @@ def git_bash(name: str = "bash", env: Mapping[str, str] | None = None) -> str | 
 
 
 def _on_windows(words: list[str], env: Mapping[str, str] | None, cwd: Any) -> tuple[list[str], Mapping[str, str] | None]:
-    name, endings = words[0], _endings(env)
+    # Windows drops dots and spaces at the end of a name, so "npm.cmd." is a batch file too.
+    name, endings = words[0].rstrip(" .") or words[0], _endings(env)
     stem = name[:-4].lower() if name.lower().endswith(".exe") else name.lower()
     if "/" in name or "\\" in name or ":" in name:
         whole = os.path.join(os.fspath(cwd or "."), name)
@@ -224,11 +225,12 @@ def _on_windows(words: list[str], env: Mapping[str, str] | None, cwd: Any) -> tu
     if found is None:
         return words, env
     if found.lower().endswith(_SCRIPTS):
-        unsafe = next((word for word in (found, *words[1:]) if _CMD_SIGNS & set(word)), None)
-        if unsafe is not None:
+        unsafe = next(((place, sign) for place, word in enumerate((found, *words[1:]), 1) for sign in word if sign in _CMD_SIGNS), None)
+        if unsafe is not None:             # the word itself may be a key, and this text goes to the log
+            place, sign = unsafe
             raise ProgramRefused(UNSAFE_WORD, (
-                f"{os.path.basename(found)} is a script of the Windows command line, which would read a sign in {unsafe[:200]!r} "
-                'as a command of its own (one of & | < > ^ % ! "). Nothing ran. Leave the sign out, or start the program behind the script.'))
+                f"{os.path.basename(found)} is a script of the Windows command line, which would read the {sign.strip() or 'line end'} "
+                f"in word {place} of the command as its own. Nothing ran. Leave it out, or start the program behind the script."))
     return [os.path.abspath(found), *words[1:]], env
 
 

@@ -89,6 +89,8 @@ async def test_a_sign_of_cmd_never_becomes_a_command_of_its_own(ask, tmp_path):
     done = await ask(f"{shlex.quote(str(script))} {shlex.quote(f'x&echo hi>{marker}')}")
     assert not marker.exists()
     assert done["reason"] == host_programs.UNSAFE_WORD if WINDOWS else done["stdout"].strip() == f"got x&echo hi>{marker}"
+    dotted = await ask(f"{shlex.quote(f'{script}.')} {shlex.quote(f'x&echo hi>{marker}')}")       # Windows drops the dot
+    assert dotted["reason"] == (host_programs.UNSAFE_WORD if WINDOWS else "executable_not_found") and not marker.exists()
 
 
 async def test_dir_is_a_word_of_cmd_on_windows_and_a_program_here(ask):
