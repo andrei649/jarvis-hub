@@ -15,7 +15,7 @@ When a program has no other way in, Nerva can use its window as you do: read wha
 - **Reads the screen as a screen reader does.** It gets the names of buttons, fields and texts from the system, not from a picture. A screenshot is a step of its own.
 - **Works by name.** A step says "click Save" or "drag Card to Tray", never a place on the screen. Nerva looks for the name again right before it acts. When there is none, or two of them, it does nothing.
 - **Stays in one window** when the step names it. **list_windows** shows what is open.
-- **Leaves the front of the screen to you.** A click, a text, a value and scrolling work in a window behind yours, so you can go on typing. If a program comes to the front by itself all the same, the plan stops and says so. A key, a shortcut, a drag, the other mouse clicks and bringing a window forward do need the front or the mouse. Such a step says so on the card, or it is refused.
+- **Leaves the front of the screen to you.** A click, a text, a value and scrolling work in a window behind yours, so you can go on typing. If the program it works in comes to the front by itself all the same, the plan stops and says so. A key, a shortcut, a drag, the other mouse clicks and bringing a window forward do need the front or the mouse. Such a step says so on the card, or it is refused.
 - **Asks first.** You see the list of steps and accept it as a whole. If the plan changes after that, it does not run. Only a plan that you send from the app yourself, and that does nothing but read, runs at once.
 - **Opens a program on Windows**, out of a list that you fill in. The model can say "editor", but no path and no command.
 - **Looks before it starts.** When the text on the screen reads like an order to an AI, no step runs.
@@ -65,7 +65,7 @@ Then, under **Build → Operator**, choose **launch** as **Desktop action**, wri
 - With the second line you say that this desktop is one where a mistake costs little, such as a separate session. Nerva believes you and does not check.
 - It needs a library for the system in Nerva's own Python environment: `pywinauto` on Windows (and `Pillow` for screenshots), `pyobjc` on a Mac, `PyGObject` with AT-SPI on Linux. With Wayland, the desktop also has to offer a portal for remote control. On a Mac a screenshot also needs `mss`. Nerva installs none of them; `nerva desktop setup` shows the lines.
 - A program that gives its buttons no names cannot be used. With more than 200 buttons, fields and texts in sight, as on many web pages, name the window; in one window Nerva reads up to 1,000.
-- A shortcut that closes, hides or switches programs, such as `alt+f4`, is never pressed.
+- The usual shortcuts that close, hide or switch programs, such as `alt+f4`, are refused. Nerva does not know what every other shortcut does, so read it on the card.
 - With Wayland there is no key, drag, other mouse click or bringing forward, and Nerva cannot tell whether a program took the front. X11, Windows and a Mac have them all.
 - Only Windows opens programs, and only under nine names: `browser`, `calendar`, `editor`, `files`, `mail`, `music`, `notes`, `settings` and `terminal`. Volume, brightness and the screen lock are listed, but nothing carries them out.
 - When one step fails, the ones after it are not tried, and the result names each of them.

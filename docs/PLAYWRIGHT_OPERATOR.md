@@ -418,7 +418,7 @@ no cloud VLM client in the driver.
 launch always waits for your approval. A screenshot runs at once from the route and waits for
 approval from the tool, which puts every call on a card. Volume, brightness, media keys, screen lock, display sleep and
 screen recording are answered with `no desktop driver performs ... yet`. An approved launch opens the
-program set for its key on Windows, and ends in `unsupported_action` on macOS and Linux.
+program set for its key on Windows; on macOS and Linux it is refused with `unsupported_action` before a card is raised.
 
 Accessibility output, typed text, local grounding output, and screenshot bytes are capped.
 Screenshots are byte-checked before base64 encoding. Optional imports and backend startup are
@@ -448,8 +448,8 @@ A step is `{"action": ..., "args": {...}}`. `name` is the exact name of one cont
 whole `window` text that `list_windows` gives (`Note [#1a2b]`) when two windows have the same title. The control
 is then looked for in that window and in a menu it has open, and nowhere else. The plan keeps to the window it
 began with when the title changes, and stops with `window_closed` when it is closed. Without `window` the whole
-desktop is searched, up to 200 controls; in one window up to 1,000. What a step will act in is read before the
-plan and checked for text that tries to give orders.
+desktop is searched, up to 200 controls; in one window up to 1,000. Up to that
+number, what a step will act in is read before the plan and checked for text that tries to give orders.
 
 **The front of the screen.** The actions with "yes" need `"foreground": true` in the step, which the card shows;
 without it the answer is `foreground_grant_required` and no card is raised. The window is brought forward first,
@@ -457,7 +457,12 @@ and nothing is pressed when the system refuses that (`window_not_in_front`) or w
 place (`element_covered`). The other actions use the accessibility interface. Their result says whether the front
 stayed (`focus_kept`) and whether the pointer did (`pointer_kept`; it can also be you who moved it). When the
 program that was used came to the front by itself, the step ends with `focus_stolen` and the plan stops there.
-A step that carries `"foreground": true` goes on. If you change windows yourself in that moment, it does not count.
+A step that carries `"foreground": true` goes on. When another program came to the front in that moment, `focus_kept`
+is `null` and the plan goes on: the system does not say whether you called it or the step did.
+
+**Shortcuts.** One that is known to close, hide or switch programs (`alt+f4`, `ctrl+w`, `alt+tab` and others in
+`desktop_drivers/keys.py`) is refused with `chord_refused_by_policy`. The list cannot know what every program and
+system does with a key; with the Windows key, for example, `cmd+d` hides all windows. Read the shortcut on the card.
 
 | | Windows | macOS | Linux, X11 | Linux, Wayland |
 |---|---|---|---|---|

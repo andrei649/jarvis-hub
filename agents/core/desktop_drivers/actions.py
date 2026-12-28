@@ -264,11 +264,13 @@ class DesktopActions:
         if before is None or after is None:
             return True, {"focus_kept": None, "pointer_kept": None}
         # The person at the computer may have changed windows in the same moment. Only a
-        # change to the program that was worked in, from another one, is taken focus.
+        # change to the program that was worked in, from another one, is taken focus. When a
+        # third program came forward, nobody can say who called it, so nothing is claimed.
         moved = (before.window, before.owner) != (after.window, after.owner)
         ours = home is None or not home.owner or after.owner == home.owner
         taken = moved and ours and (before.owner != after.owner or not after.owner)
-        kept = {"focus_kept": not taken, "pointer_kept": before.pointer == after.pointer}
+        third = moved and before.owner != after.owner and not taken
+        kept = {"focus_kept": None if third else not taken, "pointer_kept": before.pointer == after.pointer}
         return granted or not taken, kept
 
     # ── acting ───────────────────────────────────────────────────────────

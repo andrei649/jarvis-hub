@@ -45,7 +45,9 @@ _MAX_ACTION_CHARS = 64
 _MAX_ARG_CHARS = 512
 _MAX_DETAIL_CHARS = 300
 _MAX_TYPE_CHARS = 20_000
-_MAX_OBSERVATION_TEXT = 200_000
+#: Room for every text of every control that is read, so that nothing goes past the classifier.
+_OBSERVED_FIELDS = ("name", "role", "text", "value", "automation_id")
+_MAX_OBSERVATION_TEXT = MAX_WINDOW_ELEMENTS * len(_OBSERVED_FIELDS) * (_MAX_ARG_CHARS + 1)
 _APP_KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 #: What each action needs, in the order a card shows it. The driver's own vocabulary decides
 #: which actions there are; ``tests/test_h307_desktop_driver_actions.py`` holds the two together.
@@ -337,7 +339,7 @@ class GovernedDesktop:
             if not isinstance(element, Mapping):
                 continue
             values = []
-            for key in ("name", "role", "text", "value", "automation_id"):
+            for key in _OBSERVED_FIELDS:
                 value = element.get(key)
                 if isinstance(value, str) and value:
                     values.append(value[:_MAX_ARG_CHARS])

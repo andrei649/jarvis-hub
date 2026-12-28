@@ -94,6 +94,19 @@ _REFUSED_SOURCE: Mapping[str, str] = {
     "cmd+m": "minimising leaves later steps acting on something else",
     "cmd+w": "closing the window discards what the plan was working in",
     "ctrl+w": "closing the window discards what the plan was working in",
+    # The same acts under their other shortcuts.
+    "alt+shift+tab": "switching apps changes what every later step targets, unobserved",
+    "cmd+shift+tab": "switching apps changes what every later step targets, unobserved",
+    "alt+escape": "switching apps changes what every later step targets, unobserved",
+    "alt+shift+escape": "switching apps changes what every later step targets, unobserved",
+    "cmd+alt+h": "hiding the other apps takes away what the person was working in",
+    "cmd+alt+m": "minimising leaves later steps acting on something else",
+    "cmd+shift+w": "closing the window discards what the plan was working in",
+    "cmd+alt+w": "closing every window discards what the plan was working in",
+    "ctrl+shift+w": "closing the window discards what the plan was working in",
+    "ctrl+f4": "closing the document discards what the plan was working in",
+    "ctrl+q": "quitting the frontmost app is the plan failing, not a step in it",
+    "ctrl+shift+q": "quitting the frontmost app is the plan failing, not a step in it",
 }
 
 

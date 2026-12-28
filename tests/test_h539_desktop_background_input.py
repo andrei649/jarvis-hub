@@ -70,7 +70,8 @@ async def test_a_dialog_of_the_program_in_front_and_the_persons_own_switch_are_n
     two.desk.front = "a"
     two.desk.after["click"] = lambda *_: setattr(two.desk, "front", "b")        # the person goes to the mail
     answer = await carry_out(two, ("click", {"name": "Save", "window": NOTE}))
-    assert answer["ok"] is True and answer["ran"][0]["result"]["focus_kept"] is True
+    # The front did change, and nobody can say who did it: it is not told as kept.
+    assert answer["ok"] is True and answer["ran"][0]["result"]["focus_kept"] is None
 
 
 async def test_a_desktop_with_nothing_in_front_loses_that_too_and_a_question_that_fails_undoes_no_step(two):

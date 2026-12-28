@@ -243,15 +243,24 @@ def desktop_host_enabled() -> bool:
 
 
 def desktop_launch_refusal(steps) -> dict | None:
-    """Why a launch among *steps* could not start here, before anyone is asked to approve it.
+    """Why a step that not every system has could not be done here, before anyone approves it.
 
-    ``{"reason", "detail"}`` from the driver this host would run (Windows: no program is set
-    for the app), or None. The approved run asks again, with the setting as it is then.
+    ``{"reason", "detail"}`` from the driver this host would run (it has no such action, or
+    on Windows no program is set for the app), or None. The approved run asks again, with
+    the setting as it is then.
     """
+    from agents.core.desktop_drivers.linux import X11_ONLY
+
     apps = [step["args"]["app"] for step in steps if step["action"] == "launch"]
-    if not apps or not desktop_host_enabled():
+    differ = [step["action"] for step in steps if step["action"] in X11_ONLY | {"launch"}]
+    if not differ or not desktop_host_enabled():
         return None
-    refusal = getattr(driver_for_host().driver, "launch_refusal", None)
+    driver = driver_for_host().driver
+    performs = getattr(driver, "supported_actions", None)
+    missing = next((action for action in differ if performs is not None and action not in performs), None)
+    if missing is not None:
+        return {"reason": "unsupported_action", "detail": f"Nerva cannot do `{missing}` on this computer's system."}
+    refusal = getattr(driver, "launch_refusal", None)
     if not callable(refusal):
         return None
     return next((refused for refused in map(refusal, apps) if refused is not None), None)
