@@ -131,6 +131,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import fnmatch
 import hashlib
 import io
@@ -2259,10 +2260,16 @@ class FileTools:
                 # refusals include effect_state_incomplete after possible I/O.
                 pre_effect = {"root_changed", "path_changed", "snapshot_changed",
                               "changed_since_snapshot"}
-                return _result(
-                    {"ok": False, "reason": exc.reason, "snapshot_ref": snap.ref},
-                    target, op, "refused" if exc.reason in pre_effect else "unknown",
-                )
+                failed = {"ok": False, "reason": exc.reason, "snapshot_ref": snap.ref}
+                cause = exc.__cause__
+                if exc.reason not in pre_effect and cause is not None:
+                    while cause.__cause__ is not None:      # the parent folder's guard wraps what failed once more
+                        cause = cause.__cause__
+                    # "Unknown" alone cannot be acted on: keep which step failed and how.
+                    logger.warning("a file change has an unknown outcome: %s", target, exc_info=cause)
+                    code = errno.errorcode.get(getattr(cause, "errno", None))
+                    failed["detail"] = " ".join(filter(None, (cause.__class__.__name__, code)))
+                return _result(failed, target, op, "refused" if exc.reason in pre_effect else "unknown")
             if not isinstance(exc, OSError):
                 logger.warning("file checkpoint capture failed closed: %s", target,
                                exc_info=True)

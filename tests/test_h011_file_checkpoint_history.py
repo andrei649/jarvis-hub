@@ -184,6 +184,7 @@ async def test_effect_after_replace_with_failed_fsync_is_reported_uncertain(tmp_
     monkeypatch.setattr(history_module, "_replace", replace_then_fail)
     result = await tools.write_file({"path": str(target), "content": "after"}, approved=True)
     assert result["ok"] is False and result["reason"] == "effect_state_incomplete"
+    assert result["detail"] == "OSError"                                # what failed, not only that it is unknown
     assert target.read_text(encoding="utf-8") == "after"
     assert tools.history.list_entries()[0]["status"] == "prepared"
 
