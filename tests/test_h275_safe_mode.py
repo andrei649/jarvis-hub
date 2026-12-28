@@ -663,6 +663,8 @@ def test_every_reader_of_the_flag_only_leaves_something_out():
         "agents/cli/nerva.py",
         # H042: `nerva hub start --safe-mode` passes the switch on to serve.py.
         "agents/cli/hub_cmd.py",
+        # H007: `nerva setup` starts a normal hub through that same command; it never reads the flag.
+        "agents/cli/setup_cmd.py",
         "agents/core/inspector.py",
         "agents/core/acquisition/runtime.py",
         "agents/core/agent.py",

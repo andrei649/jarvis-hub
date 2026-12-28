@@ -506,8 +506,33 @@ export interface paths {
          * @description Record one activation-funnel event (`funnel.<step>.<event>`) — first-party, local
          *     (H23.20). The first-run screens send `start` when a step is opened and `complete` when
          *     it is done; the partner export reads both (`onboarding_steps.progress`). Unknown steps are rejected so the funnel namespace stays bounded.
+         *
+         *     H630: the first task is not taken on the caller's word. `test_chat` is complete when the
+         *     conversation it names (without one, the hub's current one) holds a reply that a model wrote.
          */
         post: operations["onboarding_funnel_api_onboarding_funnel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/onboarding/posture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Onboarding Posture
+         * @description H630: choose how much of Nerva is on, and get the receipt: every setting the choice can
+         *     change, before and now, and what decides it. The write is the settings page's own, with its
+         *     checks; the receipt goes into the audit log too.
+         */
+        post: operations["onboarding_posture_api_onboarding_posture_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -26432,6 +26457,8 @@ export interface components {
              * @default complete
              */
             event: string;
+            /** Session Id */
+            session_id?: string | null;
         };
         /** GatewayBody */
         GatewayBody: {
@@ -28135,6 +28162,14 @@ export interface components {
              * @default other
              */
             kind: string;
+        };
+        /** PostureBody */
+        PostureBody: {
+            /**
+             * Posture
+             * @enum {string}
+             */
+            posture: "off" | "companion_wave1" | "design_partner";
         };
         /** PredicateBody */
         PredicateBody: {
@@ -31858,6 +31893,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["FunnelBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    onboarding_posture_api_onboarding_posture_post: {
+        parameters: {
+            query?: {
+                profile?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PostureBody"];
             };
         };
         responses: {

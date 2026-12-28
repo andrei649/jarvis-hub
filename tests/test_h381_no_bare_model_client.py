@@ -280,6 +280,10 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "the one-shot loopback listener of `nerva mcp login`: a stdlib HTTP server on 127.0.0.1 that "
         "receives the sign-in redirect and serves one tiny page; it dials nothing and carries no prompt",
         frozenset({"_serve_until"})),
+    "agents/cli/setup_cmd.py": (
+        "the terminal's own client of the hub (agents/cli/client.py HubClient), kept by the command's context: "
+        "`nerva setup` compares its address with the running hub's own record; it speaks to the hub's routes only",
+        frozenset({"_hub_elsewhere"})),
     "agents/core/acp/server.py": (
         "G11's ACP agent hands its own JSON-RPC dispatcher (AcpServer.handle_request, the "
         "editor's stdio requests) to its connection; it is not an httpx transport, dials "
