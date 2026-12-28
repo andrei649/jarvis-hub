@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -295,6 +296,7 @@ def write_copy(found: dict, base: Path) -> Path:
     except FileExistsError:
         raise PackError("folder_exists") from None
     except OSError:
+        shutil.rmtree(folder, ignore_errors=True)       # not there before, or the first branch had answered
         raise PackError("folder_unwritable") from None
     return folder
 

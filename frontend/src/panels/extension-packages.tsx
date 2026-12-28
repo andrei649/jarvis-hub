@@ -117,8 +117,8 @@ function DetailView({ of, busy, onAgree, onActivate, onWithdraw, onBack }: { of:
     <div style={wrap}>{of.signed ? t('Signed by this hub', 'Semnată de acest hub') : t('Not what this hub signed', 'Nu este ce a semnat acest hub')} · sha256 <span style={mono}>{of.package_hash}</span></div>
     {kept.length > 0 && <Row><span>{t('Other versions kept', 'Alte versiuni păstrate')}:</span>{kept.map((row) => <ConfirmAction key={row.package_hash} tier={RISK_TIER.REVERSIBLE}
       label={t(`go back to ${row.version}`, `revino la ${row.version}`)} ariaLabel={`${t('Go back to', 'Revino la')} ${of.id} ${row.version}`} disabled={busy} onConfirm={() => onBack(row.version, row.package_hash)} />)}</Row>}
-    {of.observer && <div role="note">{t(`Since the hub started it failed on ${of.observer.failed} events, and ${of.observer.dropped} were left out because too many waited for it`,
-      `De la pornirea hubului a eșuat la ${of.observer.failed} evenimente, iar ${of.observer.dropped} au fost lăsate deoparte, fiindcă prea multe o așteptau`)} (<span style={mono}>{of.observer.reason}</span>). {t('Nothing else waited for it.', 'Nimic altceva nu a așteptat-o.')}</div>}
+    {of.observer && <div role="note">{t(`Since the hub started it failed on ${of.observer.failed} events, and ${of.observer.dropped} were left out because too many were waiting`,
+      `De la pornirea hubului a eșuat la ${of.observer.failed} evenimente, iar ${of.observer.dropped} au fost lăsate deoparte, fiindcă prea multe așteptau`)} (<span style={mono}>{of.observer.reason}</span>). {t('Nothing else waited for it.', 'Nimic altceva nu a așteptat-o.')}</div>}
     {of.needed_by.length > 0 && <div>{t('Needed by', 'Necesară pentru')}: <span style={mono}>{of.needed_by.join(', ')}</span></div>}
     {!of.declared ? <div role="note">{t('It was installed before Nerva kept descriptors, so what it asked for is not shown. Agree and activate it in a terminal, with its extension.json file.',
       'A fost instalată înainte ca Nerva să păstreze descriptorii, deci nu se vede ce a cerut. Acceptați-o și activați-o într-un terminal, cu fișierul ei extension.json.')}</div> : <>

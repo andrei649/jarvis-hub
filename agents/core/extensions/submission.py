@@ -893,7 +893,7 @@ async def apply_approved(task: Any, orch: Any) -> dict:
     acquisition = getattr(orch, "acquisition", None) if orch is not None else None
     try:
         broker = await settled_broker(acquisition) if acquisition is not None else None
-    except Exception:  # noqa: BLE001 - a store that cannot be read; the card waits
+    except Exception:  # noqa: BLE001 - a store that cannot be read; the owner asks for it again
         logger.warning("the installed packages could not be read; nothing was installed", exc_info=True)
         return {"status": "failed", "reason": "promotion_store_unavailable"}
     try:

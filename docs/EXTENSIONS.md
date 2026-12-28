@@ -467,7 +467,8 @@ nerva extensions rollback boats --to 1.3.0     # or another one that is kept; `s
 
 You accepted a card for that version once, so there is no new one. The tools stop, the version you leave is kept
 as well, and the one that came back runs after `activate`, and after `consent` when it declares other things than
-you agreed to last. It is refused, and nothing changes, when the files of the kept version are not what was signed
+you agreed to last. A version that you revoked does not come back.
+It is refused, and nothing changes, when the files of the kept version are not what was signed
 and when another installed extension names a different version of this one. The same is under **Build**,
 **Extensions**. The rollback on the **Acquisition** page goes to the last kept version too, but it removes an
 extension that has none.

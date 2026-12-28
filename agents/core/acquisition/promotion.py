@@ -808,7 +808,9 @@ class PromotionBroker:
                 await self._unregister(entry.name)
                 self.packages.uninstall(entry.name)
                 prior = self.packages.restore_previous(entry.name)
-                if prior is not None and not name_held_by_another_tool(self.tool_rpc, entry.name):
+                if prior is None:
+                    self._unlisted(entry.name)
+                elif not name_held_by_another_tool(self.tool_rpc, entry.name):
                     self._offered(prior)
             self._rollback_state(entry, proposal)
             self.journal.advance(entry.proposal_id, "rolled_back", reason="restart reconciliation")
@@ -825,6 +827,13 @@ class PromotionBroker:
             logger.warning("the installed package %s could not be offered", record.name, exc_info=True)
             return False
         return True
+
+    def _unlisted(self, name: str) -> None:
+        """Nothing of this name is installed now, so the marketplace does not list it either."""
+        try:
+            self.marketplace.remove_acquired_package(name)
+        except Exception:
+            logger.warning("the marketplace still lists %s, which was taken back", name, exc_info=True)
 
     async def revoke(self, name: str) -> dict:
         """Deny new calls immediately and leave a durable revoked package record."""

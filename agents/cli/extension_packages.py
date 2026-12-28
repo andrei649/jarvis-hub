@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -233,11 +234,10 @@ def _say_one(ctx, found: dict) -> None:
     callable_now = [*found.get("callable_tools", []), *(f"/{name}" for name in found.get("callable_commands", []))]
     if trouble := found.get("observer"):
         ctx.say(f"  Since the hub started it failed on {int(trouble['failed'])} events and {int(trouble['dropped'])} were left out "
-                f"because too many waited for it (last: {_plain(trouble['reason'], 64)}). Nothing else waited for it.")
+                f"because too many were waiting (last: {_plain(trouble['reason'], 64)}). Nothing else waited for it.")
     ctx.say(f"  Callable now: {_plain(', '.join(callable_now), 4000) or 'nothing'}")
-    earlier = [row for row in found.get("versions") or [] if row.get("package_hash") != found["package_hash"]]
-    if earlier:
-        ctx.say(f"  Earlier versions kept: {', '.join(_plain(row['version'], 64) for row in earlier)}")
+    if earlier := _kept(found):
+        ctx.say(f"  Other versions kept: {', '.join(_plain(row['version'], 64) for row in earlier)}")
     if found.get("needed_by"):
         ctx.say(f"  Needed by: {_plain(', '.join(found['needed_by']), 4000)}")
     if isinstance(found.get("waiting_card"), int):
@@ -433,13 +433,19 @@ def _remove(ns: argparse.Namespace, ctx) -> int:
     return 0
 
 
+def _kept(found: dict) -> list[dict]:
+    """The other versions that can come back; one that the owner revoked cannot."""
+    return [row for row in found.get("versions") or [] if row.get("package_hash") != found["package_hash"]
+            and row.get("status") == "retained"]
+
+
 def _rollback(ns: argparse.Namespace, ctx) -> int:
     if not _named(ns.extension, ctx):
         return 1
     client = ctx.client()
     found = client.get(f"{PACKAGES}/{ns.extension}")
-    kept = sorted((row for row in found["versions"] if row["package_hash"] != found["package_hash"] and row["status"] == "retained"),
-                  key=lambda row: row["installed_at"])
+    # In the order of the store: the version that an install replaced is the last one before it.
+    kept = _kept(found)
     now = next(row for row in found["versions"] if row["package_hash"] == found["package_hash"])
     wanted = ([row for row in kept if row["version"] == ns.to] if ns.to else
               [row for row in kept if row["installed_at"] < now["installed_at"]])
@@ -606,15 +612,18 @@ def _pack_export(ns: argparse.Namespace, ctx) -> int:
     if ns.files and not ns.installed:
         ctx.err.write("--files copies what --installed names; the folders you name are there already\n")
         return 1
+    copies = []
     try:
         if ns.files:
-            held = [ctx.client().get(f"{PACKAGES}/{ident}/files") for ident in ns.installed]
-            copies = [write_copy(found, Path(ns.pack).parent) for found in held]
+            for found in [ctx.client().get(f"{PACKAGES}/{ident}/files") for ident in ns.installed]:
+                copies.append(write_copy(found, Path(ns.pack).parent))
             pack = export_pack([*ns.directories, *copies], ns.pack, key_file=ns.sign_key)
         else:
             held = [ctx.client().get(f"{PACKAGES}/{ident}") for ident in ns.installed]
             pack = export_pack(ns.directories, ns.pack, installed=held, key_file=ns.sign_key)
     except PackError as exc:
+        for folder in copies:                   # made just now: they would be in the way of the next try
+            shutil.rmtree(folder, ignore_errors=True)
         words = {"folder_exists": ": a folder with the name of one of them is beside the pack already, and it is not written over",
                  "installed_from_a_folder": ": it came from a folder, so name that folder, or copy its files with --files"}
         ctx.err.write(f"{exc.reason}{words.get(exc.reason, '')}\n")

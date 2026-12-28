@@ -1,7 +1,8 @@
 """H566: the host API that an extension is written against, as one versioned contract.
 
-``contract()`` is read off the parts that keep it (the parser, the runtime, the event list, the static
-checks), so it cannot say one thing while the hub does another. What it says is published twice:
+Fields, events, refusals, modules and limits in ``contract()`` are read off the parts that keep them (the
+parser, the runtime, the event list, the static checks). ``HANDLERS`` and ``withheld`` are written here; the
+tests of the extensions call every handler with these arguments. What it says is published twice:
 ``docs/extension-host-api-v1.json`` for a person or a tool without a checkout, and ``nerva extensions
 api`` for the Nerva that is installed. ``tests/test_h566_extension_host_api.py`` holds the published
 file to the live contract, and the live contract to the one that was first published: inside a version
@@ -82,6 +83,7 @@ def render(found: dict) -> list[str]:
     lines.append(f"It may import: {', '.join(found['imports'])}")
     lines.append("Limits:")
     lines += [f"  {name.replace('_', ' ')}: {value}" for name, value in found["limits"].items()]
+    lines.append(f"Reasons when it cannot answer: {', '.join(found['refusals'].values())}")
     lines.append(f"It never gets: {', '.join(found['withheld'])}.")
     return lines
 

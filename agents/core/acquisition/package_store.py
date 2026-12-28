@@ -367,7 +367,8 @@ class AcquiredPackageStore:
                 if row is prior:
                     updated.append(updated_prior)
                 elif row is current:
-                    updated.append(replace(row, active=False, status="retained"))
+                    # One the owner revoked is no version that may come back later (H353).
+                    updated.append(replace(row, active=False, status="revoked" if row.status == "revoked" else "retained"))
                 else:
                     updated.append(row)
             self._commit(updated)

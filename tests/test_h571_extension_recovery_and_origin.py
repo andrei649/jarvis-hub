@@ -6,12 +6,15 @@ are checked by the hub as well, and an update that goes wrong leaves a version t
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import socket
+from types import SimpleNamespace
 
 import pytest
 
+from agents.core.autonomy import irreversible
 from agents.core.extensions.origin import OriginError, make_key, publisher
 from agents.core.extensions.origin import sign as sign_pack
 from agents.core.kernel import Decision, Verdict
@@ -202,6 +205,65 @@ def test_the_owner_goes_back_to_a_version_that_nerva_kept(tmp_path, rigs):
     assert rig.packages.get("boats").version == "1.2.0" and _answers(rig)
 
 
+def _installed(rig, tmp_path, *versions):
+    for version in versions:
+        folder = author(tmp_path, f"v{version}", descriptor={**DESCRIPTOR, "version": version})
+        assert rig.nerva("install", folder).code == 0 and rig.accept()["status"] == "installed"
+
+
+def test_going_back_skips_the_version_that_the_owner_left_before(tmp_path, rigs):
+    rig = rigs()
+    _installed(rig, tmp_path, "1.0.0", "1.1.0")
+    assert rig.nerva("rollback", "boats", "--yes").code == 0
+    _installed(rig, tmp_path, "1.2.0")                                               # it replaced 1.0.0, not 1.1.0
+    assert rig.nerva("rollback", "boats", "--yes").code == 0
+    assert rig.packages.get("boats").version == "1.0.0"
+
+
+def test_a_version_that_the_owner_revoked_does_not_come_back(tmp_path, rigs):
+    rig = rigs()
+    _installed(rig, tmp_path, "1.0.0", "1.1.0")
+    revoked = rig.packages.get("boats").package_hash
+    rig.run(rig.acquisition.revoke, "boats")
+    assert rig.nerva("rollback", "boats", "--yes").code == 0
+    now = rig.packages.get("boats")
+    assert now.version == "1.0.0" and "1.1.0" not in rig.nerva("show", "boats").out
+    assert rig.nerva("rollback", "boats", "--to", "1.1.0", "--yes").code == 1
+    answer = rig.http.post("/api/plugins/extension-packages/boats/rollback", headers=ADMIN,
+                           json={"package_hash": now.package_hash, "to": revoked})
+    assert answer.status_code == 409 and answer.json()["reason"] == "version_not_kept"
+
+
+def test_an_install_that_is_cancelled_part_way_is_settled_without_a_restart(tmp_path, rigs):
+    rig = rigs()
+    _installed(rig, tmp_path, "1.0.0")
+    assert rig.nerva("update", "boats", author(tmp_path, "newer", descriptor=V2)).code == 0
+    _at(rig, "installed", asyncio.CancelledError())
+
+    async def cancelled():
+        with pytest.raises(asyncio.CancelledError):
+            await irreversible.execute(SimpleNamespace(id=2, kind=rig.tasks[2]["kind"], payload=dict(rig.tasks[2]["payload"]),
+                                                       decided_by="owner", decision="accept"), orch=rig.orch)
+
+    rig.closed.add(2)
+    rig.run(cancelled)
+    rig.broker.failpoint = None
+    assert json.loads(rig.nerva("show", "boats", "--json").out)["version"] == "1.3.0"
+    assert rig.broker.journal.open_entries() == [] and rig.nerva("remove", "boats", "--yes").code == 0
+
+
+def test_an_install_that_was_taken_back_is_not_offered_in_the_marketplace(tmp_path, rigs, monkeypatch):
+    rig = rigs()
+
+    def broken(_name):
+        raise RuntimeError("the tool list is damaged")
+
+    monkeypatch.setattr(rig.broker, "_register", broken)
+    assert rig.nerva("install", author(tmp_path)).code == 0 and rig.accept()["status"] == "failed"
+    assert rig.packages.get("boats") is None
+    assert "boats" not in {row["name"] for row in rig.market.list_skills()}
+
+
 def test_going_back_does_not_take_from_another_extension_the_version_it_needs(tmp_path, rigs):
     rig = rigs()
     _active(rig, author(tmp_path, "older", descriptor={**DESCRIPTOR, "version": "1.1.0"}))
@@ -352,6 +414,12 @@ def test_installed_extensions_are_copied_beside_a_pack_and_installed_again(tmp_p
     twice = rig.nerva("pack", "export", out / "again.json", "--installed", "boats", "--files")
     assert twice.code == 1 and "not written over" in twice.err and not (out / "again.json").exists()
     shutil.rmtree(folder)
+    # A pack that is not made leaves no folders in the way of the next try.
+    away = tmp_path / "away"
+    away.mkdir()
+    ask = ("pack", "export", away / "pack.json", "--installed", "boats", "--files")
+    assert rig.nerva(*ask, "--sign-key", tmp_path / "none").code == 1 and list(away.iterdir()) == []
+    assert rig.nerva(*ask).code == 0
 
     main = rig.packages.get("boats").path / "main.py"
     main.chmod(0o600)

@@ -162,7 +162,8 @@ def test_the_published_contract_is_the_one_this_nerva_keeps(rig):
     printed = rig.nerva("api", "--json")
     assert printed.code == 0 and json.loads(printed.out) == _read(PUBLISHED)
     words = rig.nerva("api").out
-    for name in [*host_api.contract()["handlers"], *host_api.contract()["events"], "run seconds: 30"]:
+    for name in [*host_api.contract()["handlers"], *host_api.contract()["events"], *host_api.contract()["refusals"].values(),
+                 "run seconds: 30"]:
         assert name in words
 
 

@@ -535,7 +535,11 @@ class AcquisitionRuntime:
         # became of an earlier attempt of its own proposal instead of a refusal (H353).
         async with self._install_lock:
             await self._reconcile_once(broker)
-            return await broker.execute_task(task)
+            try:
+                return await broker.execute_task(task)
+            except BaseException:
+                self._reconciled = False        # cut off part way: the next look settles it
+                raise
 
     async def remove_package(self, name: str) -> list:
         """Every version of an installed package goes (H028), never while another is installed."""
