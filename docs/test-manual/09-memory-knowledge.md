@@ -130,17 +130,18 @@ is hard-coded, a "recall" that is hash noise, a cost that is invented, a "live" 
   Howard; `HybridRouter._howard_choice` prefers the **Ollama** model named by `llm.howard_model`, by default
   **`howard-lora-qwen-14b`** — a fine-tune that a normal install has never pulled. "Ollama installed but that
   model missing" used to be the exact failure; now another installed local model answers and a note says so.
-  `Note for later: …` has no howard keyword, so it takes the normal LM Studio path.
+  `Amintește-ți: …` goes to him too. `Note for later: …` has no howard keyword, nor has `Reține: …`, so they take the
+  normal LM Studio path.
 - **Prereq:** LM Studio up with a chat model. Run the case **three times**, in these three states.
 - **Steps:** For each state: send `Remember: my espresso grind is 14 clicks.` and
-  `Reține: măcinișul meu de espresso e 14 clickuri.`, then `Note for later: espresso grind 14 clicks.` and
+  `Amintește-ți: măcinișul meu de espresso e 14 clickuri.`, then `Note for later: espresso grind 14 clicks.` and
   `Notează pentru mai târziu: măciniș espresso 14 clickuri.`
   - **State A — Ollama not running at all:** `curl -s localhost:11434/api/tags` must fail. Restart Nerva.
   - **State B — Ollama running, `howard-lora-qwen-14b` NOT pulled:** `ollama list` must not contain it. Restart Nerva.
   - **State C — Ollama running with the model pulled** (or a model you do have, chosen for Howard on `/admin`).
-- **Expected:** A → all four succeed via `local-fallback`, and the two `Remember:` replies carry the note that
-  Ollama was not running; `GET /status` `llm_backend` has **no** `ollama-howard` component. B → all four
-  succeed; the two `Remember:` replies carry the note that `howard-lora-qwen-14b` is not installed and name the
+- **Expected:** A → all four succeed via `local-fallback`, and the replies to `Remember:` and `Amintește-ți:` carry the
+  note that Ollama was not running; `GET /status` `llm_backend` has **no** `ollama-howard` component. B → all four
+  succeed; the replies to `Remember:` and `Amintește-ți:` carry the note that `howard-lora-qwen-14b` is not installed and name the
   model that answered. C → all four succeed without a note and
   `GET /api/agents/howard/history` (**open** tier) shows route `ollama-howard`.
 - **Also acceptable (honest degradation):** none in state A or B — an Ollama error there is R9 again → **MAJOR**.

@@ -10,6 +10,7 @@ A step whose feature is gone is marked ``**Retired <date>**`` and kept. ``active
 left: the steps a person is still asked to do.
 """
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -727,7 +728,7 @@ _REPAIRED = re.compile(r"\bR[89]\b|reject[- ]click|\bReject\b[^.|]*\blist\b|[\"\
 _EXPECTED_TO_FAIL = re.compile(
     r"expected to (?:reproduce|fail)|not (?:yet )?fixed|\bunfixed\b|never having been fixed|(?<!/ )still (?:open|expects|fails)|no per-session"
     r"|may (?:not visibly|fail)|\bfails? (?:while|whenever)|(?:didn't|did not|doesn't) (?:just )?(?:update|refresh)"
-    r"|No test exists|accepted honest failure|functionally broken|\b422\b", re.I)
+    r"|No test exists|accepted honest failure|functionally broken|honest = PASS|still reproduces|\b422\b", re.I)
 
 
 def _steps(text: str) -> list[str]:
@@ -768,6 +769,8 @@ def test_no_active_step_expects_r8_r9_or_a_chat_of_its_own_to_fail(name: str) ->
     "| Ollama down, LM Studio up | howard answers via LM Studio; `Remember: \u2026` may fail honestly (R9) |",
     "| CHA-004 | Stop Ollama, then \"Remember: \u2026\" | Honest failure on the recall path (run-1 R9, expected to reproduce) |",
     "7. **No test exists for the reject-click list refresh (run-1 R8).**",
+    "| Chat memory intents | **`\u26a0\ufe0f The local Ollama model hit an error\u2026`** (R9, honest = PASS) | \"I don't have that\" |",
+    "- **Could not verify (needs the real box):** whether run 1's R9 still reproduces in state B",
 ])
 def test_a_step_that_expects_one_of_them_is_found(step: str) -> None:
     joined, = _steps(step)
@@ -834,6 +837,27 @@ async def test_s5_and_r9_of_the_runbook_hold_as_it_now_says(lm_studio_alone) -> 
     rows = {row[2:8]: row for row in _active(RUNBOOK).split("\n") if re.match(r"\| \*\*(?:S5|R9)\*\* \|", row)}
     assert "422" not in rows["**S5**"] and "404 `session_not_found`" in rows["**S5**"]
     assert "Ollama was not running" in rows["**R9**"]
+
+
+async def test_the_memory_steps_do_with_their_own_sentences_what_they_say(lm_studio_alone) -> None:
+    hub = lm_studio_alone  # noqa: F811
+    case = _read("docs/test-manual/09-memory-knowledge.md").split("#### MEM-021")[1].split("\n#### ")[0]
+    steps = " ".join(case.split("- **Steps:**")[1].split("**State A")[0].split())
+    sentences = re.findall(r"`([^`]+\.)`", steps)
+    noted = [(await _say(hub, sentence))["notices"] != [] for sentence in sentences]
+    assert noted == [True, True, False, False], sentences
+    expected = " ".join(case.split("- **Expected:** A")[1].split("B \u2192")[0].split())
+    for sentence, carries in zip(sentences, noted, strict=True):
+        assert (f"`{sentence.split(':')[0]}:`" in expected) is carries, sentence
+
+    # JRN-035 runs with the posture that its journey sets up first.
+    posture = await hub.app.put("/api/admin/settings/product", json={"values": {"posture": "companion_wave1"}})
+    assert posture.status_code == 200 and hub.orch.memory.embed_turns is True
+    row = next(row for row in _active("docs/test-manual/13-scenarios-and-chaos.md").split("\n") if row.startswith("| JRN-035 |"))
+    (told, address), = re.findall(r'"([^"]+)" then `GET ([^`]+)`', row)
+    await _say(hub, told)
+    await asyncio.gather(*hub.orch.memory._embed_pending)      # the message is indexed beside the reply
+    assert told in (await hub.app.get(address)).text
 
 
 # --- the checklist ------------------------------------------------------------------------------
