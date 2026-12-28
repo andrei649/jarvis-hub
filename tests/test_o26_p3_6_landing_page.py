@@ -427,7 +427,7 @@ async def test_the_filmed_approval_runs_after_the_owner_signs_in_every_mode(plai
             assert (len(phone.cards), chat) == (number, OWNER_CHAT)
             buttons = _buttons(card)
             assert f"apc:{task_id}:s" in buttons and not [b for b in buttons if "accept" in b or ":a:" in b]
-            assert buttons[f"apc:{task_id}:s"].endswith("Arată cererea") and "Arată cererea" in recipe
+            assert buttons[f"apc:{task_id}:s"].endswith("Show the request") and "Show the request" in recipe   # the app's language
             await orch.autonomy.tick()
             assert orch.autonomy_queue.get(task_id).status == "blocked" and note.exists()
 
@@ -618,7 +618,7 @@ def test_the_script_films_only_recorded_clips_or_says_by_hand():
     recipe = _read(RUNBOOK).split("### §6.3")[1].split("\n## ")[0]
     (phone,) = re.findall(r"\*\*The phone version of 0:24–0:32\*\*(.+?)\n\n", _read(TEASER), re.S)
     buttons = re.findall(r"\*\*([^*]+)\*\*", phone)
-    assert buttons == ["Arată cererea", "Approve once"] and all(button in recipe for button in buttons)
+    assert buttons == ["Show the request", "Approve once"] and all(button in recipe for button in buttons)
     # The takes have to be long enough for the script.
     advised = int(re.search(r"--seconds (\d+)", _read(TEASER).split("## 3.")[1])[1])
     assert advised == max(seconds.values())

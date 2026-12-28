@@ -449,7 +449,7 @@ def test_a_cloud_voice_speaks_to_each_guest_on_that_guests_key(  # noqa: F811
 
     async def send(_self, request):
         seen.append(request.headers[header].removeprefix("Bearer "))
-        return httpx.Response(200, content=b"audio", request=request)
+        return httpx.Response(200, content=b"ID3audio", request=request)   # only a sound file is kept (H524)
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     give(world, f"provider:{voice}", "telegram:7", "guest-a-voice-key")

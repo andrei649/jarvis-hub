@@ -32,6 +32,8 @@ def test_the_health_check_asks_where_the_model_server_is_and_restarts_only_the_o
     from agents.core.autonomy.observer import ServiceProbe, default_probes
 
     monkeypatch.setattr("agents.core.llm.local_model_inventory.hub_server_urls", lambda: {"lm-studio": "http://localhost:1234", "ollama": ollama})
+    # An Ollama that is not installed here is not reported as down; this test is about where it is asked.
+    monkeypatch.setattr("agents.core.autonomy.observer.shutil.which", lambda name: f"/usr/bin/{name}")
     (probe,) = [probe for probe in default_probes() if isinstance(probe, ServiceProbe)]
     seen = []
     probe._is_listening = lambda host, port: seen.append((host, port)) and False

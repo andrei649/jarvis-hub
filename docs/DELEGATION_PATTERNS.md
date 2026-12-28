@@ -29,7 +29,7 @@ When the owner has settled every request it made (approved and run, refused, exp
 
 ### Watching the children
 
-**Console › Sub Agents** draws every spawn of this boot as a tree, the newest first: a child under the sub-agent that started it, a continuation under the run it continues, the children of one batch under one header (`batch_id` and `batch_size` in `GET /api/subagents`). A running child has a line that says what it is doing: the tool it runs, or that it is asking its model, with the last words of what that model is writing (models whose tool turns stream; keys are masked, and a word that is not finished is left out). An open transcript follows a running child by itself.
+**Agents › Sub-agents** draws every spawn of this boot as a tree, the newest first: a child under the sub-agent that started it, a continuation under the run it continues, the children of one batch under one header (`batch_id` and `batch_size` in `GET /api/subagents`). A running child has a line that says what it is doing: the tool it runs, or that it is asking its model, with the last words of what that model is writing (models whose tool turns stream; keys are masked, and a word that is not finished is left out). An open transcript follows a running child by itself.
 
 **files** lists what one child touched, the newest first, with at most 50 of its own calls:
 

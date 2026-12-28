@@ -94,6 +94,7 @@ def test_a_word_is_found_and_a_program_gets_the_list_and_the_whole_text(site):
     assert (site / "latest/privacy/index.md").read_text(encoding="utf-8").strip() in whole
 
 
+@pytest.mark.timeout(300)   # builds the whole site three times over; past the 90 s of a CI test on a busy runner
 def test_an_earlier_version_stays_and_the_newest_one_is_the_latest(site, tmp_path):
     out = tmp_path / "site"
     for version in ("1.9.0", "1.10.0", "1.2.0"):
