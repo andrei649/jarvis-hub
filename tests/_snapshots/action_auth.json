@@ -4,6 +4,7 @@
   "admin.agent_roster": "kernel",
   "admin.capability_issue": "kernel",
   "admin.kill_switch": "kernel",
+  "admin.maintenance": "kernel",
   "admin.provider_key_pool": "kernel",
   "agent_promotion": "kernel",
   "ambient.action": "kernel",
