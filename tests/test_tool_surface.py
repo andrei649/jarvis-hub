@@ -1810,7 +1810,7 @@ def test_a_tool_renamed_in_code_turns_the_guides_naming_it_red(widest, variants,
         properties=tool_properties(left, changed))
     flagged = {(rel, int(e.split(":")[1])) for rel in CLAIM_DOCS for e in claim_errors(_doc(rel), gone, rel)
                if "`image_generate` is a removed tool" in e}
-    assert {("docs/LOCAL_IMAGE_SETUP.md", 3), ("docs/LOCAL_IMAGE_SETUP.md", 53), ("docs/hermes/fal-image-guide.md", 9),
+    assert {("docs/LOCAL_IMAGE_SETUP.md", 3), ("docs/LOCAL_IMAGE_SETUP.md", 88), ("docs/hermes/fal-image-guide.md", 9),
             ("docs/hermes/openai-codex-image-guide.md", 3),
             ("docs/hermes/openrouter-krea-image-guide.md", 3)} <= flagged
 
