@@ -55,6 +55,10 @@ from agents.core.subagents import (  # noqa: E402
 from agents.core.tool_rpc import bind_tool_turn, reset_tool_turn  # noqa: E402
 from tests.test_web_tools_wiring import _coordinator  # noqa: E402
 
+# With the Action Kernel on a delegation is refused, since it has no card to wait on (docs/FLAGS.md): what
+# these tests drive is there without it. The tests of that refusal turn it on themselves.
+pytestmark = pytest.mark.usefixtures("action_kernel_off")
+
 OWNER = Principal(channel="web", sender="owner", admin=True)
 GUEST = Principal(channel="web", sender="kid", admin=False)
 TELEGRAM_OWNER = Principal(channel="telegram", sender="owner", admin=True)

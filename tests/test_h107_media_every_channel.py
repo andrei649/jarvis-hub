@@ -21,6 +21,9 @@ from tests.telegram_hub import GIF, GUEST, MP4, OWNER, PDF, PNG, booted, methods
 FILES = {"outputs/photo.png": PNG, "reports/report.pdf": PDF, "outputs/clip.mp4": MP4, "outputs/note.ogg": ogg_opus(3)}
 UPLOADS = ("sendPhoto", "sendDocument", "sendVideo", "sendVoice", "sendAnimation", "sendAudio")
 
+# With the Action Kernel on a file waits for the owner's yes; the test of that turns it on itself.
+pytestmark = pytest.mark.usefixtures("action_kernel_off")
+
 
 @pytest.fixture(scope="module")
 def hub(tmp_path_factory):

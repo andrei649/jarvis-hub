@@ -48,7 +48,8 @@ def data_root(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def outputs(data_root):
+def outputs(data_root, action_kernel_off):
+    """With the Action Kernel on every file waits for the owner (tests/test_h480_send_attachments.py)."""
     out = data_root / "outputs"
     out.mkdir()
     return out

@@ -67,7 +67,7 @@ WORKER_RE = re.compile(r"main|gw\d+")
 # pytest at another file, plugin or configuration.
 REPLAYED_ARGS = re.compile(r"-q|-v+|-x|--tb=[a-z]+|--timeout=\d+|--timeout-method=[a-z]+")
 RECORDED_ENV = ("CI", "GITHUB_ACTIONS", "JARVIS_TESTING", "PYTHONUTF8", "PYTHONIOENCODING",
-                "PYTEST_ADDOPTS", "TZ")
+                "PYTEST_ADDOPTS", "TZ", "JARVIS_ACTION_KERNEL", "JARVIS_UNIFIED_ACTION_API")
 OUTER_PYTEST_ENV = ("PYTEST_CURRENT_TEST", "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT",
                     "PYTEST_XDIST_TESTRUNUID")
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)

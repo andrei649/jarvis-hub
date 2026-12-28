@@ -214,7 +214,7 @@ def world(tmp_path_factory):
             model.stop()
 
 
-def test_a_package_adds_a_channel_with_no_core_edit_and_only_after_the_owner_turns_it_on(world):
+def test_a_package_adds_a_channel_with_no_core_edit_and_only_after_the_owner_turns_it_on(world, monkeypatch):
     chat, descriptor = world.chat, str(FOLDER / "extension.json")
     with world.hub(off=True) as hub:
         # ── in, on a card that says what it is ──
@@ -269,6 +269,8 @@ def test_a_package_adds_a_channel_with_no_core_edit_and_only_after_the_owner_tur
         assert "Gateway platforms" not in chat.to("ada")[-1]
 
         # ── the inbox answers there on approval, as the package declared ──
+        # (With the Action Kernel on the policy decides such a reply, and there is no yes to give.)
+        monkeypatch.setenv("JARVIS_ACTION_KERNEL", "0")
         threads = hub.get("/api/channels/inbox")["threads"]
         thread = next(row for row in threads if row["channel"] == CHANNEL and row["sender"] == "ada")
         assert thread["reply"] == {"chat_id": "chat-ada"} and thread["preview"] == "/platform list"

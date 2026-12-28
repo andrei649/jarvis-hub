@@ -110,6 +110,7 @@ def _models(chat, before=lambda round_: None):
     return answered, child
 
 
+@pytest.mark.usefixtures("action_kernel_off")   # with it on delegate_task is refused: a child has no card
 async def test_a_background_child_of_a_chat_does_all_its_rounds_after_its_parent_has_answered(chat):
     chat.orch.llm_router._claude_available = False
     answered, child = _models(chat)
@@ -121,6 +122,7 @@ async def test_a_background_child_of_a_chat_does_all_its_rounds_after_its_parent
     assert [r.provider for r in child] == ["lm-studio"] * (ROUNDS + 1)
 
 
+@pytest.mark.usefixtures("action_kernel_off")   # with it on delegate_task is refused: a child has no card
 @pytest.mark.parametrize("effort", [None, "low"])
 async def test_so_does_one_with_a_cloud_model_and_with_the_effort_chosen_for_the_message(chat, effort):
     answered, child = _models(chat)
@@ -132,6 +134,7 @@ async def test_so_does_one_with_a_cloud_model_and_with_the_effort_chosen_for_the
     assert [r.provider for r in child] == ["anthropic"] * (ROUNDS + 1)
 
 
+@pytest.mark.usefixtures("action_kernel_off")   # with it on delegate_task is refused: a child has no card
 async def test_the_daily_limit_holds_between_the_rounds_of_a_child_that_outlives_its_parent(chat):
     def spent(round_):
         if round_ == 2:

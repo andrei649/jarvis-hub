@@ -140,7 +140,9 @@ def test_a_turn_the_send_contract_refuses_shows_not_one_frame(hub, monkeypatch):
     assert len(receipts()) == before
 
 
-def test_one_approved_reply_streams_only_after_the_decision_and_that_decision_covers_every_edit(hub, judged):
+def test_one_approved_reply_streams_only_after_the_decision_and_that_decision_covers_every_edit(
+        hub, judged, action_kernel_off):
+    """Without the Action Kernel: with it on the policy decides this reply and no yes is waited for."""
     hub.send({"text": "Can you confirm?"}, ended, sender=GUEST)
     threads = hub.client.get("/api/channels/inbox", headers=ADMIN).json()["threads"]
     thread = next(t for t in threads if str(GUEST) in json.dumps(t))

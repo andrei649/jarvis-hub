@@ -296,6 +296,7 @@ async def test_forget_route_reports_what_it_could_not_erase(monkeypatch):
     monkeypatch.setattr(backup_router, "get_orch", lambda: object())
 
     class _Req:
+        headers = {}
         async def json(self):
             return {"confirm": "FORGET"}
 
@@ -334,6 +335,7 @@ async def test_forget_route_does_not_hide_files_the_sweep_could_not_erase(monkey
     monkeypatch.setattr(backup_router, "get_orch", lambda: object())
 
     class _Req:
+        headers = {}
         async def json(self):
             return {"confirm": "FORGET"}
 
@@ -362,6 +364,7 @@ async def test_forget_route_reports_both_halves_when_both_fail(monkeypatch):
     monkeypatch.setattr(backup_router, "get_orch", lambda: object())
 
     class _Req:
+        headers = {}
         async def json(self):
             return {"confirm": "FORGET"}
 
@@ -388,6 +391,7 @@ async def test_forget_route_stays_clean_when_everything_really_was_erased(monkey
     monkeypatch.setattr(backup_router, "get_orch", lambda: object())
 
     class _Req:
+        headers = {}
         async def json(self):
             return {"confirm": "FORGET"}
 
@@ -612,6 +616,7 @@ async def test_forget_route_backup_first_is_settable(monkeypatch):
     monkeypatch.setattr(backup_router, "get_orch", lambda: None)
 
     class _Req:
+        headers = {}
         def __init__(self, body):
             self._body = body
 

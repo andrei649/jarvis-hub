@@ -171,6 +171,9 @@ def running(tmp_path_factory):
 
 @pytest.fixture
 def hub(running, monkeypatch):
+    # The tests share one hub and deliver more in a minute than the Action Kernel, when it is on, lets one
+    # outside caller ask for.
+    running.orch.loop_detector.reset()
     running.github.reset()
     running.model.requests.clear()
     running.reply, running.during = REVIEW, None

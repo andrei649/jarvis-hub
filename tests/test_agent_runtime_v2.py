@@ -1848,7 +1848,8 @@ async def test_streamed_orchestrator_preserves_falsey_callback_for_blank_legacy_
 
 
 @pytest.mark.asyncio
-async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime():
+async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime(
+        action_kernel_off):      # its kernel and policy are bare objects, to see where each is handed on
     settings = {
         "llm.tool_loop_enabled": False,
         "llm.tool_loop_max_iterations": 8,

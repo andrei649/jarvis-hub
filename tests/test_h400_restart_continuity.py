@@ -36,7 +36,7 @@ def _running():
 
 
 @pytest.fixture
-def boot(tmp_path, monkeypatch):
+def boot(tmp_path, monkeypatch, action_kernel_off):      # with it on delegate_task is refused (docs/FLAGS.md)
     made = []
 
     def _boot():

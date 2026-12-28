@@ -183,6 +183,14 @@ def _disable_user_guard():
             web.app.dependency_overrides.pop(_ru, None)
 
 
+@pytest.fixture
+def action_kernel_off(monkeypatch):
+    """The Action Kernel off, as it ships, whatever the environment of the run says. For a test of what
+    the hub does without it: the suite also has to pass with JARVIS_ACTION_KERNEL=1 and
+    JARVIS_UNIFIED_ACTION_API=1 set, and will once those are the default (docs/OWNER_TASKS.md, step-kernel)."""
+    monkeypatch.setenv("JARVIS_ACTION_KERNEL", "0")
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _a_turn_waits_for_its_save():
     """H426: a turn ends without its save once the disk has not answered for a quarter of a

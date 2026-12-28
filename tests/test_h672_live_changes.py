@@ -34,6 +34,7 @@ async def chat(hub, monkeypatch, tmp_path):  # noqa: F811
     """The hub with one local model that may call tools, and the owner's own data home."""
     monkeypatch.setenv("JARVIS_USER_HOME", str(tmp_path / "home"))
     hub.home = tmp_path / "home"
+    hub.orch.loop_detector.reset()      # the tests share one hub: together more calls of a kind than a minute allows
     hub.orch.llm_router._claude_available = hub.orch.llm_router._cloud_available = False
     for backend in hub.clients:
         backend.supports_tools = True

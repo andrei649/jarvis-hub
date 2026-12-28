@@ -43,6 +43,21 @@ python scripts/test_shard.py run --file tests/test_x.py --seed 7           # fro
   names, and run `rerun` on it. "Re-run failed jobs" adds `-attempt-2` beside it. The seed covers `random` and set order, not the clock, the machine's load or
   other sources of randomness (`uuid4`, `secrets`).
 
+## With the Action Kernel on
+
+`JARVIS_ACTION_KERNEL` and `JARVIS_UNIFIED_ACTION_API` ship off. The suite has to pass with both on as well,
+because they become the default one day (`docs/decisions/2026-09-01-action-kernel-default-rail.md`):
+
+```bash
+JARVIS_ACTION_KERNEL=1 JARVIS_UNIFIED_ACTION_API=1 python scripts/test_shard.py run --file tests/test_x.py
+```
+
+- `.github/workflows/kernel-switches.yml` runs all of it that way every Sunday, and on demand.
+- A test of what the hub does **without** the kernel takes the fixture `action_kernel_off` (`tests/conftest.py`).
+  Do not use it to get a red test green: first find out whether the hub should have done the same with it on.
+- With the kernel on, more than ten requests of one kind in a minute open its loop breaker. A test file that
+  shares one hub calls `orch.loop_detector.reset()` before each test.
+
 ## Naming conventions
 
 - **`test_hXX_Y_*.py`** — maps to a backlog item (`BACKLOG.md`). E.g.

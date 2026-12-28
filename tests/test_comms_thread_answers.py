@@ -233,7 +233,8 @@ async def test_a_reply_that_is_only_a_refused_file_is_in_the_thread_too(rig, mon
 
 
 @pytest.mark.parametrize("stream", [False, True], ids=["whole", "written in place"])
-async def test_of_several_files_the_thread_says_which_arrived_and_why_another_did_not(rig, monkeypatch, tmp_path, stream):
+async def test_of_several_files_the_thread_says_which_arrived_and_why_another_did_not(
+        rig, monkeypatch, tmp_path, stream, action_kernel_off):      # with it on every file waits for the owner
     sent = tmp_path / "out"
     sent.mkdir()
     (sent / "plan.txt").write_text("the plan", encoding="utf-8")

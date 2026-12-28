@@ -146,6 +146,9 @@ class World:
 
 @pytest.fixture
 def hub(world):
+    # The tests share one hub and ask for more consents in a minute than an owner does; with the Action
+    # Kernel on, more than ten of one kind open its loop breaker.
+    world.api.orch.loop_detector.reset()
     yield world
     settings_db.put_category("voice", {"persona_voice_consent": True, "tts_voice": "ro-RO-EmilNeural"})
     for grant in world.ledger.persona_voices():

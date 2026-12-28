@@ -51,6 +51,9 @@ from tests.test_h400_delegation import (  # noqa: E402
     _payload,
 )
 
+# A delegation is refused while the Action Kernel is on; the test of that turns it on itself.
+pytestmark = pytest.mark.usefixtures("action_kernel_off")
+
 
 @pytest.fixture
 def hub(tmp_path, monkeypatch):

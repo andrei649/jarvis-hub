@@ -617,7 +617,8 @@ def test_the_parts_of_a_text_are_whole_words_and_together_the_text():
 # ── the hub as it ships ──────────────────────────────────────────────────────────
 
 
-def test_the_running_hub_shows_a_real_tool_call_and_streams_the_reply_the_owner_approves(tmp_path_factory, monkeypatch):
+def test_the_running_hub_shows_a_real_tool_call_and_streams_the_reply_the_owner_approves(
+        tmp_path_factory, monkeypatch, action_kernel_off):      # with it on the policy grants this reply: no yes to give
     from agents.core import settings_db
     from agents.core.llm.tool_protocol import ToolCall, ToolTurn
     from tests.golden_harness import FakeBackend

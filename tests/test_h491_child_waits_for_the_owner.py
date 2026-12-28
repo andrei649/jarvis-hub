@@ -32,7 +32,7 @@ PAY = ("send_money", {"to": "landlord"})
 
 
 @pytest.fixture
-def boot(tmp_path, monkeypatch):
+def boot(tmp_path, monkeypatch, action_kernel_off):      # with it on delegate_task is refused (docs/FLAGS.md)
     """Boot a hub on this test's database; call it again for a restart or a second process."""
     made = []
 

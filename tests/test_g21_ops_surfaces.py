@@ -786,7 +786,8 @@ def test_a_fetch_log_never_carries_url_credentials():
     assert "ghp_secret" not in line
 
 
-def test_restart_needs_the_confirm_word_and_says_when_it_cannot_restart_itself(ops):
+def test_restart_needs_the_confirm_word_and_says_when_it_cannot_restart_itself(ops, action_kernel_off):
+    """This rig loads no approval policy, and with the Action Kernel on that alone refuses a restart."""
     from agents.core import hub_restart
 
     manual = ops.client.post("/api/admin/ops/restart", headers=ADMIN, json={"confirm": "restart"})

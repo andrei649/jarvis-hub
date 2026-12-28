@@ -211,6 +211,25 @@ def test_arguments_in_a_manifest_that_could_load_code_are_not_taken_over(failed,
     assert argv[3:5] == ["--timeout=20", "--tb=short"] and "evil" not in argv
 
 
+def test_a_run_with_both_kernel_switches_on_says_so_and_its_rerun_without_them_says_that(failed, tmp_path):
+    """A red test of such a run passes without the switches: the record has to name them."""
+    repo, _out, _done = failed
+    bare = {key: value for key, value in _env().items() if not key.endswith(("_ACTION_KERNEL", "_UNIFIED_ACTION_API"))}
+    on, record = {"JARVIS_ACTION_KERNEL": "1", "JARVIS_UNIFIED_ACTION_API": "1"}, tmp_path / "on"
+
+    def call(env, *args):
+        return subprocess.run([sys.executable, RUNNER, *args], cwd=repo, env=env, capture_output=True, text=True,
+                              encoding="utf-8", timeout=120, check=False)
+
+    call({**bare, **on}, "run", "--file", "tests/test_draws.py", "--seed", str(SEED), "--workers", "0",
+         "--out", str(record))
+    assert {key: value for key, value in _manifest(record)["env"].items() if "ACTION" in key} == on
+    without = call(bare, "rerun", str(record)).stdout
+    for name in on:
+        assert f"{name} was '1', here it is None" in without
+    assert "here it is None" not in call({**bare, **on}, "rerun", str(record)).stdout
+
+
 def _rerun_with(failed, tmp_path: Path, text: str) -> subprocess.CompletedProcess:
     """Run test_draws.py again from a copy of the red record, after the file was given another text."""
     repo, out, _done = failed

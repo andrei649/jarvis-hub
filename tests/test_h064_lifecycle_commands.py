@@ -214,6 +214,8 @@ async def current(door):
 # ── the acceptance sentence ──────────────────────────────────────────────────
 
 
+# With the Action Kernel on /save asks first, see below.
+@pytest.mark.usefixtures("action_kernel_off")
 async def test_every_lifecycle_command_acts_from_chat_and_reports_the_resulting_session(door, rig):
     orch = door.orch
     await seed(door)
@@ -764,6 +766,8 @@ async def test_a_deleted_opened_conversation_does_not_block_the_chat(telegram):
     assert "answer" in await telegram.say("still there?")
 
 
+# With the Action Kernel on /save asks first; the tests after this one drive that.
+@pytest.mark.usefixtures("action_kernel_off")
 async def test_save_attaches_the_transcript_as_a_document(telegram):
     await seed(telegram)
     reply = await telegram.say("/save")

@@ -273,6 +273,7 @@ async def test_background_results_are_delivered_exactly_once_and_inline_ones_nev
     assert await manager.claim_completions("hud") == []
 
 
+@pytest.mark.usefixtures("action_kernel_off")   # with it on delegate_task is refused: a child has no card
 async def test_each_conversation_collects_only_its_own_finished_children_and_each_of_them_once(
         tmp_path, monkeypatch):
     """page-completion-backlog-delivery: two conversations of one agent delegate in the

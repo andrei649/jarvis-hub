@@ -208,7 +208,7 @@ async def test_the_terminal_shows_the_same_limits(limits):
 # ── a stalled sub-agent ──────────────────────────────────────────────────────
 
 @pytest.fixture
-def delegating(tmp_path, monkeypatch):
+def delegating(tmp_path, monkeypatch, action_kernel_off):     # with it on delegate_task is refused
     monkeypatch.setattr(subagents, "UNWIND_GRACE_SECONDS", 0.2)
     rig = _Hub(tmp_path, monkeypatch)
     rig.child_gate = asyncio.Event()                     # the child never does anything

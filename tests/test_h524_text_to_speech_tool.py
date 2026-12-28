@@ -231,7 +231,8 @@ def with_server(hub, voice="af_heart", **more):
 
 
 @helper_program_posix
-def test_the_model_makes_a_clip_and_telegram_sends_it_as_a_voice_note(hub):
+def test_the_model_makes_a_clip_and_telegram_sends_it_as_a_voice_note(
+        hub, action_kernel_off):      # with it on every file waits for the owner
     with_server(hub, speech_server_model="kokoro")
     before = {row["id"] for row in hub.rows()}
     hub.says({"text": "**Dinner** is ready at 7 & bring bread.", "lang": "en"},

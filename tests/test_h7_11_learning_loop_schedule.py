@@ -136,7 +136,7 @@ async def test_scheduled_promotion_refuses_without_authority(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_off_mode_scheduled_promotion_keeps_existing_attention(tmp_path):
+async def test_off_mode_scheduled_promotion_keeps_existing_attention(tmp_path, action_kernel_off):
     from agents.core.orchestrator import Orchestrator
 
     q = _queue(tmp_path)

@@ -88,6 +88,10 @@ class _Audit:
     def record(self, actor, action, why, cause="", metadata=None):
         self.rows.append({"actor": actor, "action": action, "why": why, "cause": cause, "metadata": metadata})
 
+    def writes(self):
+        """What was changed. The Action Kernel, when it is on, also records what it was asked."""
+        return [row for row in self.rows if row["actor"] != "kernel"]
+
 
 def _task(tid, title):
     return SimpleNamespace(id=tid, title=title, updated_at=datetime.now(UTC).isoformat(),
@@ -723,11 +727,11 @@ def test_owner_create_retries_without_overwriting_or_a_second_audit(hub):
     path = ENTRY.rstrip("/")
     first = hub.client.post(path, json={"store": "memory", "value": "uses uv"}, headers=ADMIN)
     assert first.status_code == 200, first.text
-    count = len(hub.audit.rows)
+    count = len(hub.audit.writes())
     again = hub.client.post(path, json={"store": "memory", "value": " uses   uv "}, headers=ADMIN)
     assert again.status_code == 200, again.text
     assert again.json() == {"ok": True, "changed": False, "entry": first.json()["entry"]}
-    assert hub.living.core.list() == ["uses uv"] and len(hub.audit.rows) == count
+    assert hub.living.core.list() == ["uses uv"] and len(hub.audit.writes()) == count
 
 
 def test_owner_create_requires_authority_and_enabled_memory(hub, monkeypatch):
@@ -757,7 +761,7 @@ def test_owner_create_validates_before_any_write(hub):
         assert hub.client.post(path, json={"store": "user", "value": value}, headers=ADMIN).status_code != 200
     assert hub.client.post(path, json={"store": "facts", "value": "x"}, headers=ADMIN).status_code == 422
     assert hub.client.post(path, json={"store": "user", "value": "x", "other": True}, headers=ADMIN).status_code == 422
-    assert hub.living.user_core.list() == [] and not hub.audit.rows
+    assert hub.living.user_core.list() == [] and not hub.audit.writes()
 
 
 def test_owner_create_uses_the_learning_write_contract_and_content_free_kernel_payload(hub, monkeypatch):

@@ -396,10 +396,8 @@ def test_with_the_kernel_on_a_file_it_leaves_to_the_owner_waits_and_the_approval
     asking(hub, monkeypatch)
     # Nobody wrote to the bot yet: there is no conversation to ask in, so nothing leaves. (Another file of tests may
     # have written to it in this process: the store of conversations is the process's.)
-    from agents.core.channel_inbox import ChannelInboxStore
-
     with monkeypatch.context() as patch:
-        patch.setattr(ChannelInboxStore, "thread_of_chat", lambda *_a, **_kw: None)
+        patch.setattr(hub.orch.channel_inbox, "thread_of_chat", lambda *_a, **_kw: None)
         refused(hub, *send(hub, "--channel", "telegram", "-a", "outputs/report.pdf", "done"), "write to the bot once")
     hub.model.reply = "hello"
     hub.send({"text": "hi"}, lambda calls: "hello" in words(calls))
