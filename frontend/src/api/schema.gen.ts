@@ -23782,6 +23782,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/environments/targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Targets */
+        get: operations["list_targets_api_environments_targets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/environments/chosen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Choose Target */
+        put: operations["choose_target_api_environments_chosen_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/environments/targets/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Target */
+        put: operations["set_target_api_environments_targets__name__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/environments/targets/{name}/session/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** End Session */
+        post: operations["end_session_api_environments_targets__name__session_end_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/environments/try": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try Target
+         * @description 202 with the request that waits: once it is approved, its result names the computer it ran on.
+         */
+        post: operations["try_target_api_environments_try_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/processes": {
         parameters: {
             query?: never;
@@ -26558,6 +26646,11 @@ export interface components {
             /** Updated At */
             updated_at?: number | null;
         };
+        /** ChosenBody */
+        ChosenBody: {
+            /** Target */
+            target: string;
+        };
         /** CommandBody */
         CommandBody: {
             /** Argv */
@@ -27392,6 +27485,14 @@ export interface components {
         };
         /** EmptyBody */
         EmptyBody: Record<string, never>;
+        /** EndSessionBody */
+        EndSessionBody: {
+            /**
+             * Files
+             * @default false
+             */
+            files: boolean;
+        };
         /** EntityMergeBody */
         EntityMergeBody: {
             /** Name */
@@ -28320,6 +28421,29 @@ export interface components {
         LedgerRestoreBody: {
             /** Expected Current */
             expected_current: string;
+        };
+        /**
+         * LimitsBody
+         * @description All limits of one target; one that is left out or null is not set.
+         */
+        LimitsBody: {
+            /** Timeout S */
+            timeout_s?: number | null;
+            /** Lifetime Minutes */
+            lifetime_minutes?: number | null;
+            /** Cpus */
+            cpus?: number | null;
+            /** Memory Mb */
+            memory_mb?: number | null;
+            /** Processes */
+            processes?: number | null;
+            /** Storage Mb */
+            storage_mb?: number | null;
+            /**
+             * Session
+             * @default false
+             */
+            session: boolean;
         };
         /** LineBody */
         LineBody: {
@@ -31470,26 +31594,6 @@ export interface components {
             /** Skill */
             skill: string;
         };
-        /** TargetBody */
-        TargetBody: {
-            /** Repo */
-            repo: string;
-            /**
-             * Base
-             * @default main
-             */
-            base: string;
-            /**
-             * Path
-             * @default skills
-             */
-            path: string;
-            /**
-             * Key Name
-             * @default github_token
-             */
-            key_name: string;
-        };
         /** TaskBody */
         TaskBody: {
             /** Task */
@@ -32649,6 +32753,12 @@ export interface components {
             /** Expected Choice Epoch */
             expected_choice_epoch: number;
         };
+        /** TargetBody */
+        agents__core__routers__environments__TargetBody: {
+            /** Enabled */
+            enabled?: boolean | null;
+            limits?: components["schemas"]["LimitsBody"] | null;
+        };
         /** LaunchBody */
         agents__core__routers__gateways__LaunchBody: {
             /** Launch Mode */
@@ -32756,6 +32866,26 @@ export interface components {
             target: string;
             /** Expected Revision */
             expected_revision: string;
+        };
+        /** TargetBody */
+        agents__core__routers__skill_publish__TargetBody: {
+            /** Repo */
+            repo: string;
+            /**
+             * Base
+             * @default main
+             */
+            base: string;
+            /**
+             * Path
+             * @default skills
+             */
+            path: string;
+            /**
+             * Key Name
+             * @default github_token
+             */
+            key_name: string;
         };
         /** OpenBody */
         agents__core__routers__terminal__OpenBody: {
@@ -44483,7 +44613,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["TargetBody"];
+                "application/json": components["schemas"]["agents__core__routers__skill_publish__TargetBody"];
             };
         };
         responses: {
@@ -70589,6 +70719,149 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_targets_api_environments_targets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    choose_target_api_environments_chosen_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChosenBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_target_api_environments_targets__name__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agents__core__routers__environments__TargetBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    end_session_api_environments_targets__name__session_end_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EndSessionBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    try_target_api_environments_try_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

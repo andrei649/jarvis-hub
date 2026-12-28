@@ -5,8 +5,8 @@ names none, and ``targets``, what the owner set for each one by name. Only the r
 ``PUT /api/environments/...`` writes them (``settings_db.ROUTE_ONLY``): it asks the Action Kernel and
 the audit log first. A row of ``targets`` holds ``enabled`` and ``limits`` (``target_limits.py``, H280).
 
-The hub's environment stays the outer switch. A target whose ``JARVIS_TERMINAL_*`` flag is off cannot
-be chosen here and does not come on through here; what is saved only takes away from
+The hub's environment stays the outer switch. A target whose flag there is off (``TARGETS_FLAG`` for all of
+them, ``LOCAL_HOST_FLAG``, ``SSH_HOST_FLAG``) cannot be chosen here and does not come on through here; what is saved only takes away from
 :func:`.targets.default_targets`. A saved configuration that cannot be read or is not valid leaves no
 target at all, so nothing runs somewhere the owner did not choose.
 
