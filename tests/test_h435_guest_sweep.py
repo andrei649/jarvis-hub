@@ -111,7 +111,7 @@ SILENT = {
         /api/workshop/boards/{board_id}/cards/{card_id}/diff /api/workshop/boards/{board_id}/tasks
         /api/workshop/boards/{board_id}/tasks/{task_id} /api/workshop/inspect /api/workshop/search""",
     "switched off here, with a door of their own (a widget's or an API key)": """/api/widget/{token}
-        /api/widget/{token}/config /v1/models /v1/responses/{response_id}""",
+        /api/widget/{token}/config /v1/models /v1/nous/models /v1/responses/{response_id}""",
     "Nerva Workspace: off here, with accounts and stores of its own": """/workspace /workspace/
         /workspace/{path:path} /api/workspace/*""",
 }

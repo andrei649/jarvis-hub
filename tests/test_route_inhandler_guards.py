@@ -493,6 +493,8 @@ HTTP_PROBES = {
     "GET /v1/responses/{response_id}": (_api_probe("get", "/v1/responses/resp_probe"), {401}),
     "DELETE /v1/responses/{response_id}": (_api_probe("delete", "/v1/responses/resp_probe"), {401}),
     "GET /v1/models": (_api_probe("get", "/v1/models"), {401}),
+    "GET /v1/nous/models": (_api_probe("get", "/v1/nous/models"), {401}),
+    "POST /v1/nous/chat/completions": (_api_probe("post", "/v1/nous/chat/completions", _CHAT), {401}),
     "POST /api/room-peers/peer/accept": (_probe_room_peer_accept, {401}),
     "POST /api/room-peers/peer/call": (_room_peer_grant_probe(
         "/api/room-peers/peer/call", {"v": 1, "op": "dispatch", "tool": "room_read", "args": {}}), {401}),

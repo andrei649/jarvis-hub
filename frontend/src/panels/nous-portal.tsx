@@ -1,21 +1,24 @@
 /* H385 — the owner's Nous Portal account as a chat model, one step at a time: read and allow, sign in, choose a
    model, try it, use it, withdraw. The hub knows the step (agents/core/routers/nous_portal.py), so a page that was
    closed goes on where it stopped. Nothing is asked of the portal before the owner agreed to the text shown here,
-   and no key or token passes through the page. */
+   and no key or token passes through the page. H041: below it, the portal's web tools and the proxy for programs on
+   this computer (nous-portal-tools.tsx), each with a text and a question of its own. */
 import React, { useEffect, useRef, useState } from 'react';
 import { counted } from '../romanian/words';
 import { apiGet, apiPost } from '../api/client';
 import { showDateTime } from '../clock';
 import { ConfirmAction, RISK_TIER } from '../confirm';
 import { Tag, inpS, mono, refusalReason } from '../panel-kit';
+import { NousPortalTools } from './nous-portal-tools';
 import { guardFlags, guardRefusal, SelectionGuardConfirm, type GuardRefusal } from '../selection-guard';
 
 const small = { fontSize: 'var(--n-fs-meta)' } as const;
 const quiet = { ...small, color: 'var(--ink-2)' } as const;
-export const PORTAL_WORDS = 'nous portal chat model account';
+export const PORTAL_WORDS = 'nous portal chat model account web search page reading tools proxy programs';
 
 type Model = { id: string; name: string; context: number | null; input: number | null; output: number | null; cached: number | null };
-type Places = { conversations: string[]; next_messages: string[]; channels: string[]; agents: string[]; fallback: boolean; pictures: boolean };
+type Places = { conversations: string[]; next_messages: string[]; channels: string[]; agents: string[]; fallback: boolean; pictures: boolean;
+  tools?: string[]; proxy?: boolean };
 type Status = { step: 'allow' | 'sign_in' | 'model' | 'try' | 'use'; terms: string[]; revision: string; allowed: boolean;
   terms_changed: boolean; client_id: boolean; sign_in: 'ok' | 'none' | 'ended'; model: Model | null; held: string; blocked: string;
   tried: { answer: string; cost_usd?: number | null } | null; places: Places; choose_with: string | null; tools: string;
@@ -23,9 +26,9 @@ type Status = { step: 'allow' | 'sign_in' | 'model' | 'try' | 'use'; terms: stri
 type Login = { login_id: string; user_code: string; verification_uri?: string; verification_uri_complete?: string; interval?: number };
 type Used = { id: string; at: number; session: string; title: string; agent: string; purpose: string; model: string; state: string;
   input_tokens: number; output_tokens: number; cache_read_tokens: number; cost_usd: number | null; set_aside_usd: number | null };
-type Usage = { total: number; older: number; days: number; cost_usd: number; requests: Used[] };
+type Usage = { tool_requests?: Record<string, number>; total: number; older: number; days: number; cost_usd: number; requests: Used[] };
 type Ended = { portal: string; conversations: Array<{ session: string; title: string; now: string }>; channels: string[];
-  agents: string[]; fallback: boolean; still_named: string[] };
+  agents: string[]; fallback: boolean; still_named: string[]; tools?: string[]; proxy?: boolean };
 
 const usd = (value: number | null | undefined) => value == null ? 'cost unknown' : `$${value.toFixed(6)}`;
 const price = (m: Model) => m.input == null ? 'no price in the portal’s list' : !m.input && !m.output ? 'free'
@@ -43,12 +46,17 @@ function link(value: unknown): string | null {
 function usedIn(p: Places): string {
   return [p.conversations.length ? counted(p.conversations.length, 'conversation') : '', p.next_messages.length ? counted(p.next_messages.length, 'next message') : '',
     p.channels.length ? `channels: ${p.channels.join(', ')}` : '', p.agents.length ? `agents: ${p.agents.join(', ')}` : '',
-    p.fallback ? 'the fallback list' : '', p.pictures ? 'pictures' : ''].filter(Boolean).join(' · ') || 'nothing yet';
+    p.fallback ? 'the fallback list' : '', p.pictures ? 'pictures' : '',
+    p.tools?.length ? `web tools: ${p.tools.join(', ')}` : '', p.proxy ? 'programs on this computer' : ''].filter(Boolean).join(' · ') || 'nothing yet';
 }
 
 function UsageTable({ usage, more }: { usage: Usage; more: React.ReactNode }) {
-  if (!usage.total) return <p style={small}>Nothing used the account in the last {usage.days} days.</p>;
+  const tools = Object.entries(usage.tool_requests || {}).filter(([, count]) => count > 0);
+  const asked = tools.length > 0 && <p style={small}>Web tools are not in this list, because only the portal knows their cost.
+    Requests since each was turned on: {tools.map(([name, count]) => `${name} ${count}`).join(', ')}.</p>;
+  if (!usage.total) return <>{asked}<p style={small}>No model request used the account in the last {usage.days} days.</p></>;
   return <>
+    {asked}
     <p style={small}>The last {usage.days} days: {usage.total} {usage.total === 1 ? 'request' : 'requests'}, {usd(usage.cost_usd)}</p>
     <div style={{ overflowX: 'auto' }}><table aria-label="what used Nous Portal" style={{ width: '100%', textAlign: 'left', ...small }}>
       <thead><tr><th>When</th><th>For what</th><th>Agent</th><th>Conversation</th><th>Model</th><th>Tokens in / out</th><th>Cost</th></tr></thead>
@@ -196,6 +204,7 @@ export function NousPortal({ onChanged }: { onChanged?: () => void } = {}) {
           </>}
         </>}
         <p style={quiet}>{s.tools}</p>
+        {s.allowed && s.sign_in === 'ok' && <NousPortalTools onChanged={() => { void load(); onChanged?.(); }} />}
         <button className="tool-btn" aria-expanded={!!usage} disabled={!!busy} onClick={showUsage}>{usage ? 'hide what used it' : 'what used it'}</button>
         {usage && <UsageTable usage={usage} more={button('older', 'show older', () => void showOlder(usage))} />}
       </div>}
@@ -205,6 +214,8 @@ export function NousPortal({ onChanged }: { onChanged?: () => void } = {}) {
           {ended.conversations.map((c) => <li key={c.session}>{c.title || c.session}: answered by {c.now} from now on</li>)}
           {[...ended.channels, ...ended.agents].map((name) => <li key={name}>{name}: no model of its own any more</li>)}
           {ended.fallback && <li>taken out of the fallback list</li>}
+          {(ended.tools || []).map((name) => <li key={name}>{name}: not through the portal any more</li>)}
+          {ended.proxy && <li>programs on this computer cannot use it any more</li>}
           {ended.still_named.map((line) => <li key={line}>still names it, and is refused: {line}</li>)}
         </ul></div>}
       {msg && <div role="status" style={{ ...small, marginTop: 4 }}>{msg}</div>}

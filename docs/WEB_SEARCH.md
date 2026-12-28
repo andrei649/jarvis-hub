@@ -79,6 +79,7 @@ backend you chose, and are not rescued by another one. Its results are cached fo
 | only when named | `brave-free` | paid (the key may be a paid-plan key) | `BRAVE_SEARCH_API_KEY` (Brave's free tier is 2k queries/month) | `websearch` (`api.search.brave.com`) |
 | only when named | `parallel` | paid | `PARALLEL_API_KEY` (optional `PARALLEL_SEARCH_MODE` = `agentic` · `fast` · `one-shot`) | `websearch` (`api.parallel.ai`) |
 | only when named | one you registered | free | its address, under Connect → Integrations ([your own backends](MEDIA_BACKENDS.md)) | `own-media-backend` (its host only) |
+| only when named | `nous-gateway` | paid | your Nous Portal account, and your yes to `nerva portal tools on web_search` ([how](nous-auth.md#send-web-search-and-page-reading-through-the-portal)) | `nous-gateway` (`firecrawl-gateway.nousresearch.com`) |
 | 3… | plugin-registered | its own | its own `configured()` | its own manifest (RESTRICTED or LAN only) |
 | last | `duckduckgo` | free | `beautifulsoup4` (keyless) | `websearch` (`html.duckduckgo.com`) |
 
@@ -172,7 +173,9 @@ a private address would let a prompt-injected caller probe which internal host n
 410, 401, 403, 451 — the server's settled answer, do not retry the same URL), `parser_missing` +
 `missing` (install it), `parser_busy` (the PDF reader could not take that document in this call's
 time, or hung documents hold it), `too_large`, `site_blocked` (`JARVIS_WEB_BLOCKED_DOMAINS`),
-`secret_in_url`, `tainted_turn`. The status is checked before the media type, so a 503 that
+`secret_in_url`, `tainted_turn`, `portal_refused` + `detail` (only while page reading goes through your
+[Nous Portal account](nous-auth.md#send-web-search-and-page-reading-through-the-portal); a page it read has
+`via: nous-gateway`). The status is checked before the media type, so a 503 that
 answers in JSON is `fetch_failed`, not an unreadable page.
 
 ## What the answers say about time

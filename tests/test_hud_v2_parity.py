@@ -35,6 +35,7 @@ RULES = [
     # served shells / infra
     ("/v2", "shell"),
     ("/v1/capabilities", "NOT_IN_HUD"),  # external-client chat/session protocol discovery
+    ("/v1/nous", "NOT_IN_HUD"),  # H041: programs on this computer; Integrations opens and closes it
     ("/v1", "shell"),
     ("/static", "shell"),
     ("/favicon", "shell"),
@@ -650,6 +651,7 @@ MACHINE_FACING: dict[str, str] = {
     # on the box (python -m agents.core.openai_api keys issue). POST /v1/chat/completions is not
     # listed only because a client file already spells that path for an outbound provider.
     "/v1/models": "OpenAI-compatible API: model list for external chat apps (bearer API key)",
+    "/v1/nous/models": "H041: the model of the owner's Nous Portal account, for his own programs (bearer API key)",
     "/v1/responses": "OpenAI-compatible API: Responses calls from external chat apps (bearer API key)",
     "/v1/responses/{response_id}": "OpenAI-compatible API: stored-response read/delete by the key that made it",
     "/manifest.webmanifest": "PWA install prompt, fetched by the browser",

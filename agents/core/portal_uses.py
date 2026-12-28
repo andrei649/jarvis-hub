@@ -3,7 +3,8 @@
 :mod:`agents.core.llm.nous_portal` says whether the account may be used. The places that name it are
 the ones every model choice lives in: a conversation's own choice or its next message, a channel's
 or a chat's (``llm.channel_overrides``), an agent's (``llm.agent_overrides``) and a row of the
-fallback list (``llm.local_fallbacks``). Nothing here is a list of its own.
+fallback list (``llm.local_fallbacks``), and the parts of :mod:`agents.core.llm.nous_gateway` that the
+owner turned on. Nothing here is a list of its own.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .llm import cloud_ledger, nous_portal
+from .llm import cloud_ledger, nous_gateway, nous_portal
 
 logger = logging.getLogger("jarvis.portal_uses")
 
@@ -70,7 +71,13 @@ def places() -> dict[str, Any]:
                    for agent, where in _agent_places(_settings("agent_overrides", {}))],
         "fallback": any(_names_it(row) for row in _settings("local_fallbacks", [])),
         "pictures": _pictures(),
+        **_parts(),
     }
+
+
+def _parts() -> dict[str, Any]:
+    on = nous_gateway.turned_on_parts()
+    return {"tools": [tool.id for tool in nous_gateway.CATALOGUE if tool.id in on], "proxy": nous_gateway.PROXY in on}
 
 
 def in_use() -> bool:
@@ -182,7 +189,13 @@ def usage(orch: Any, *, days: int = 30, limit: int = 100, before: str = "") -> d
     titles = _titles(orch, {row["session"] for row in report["requests"]})
     for row in report["requests"]:
         row["title"] = titles.get(row["session"], "")
-    return {**report, "days": days, "cost_usd": round(sum(row["cost_usd"] for row in report["sums"]), 8)}
+    return {**report, "days": days, "tool_requests": _tool_requests(), "cost_usd": round(sum(row["cost_usd"] for row in report["sums"]), 8)}
+
+
+def _tool_requests() -> dict[str, int]:
+    """How many requests each web tool sent since it was turned on; the portal alone knows their cost."""
+    return {name: int(row.get("calls") or 0) for name, row in nous_gateway.turned_on_parts().items()
+            if name != nous_gateway.PROXY}
 
 
 def _titles(orch: Any, sessions: set[str]) -> dict[str, str]:
@@ -202,11 +215,14 @@ def _without(row: dict[str, Any]) -> dict[str, Any]:
     return {name: value for name, value in row.items() if name not in ("provider", "model")}
 
 
-def _take_out(orch: Any) -> dict[str, Any]:
-    """Take the account out of every place that names it. Returns what named it, and what still does."""
+def _take_out(orch: Any, searched: str = "") -> dict[str, Any]:
+    """Take the account out of every place that names it; *searched* is who searched the web before it.
+    Returns what named it, and what still does."""
     from . import session_runtime
 
     was, left = places(), []
+    if why := nous_gateway.give_back_search(searched):
+        left.append(f"web search: {why}")
     try:
         session_runtime.default_store().forget_provider(PROVIDER)
     except (OSError, session_runtime.RuntimeChoiceError) as exc:
@@ -251,8 +267,9 @@ def _answers_now(orch: Any, session: str) -> str:
 async def withdraw(orch: Any) -> dict[str, Any]:
     """End it in one step. The permission and the sign-in go first, so a request that has not left
     yet is refused, also of a turn that is already running; then the places; then the portal is told."""
+    parts, searched = await asyncio.to_thread(lambda: (_parts(), nous_gateway.search_before()))
     told = await asyncio.to_thread(nous_portal.forget)
-    outcome = await asyncio.to_thread(_take_out, orch)
+    outcome = await asyncio.to_thread(_take_out, orch, searched)
     was = outcome["was"]
     sessions = list(dict.fromkeys([*was["conversations"], *was["next_messages"]]))
     titles = await asyncio.to_thread(_titles, orch, set(sessions))
@@ -267,10 +284,12 @@ async def withdraw(orch: Any) -> dict[str, Any]:
     ended, words = await nous_portal.end_at_portal(told)
     await asyncio.to_thread(
         nous_portal.audit, f"Nous Portal withdrawn: {len(sessions)} conversation(s), {len(was['channels'])} channel(s), "
-        f"{len(was['agents'])} agent(s), fallback list: {was['fallback']}; ended at the portal: {ended}",
+        f"{len(was['agents'])} agent(s), fallback list: {was['fallback']}, tools: {', '.join(parts['tools']) or 'none'}, "
+        f"proxy: {parts['proxy']}; ended at the portal: {ended}",
         "nous_portal_withdrawn")
     return {"withdrawn": True, "ended_at_portal": ended, "portal": words, "conversations": conversations,
-            "channels": was["channels"], "agents": was["agents"], "fallback": was["fallback"], "still_named": outcome["left"]}
+            "channels": was["channels"], "agents": was["agents"], "fallback": was["fallback"], **parts,
+            "still_named": outcome["left"]}
 
 
 __all__ = ["follow_model", "in_use", "keep_alive", "places", "set_fallback", "try_model", "usage", "withdraw"]

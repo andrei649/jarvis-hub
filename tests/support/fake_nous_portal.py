@@ -4,7 +4,9 @@
 ``portal.busy`` answers 503 to renewals, ``portal.revoked`` refuses them, ``portal.names_revocation`` is
 whether its metadata names a way to end a sign-in, ``portal.hold`` is waited for in the middle of the
 next streamed answer (``portal.held`` keeps whether it came), and ``portal.together`` makes the requests that are
-turned down wait for each other.
+turned down wait for each other. ``/v2/search`` and ``/v2/scrape`` are its tool gateway, which answers with
+``portal.tool`` (a status, or the body of a 200); ``/search`` is a search service of the owner's own, beside it.
+``portal.refuses`` is the status and message of the next completion, in which {access} stands for the sign-in sent.
 """
 from __future__ import annotations
 
@@ -67,6 +69,8 @@ class FakeNousPortal:
     hold: threading.Event | None = None
     held: list[bool] = field(default_factory=list)
     together: threading.Barrier | None = None
+    tool: int | dict | None = None
+    refuses: tuple[int, str] | None = None
     ended: list[str] = field(default_factory=list)
     live: set[str] = field(default_factory=set)
     serial: int = 0
@@ -132,6 +136,8 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path == "/.well-known/oauth-authorization-server":
             self._send(200, {"issuer": fake.url, "token_endpoint": fake.url + "/api/oauth/token",
                              **({"revocation_endpoint": fake.url + "/api/oauth/revoke"} if fake.names_revocation else {})})
+        elif self.path.startswith("/search?"):
+            self._send(200, {"results": [{"title": "own", "url": "https://own.example/", "content": "of the owner's service"}]})
         elif not self._known():
             self._send(401, {"error": "invalid_token"})
         elif self.path == "/v1/models":
@@ -159,8 +165,26 @@ class _Handler(BaseHTTPRequestHandler):
             fake.ended += body["token"]
             fake.live.clear()
             self._send(200, {})
+        elif self.path in ("/v2/search", "/v2/scrape"):
+            self._tool(body)
         else:
             self._answer(body)
+
+    def _tool(self, body: dict) -> None:
+        said = self.fake.tool
+        if not self._known():
+            self._send(401, {"error": "invalid_token"})
+        elif isinstance(said, int):
+            self._send(said, {"error": f"no, {self.headers['Authorization']}"})
+        elif said is not None:
+            self._send(200, said)
+        elif self.path == "/v2/search":
+            self._send(200, {"success": True, "data": {"web": [
+                {"url": "https://found.example/a", "title": "found", "description": f"about {body['query']}"},
+                {"url": "javascript:alert(1)", "title": "no address"}, "nonsense"]}})
+        else:
+            self._send(200, {"success": True, "data": {"markdown": "# The page\n\nIts text.", "metadata": {
+                "title": "The page", "sourceURL": body["url"], "statusCode": 200, "publishedTime": "2026-03-14"}}})
 
     def _token(self, body: dict) -> None:
         fake = self.fake
@@ -175,6 +199,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _answer(self, body: dict) -> None:
         fake = self.fake
+        if fake.refuses is not None:
+            (status, words), fake.refuses = fake.refuses, None
+            self._send(status, {"error": {"message": words.format(access=self.headers["Authorization"])}})
+            return
         if fake.refuse_answers or not self._known():
             fake.refuse_answers = max(0, fake.refuse_answers - 1)
             if fake.together is not None:

@@ -7,7 +7,9 @@ uses its memory and tools, and its actions follow the same approval rules as in 
 a guest key, every action that changes something waits for your approval.
 
 This is not a way to lend your cloud model keys to other apps. The app talks to Nerva, and
-Nerva decides which model answers, using your own routing settings.
+Nerva decides which model answers, using your own routing settings. (A program on the hub's own computer can
+ask the model of your Nous Portal account directly at `/v1/nous`, once you
+[turn that on](nous-auth.md#let-programs-on-this-computer-use-it).)
 
 ## 1. Turn it on
 

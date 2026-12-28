@@ -57,7 +57,8 @@ KEEP_RETRY = 15 * 60
 KEEP_RETRY_MOST = 6 * 3600
 KEEP_TRIES = 8
 
-TOOLS = "Search, pictures, voice and browser tools are not sent through the portal; they use your own keys or this computer."
+TOOLS = ("Web search and page reading go through the portal only after you turn each on. Pictures, voice, browser and "
+         "terminal tools do not go through it; they use your own keys or this computer.")
 
 _now = time.time
 
@@ -109,8 +110,9 @@ def terms(auth: NousAuthService | None = None) -> list[str]:
         "keep it or use it for training.",
         "Cost: the account is billed. Nerva counts each request at the price in the portal's own list, and your daily "
         "cloud limit holds for it.",
-        "When it is used: only where you choose it: a message, a conversation, an agent, a channel, or a row of the "
-        "fallback list. frigga, ultron and howard never use it.",
+        "When it is used: only where you choose it: a message, a conversation, an agent, a channel, a row of the "
+        "fallback list, or, each after a question of its own, a web tool and the programs on this computer. frigga, "
+        "ultron and howard never use it.",
         "The sign-in: while one of those places uses the account, Nerva renews the sign-in in the background.",
         "Withdraw at any time: Nerva deletes the sign-in, asks the portal to end it, and takes the account out of every "
         "place that chose it.",
@@ -164,12 +166,12 @@ def _subject(access: Any) -> str:
 
 def signed_in_again(state: dict[str, Any], access: str) -> None:
     """``nous_auth``: a new device login replaces the tokens. The owner made it, so the consent
-    stands; a model and a test of another account do not."""
+    stands; the model, the test, the tools and the proxy of another account do not."""
     portal = _portal(state)
     if not portal:
         return
     same = bool(portal.get("subject")) and portal["subject"] == _subject(access)
-    kept = {"consent"} | ({"model", "tried", "subject"} if same else set())
+    kept = {"consent"} | ({"model", "tried", "subject", "parts"} if same else set())
     state["portal"] = {**{key: portal[key] for key in kept if key in portal}, "generation": secrets.token_urlsafe(24)}
 
 
@@ -444,7 +446,7 @@ def price_record(model: str) -> dict[str, Any] | None:
 
 # ── the steps ─────────────────────────────────────────────────────────────────────
 
-def _crosses_kernel() -> None:
+def _crosses_kernel(title: str = "Allow Nous Portal for chat", key: str = PROVIDER) -> None:
     """The account can be billed and gets the owner's text, so allowing it crosses the action kernel
     as a ``permission.grant``. The decision is the owner's, who is asking."""
     from agents.core.acquisition.promotion import cross_skill_gate
@@ -458,22 +460,26 @@ def _crosses_kernel() -> None:
 
         decide = kernel_binding.make_action_kernel(get_orch())
         return "queue" if decide is None else decide(Action(
-            kind="permission.grant", agent="jarvis", title="Allow Nous Portal for chat", payload=payload)).verdict.value
+            kind="permission.grant", agent="jarvis", title=title, payload=payload)).verdict.value
 
-    if cross_skill_gate(gate, {"kind": "permission.grant", "surface": "provider-sign-in", "key": PROVIDER,
+    if cross_skill_gate(gate, {"kind": "permission.grant", "surface": "provider-sign-in", "key": key,
                                "scope": "always", "requested_by": "owner", "risk_tier": 3, "reversible": True,
                                "approval_mode": "owner"}):
         raise PortalError("kernel_denied", "the action kernel refused it", 403)
 
 
-def allow(accepted_revision: str) -> dict[str, Any]:
-    """The owner read the terms with this revision and agrees."""
+def check_writable() -> None:
     from agents.core import managed_scope
 
     try:
         managed_scope.check_writable()
     except Exception:  # noqa: BLE001
         raise PortalError("managed", "an administrator manages this hub's configuration", 403) from None
+
+
+def allow(accepted_revision: str) -> dict[str, Any]:
+    """The owner read the terms with this revision and agrees."""
+    check_writable()
     auth = service()
     if held := hub_hold():
         raise PortalError("held", held)

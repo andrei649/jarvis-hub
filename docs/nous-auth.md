@@ -1,7 +1,8 @@
 # Nous account setup in Nerva
 
 You can sign in with a Nous Research account and use it for pictures and, once you allow it,
-for chats. Signing in alone does not select a vision provider, change the main model or enable
+for chats, for [web search and page reading](#send-web-search-and-page-reading-through-the-portal) and for
+[programs on this computer](#let-programs-on-this-computer-use-it). Signing in alone does not select a vision provider, change the main model or enable
 cloud routing. Chats use the account only after the steps under
 [Use the account for chat](#use-the-account-for-chat). No live Nous login or provider registration has been verified here.
 
@@ -48,6 +49,8 @@ nerva portal models          # the account's chat models with their size and lis
 nerva portal model NAME      # set the account up for one of them
 nerva portal try             # one short test message, with its cost
 nerva portal usage           # what used the account, and for what
+nerva portal info            # all of it: the sign-in, who does each tool, and the proxy
+nerva portal open            # opens the page of your subscription (--print only prints its address)
 nerva portal withdraw
 ```
 
@@ -103,6 +106,7 @@ want to agree again, and when the stored sign-in can no longer be read (`nerva p
   send another request; an answer that is being written at that moment still finishes.
 - takes the account out of the conversations, next messages, channels, agents and the fallback list
   that named it, and says who answers each conversation from then on.
+- turns off its web tools and the proxy. Web search goes back to the service you had before.
 - asks the portal to end the sign-in, if the portal publishes a way to do that. On 2026-12-25
   the real portal published none, so there you end it on your account page; the answer says which
   of the two happened.
@@ -110,11 +114,73 @@ want to agree again, and when the stored sign-in can no longer be read (`nerva p
 `JARVIS_ROLE_VISION_PROVIDER=nous` in the hub's environment is not changed: pictures use the same
 sign-in and are refused until you sign in again.
 
-### What Nerva does not do with it
+### Send web search and page reading through the portal
 
-The portal can also route search, pictures, voice, browser and terminal tools to partner companies.
-Nerva does not send tools through it: they use your own keys or this computer, so that you see each
-company that gets your data. Nerva also does not register its desktop as an app at the portal.
+The portal has a gateway that does tools for you at other companies and puts them on your Nous bill. Nerva
+can send two of them there. Both are off, also after you allowed the account for chat, and each has
+a text and a question of its own:
+
+```sh
+nerva portal tools                   # every tool of the portal and who does it now
+nerva portal tools on web_search     # shows what is sent, then asks
+nerva portal tools on web_extract    # page reading
+nerva portal tools off web_search
+```
+
+On the desktop they are under **details** on the same row. You need to have allowed the account and signed in;
+a chat model is not needed.
+
+| Tool | With the portal | Without it |
+|---|---|---|
+| `web_search` | every web search: a model's, a scheduled task's and Nerva's own research | the service you chose ([web search](WEB_SEARCH.md)) |
+| `web_extract` | the pages that this tool reads. An address on this computer or in your network is not sent | this computer opens the page |
+
+- The words of the search, or the address of the page, go with your sign-in to
+  `firecrawl-gateway.nousresearch.com` and from there to Firecrawl.
+- While search goes through the portal, `NERVA_WEB_BACKEND` is `nous-gateway`. If your `.env` sets that
+  variable, Nerva does not change it and tells you so. Choosing another service under **Connect → Integrations**
+  also stops the searches there.
+- If the account may not use a tool, or the gateway fails, the tool says why. No other service is asked in its
+  place, also with `NERVA_WEB_RESCUE=1`.
+- `frigga`, `ultron` and `howard` are refused, and so are guests unless you share `web_search:nous-gateway`.
+  With `JARVIS_STRICT_LOCAL`, in safe mode and while the emergency stop is on, nothing is sent.
+- The portal bills these requests. Nerva knows no price for them, so the daily cloud limit does not count them.
+  `nerva portal tools` says how many there were, and the Network page lists them.
+- If you sign in to another account, both are off again.
+
+Pictures, speech, the browser and the cloud terminal are in the portal's list too. Nerva does not send those there.
+They use your own keys or this computer. Nerva also does not register its desktop as an app at the portal.
+
+The addresses and the form of these requests are those of Hermes Agent. Nerva's tests use a stand-in for the
+gateway; no call with a real account has been verified.
+
+### Let programs on this computer use it
+
+An editor or a script that speaks OpenAI's API can ask the model you chose for the account, without
+getting your sign-in. This is off until you turn it on:
+
+```sh
+nerva config set openai_api.enabled on
+python -m agents.core.openai_api keys issue "my editor" --owner    # prints the key once
+nerva portal proxy on                                               # shows what it means, then asks
+nerva portal proxy                                                  # how it stands, and the address
+```
+
+In the program, set the base URL to `http://127.0.0.1:8080/v1/nous` (the address of your hub, plus `/v1/nous`)
+and the key to that `nrv-…` key. It can ask `GET /models` and `POST /chat/completions`, streamed or whole.
+
+- Only a program on this computer with an *owner* key gets an answer. A guest key is refused.
+- Only the model you chose can be asked.
+- Nerva passes the messages, the tools the program describes and the settings of the answer on. It adds no memory
+  and no instructions, and runs no tool. It leaves out other fields, such as `user` and `metadata`; the answer's
+  header `X-Nerva-Left-Out` names them.
+- The rules of a chat with this account hold here too: `llm.chat_cloud_models`, `llm.cloud_fallback`,
+  the daily limit, `JARVIS_STRICT_LOCAL`, safe mode and the emergency stop. `nerva portal usage` lists each request
+  as `proxy`.
+- The program never sees the sign-in, and its own key and headers are not sent to the portal.
+
+This is another address than `/v1`, where a program talks to Nerva itself
+([OpenAI-compatible API](OPENAI_COMPATIBLE_API.md)).
 
 ## Endpoints and persistence
 
@@ -122,7 +188,9 @@ Default Portal: `https://portal.nousresearch.com`. Set `JARVIS_NOUS_PORTAL_URL` 
 for a deliberate operator override. Credentials and pending flows are bound to the
 issuing Portal and configured client ID; changing either requires a new login.
 `JARVIS_NOUS_INFERENCE_BASE_URL` is a runtime endpoint override. Network-returned
-inference URLs are restricted to the canonical inference/welcome hosts. Remote HTTP,
+inference URLs are restricted to the canonical inference/welcome hosts.
+A sign-in of a portal of your own is never sent to the default tool gateway: set `JARVIS_NOUS_TOOL_GATEWAY_URL`
+to that portal's gateway, or its web tools cannot be turned on. Remote HTTP,
 URL credentials/query/fragment and redirects are rejected; loopback development
 HTTP is supported for explicit overrides.
 

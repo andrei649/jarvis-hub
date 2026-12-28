@@ -1,4 +1,5 @@
-"""H385: the owner's Nous Portal account, step by step: allow, sign in, model, try, use, withdraw."""
+"""H385: the owner's Nous Portal account, step by step: allow, sign in, model, try, use, withdraw.
+H041: its hosted tools and the proxy for local programs, each turned on by itself."""
 
 import asyncio
 
@@ -8,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from agents.core import portal_uses, session_runtime
 from agents.core.app_state import get_orch
-from agents.core.llm import cloud_ledger, nous_portal
+from agents.core.llm import cloud_ledger, nous_gateway, nous_portal, nous_proxy
 from agents.core.llm import selection_guards as sg
 from agents.core.routers._deps import admin_guard
 from agents.core.routers.integrations_setup import WRITE_GUARDS
@@ -159,6 +160,62 @@ async def portal_fallback(body: Fallback):
         return nocache_json(await asyncio.to_thread(_view))
     except nous_portal.PortalError as exc:
         return _refused(exc)
+
+
+def _gateway_view() -> dict:
+    from agents.core.openai_api import policy
+    from agents.core.openai_api.store import get_store
+
+    orch, found = get_orch(), nous_gateway.overview()
+    api_on = policy.enabled()
+    proxy = found["proxy"]
+    proxy.update({"path": "/v1/nous", "api_on": api_on, "why": nous_proxy.refusal(orch) if proxy["on"] else proxy["why"],
+                  "owner_keys": sum(key.owner for key in get_store().list_keys()) if api_on else 0})
+    return found
+
+
+@router.get(BASE + "/tools", dependencies=_READ)
+async def portal_tools():
+    """The portal's hosted tools with who does each now, the proxy, and the text to agree to for each.
+    Contacts nobody."""
+    try:
+        return nocache_json(await asyncio.to_thread(_gateway_view))
+    except nous_portal.PortalError as exc:
+        return _refused(exc)
+
+
+class Part(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    on: StrictBool
+    #: The digest of the text that was shown for this part; needed to turn it on.
+    revision: StrictStr = Field(default="", pattern=r"^([0-9a-f]{64})?$")
+
+
+async def _switch(part: str, body: Part):
+    try:
+        note = ""
+        if body.on:
+            await asyncio.to_thread(nous_gateway.turn_on, part, body.revision)
+        else:
+            note = await asyncio.to_thread(nous_gateway.turn_off, part)
+        return nocache_json({**await asyncio.to_thread(_gateway_view), "note": note})
+    except nous_portal.PortalError as exc:
+        return _refused(exc)
+
+
+@router.post(BASE + "/tools/{tool}", dependencies=WRITE_GUARDS)
+async def portal_tool(tool: str, body: Part):
+    """Send one tool through the portal's gateway, or stop."""
+    if tool not in nous_gateway.OFFERED:
+        return nocache_json({"error": "Nerva cannot send that tool through the portal", "reason": "not_offered"},
+                            status_code=404)
+    return await _switch(tool, body)
+
+
+@router.post(BASE + "/proxy", dependencies=WRITE_GUARDS)
+async def portal_proxy(body: Part):
+    """Open ``/v1/nous`` for the owner's programs on this computer, or close it."""
+    return await _switch(nous_gateway.PROXY, body)
 
 
 @router.get(BASE + "/usage", dependencies=_READ)

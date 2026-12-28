@@ -17,6 +17,8 @@ as the owner's speaks as the owner at the HUD; every other key speaks on the inb
 owner's approval. Nothing here lends a provider credential or proxies a raw model (that is
 H376/H565/H584, excluded by design): the model name picks a Nerva agent, or one of the presets the
 owner saved (an owner key only, under the owner's switch for cloud models in chat), never a provider.
+The one model that can be asked directly is that of the owner's Nous Portal account, under ``/v1/nous``
+with a switch of its own (H041, ``routers/nous_proxy.py``).
 
 The credential is checked in the handler (``_admit``), not by a dependency: the hub's own
 user/admin tokens do not open this API and an API key opens nothing else. The route-auth

@@ -97,15 +97,24 @@ DUCKDUCKGO_URL = "https://html.duckduckgo.com/html/"
 
 
 class PolicyBlock(Exception):
-    """A gate refused the request (manifest allowlist, SSRF guard, kernel). Never rescued."""
+    """A gate refused the request (manifest allowlist, SSRF guard, kernel). Never rescued.
+    *detail* is a sentence for whoever asked, when there is one that names nothing private."""
 
     kind = "policy"
+
+    def __init__(self, reason: str = "", detail: str = ""):
+        super().__init__(reason)
+        self.detail = detail
 
 
 class ProviderFailure(Exception):
     """The backend did not answer usefully (network, HTTP status, body). May be rescued."""
 
     kind = "failed"
+
+    def __init__(self, reason: str = "", detail: str = ""):
+        super().__init__(reason)
+        self.detail = detail
 
 
 _DNS_FAILURE_PREFIXES = ("egress blocked: DNS resolution failed", "egress blocked: empty DNS answer")
@@ -350,6 +359,34 @@ class OwnSearchProvider(SearchProvider):
         return {"title": title, "url": url, "snippet": snippet, "published": raw.get("published")}
 
 
+class PortalSearchProvider(SearchProvider):
+    """Search through the tool gateway of the owner's Nous Portal account (H041). It is another road to
+    a search service, not a source of its own, so it is not in the registry: it answers only while the
+    owner has it turned on (``nerva portal tools``) and named as the backend."""
+
+    name = plugin_id = "nous-gateway"
+    tier = TIER_PAID
+    explicit_only = True
+
+    def configured(self, plugin: Any) -> bool:
+        from ..llm import nous_gateway
+
+        return nous_gateway.turned_on(nous_gateway.SEARCH)
+
+    async def search(self, client, plugin, query, max_results):
+        from ..llm import nous_gateway
+
+        try:
+            return await nous_gateway.search(query, max_results)
+        except nous_gateway.GatewayRefused as exc:
+            raise PolicyBlock("portal_refused", str(exc)) from None
+        except nous_gateway.GatewayFailed as exc:
+            raise ProviderFailure("portal_failed", str(exc)) from None
+
+
+PORTAL_PROVIDER = PortalSearchProvider()
+
+
 # ── the registry ─────────────────────────────────────────────────────────────
 
 _REGISTRY: dict[str, SearchProvider] = {}
@@ -414,6 +451,8 @@ def own_search_providers() -> dict[str, SearchProvider]:
 
 def get_search_provider(name: str) -> SearchProvider | None:
     key = str(name or "")
+    if key == PORTAL_PROVIDER.name:
+        return PORTAL_PROVIDER
     return _REGISTRY.get(key) or (own_search_providers().get(key) if key else None)
 
 
@@ -685,8 +724,9 @@ def resolve(plugin: Any, *, backend: str | None = None, tier: str | None = None,
     missing = provider.missing()
     if missing:
         return Selection(backend, tier, None, reason=REASON_PARSER_MISSING, missing=missing)
-    rescuers = (_rescuers(candidates, provider, rescue_on=rescue_on,
-                          allow_keyless=allow_keyless_rescue) if rescue_on is True else ())
+    # The owner agreed that nobody steps in for his Nous Portal account (H041).
+    rescuers = (_rescuers(candidates, provider, rescue_on=rescue_on, allow_keyless=allow_keyless_rescue)
+                if rescue_on is True and provider is not PORTAL_PROVIDER else ())
     return Selection(backend, tier, provider, rescuers)
 
 
@@ -713,7 +753,7 @@ def describe(plugin: Any = None) -> dict:
     interactive = resolve(plugin, allow_keyless_rescue=True, **args)
     rescue = rescue_setting(getattr(plugin, "rescue", None))
     providers = []
-    for p in [*auto_order(), *own_search_providers().values()]:
+    for p in [*auto_order(), PORTAL_PROVIDER, *own_search_providers().values()]:
         providers.append({
             "name": p.name, "plugin_id": p.plugin_id, "tier": p.tier, "keyless": p.keyless,
             "configured": _configured(p, plugin), "eligible": _tier_ok(p, selection.tier),
@@ -790,7 +830,7 @@ def main(argv: list[str] | None = None) -> int:
 
 __all__ = [
     "AUTO", "BACKEND_ENV", "BLOCKED_DOMAINS_ENV", "DuckDuckGoProvider", "PolicyBlock",
-    "ProviderFailure", "RESCUE_ENV", "SearchProvider", "SearxngProvider", "Selection",
+    "PORTAL_PROVIDER", "ProviderFailure", "RESCUE_ENV", "SearchProvider", "SearxngProvider", "Selection",
     "TIER_ENV", "TavilyProvider", "auto_order", "blocked_host", "classified", "describe",
     "get_search_provider", "main", "own_search_providers", "register_search_provider", "resolve",
     "search_providers", "unregister_search_provider", "unusable_blocked_entries",

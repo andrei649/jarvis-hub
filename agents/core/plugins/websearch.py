@@ -146,6 +146,8 @@ class PageRead:
     published: Optional[str] = None
     modified: Optional[str] = None
     last_modified: Optional[str] = None
+    #: H041: who opened the page, when it was not this computer
+    via: str = ""
 
 
 #: Statuses a retry can fix: the request timed out, the server is not ready or is throttling,
@@ -175,6 +177,8 @@ class SearchOutcome:
     rescue_tried: str = ""
     #: how long ago the rows of a cached answer came from the provider, in seconds
     age_seconds: int = 0
+    #: what to tell whoever asked about a refusal or a failure, when the backend says it
+    detail: str = ""
 
 
 class _PdfBusy(Exception):
@@ -454,10 +458,10 @@ class WebSearchPlugin:
         try:
             rows = await (self._ask(primary, query, max_results, own) if own
                           else self._ask(primary, query, max_results))
-        except web_providers.PolicyBlock:
+        except web_providers.PolicyBlock as exc:
             logger.warning("web search refused by policy (provider=%s); not rescued", primary.name)
             return SearchOutcome([], provider=primary.name, reason="policy_blocked",
-                                 backend=selection.backend)
+                                 backend=selection.backend, detail=exc.detail)
         except web_providers.ProviderFailure as exc:
             logger.warning("web search provider failed (provider=%s, kind=%s)", primary.name, exc)
             for rescuer in selection.rescue:
@@ -475,7 +479,7 @@ class WebSearchPlugin:
                 return SearchOutcome(rows, provider=rescuer.name, rescued_from=primary.name,
                                      rescue_reason="provider_failed", backend=selection.backend)
             return SearchOutcome([], provider=primary.name, reason="provider_failed",
-                                 backend=selection.backend)
+                                 backend=selection.backend, detail=exc.detail)
         if rows:  # an empty answer may be transient; never pin it for the TTL
             self._cache_put(key, rows, primary.name, now)
         return SearchOutcome(rows, provider=primary.name, backend=selection.backend)
@@ -491,6 +495,10 @@ class WebSearchPlugin:
         outcome = await self.search_detailed(query, max_results)
         if outcome.reason == "website_policy_unavailable":
             raise web_providers.PolicyBlock("website_policy_unavailable")
+        if outcome.detail:              # H041: no tool answer carries it here, so the reply says it
+            from ..turn_notices import record_turn_notice
+
+            record_turn_notice("web_search_detail", f"The web search was not done: {outcome.detail}")
         rows = outcome.rows
         return [r for r in rows if not web_providers.blocked_host(r.get("url", ""))]
 

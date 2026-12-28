@@ -338,6 +338,8 @@ PURPOSES = {
     "NOUS_CLIENT_ID": "Registered public OAuth client ID for Nous account login (nerva auth nous login); no Nerva "
                       "client registration is assumed.",
     "NOUS_PORTAL_URL": "Nous Portal address for account login (default https://portal.nousresearch.com).",
+    "NOUS_TOOL_GATEWAY_URL": "Address of the portal's tool gateway, for a portal other than the default one (default "
+                             "https://firecrawl-gateway.nousresearch.com); used only for a web tool the owner turned on.",
     "OS_ALLOW_HARDLINKS": "Index vault files that have more than one hard link in the /os interface (off by "
                           "default; useful for folders synced by Google Drive).",
     "OS_INBOX_SUBDIR": "Vault folder that receives notes captured in the /os interface (wins over "

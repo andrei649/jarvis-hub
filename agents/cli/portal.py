@@ -1,4 +1,5 @@
-"""``nerva portal``: use your Nous Portal account as a chat model, step by step (H385).
+"""``nerva portal``: use your Nous Portal account as a chat model, step by step (H385), send web search
+and page reading through its tool gateway, and lend its model to programs on this computer (H041).
 
 The owner's routes of ``agents/core/routers/nous_portal.py``, the same as the Nous Portal line of
 Console > Start > Integrations. Without a verb it says where you are and what comes next. ``setup``
@@ -23,10 +24,11 @@ _NEXT = {
 
 
 def register_parser(verbs):
-    parser = verbs.add_parser("portal", help="use your Nous Portal account as a chat model: allow, sign in, choose, try, "
-                                             "see what used it, withdraw (admin)")
+    parser = verbs.add_parser("portal", help="use your Nous Portal account: allow, sign in, choose a chat model, try, "
+                                             "its web tools, a proxy for your programs, what used it, withdraw (admin)")
     ops = parser.add_subparsers(dest="action")
     for name, text in (("status", "where you are, and where the account is used"),
+                       ("info", "the same, and who does each tool and whether programs can use the account"),
                        ("models", "the account's chat models with their size and list price (asks the portal)"),
                        ("try", "send one short test message and say what it cost")):
         ops.add_parser(name, help=text).add_argument("--json", action="store_true")
@@ -46,6 +48,17 @@ def register_parser(verbs):
                                                                   "that leaves some out ends with the command for them")
     usage.add_argument("--json", action="store_true")
     ops.add_parser("setup", help="all steps, one after the other")
+    page = ops.add_parser("open", help="open the page of your subscription in your browser")
+    page.add_argument("--print", action="store_true", dest="only_print", help="only print its address")
+    tools = ops.add_parser("tools", help="the portal's hosted tools and who does each now; send one through it, or stop")
+    tools.add_argument("state", nargs="?", choices=("on", "off"))
+    tools.add_argument("tool", nargs="?", choices=("web_search", "web_extract"))
+    proxy = ops.add_parser("proxy", help="let programs on this computer ask the account's model; on, off, or how it stands")
+    proxy.add_argument("state", nargs="?", choices=("on", "off"))
+    for part in (tools, proxy):
+        part.add_argument("--revision", default="", metavar="ID", help="agree without a question to the text with this ID, "
+                                                                       "which `on` shows")
+        part.add_argument("--json", action="store_true")
     withdraw = ops.add_parser("withdraw", help="end it: delete the sign-in, ask the portal to end it, take it out everywhere")
     withdraw.add_argument("--yes", action="store_true")
     return parser
@@ -85,6 +98,9 @@ def _places(places: dict) -> list[str]:
         said.append("the fallback list")
     if places.get("pictures"):
         said.append("pictures (JARVIS_ROLE_VISION_PROVIDER)")
+    said += places.get("tools") or []
+    if places.get("proxy"):
+        said.append("programs on this computer")
     return said
 
 
@@ -112,6 +128,109 @@ def _show(ctx, found: dict) -> None:
     else:
         ctx.say(f"  use it:    {_line(found['choose_with'])} in a conversation (--once for one message), or "
                 "`nerva portal fallback on`")
+
+
+def _show_tools(ctx, found: dict) -> None:
+    ctx.say("Tools the portal can do")
+    for row in found["tools"]:
+        who = {"portal": "through Nous Portal", "direct": f"not through the portal; done by {_line(row['uses'])}",
+               "not_offered": f"Nerva does not send it there; it uses {_line(row['uses'])}"}[row["state"]]
+        calls = f"; {row['calls']:,} request(s) so far" if row.get("calls") else ""
+        ctx.say(f"  {row['title'] + (' (' + row['id'] + ')' if row['offered'] else ''):<28} {who}{calls}")
+        if row["state"] == "portal" and row["why"]:
+            ctx.say(f"    refused now: {_line(row['why'])}")
+        elif row.get("on") and row["state"] == "direct":
+            ctx.say("    turned on, but another search service was chosen since")
+    ctx.say(f"  your plan: {_line(found['page'])}")
+
+
+def _show_proxy(ctx, client, found: dict) -> None:
+    proxy = found["proxy"]
+    ctx.say("Programs on this computer: " + ("off" if not proxy["on"] else "on"))
+    if proxy["on"] and proxy["why"]:
+        ctx.say(f"  refused now: {_line(proxy['why'])}")
+    if proxy["on"]:
+        ctx.say(f"  address:   {client.base_url}{proxy['path']}")
+        if not proxy["api_on"]:
+            ctx.say("  first:     nerva config set openai_api.enabled on")
+        elif not proxy["owner_keys"]:
+            ctx.say('  first:     python -m agents.core.openai_api keys issue "my editor" --owner')
+        else:
+            ctx.say("  key:       one of your own keys (python -m agents.core.openai_api keys list)")
+
+
+def _switch(ns, ctx, client, path: str, part: dict, title: str) -> dict | None:
+    """Turn one part on, after its own text and question, or off. None when nothing was changed."""
+    from .skill_sources import _ask
+
+    if ns.state == "off":
+        found = client.post(path, {"on": False})
+        ctx.say(f"{title}: off.")
+        if found.get("note"):
+            ctx.say(_line(found["note"]))
+        return found
+    if not part["terms"]:
+        ctx.err.write(f"{_line(part['why'])}\nNothing was changed.\n")
+        return None
+    given = ns.revision
+    if not given:
+        ctx.say(f"{title}, before you turn it on:\n")
+        for line in part["terms"]:
+            ctx.say(f"  - {_line(line)}")
+        ctx.say(f"\nID of this text: {part['revision']}")
+        if not _ask(ctx, "Do you agree? [y/N] ", "not a terminal: read the text above, then agree with --revision"):
+            ctx.say("Nothing was changed.")
+            return None
+    found = client.post(path, {"on": True, "revision": given or part["revision"]})
+    ctx.say(f"{title}: on. The same command with off ends it.")
+    return found
+
+
+def _tools(ns, ctx, client) -> bool:
+    found = client.get(BASE + "/tools")
+    if not ns.state:
+        if ns.json:
+            ctx.dump(found)
+        else:
+            _show_tools(ctx, found)
+        return True
+    if not ns.tool:
+        ctx.err.write(f"Name the tool: nerva portal tools {ns.state} web_search, or web_extract.\n")
+        return False
+    row = next(one for one in found["tools"] if one["id"] == ns.tool)
+    after = _switch(ns, ctx, client, f"{BASE}/tools/{ns.tool}", row, f"{row['title']} through Nous Portal")
+    if after is not None and ns.json:
+        ctx.dump(after)
+    return after is not None
+
+
+def _proxy(ns, ctx, client) -> bool:
+    found = client.get(BASE + "/tools")
+    if ns.state:
+        found = _switch(ns, ctx, client, BASE + "/proxy", found["proxy"], "Nous Portal for programs on this computer")
+        if found is None:
+            return False
+    if ns.json:
+        ctx.dump(found["proxy"])
+    elif ns.state != "off":
+        _show_proxy(ctx, client, found)
+    return True
+
+
+def _open(ns, ctx, client) -> bool:
+    import webbrowser
+
+    page = str(client.get(BASE + "/tools")["page"])
+    ctx.say(_line(page))
+    if ns.only_print:
+        return True
+    try:
+        if webbrowser.open(page):
+            return True
+    except Exception as exc:  # noqa: BLE001 - the address is printed
+        ctx.err.write(f"({type(exc).__name__}) ")
+    ctx.err.write("No browser could be opened; open that address yourself.\n")
+    return False
 
 
 def _terms(ctx, found: dict) -> None:
@@ -201,8 +320,11 @@ def _usage(ctx, client, ns) -> None:
     if ns.json:
         ctx.dump(report)
         return
+    if tools := {name: count for name, count in (report.get("tool_requests") or {}).items() if count}:
+        ctx.say("Web tools, not in the list below; the portal knows their cost: "
+                + ", ".join(f"{_line(name)} {count:,} request(s) since it was turned on" for name, count in tools.items()))
     if not report["total"]:
-        ctx.say(f"Nothing used the account in the last {report['days']} days.")
+        ctx.say(f"No model request used the account in the last {report['days']} days.")
         return
     ctx.say(f"The last {report['days']} days: {report['total']:,} request(s), {_usd(report['cost_usd'])}")
     for row in report["sums"]:
@@ -242,6 +364,10 @@ def _withdraw(ctx, client, yes: bool) -> bool:
         ctx.say(f"  {_line(name)}: no model of its own any more")
     if said["fallback"]:
         ctx.say("  taken out of the fallback list")
+    for name in said.get("tools") or []:
+        ctx.say(f"  {_line(name)}: not through the portal any more")
+    if said.get("proxy"):
+        ctx.say("  programs on this computer cannot use it any more")
     for row in said["still_named"]:
         ctx.say(f"  still names it, and is refused: {_line(row)}")
     return True
@@ -277,12 +403,16 @@ def run(ns: argparse.Namespace, ctx) -> int:
     from .nerva import EXIT_FAILED, EXIT_OK
 
     client, action = ctx.client(), ns.action or "status"
-    if action in ("status", "terms"):
+    if action in ("status", "info", "terms"):
         found = client.get(BASE)
+        parts = client.get(BASE + "/tools") if action == "info" else None
         if getattr(ns, "json", False):
-            ctx.dump(found)
-        elif action == "status":
+            ctx.dump(found if parts is None else {**found, "hosted": parts})
+        elif action != "terms":
             _show(ctx, found)
+            if parts is not None:
+                _show_tools(ctx, parts)
+                _show_proxy(ctx, client, parts)
         else:
             _terms(ctx, found)
             ctx.say(f"ID of this text: {found['revision']}")
@@ -299,6 +429,7 @@ def run(ns: argparse.Namespace, ctx) -> int:
     else:
         done = {"allow": lambda: _allow(ns, ctx, client, client.get(BASE)), "login": lambda: _login(ctx, client),
                 "model": lambda: _model(ctx, client, ns.name, ns.confirm_expensive),
-                "withdraw": lambda: _withdraw(ctx, client, ns.yes), "setup": lambda: _setup(ns, ctx, client)}[action]()
+                "tools": lambda: _tools(ns, ctx, client), "proxy": lambda: _proxy(ns, ctx, client),
+                "open": lambda: _open(ns, ctx, client), "withdraw": lambda: _withdraw(ctx, client, ns.yes), "setup": lambda: _setup(ns, ctx, client)}[action]()
         return EXIT_OK if done else EXIT_FAILED
     return EXIT_OK

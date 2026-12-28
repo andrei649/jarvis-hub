@@ -435,7 +435,9 @@ def _allowed_names() -> tuple[frozenset[str], dict[str, frozenset[str]]]:
     except Exception:  # noqa: BLE001 — no channel secret is applied then
         logger.warning("channel secret names unavailable; none applied")
     keys = keys | frozenset(OWNER_KEYS)         # H268: a connected account's tokens
-    backends = frozenset(row.name for row in integrations_catalog.SEARCH_ROWS)
+    from agents.core.plugins.web_providers import PORTAL_PROVIDER  # H041
+
+    backends = frozenset({PORTAL_PROVIDER.name, *(row.name for row in integrations_catalog.SEARCH_ROWS)})
     try:
         from agents.core.creative.video_providers import PROVIDERS
 

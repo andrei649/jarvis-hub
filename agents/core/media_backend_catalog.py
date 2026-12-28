@@ -142,9 +142,9 @@ def reserved_names(kind: str) -> frozenset[str]:
         from .creative.video_providers import PROVIDERS
 
         return frozenset({"auto", "off", *PROVIDERS})
-    from .plugins.web_providers import AUTO, BUILTIN_NAMES, search_providers
+    from .plugins.web_providers import AUTO, BUILTIN_NAMES, PORTAL_PROVIDER, search_providers
 
-    return frozenset({AUTO, *BUILTIN_NAMES, *search_providers()})
+    return frozenset({AUTO, PORTAL_PROVIDER.name, *BUILTIN_NAMES, *search_providers()})
 
 
 def checked(kind: object, name: object, url: object, models: object = ()) -> OwnBackend:

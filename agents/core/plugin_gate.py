@@ -318,6 +318,15 @@ BUILTIN_PLUGINS = {
                          "api.exa.ai", "api.search.brave.com", "api.parallel.ai"],
         agents_served=["all"],
     ),
+    # H041: web search and page reading through the owner's Nous Portal account, each off until he
+    # turns it on (llm/nous_gateway.py). An address of his own (JARVIS_NOUS_TOOL_GATEWAY_URL) is
+    # registered dynamically.
+    "nous-gateway": PluginManifest(
+        id="nous-gateway", name="Nous Portal tool gateway", version="0.1.0",
+        description="Web searches and page reading through the owner's Nous Portal account, only for a tool he turned on",
+        network_access=NetworkAccess.RESTRICTED, data_scope=DataScope.PROCESSED,
+        allowed_domains=["firecrawl-gateway.nousresearch.com"], agents_served=["all"],
+    ),
     # Hermes absorption 5a: the page reader (``web_extract``) gets its own egress
     # identity. No allowlist can describe "the public web", so the declaration is
     # FULL and honest rather than a RESTRICTED manifest that would refuse every real

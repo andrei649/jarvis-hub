@@ -244,6 +244,8 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   and follow the steps: read what the portal gets and agree, sign in, choose a model, send a test
   message. It then answers only where you choose it, and the row lists what used it. "withdraw"
   ends it everywhere. In a terminal: `nerva portal`. [All details](nous-auth.md#use-the-account-for-chat).
+  Under "details" you can also send web search and page reading through the account, and let programs on this
+  computer ask its model. Each is off until you read its own text and agree.
 - **Your ChatGPT plan instead of API credits.** On the **ChatGPT plan** row press "Continue with
   ChatGPT", allow it on OpenAI's page, then choose a model. Your messages in the desktop chat are
   then answered with the allowance of your Plus or Pro plan. The row names the account, and "send a

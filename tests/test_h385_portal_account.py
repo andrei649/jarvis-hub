@@ -489,7 +489,7 @@ async def test_one_step_takes_it_out_of_every_place_and_says_who_answers_now(por
     await portal.post("/fallback", {"on": True})
     found = (await portal.get())["places"]
     assert found == {"conversations": [first], "next_messages": [second], "channels": ["telegram", "voice"],
-                     "agents": ["apollo", "apollo on web"], "fallback": True, "pictures": False}
+                     "agents": ["apollo", "apollo on web"], "fallback": True, "pictures": False, "tools": [], "proxy": False}
 
     ended = await portal.post("/withdraw")
     assert ended["ended_at_portal"] is True and portal.fake.ended == ["renew-1", portal.fake.ended[1]]

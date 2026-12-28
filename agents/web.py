@@ -3520,6 +3520,7 @@ from agents.core.routers.provenance import router as _provenance_router  # noqa:
 from agents.core.routers.oauth import router as _oauth_router  # noqa: E402
 from agents.core.routers.chatgpt_plan import router as _chatgpt_plan_router  # noqa: E402
 from agents.core.routers.nous_portal import router as _nous_portal_router  # noqa: E402
+from agents.core.routers.nous_proxy import router as _nous_proxy_router  # noqa: E402
 from agents.core.routers.market import router as _market_router  # noqa: E402
 from agents.core.routers.market_watchlist import router as _market_watchlist_router  # noqa: E402
 from agents.core.routers.creative import router as _creative_router  # noqa: E402
@@ -3679,6 +3680,7 @@ app.include_router(_report_router)
 # G12 (H560/H614): OpenAI-compatible API. Off unless openai_api.enabled; each route checks
 # its own bearer key in the handler (never the hub tokens), see routers/openai_compat.py.
 app.include_router(_openai_compat_router)
+app.include_router(_nous_proxy_router)     # H041: /v1/nous, with an owner key of the same API
 # G21 (H142): the owner's HUD file browser over approved folders. Admin-only; rename and
 # delete are approval cards at the irreversible tier, never applied by the request.
 app.include_router(_files_router)

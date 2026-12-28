@@ -248,6 +248,14 @@ def _may_search(orch, intent, question: str) -> bool:
     agents = [context["_answered_by"]] if context.get("_answered_by") else (intent.target_agents or ["jarvis"])
     if not any(orch.permission_gate.check_call("websearch", a) and TOOL_SEARCH in offered(a) for a in agents):
         return False
+    from .llm import nous_gateway
+
+    if nous_gateway.not_for(agents) and nous_gateway.routed(nous_gateway.SEARCH):
+        from .turn_notices import record_turn_notice
+
+        record_turn_notice("web_search_detail", "The web was not searched: searches go through Nous Portal now, and this "
+                                                "agent works only on this computer")
+        return False                    # H041
     return not search_refused(orch, question)
 
 

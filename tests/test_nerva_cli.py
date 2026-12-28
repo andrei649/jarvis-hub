@@ -128,8 +128,8 @@ def test_the_command_tree_is_discoverable_and_complete():
         "accounts", "setup",      # H007
     }
     assert tree["channels"] == ["activate", "deactivate", "disable", "enable", "key", "packages", "setup", "status", "test", "trial"]      # H017, H018, H091, H151
-    assert tree["portal"] == ["allow", "fallback", "login", "model", "models", "setup", "status", "terms", "try", "usage",
-                              "withdraw"]      # H385
+    assert tree["portal"] == ["allow", "fallback", "info", "login", "model", "models", "open", "proxy", "setup", "status",
+                              "terms", "tools", "try", "usage", "withdraw"]      # H385, H041
     assert tree["accounts"] == ["connect", "disconnect", "list", "test-spotify"]      # H188, H601
     assert tree["monitoring"] == ["status"]      # H047
     assert tree["traces"] == ["export", "list"]      # H282

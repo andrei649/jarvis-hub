@@ -62,6 +62,7 @@ INTENTIONALLY_OPEN = {
     # G12 (H560/H614) OpenAI-compatible API: 404 unless openai_api.enabled, then a bearer key
     # the owner issued (routers/openai_compat.py:_admit); a guest key's turns are inbound.
     "POST /v1/chat/completions",
+    "POST /v1/nous/chat/completions",       # H041: the same key, an owner's one only, from this computer
     "POST /v1/responses",
     "DELETE /v1/responses/{response_id}",
     # H658: remote room members' peer transport. 404 unless JARVIS_ROOM_PEERS; a pinned
@@ -232,6 +233,8 @@ IN_HANDLER_GUARDED = {
     "GET /v1/responses/{response_id}": "OpenAI-compatible API key (bearer), the key that stored it",
     "DELETE /v1/responses/{response_id}": "OpenAI-compatible API key (bearer), the key that stored it",
     "GET /v1/models": "OpenAI-compatible API key (bearer), API switched on",
+    "GET /v1/nous/models": "an owner's OpenAI-compatible API key (bearer), from this computer, proxy turned on",
+    "POST /v1/nous/chat/completions": "an owner's OpenAI-compatible API key (bearer), from this computer, proxy turned on",
     # H658: remote room members (a pinned Ed25519 key signs every request).
     "POST /api/room-peers/peer/accept": "invitation code proof + the member key's Ed25519 signature",
     "POST /api/room-peers/peer/call": "NervaRoom grant this hub issued + the pinned member key's signature",
