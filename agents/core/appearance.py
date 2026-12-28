@@ -74,6 +74,7 @@ def _response(value: dict) -> dict:
         'theme': None if theme is None or problems else
         {'id': theme['id'], 'name': theme['name'], 'base': theme['base'], 'css': owner_theme.css(theme), 'schemes': schemes},
         'themes': _named(value),
+        'pinned': sorted(OPTIONS.keys() & _pins().keys()),
     }
 
 
@@ -118,10 +119,15 @@ def _named(value: dict) -> list[dict]:
             for theme, problems, made in judged if theme is not None and not problems]
 
 
+def _pins() -> dict:
+    """The choices an administrator made for everybody (G1)."""
+    pins = settings_db._pinned('appearance', 'preferences', {})
+    return pins if isinstance(pins, dict) else {}
+
+
 def _look_is_pinned() -> bool:
     """An administrator who pins the look means the look on screen, not one under a theme."""
-    pins = settings_db._pinned('appearance', 'preferences', {})
-    return isinstance(pins, dict) and 'look' in pins
+    return 'look' in _pins()
 
 
 def read_appearance() -> dict:
@@ -135,8 +141,11 @@ def read_appearance() -> dict:
         conn.close()
 
 
-def _change(change) -> dict:
-    """Read, let *change* edit the stored value in place, and write it, as one step."""
+def _change(change, asked=()) -> dict:
+    """Read, let *change* edit the stored value in place, and write it, as one step.
+
+    *asked* names the choices that the writer sent. A pinned one among them must be as pinned; one
+    that this write leaves alone does not stand in its way, whatever the owner had chosen before."""
     settings_db.ensure_initialized()
     conn = settings_db.get_conn()
     try:
@@ -145,10 +154,12 @@ def _change(change) -> dict:
         conn.execute('BEGIN IMMEDIATE')
         value = _stored(conn.execute(_ROW).fetchone())
         document = _document(value)
+        before = dict(document)
         change(value, document)
         from agents.core.managed_scope import check_setting_write
 
-        check_setting_write('appearance', 'preferences', document)     # G1: pinned leaves are refused
+        untouched = {key: pin for key, pin in _pins().items() if key not in asked and document.get(key) == before.get(key)}
+        check_setting_write('appearance', 'preferences', {**document, **untouched})     # G1: pinned leaves are refused
         kept = {**document, '_revision': uuid.uuid4().hex, '_sequence': _sequence(value) + 1}
         for name in ('_theme', '_installed', '_chosen'):        # kept even while it cannot be used: the owner's only copy
             if name in value:
@@ -174,7 +185,7 @@ def update_appearance(patch: dict, expected_revision: str | None = None) -> dict
         if 'look' in patch and 'own_theme' not in patch and document.get('own_theme') == 'on':
             document['own_theme'] = 'off'
 
-    return _change(change)
+    return _change(change, asked=patch.keys())
 
 
 def read_theme() -> dict:

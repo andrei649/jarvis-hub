@@ -8,7 +8,7 @@ import type {FileReference} from './composer-files';
 import type { components } from './api/schema.gen';
 import { useAppearance, type AppearanceKey } from './appearance';
 import { AppearanceProvider, type AppearanceApi } from './theme/appearance-context';
-import { askToInstallTheme, lookInUse, ownThemeInUse } from './theme/own-theme';
+import { askToInstallTheme, askToReset, lookInUse, ownThemeInUse } from './theme/own-theme';
 import { applyAppearanceToDocument, readPrefersDark, subscribePrefersDark } from './theme/apply';
 import { resolveScheme, themeById, type SchemePreference } from './theme/registry';
 /* HUD v2 · APP ROOT — the Ledger frame (docs/design/hud-next/PHASE_B_PLAN.md §2.1). Every route is a
@@ -245,9 +245,10 @@ function App({ floating = false }: {
     preferences: appearance.preferences, status: appearance.status,
     setPreference: (key: string, value: string) => appearance.setPreference(key as AppearanceKey, value),
     error: appearance.error, retry: appearance.retry, motion: appearance.motion,
+    resetLook: appearance.resetLook, pinned: appearance.pinned,
     theme: appearance.theme, saveTheme: appearance.saveTheme, deleteTheme: appearance.deleteTheme,
     themes: appearance.themes, useTheme: appearance.useTheme, installTheme: appearance.installTheme, removeTheme: appearance.removeTheme,
-  }), [appearance.theme, appearance.saveTheme, appearance.deleteTheme, appearance.themes, appearance.useTheme, appearance.installTheme, appearance.removeTheme, appearance.preferences, appearance.setPreference, appearance.status, appearance.error, appearance.retry, appearance.motion]);
+  }), [appearance.resetLook, appearance.pinned, appearance.theme, appearance.saveTheme, appearance.deleteTheme, appearance.themes, appearance.useTheme, appearance.installTheme, appearance.removeTheme, appearance.preferences, appearance.setPreference, appearance.status, appearance.error, appearance.retry, appearance.motion]);
   const setLook = useCallback((value: string) => appearance.setPreference('look', value), [appearance.setPreference]);
   const setScheme = useCallback((value: string) => appearance.setPreference('scheme', value), [appearance.setPreference]);
   const setDensity = useCallback((value: string) => appearance.setPreference('density', value), [appearance.setPreference]);
@@ -2433,6 +2434,7 @@ function App({ floating = false }: {
     setDemo: (on: boolean) => { if (on) setDemo(true); else exitDemo(); },
     onPersonalisation: () => navigateHud(PERSONALISATION_PATH),
     onInstallTheme: () => { askToInstallTheme(); navigateHud(PERSONALISATION_PATH); },
+    onResetLook: () => { askToReset(); navigateHud(PERSONALISATION_PATH); },
   };
   return (
     <AppearanceProvider value={appearanceApi}>

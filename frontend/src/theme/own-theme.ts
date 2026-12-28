@@ -74,6 +74,12 @@ let installAsked = false;
 export function askToInstallTheme(): void { installAsked = true; window.dispatchEvent(new Event(INSTALL_ASKED)); }
 export function takeInstallAsked(): boolean { const was = installAsked; installAsked = false; return was; }
 
+// "Reset the look…" of the sheet, in the same way: the page asks before anything changes (H617).
+export const RESET_ASKED = 'nerva:reset-look';
+let resetAsked = false;
+export function askToReset(): void { resetAsked = true; window.dispatchEvent(new Event(RESET_ASKED)); }
+export function takeResetAsked(): boolean { const was = resetAsked; resetAsked = false; return was; }
+
 const rulesIn = (id: string): string | null => document.getElementById(id)?.textContent ?? null;
 
 /** Puts the theme's rules in the page, before the attribute that turns them on. Rules of a theme

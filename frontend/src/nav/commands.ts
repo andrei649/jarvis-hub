@@ -41,7 +41,7 @@ export const COMMAND_STRINGS = defineStrings({
     agentWriteHint: 'Changes who you write to',
     glance: 'Glance', cinema: 'Cinema', galaxy: 'Open Nerva Galaxy', shortcuts: 'Keyboard shortcuts', verifyRecord: 'Verify the record again',
     refresh: 'Refresh live data', demoOn: 'Turn the demo sample on', demoOff: 'Turn the demo sample off',
-    personalisation: 'Personalisation…', installTheme: 'Install a theme…', actionHint: 'Opens a view or re-reads; changes nothing on your behalf',
+    personalisation: 'Personalisation…', installTheme: 'Install a theme…', resetLook: 'Reset the look…', actionHint: 'Opens a view or re-reads; changes nothing on your behalf',
     displayHint: 'Appearance',
   },
   ro: {
@@ -56,7 +56,7 @@ export const COMMAND_STRINGS = defineStrings({
     agentWriteHint: 'Schimbă destinatarul mesajelor tale',
     glance: 'Dintr-o privire', cinema: 'Cinema', galaxy: 'Deschide Nerva Galaxy', shortcuts: 'Scurtături de tastatură', verifyRecord: 'Verifică din nou registrul',
     refresh: 'Reîmprospătează datele live', demoOn: 'Activează exemplul demo', demoOff: 'Dezactivează exemplul demo',
-    personalisation: 'Personalizare…', installTheme: 'Instalează o temă…', actionHint: 'Deschide o vedere sau citește din nou; nu face nimic în numele tău',
+    personalisation: 'Personalizare…', installTheme: 'Instalează o temă…', resetLook: 'Resetează aspectul…', actionHint: 'Deschide o vedere sau citește din nou; nu face nimic în numele tău',
     displayHint: 'Aspect',
   },
 });
@@ -104,6 +104,8 @@ export interface SheetActions {
   onInstallTheme?(): void;
   /** The sheet again, listing one kind of thing to choose for the conversation (H232). */
   onPick?(what: Picker): void;
+  /** The same page, at the question whether to reset the look (H617). */
+  onResetLook?(): void;
 }
 
 /** The appearance object App hands the sheet as `ui` (the shape the HUD v2 palette took). */
@@ -331,6 +333,7 @@ export function buildCommands(ctx: CommandContext): Command[] {
     action('demo', a.demo ? both(en.demoOff, ro.demoOff) : both(en.demoOn, ro.demoOn), () => a.setDemo(!a.demo), { aliases: ['Demo sample', 'Exemplu demo'] }),
     action('personalisation', both(en.personalisation, ro.personalisation), a.onPersonalisation, { aliases: ['Personalisation', 'Personalizare', 'Appearance', 'Theme'] }),
     action('install-theme', both(en.installTheme, ro.installTheme), a.onInstallTheme ?? a.onPersonalisation, { aliases: ['VS Code Marketplace', 'Import a theme', 'Importă o temă'] }),
+    action('reset-look', both(en.resetLook, ro.resetLook), a.onResetLook ?? a.onPersonalisation, { aliases: ['Reset appearance', 'Default look', 'Aspect implicit'] }),
   );
   if (a.onPick) {
     const onPick = a.onPick.bind(a), picks = both(en.pickHint, ro.pickHint);

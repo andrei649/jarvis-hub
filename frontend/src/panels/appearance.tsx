@@ -18,11 +18,12 @@
    lives in appearance.css and comes from --n-* roles only: this file holds no colour and no
    inline style. The owner's own theme is previewed by its id (data-own-theme), which its rules in
    the page select on. */
-import React, { useId, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { LOOK_KEYS, isDefault } from '../appearance';
 import { LANGUAGES } from '../data';
 import { useAppearanceContext, type AppearanceApi } from '../theme/appearance-context';
 import { readPrefersDark, subscribePrefersDark } from '../theme/apply';
-import { lookInUse, lookOf, ownThemeInUse, showOwnTheme } from '../theme/own-theme';
+import { RESET_ASKED, lookInUse, lookOf, ownThemeInUse, showOwnTheme, takeResetAsked } from '../theme/own-theme';
 import {
   DEFAULT_SCHEME_PREFERENCE, SCHEME_PREFERENCES, THEMES, resolveScheme, themeById,
   type Scheme, type SchemePreference, type ThemeId, type ThemeInfo,
@@ -80,6 +81,13 @@ interface Copy {
   mark: Record<Exclude<SyncState, 'loading'>, string>;
   /** appearance.ts reports sync failures in English; their translation, keyed by the exact text. */
   errors: Record<string, string>;
+  /** A setting that an administrator made for everybody. */
+  locked: string;
+  reset: {
+    title: string; hint: string; start: string; nothing: string; confirm: string; cancel: string; done: string;
+    changes: (names: string) => string; stays: (names: string) => string;
+    scanline: string; dotgrid: string;
+  };
   /** Words inside the theme previews (decorative: the previews are hidden from assistive tech). */
   mini: {
     home: string; work: string; agents: string; awaiting: string; entry1: string; entry2: string;
@@ -140,6 +148,16 @@ const COPY = defineCatalog<Copy, Lang>({
         'Appearance saved on this browser only. Sync failed.',
       'Appearance is using this browser’s saved choices. Server unavailable.':
         'Appearance is using this browser’s saved choices. Server unavailable.',
+    },
+    locked: 'Set by your administrator.',
+    reset: {
+      title: 'Start again',
+      hint: 'Puts every choice of look back to what Nerva ships. The language stays, and so do a theme of your own and the themes you installed.',
+      start: 'Reset the look', nothing: 'Every choice is Nerva’s default already.', confirm: 'Reset', cancel: 'Cancel',
+      done: 'Reset. Nerva looks the way it ships.',
+      changes: (names) => `This changes: ${names}.`,
+      stays: (names) => `Set by your administrator, so it stays: ${names}.`,
+      scanline: 'Scan lines', dotgrid: 'Dot grid',
     },
     mini: {
       home: 'Home', work: 'Work', agents: 'Agents', awaiting: 'await your signature',
@@ -203,6 +221,16 @@ const COPY = defineCatalog<Copy, Lang>({
         'Aspectul e salvat doar în acest browser. Sincronizarea a eșuat.',
       'Appearance is using this browser’s saved choices. Server unavailable.':
         'Aspectul folosește alegerile salvate în acest browser. Serverul nu răspunde.',
+    },
+    locked: 'Ales de administratorul tău.',
+    reset: {
+      title: 'De la început',
+      hint: 'Readuce fiecare alegere de aspect la cea cu care vine Nerva. Limba rămâne, la fel și tema ta și temele instalate.',
+      start: 'Resetează aspectul', nothing: 'Toate alegerile sunt deja cele inițiale.', confirm: 'Resetează', cancel: 'Anulează',
+      done: 'Resetat. Nerva arată ca la început.',
+      changes: (names) => `Se schimbă: ${names}.`,
+      stays: (names) => `Ales de administratorul tău, deci rămâne: ${names}.`,
+      scanline: 'Linii de scanare', dotgrid: 'Grilă de puncte',
     },
     mini: {
       home: 'Acasă', work: 'Lucru', agents: 'Agenți', awaiting: 'așteaptă semnătura ta',
@@ -428,6 +456,78 @@ function SyncStatus({ api, t }: { api: AppearanceApi; t: Copy }) {
   );
 }
 
+const lockedBy = (api: AppearanceApi) => (key: string) => !!api.pinned?.includes(key);
+
+/** The names of some choices, in the order of the page; the look and a theme over it are one name. */
+function namesOf(keys: readonly string[], t: Copy): string {
+  const titles: readonly (readonly [string, string])[] = [
+    ['look', t.title.theme], ['own_theme', t.title.theme], ['scheme', t.title.scheme], ['density', t.title.density], ['layout', t.title.layout],
+    ['motion', t.title.motion], ['font', t.title.font], ['accent', t.title.accent], ['scanline', t.reset.scanline], ['dotgrid', t.reset.dotgrid],
+  ];
+  return [...new Set(titles.filter(([key]) => keys.includes(key)).map(([, title]) => title))].join(', ');
+}
+
+/** Back to the look that Nerva ships, in one step (H617). It names what changes and asks first;
+    Escape and Cancel leave everything as it is, and the focus never falls off the page. */
+function ResetSection({ api, t }: { api: AppearanceApi; t: Copy }) {
+  const id = useId();
+  const [asking, setAsking] = useState(false);
+  const [done, setDone] = useState(false);
+  const start = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const said = useRef<HTMLParagraphElement>(null);
+  const goTo = useRef<'cancel' | 'start' | 'said' | null>(null);
+  const locked = lockedBy(api);
+  const changed = LOOK_KEYS.filter((key) => !locked(key) && !isDefault(key, api.preferences?.[key]));
+  const kept = LOOK_KEYS.filter(locked);
+  const ready = changed.length > 0;
+  const ask = () => { setDone(false); setAsking(true); goTo.current = 'cancel'; };     // with nothing to reset, the focus goes to the line that says so
+  useEffect(() => {
+    let later = 0;
+    // After the sheet has given the focus back and the page's title has taken it.
+    const arrive = () => { window.clearTimeout(later); later = window.setTimeout(() => { if (takeResetAsked()) ask(); }, 0); };
+    arrive();
+    window.addEventListener(RESET_ASKED, arrive);
+    return () => { window.clearTimeout(later); window.removeEventListener(RESET_ASKED, arrive); };
+  }, []);
+  useEffect(() => {
+    if (!goTo.current) return;
+    const target = { cancel, start, said }[goTo.current].current ?? said.current;
+    goTo.current = null;
+    target?.scrollIntoView?.({ block: 'center' });
+    target?.focus({ preventScroll: true });
+  });
+  if (!api.resetLook) return null;
+  const leave = () => { setAsking(false); goTo.current = 'start'; };
+  const reset = () => { api.resetLook!(); setAsking(false); setDone(true); goTo.current = 'said'; };
+  const open = asking && ready;
+  return (
+    <section className="ap-section" aria-labelledby={id} data-look-reset="">
+      <div className="ap-section-head"><h3 id={id} className="ap-section-title">{t.reset.title}</h3></div>
+      <p className="ap-hint">{t.reset.hint}</p>
+      {kept.length ? <p className="ap-hint ap-reason">{t.reset.stays(namesOf(kept, t))}</p> : null}
+      {open ? (
+        <div role="group" aria-labelledby={`${id}-ask`} className="ap-reset-ask" onKeyDown={(event) => {
+          if (event.key !== 'Escape') return;
+          event.stopPropagation();
+          leave();
+        }}>
+          <p id={`${id}-ask`} className="ap-hint ap-reason">{t.reset.changes(namesOf(changed, t))}</p>
+          <span className="ap-own-acts">
+            <button type="button" className="n-btn n-btn--primary n-btn--sm" onClick={reset}>{t.reset.confirm}</button>
+            <button type="button" ref={cancel} className="ap-btn" onClick={leave}>{t.reset.cancel}</button>
+          </span>
+        </div>
+      ) : (
+        <span className="ap-own-acts">
+          <button type="button" ref={start} className="ap-btn" disabled={!ready} onClick={ask}>{t.reset.start}</button>
+        </span>
+      )}
+      <p ref={said} role="status" tabIndex={-1} className="ap-hint">{done && !ready ? t.reset.done : ready ? '' : t.reset.nothing}</p>
+    </section>
+  );
+}
+
 function Personalisation({ api }: { api: AppearanceApi }) {
   const uid = useId();
   const prefersDark = usePrefersDark();
@@ -443,7 +543,12 @@ function Personalisation({ api }: { api: AppearanceApi }) {
   const cards = [...(ownTheme && !keptThemes.list.some((one) => one.id === ownTheme.id) ? [{ ...ownTheme, usable: true, from: null }] : []),
     ...keptThemes.list.filter((one) => one.usable)];
   const [notShown, setNotShown] = useState(false);
+  const locked = lockedBy(api);
+  /** What a setting of an administrator says and does: the one in effect stays marked, the others cannot be chosen. */
+  const lock = (key: string, options: ChoiceOption[], reason: string | null = null) => locked(key)
+    ? { options: options.map((option) => ({ ...option, unavailable: true })), reason: t.locked } : { options, reason };
   const show = (id: string) => {
+    if (locked('look') || locked('own_theme')) return;
     setNotShown(false);
     if (id === ownTheme?.id) choose('own_theme', 'on');
     else void api.useTheme?.(id).catch(() => { setNotShown(true); keptThemes.reload(); });
@@ -455,7 +560,7 @@ function Personalisation({ api }: { api: AppearanceApi }) {
   const state = asSyncState(api.status);
 
   const choose = (key: string, value: string) => {
-    if (preferences[key] === value && !(key === 'look' && own)) return;   // back from the owner's theme to the same look
+    if (locked(key) || (preferences[key] === value && !(key === 'look' && own))) return;   // back from the owner's theme to the same look
     setLastKey(key);
     api.setPreference(key, value);
   };
@@ -488,7 +593,7 @@ function Personalisation({ api }: { api: AppearanceApi }) {
           <h3 id={themeTitleId} className="ap-section-title">{t.title.theme}</h3>
           {mark('look') ?? mark('own_theme')}
         </div>
-        <p id={themeHintId} className="ap-hint">{t.hint.theme}</p>
+        <p id={themeHintId} className="ap-hint">{t.hint.theme}{locked('look') || locked('own_theme') ? ` ${t.locked}` : ''}</p>
         <ul role="list" className="ap-themes" aria-labelledby={themeTitleId} aria-describedby={themeHintId}>
           {ORDERED_THEMES.map((theme) => (
             <li key={theme.id}>
@@ -528,11 +633,10 @@ function Personalisation({ api }: { api: AppearanceApi }) {
       <Choice
         title={t.title.scheme}
         value={schemePreference}
-        options={SCHEME_PREFERENCES.map((value) => ({
+        {...lock('scheme', SCHEME_PREFERENCES.map((value) => ({
           value, label: t.scheme[value], unavailable: value !== 'system' && !active.schemes.includes(value),
-        }))}
+        })), schemeReason)}
         note={schemeNote}
-        reason={schemeReason}
         mark={mark('scheme')}
         onChange={(value) => choose('scheme', value)}
       />
@@ -540,7 +644,7 @@ function Personalisation({ api }: { api: AppearanceApi }) {
         title={t.title.density}
         hint={t.hint.density}
         value={preferences.density ?? ''}
-        options={DENSITIES.map((value) => ({ value, label: t.density[value] }))}
+        {...lock('density', DENSITIES.map((value) => ({ value, label: t.density[value] })))}
         mark={mark('density')}
         onChange={(value) => choose('density', value)}
       />
@@ -548,7 +652,7 @@ function Personalisation({ api }: { api: AppearanceApi }) {
         title={t.title.layout}
         hint={t.hint.layout}
         value={preferences.layout ?? 'standard'}
-        options={LAYOUTS.map((value) => ({ value, label: t.layout[value] }))}
+        {...lock('layout', LAYOUTS.map((value) => ({ value, label: t.layout[value] })))}
         mark={mark('layout')}
         onChange={(value) => choose('layout', value)}
       />
@@ -556,7 +660,7 @@ function Personalisation({ api }: { api: AppearanceApi }) {
         title={t.title.motion}
         hint={t.hint.motion}
         value={preferences.motion ?? ''}
-        options={MOTIONS.map((value) => ({ value, label: t.motion[value] }))}
+        {...lock('motion', MOTIONS.map((value) => ({ value, label: t.motion[value] })))}
         note={motionNote}
         mark={mark('motion')}
         onChange={(value) => choose('motion', value)}
@@ -565,7 +669,7 @@ function Personalisation({ api }: { api: AppearanceApi }) {
         title={t.title.font}
         hint={t.hint.font}
         value={preferences.font ?? ''}
-        options={FONTS.map((value) => ({ value, label: t.font[value] }))}
+        {...lock('font', FONTS.map((value) => ({ value, label: t.font[value] })))}
         mark={mark('font')}
         onChange={(value) => choose('font', value)}
       />
@@ -573,7 +677,7 @@ function Personalisation({ api }: { api: AppearanceApi }) {
         title={t.title.lang}
         hint={t.hint.lang}
         value={preferences.lang ?? ''}
-        options={LANGUAGES.map((language) => ({ value: language.code, label: language.label, lang: language.code }))}
+        {...lock('lang', LANGUAGES.map((language) => ({ value: language.code, label: language.label, lang: language.code })))}
         mark={mark('lang')}
         onChange={(value) => choose('lang', value)}
       />
@@ -582,11 +686,12 @@ function Personalisation({ api }: { api: AppearanceApi }) {
           title={t.title.accent}
           hint={t.hint.accent}
           value={accent}
-          options={ACCENTS.map((value) => ({ value, label: t.accent[value] }))}
+          {...lock('accent', ACCENTS.map((value) => ({ value, label: t.accent[value] })))}
           mark={mark('accent')}
           onChange={(value) => choose('accent', value)}
         />
       ) : null}
+      <ResetSection api={api} t={t} />
     </div>
   );
 }

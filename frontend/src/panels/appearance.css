@@ -494,6 +494,7 @@
 .ap-own-role code { color: var(--n-text-2); font-family: var(--n-font-mono); font-size: var(--n-fs-meta); }
 .ap-own-role input { flex: none; width: 36px; height: 28px; padding: 2px; }
 .ap-own-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--n-s-2) var(--n-s-3); }
+.ap-reset-ask { display: grid; gap: var(--n-s-3); }
 @media (max-width: 759px) { .ap-own-top { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---------- themes from elsewhere (theme-install.tsx) ------------------------------------ */

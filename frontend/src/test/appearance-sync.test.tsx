@@ -270,3 +270,17 @@ it('keeps the shell notice on every other panel page', async () => {
   expect(await screen.findByText('Panel page decision-inbox')).toBeTruthy();
   expect(announcing(/Server unavailable/)).toHaveLength(1);
 });
+
+it('asks on the page before the command sheet resets the look, and one yes puts it back (H617)', async () => {
+  const fetch = server({look:'graphite',scheme:'dark',font:'system-mono',density:'compact',lang:'en'});
+  render(<App/>);
+  await waitFor(() => expect(html().getAttribute('data-look')).toBe('graphite'));
+  fireEvent.click(await row('Reset the look…'));
+  expect(location.pathname).toBe('/v2/console/appearance');
+  const puts = () => fetch.mock.calls.filter(call => call[0]==='/api/preferences/appearance' && call[1]?.method==='PUT');
+  const yes = await screen.findByRole('button',{name:'Reset'});
+  expect(puts()).toHaveLength(0);
+  fireEvent.click(yes);
+  await waitFor(() => expect(puts()).toHaveLength(1));
+  expect(['data-look','data-font','data-density'].map(name => html().getAttribute(name))).toEqual(['ledger','theme','normal']);
+});

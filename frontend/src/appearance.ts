@@ -23,6 +23,10 @@ export type AppearanceKey = keyof typeof OPTIONS;
 export type Appearance = Record<AppearanceKey, string>;
 const DEFAULTS: Appearance = {font:'theme', accent:'cyan', look:DEFAULT_THEME, scheme:DEFAULT_SCHEME_PREFERENCE, density:'normal', layout:'standard', motion:'system', scanline:'on', dotgrid:'off', lang:'en', own_theme:'off'};
 const KEYS = Object.keys(DEFAULTS) as AppearanceKey[];
+/** What "Reset the look" (H617) puts back: every choice but the language, which is not a look. */
+const {lang: _language, ...DEFAULT_LOOK} = DEFAULTS;
+export const LOOK_KEYS = Object.keys(DEFAULT_LOOK) as AppearanceKey[];
+export const isDefault = (key: AppearanceKey, value: string | undefined): boolean => (value ?? DEFAULTS[key]) === DEFAULTS[key];
 const isKey = (key: string): key is AppearanceKey => (KEYS as string[]).includes(key);
 const ENDPOINT = '/api/preferences/appearance';
 const THEME_ENDPOINT = '/api/preferences/appearance/theme';
@@ -33,8 +37,10 @@ const cacheKeyFor = (base: string) => 'hud.appearance.v1:' + (base || '/');
 type Patch = Partial<Appearance>;
 /** `sequence` counts the hub's saves: the greater of two copies is the newer one. */
 type Saved = {preferences: Appearance; theme: OwnTheme | null; sequence: number};
-type Reply = Saved & {themes: KeptTheme[]; revision:string; configured: boolean};
-type State = Saved & {themes: KeptTheme[]; pending: Patch; status: 'loading' | 'local' | 'synced' | 'saving' | 'unsynced'; error: string};
+/** `pinned` names the choices an administrator made: they are on screen and no edit changes them. */
+type Shown = Saved & {themes: KeptTheme[]; pinned: AppearanceKey[]};
+type Reply = Shown & {revision:string; configured: boolean};
+type State = Shown & {pending: Patch; status: 'loading' | 'local' | 'synced' | 'saving' | 'unsynced'; error: string};
 
 function normalize(value: unknown): Patch {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
@@ -51,10 +57,13 @@ function reply(value: unknown): Reply {
     throw new Error('Invalid appearance response');
   }
   return {revision:typeof result.revision === 'string' ? result.revision : '0', configured:result.configured, preferences:{...DEFAULTS, ...normalize(result.preferences)},
-    theme:readOwnTheme(result.theme), themes:readKeptThemes(result.themes, readOwnTheme(result.theme)), sequence:count(result.sequence)};
+    theme:readOwnTheme(result.theme), themes:readKeptThemes(result.themes, readOwnTheme(result.theme)), sequence:count(result.sequence),
+    pinned:Array.isArray(result.pinned) ? result.pinned.filter(isKey) : []};
 }
+const without = (patch: Patch, pinned: readonly AppearanceKey[]): Patch =>
+  Object.fromEntries(Object.entries(patch).filter(([key]) => !(pinned as readonly string[]).includes(key)));
 const count = (value: unknown): number => (Number.isSafeInteger(value) && (value as number) > 0 ? value as number : 0);
-const adopted = (saved: Reply, pending: Patch): Saved & {themes: KeptTheme[]} => ({preferences:{...saved.preferences,...pending}, theme:saved.theme, themes:saved.themes, sequence:saved.sequence});
+const adopted = (saved: Reply, pending: Patch): Shown => ({preferences:{...saved.preferences,...pending}, theme:saved.theme, themes:saved.themes, sequence:saved.sequence, pinned:saved.pinned});
 /** The hub's own refusal about a theme, not a missing right or a fault. */
 export const saidWhy = (status: number, body: unknown): boolean =>
   status >= 400 && status < 500 && status !== 401 && typeof (body as {error?: unknown} | undefined)?.error === 'string';
@@ -135,7 +144,7 @@ function readCache(key: string): State {
     pending = {...pending, ...adoptLegacyLang(key, cached, pending)};
   } catch { /* unavailable/corrupt browser storage keeps safe defaults */ }
   pending = {...pending,...patches(journal(key))};
-  return {...saved, themes:readKeptThemes(null, saved.theme), preferences:{...saved.preferences,...pending}, pending, status:'loading', error:''};
+  return {...saved, themes:readKeptThemes(null, saved.theme), pinned:[], preferences:{...saved.preferences,...pending}, pending, status:'loading', error:''};
 }
 /**
  * The appearance the first paint shows: `known()` under the owner's pending edits. Synchronous and
@@ -163,6 +172,9 @@ export function useAppearance() {
   const edits = useCallback(() => [...journal(cacheKey),...memoryEdits.current].sort((a,b)=>a.time-b.time || a.id.localeCompare(b.id)), [cacheKey]);
   const generation = useRef(0);
   const revision = useRef('0');
+  const pinned = useRef<AppearanceKey[]>([]);
+  /** What is still to be sent. An edit of a choice that an administrator made since is dropped, or the hub would refuse it for good. */
+  const unsent = useCallback(() => without(patches(edits()), pinned.current), [edits]);
   const fetchId = useRef(0);
   const [reducedMotion, setReducedMotion] = useState(() => {
     try { return !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches; } catch { return false; }
@@ -185,33 +197,33 @@ export function useAppearance() {
           if(!Object.keys(current.current.pending).length)break;
           const latest=reply(await apiGet(ENDPOINT));
           if(!mounted.current)return;
-          revision.current=latest.revision;
-          const pending=patches(edits());
+          revision.current=latest.revision; pinned.current=latest.pinned;
+          const pending=unsent();
           publish({...current.current,...adopted(latest,pending),pending,status:Object.keys(pending).length?'saving':'synced',error:''});
           if(!Object.keys(pending).length)break;
           continue;
         }
-        const sent = patches(batch);
+        const sent = without(patches(batch), pinned.current);
         generation.current++;
         publish({...current.current, status:'saving', error:''});
         let saved:Reply;
-        try {saved = reply(await apiPut(ENDPOINT, {...sent,_revision:revision.current}, {conflictIsExpected:true}));}
+        try {saved = reply(!Object.keys(sent).length ? await apiGet(ENDPOINT) : await apiPut(ENDPOINT, {...sent,_revision:revision.current}, {conflictIsExpected:true}));}
         catch(error) {
           if((error as {status?:number}).status !== 409 || ++conflicts>8)throw error;
           const latest=reply(await apiGet(ENDPOINT));
           if(!mounted.current)return;
-          revision.current=latest.revision;
-          const pending=patches(edits());
+          revision.current=latest.revision; pinned.current=latest.pinned;
+          const pending=unsent();
           publish({...current.current,...adopted(latest,pending),pending,status:Object.keys(pending).length?'saving':'synced',error:''});
           continue;
         }
-        revision.current=saved.revision;
+        revision.current=saved.revision; pinned.current=saved.pinned;
         generation.current++;
         // Acknowledgements remove only immutable entries included in this write.
         for(const edit of batch) {try {localStorage.removeItem(edit.id);} catch { /* memory queue below */ }}
         memoryEdits.current=memoryEdits.current.filter(edit=>!batch.some(sent=>sent.id===edit.id));
         if (!mounted.current) return;
-        const pending = patches(edits());
+        const pending = unsent();
         publish({...adopted(saved,pending), pending,
           status:Object.keys(pending).length ? 'saving' : 'synced', error:''});
       }
@@ -223,16 +235,16 @@ export function useAppearance() {
     } catch (error) {
       if (mounted.current) publish({...current.current, status:'unsynced', error:'Appearance saved on this browser only. Sync failed.'});
     } finally { busy.current = false; }
-  }, [publish, edits, cacheKey]);
+  }, [publish, edits, unsent, cacheKey]);
 
   const refresh = useCallback(async () => {
     const id = ++fetchId.current, version = generation.current;
     try {
       const saved = reply(await apiGet(ENDPOINT));
       if (!mounted.current || id !== fetchId.current || version !== generation.current || busy.current) return;
-      revision.current=saved.revision;
-      const pending = patches(edits());
-      publish({...current.current, pending,
+      revision.current=saved.revision; pinned.current=saved.pinned;
+      const pending = unsent();
+      publish({...current.current, pending, pinned:saved.pinned,
         ...(saved.configured ? adopted(saved,pending) : {}),
         status:Object.keys(pending).length ? 'unsynced' : saved.configured ? 'synced' : 'local',
         error:Object.keys(pending).length ? current.current.error : ''});
@@ -241,7 +253,7 @@ export function useAppearance() {
         publish({...current.current, status:'unsynced', error:'Appearance is using this browser’s saved choices. Server unavailable.'});
       }
     }
-  }, [publish, edits]);
+  }, [publish, unsent]);
 
   useEffect(() => {
     mounted.current = true;
@@ -261,17 +273,25 @@ export function useAppearance() {
 
   // Typed to the fixed fields for direct callers. The shared AppearanceProvider hands it on as
   // (key: string, value: string), so a key outside the fields is also ignored at run time.
-  const setPreference = useCallback((key: AppearanceKey, value: string) => {
-    if (!isKey(key)) return;
-    const next: Patch = {[key]:normalize({[key]:value})[key]!};
-    if (key === 'look' && current.current.preferences.own_theme === 'on') next.own_theme = 'off';   // another look instead of the owner's
+  const change = useCallback((wanted: Patch) => {
+    const next = without(wanted, pinned.current);
+    if (!Object.keys(next).length) return;
     const edit=newEdit(cacheKey,next);
     try {localStorage.setItem(edit.id,JSON.stringify(edit));} catch {memoryEdits.current.push(edit);}
     generation.current++;
     publish({...current.current, preferences:{...current.current.preferences,...next},
-      pending:patches(edits()), status:'saving', error:''});
+      pending:unsent(), status:'saving', error:''});
     void flush();
-  }, [publish, flush, cacheKey, edits]);
+  }, [publish, flush, cacheKey, unsent]);
+  const setPreference = useCallback((key: AppearanceKey, value: string) => {
+    if (!isKey(key)) return;
+    const next: Patch = {[key]:normalize({[key]:value})[key]!};
+    if (key === 'look' && current.current.preferences.own_theme === 'on') next.own_theme = 'off';   // another look instead of the owner's
+    change(next);
+  }, [change]);
+  /** Every choice of look back to its default, as one edit: the values themselves, so that the hub and
+   *  the other browsers take them for the owner's choice. The owner's and the installed themes are kept. */
+  const resetLook = useCallback(() => change(DEFAULT_LOOK), [change]);
   // The owner's theme goes to the hub at once and is never queued: only the hub can say whether it
   // stays readable. It takes the same turn as the edits above, so neither answer hides the other.
   const theme = useCallback(async (send: () => Promise<unknown>) => {
@@ -279,16 +299,16 @@ export function useAppearance() {
     const run = async () => {
       const saved = reply(await send());
       if (!mounted.current) return saved;
-      revision.current = saved.revision;
+      revision.current = saved.revision; pinned.current = saved.pinned;
       generation.current++;
-      const pending = patches(edits());
+      const pending = unsent();
       publish({...adopted(saved, pending), pending, status:Object.keys(pending).length ? 'unsynced' : 'synced', error:''});
       return saved;
     };
     const saved = navigator.locks ? await navigator.locks.request(cacheKey, run) as Reply : await run();
     void flush();
     return saved.preferences.own_theme === 'on';
-  }, [publish, flush, cacheKey, edits]);
+  }, [publish, flush, cacheKey, unsent]);
   /** Resolves with whether the theme is now on screen; rejects with the hub's refusal in `body`. */
   const saveTheme = useCallback((document: unknown, replaces: string | null) =>
     theme(async () => {
@@ -309,6 +329,6 @@ export function useAppearance() {
   const installTheme = useCallback((id: string) => kept(() => apiPost(THEMES_ENDPOINT, {id}, {admin:true, accept:saidWhy})), [kept]);
   const removeTheme = useCallback((id: string) => theme(() => apiDelete(`${THEMES_ENDPOINT}?id=${encodeURIComponent(id)}`, {admin:true})), [theme]);
   const retry = useCallback(() => {void refresh(); void flush();}, [refresh,flush]);
-  return {...state, setPreference, retry, saveTheme, deleteTheme, useTheme, installTheme, removeTheme,
+  return {...state, setPreference, resetLook, retry, saveTheme, deleteTheme, useTheme, installTheme, removeTheme,
     motion:state.preferences.motion === 'system' ? reducedMotion ? 'calm' : 'lively' : state.preferences.motion};
 }

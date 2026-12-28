@@ -41,12 +41,12 @@
  * overstates its reach is the exact failure this lane exists to end:
  *   - It does not decide or change the palette. No file under frontend/src/ is touched by this
  *     work. Retiring `--ink-3` as a text colour is an owner call and is costed in BACKLOG.md.
- *   - It does not gate a merge. It runs in the e2e lane, which has no `pull_request` trigger. It
- *     asserts only on its OWN integrity, never on a ratio.
- *   - It covers ONE surface: the HUD chrome, named part by part in CHROME_PARTS. The pages inside
- *     the frame and every overlay are NOT measured here; measuring many surfaces in one process
- *     exhausted this container's memory, so they are a follow-up that grows the registry without
- *     touching the measurement core.
+ *   - It does not gate a merge. It runs in the e2e lane, which has no `pull_request` trigger. In
+ *     the two Ledger looks a measured run below AA fails the lane; Classic · Obsidian is reported,
+ *     and there the lane asserts only on its OWN integrity.
+ *   - The inventory covers the HUD chrome, named part by part in CHROME_PARTS. The pages inside the
+ *     frame have a test of their own, in the two Ledger looks and the demo sample (PAGES); the
+ *     overlays are NOT measured here.
  *   - Three looks (Ledger dark, Ledger light, Classic · Obsidian), one viewport (1440x900), dpr 1,
  *     Chromium, EN. The other Nerva themes and Graphite are not measured.
  *   - Text only (SC 1.4.3). Borders, focus rings and meters are SC 1.4.11 and out of scope.
@@ -74,6 +74,8 @@
  */
 import { test, expect, Page } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { HUD_MODES } from '../src/hud-modes';
+import { pathOf } from '../src/nav/routes';
 
 const VIEWPORT = { width: 1440, height: 900 };
 
@@ -99,8 +101,8 @@ test.skip(
 
 const NON_CLAIMS = [
   'Does not decide or change the palette; no frontend/src file is touched by this lane.',
-  'Does not gate a merge: it asserts only on its own integrity, never on a contrast ratio.',
-  'Covers the HUD CHROME only — exactly the parts listed in header.parts (the Ledger frame\'s masthead, running head and running foot, Home\'s docket register and the composer bar). The pages inside the frame and every overlay (the search sheet, Glance, Cinema, first-run) are NOT measured by this lane.',
+  'Does not run on a pull request. Classic · Obsidian is reported and never fails on a ratio; the two Ledger looks fail on any measured run below AA. What a merge waits for is src/test/theme-contrast.test.ts.',
+  'Covers the HUD CHROME only — exactly the parts listed in header.parts (the Ledger frame\'s masthead, running head and running foot, Home\'s docket register and the composer bar). The pages inside the frame are measured by the tests "every page of the HUD reads at AA contrast", without an artifact; the overlays (the search sheet, Cinema, first-run) are NOT measured.',
   'Three looks (Ledger dark, Ledger light, Classic · Obsidian), one viewport (1440x900), devicePixelRatio 1, Chromium, EN only; the other Nerva themes and Graphite are not measured.',
   'Text contrast (SC 1.4.3) only. Non-text contrast (SC 1.4.11) is out of scope.',
   'The verdict is specMin — the SPECIFIED colour over the measured backdrop. paintBest is reported but never decides: antialiasing caps it below the specified ratio for small or light text.',
@@ -133,6 +135,8 @@ type Run = {
   ownShadow?: boolean; paintedBelow?: boolean; verdict?: string; instances?: number;
   /** The CHROME_PARTS selector the run belongs to ('[data-cc-cal]' on the calibration pass). */
   part?: string | null;
+  /** The run belongs to a control that cannot be used now, which SC 1.4.3 leaves out. */
+  inactive?: boolean;
   /** The nearest test hook above the run: `data-area=<id>`, `data-signal=<id>` or `data-runhead=<id>`. */
   hook?: string | null;
   /** The run is a term's label (inside a `<dt>`): the running head's signal labels. */
@@ -313,7 +317,7 @@ const PROBE = ([rootSel, includeSel]: [string, string[]]) => {
       alpha, fontPx, weight, required: large ? 3 : 4.5,
       rects, masked, occluded, ownShadow, unparseable: !parsed,
       cal: el.closest('[data-cc-cal]') ? el.closest('[data-cc-cal]')!.getAttribute('data-cc-cal') : null,
-      part, hook, inLabel: !!el.closest('dt'),
+      part, hook, inLabel: !!el.closest('dt'), inactive: !!el.closest(':disabled, [aria-disabled="true"]'),
     });
   }
   return { runs: out };
@@ -400,7 +404,12 @@ const LOOKS: Look[] = [
  *  and pinned on the hub's answer, so a sync cannot change it between the two shots. Demo, so the
  *  docket holds entries to measure. */
 async function openChrome(page: Page, look: Look) {
-  await page.setViewportSize(VIEWPORT);
+  await openAt(page, look, '/v2/?demo=1');
+  await expect(page.locator('[data-frame="masthead"]')).toBeVisible({ timeout: 20_000 });
+  await expect(page.locator('[data-register="docket"] [data-docket-entry]').first()).toBeVisible();
+}
+async function openAt(page: Page, look: Look, path: string, viewport = VIEWPORT) {
+  await page.setViewportSize(viewport);
   const prefs = { look: look.look, scheme: look.scheme, lang: 'en', density: 'normal', motion: 'calm', font: 'theme',
     accent: 'cyan', scanline: 'off', dotgrid: 'off' };
   await page.addInitScript((cache) => {
@@ -413,12 +422,10 @@ async function openChrome(page: Page, look: Look) {
   await page.route('**/api/preferences/appearance', (route) => route.fulfill({
     status: 200, contentType: 'application/json', json: { revision: 'contrast', configured: true, preferences: prefs },
   }));
-  await page.goto('/v2/?demo=1', { waitUntil: 'domcontentloaded' });
+  await page.goto(path, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#root')).not.toBeEmpty({ timeout: 20_000 });
-  await expect(page.locator('[data-frame="masthead"]')).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('html'), 'the look this run measures').toHaveAttribute('data-look', look.look);
   await expect(page.locator('html'), 'the scheme this run measures').toHaveAttribute('data-scheme', look.scheme);
-  await expect(page.locator('[data-register="docket"] [data-docket-entry]').first()).toBeVisible();
 }
 
 /* ----------------------------------------------------------------- spec helpers */
@@ -467,7 +474,7 @@ const SUPPRESS = '*,*::before,*::after{-webkit-text-fill-color:transparent !impo
   + 'svg text,svg tspan{fill:transparent !important;}';
 
 /** Probe, shoot A, suppress text, assert no reflow, shoot B, reduce in-page. */
-async function measure(page: Page, surface: string, root: string, include: string[], withCalibration = false) {
+async function measure(page: Page, surface: string, root: string, include: string[], withCalibration = false, viewport = VIEWPORT) {
   // The calibration nodes are opaque and position:fixed, so while they are on screen they
   // OCCLUDE whatever sits under them — and the A/B mask cannot tell occluded content from
   // real content: it would report the calibration box's own pixels under the covered
@@ -484,7 +491,7 @@ async function measure(page: Page, surface: string, root: string, include: strin
   // accidentally measure them even if one survived a removal.
   const probeSel = withCalibration ? [...include, '[data-cc-cal]'] : include;
 
-  const clip = { x: 0, y: 0, width: VIEWPORT.width, height: VIEWPORT.height };
+  const clip = { x: 0, y: 0, ...viewport };
   const geom = (rs: any[]) => rs.map((r: any) => `${r.ownerPath}|${JSON.stringify(r.rects)}`).join('\n');
 
   // The two shots must be of the SAME page. This HUD re-renders from timers — the clock
@@ -552,7 +559,7 @@ async function measure(page: Page, surface: string, root: string, include: strin
       rects: r.rects, cal: r.cal || undefined, bucket, reason, specMin, paintBest,
       ownShadow: r.ownShadow || undefined, verdict: verdictOf(bucket, specMin, r.required),
       paintedBelow: bucket === 'measured' && paintBest !== undefined ? paintBest < r.required : undefined,
-      part: r.part ?? null, hook: r.hook ?? null, inLabel: !!r.inLabel,
+      part: r.part ?? null, hook: r.hook ?? null, inLabel: !!r.inLabel, inactive: !!r.inactive,
     });
   });
   return runs;
@@ -642,6 +649,7 @@ for (const look of LOOKS) test(`painted-contrast inventory: the HUD chrome · ${
   const reasons = body.filter((r) => r.reason).reduce((acc: any, r) => { acc[r.reason!] = (acc[r.reason!] || 0) + 1; return acc; }, {});
   const total = Object.values(buckets).reduce((a: any, b: any) => (a as number) + (b as number), 0) as number;
   const failing = groups.filter((g) => g.verdict === 'FAIL');
+  if (look.look === 'ledger') expect.soft(failing.map((g) => `${g.specMin?.toFixed(2)}:1 ${g.cssPathHint} "${g.text}"`), 'Ledger text below AA').toEqual([]);
 
   mkdirSync('e2e/artifacts', { recursive: true });
   writeFileSync(`e2e/artifacts/contrast-painted-chrome-${look.id}-1440x900.json`, JSON.stringify({
@@ -739,6 +747,34 @@ for (const look of LOOKS) test(`painted-contrast inventory: the HUD chrome · ${
       + `not merely on screen. Got ${runs} (buckets: ${JSON.stringify(buckets)})`,
     ).toBeGreaterThanOrEqual(1);
   }
+});
+
+/* ------------------------------------------------------------ the pages, in Ledger */
+/** Every page of HUD_MODES and the Personalisation page (the panel where the look is chosen), with the
+ *  element its body is drawn in. In the demo, so that lists and cards hold text to measure. */
+const PAGES = [
+  ...HUD_MODES.map((mode) => ({ id: mode as string, path: pathOf({ kind: 'mode', id: mode }),
+    body: mode === 'glance' ? '[data-glance]' : '[data-frame="page"]' })),
+  { id: 'personalisation', path: '/v2/console/appearance', body: '[data-frame="page"]' },
+];
+/** Tall, so that most of a page is on screen at once: the shots hold only what is in the window. */
+const TALL = { width: 1440, height: 2400 };
+
+for (const look of LOOKS.filter((one) => one.look === 'ledger')) test(`every page of the HUD reads at AA contrast · ${look.id}`, async ({ page }) => {
+  test.setTimeout(300_000);
+  const below: string[] = [];
+  for (const { id, path, body } of PAGES) {
+    await openAt(page, look, `${path}?demo=1`, TALL);
+    await expect(page.locator(body), id).toBeVisible();
+    const runs = await measure(page, id, 'body', [body], false, TALL);
+    const measured = runs.filter((r) => r.bucket === 'measured');
+    expect(measured.length, `${id}: too little text was measured for the page to count as covered`).toBeGreaterThanOrEqual(10);
+    // SC 1.4.3 leaves out the words of a control that cannot be used now.
+    for (const r of collapse(runs.filter((run) => !run.inactive))) {
+      if (r.verdict === 'FAIL') below.push(`${id}: ${r.specMin?.toFixed(2)}:1 (needs ${r.required}) ${r.cssPathHint} "${r.text.slice(0, 44)}"`);
+    }
+  }
+  expect(below).toEqual([]);
 });
 
 /* --------------------------------------------------------------- red proofs (§5.2) */

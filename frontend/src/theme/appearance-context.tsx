@@ -15,6 +15,10 @@ export interface AppearanceApi {
   preferences: Record<string, string>;
   /** Journal, apply and sync one field; unknown values are coerced to the default. */
   setPreference: (key: string, value: string) => void;
+  /** Every choice of look back to its default (H617), as one edit; the language stays. */
+  resetLook?: () => void;
+  /** The choices an administrator made for everybody: no edit changes them. */
+  pinned?: readonly string[];
   status: string;
   error: string;
   retry: () => void;

@@ -1197,3 +1197,4 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-28 (H356):** the desktop **Extensions** page keeps the owner's sources of extensions and searches them (`GET`/`POST /api/plugins/extension-sources`, `POST …/{name}/refresh`, `DELETE …/{name}`, admin). mobile: frozen, 2026-11-25.
 **2026-12-28 (H231, H243):** the desktop message box and Quickbar complete slash commands and their arguments (`POST /api/commands/complete`), and the Quickbar resolves a slash line as the chat does. mobile: frozen, 2026-11-25.
 **2026-12-28 (H232):** the desktop Ctrl+K sheet chooses a conversation, a model and a skill for the next message with the keyboard. mobile: frozen, 2026-11-25.
+**2026-12-28 (H617):** the desktop's **Personalisation** resets the look in one step and names the choices that an administrator made (`pinned` in `GET`/`PUT /api/preferences/appearance`). mobile: frozen, 2026-11-25.

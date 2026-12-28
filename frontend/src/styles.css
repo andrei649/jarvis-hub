@@ -541,6 +541,9 @@ input { font-family: inherit; }
 .kg-node circle { fill:var(--surface-2); stroke:var(--accent-dim); stroke-width:1.4; transition:all .3s; }
 .kg-node.faded { opacity:.12; }
 .kg-node text { font-family:var(--n-font-label); font-size:var(--n-fs-meta); fill:var(--ink-2); }
+.kg-edge-label { font-family:var(--n-font-label); font-size:var(--n-fs-meta); fill:var(--ink-2); }
+/* a label stays readable where a line or a circle runs under it */
+.kg-node text, .kg-edge-label { paint-order:stroke; stroke:var(--void); stroke-width:4px; stroke-linejoin:round; }
 .kg-edge { stroke:var(--accent); opacity:.3; } .kg-edge.faded { opacity:.04; }
 .timeslider { display:flex; align-items:center; gap:14px; padding:14px; border-top:1px solid var(--panel-line); }
 .timeslider .tlab { font-family:var(--n-font-label); font-size:var(--n-fs-meta); text-transform:var(--n-label-case); letter-spacing:var(--n-label-track); color:var(--ink-2); white-space:nowrap; }

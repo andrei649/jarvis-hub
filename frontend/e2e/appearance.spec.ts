@@ -244,3 +244,48 @@ test('a theme made for VS Code is installed from a file, stays from the first fr
   await expect(page.locator('html')).toHaveAttribute('data-scheme', 'light');
   expect(JSON.stringify(await (await request.get('/api/preferences/appearance/themes')).json())).not.toContain('Fjord');
 });
+
+/* H617 — the look back to Nerva's own in one step, from the keyboard, on every browser of the owner. */
+for (const prefix of ['', '/one']) {
+  test(`one reset puts palette and typography back on every browser and keeps the language at ${prefix || '/'}`, async ({page, browser, baseURL, request}) => {
+    await request.put(prefix + '/api/preferences/appearance', {data: {...defaults, look: 'graphite', scheme: 'light', font: 'system-mono',
+      density: 'compact', layout: 'wide', accent: 'violet', scanline: 'off', lang: 'ro', own_theme: 'off'}});
+    const drawn = (on: Page) => on.evaluate(() => {
+      const root = document.documentElement, style = getComputedStyle(root);
+      return {look: root.dataset.look, scheme: root.dataset.scheme, font: root.dataset.font, density: root.dataset.density, layout: root.dataset.layout,
+        ground: style.backgroundColor, face: style.getPropertyValue('--n-font-ui').trim(), lang: root.lang};
+    });
+    const shipped = {look: 'ledger', scheme: 'dark', font: 'theme', density: 'normal', layout: 'standard', lang: 'ro'};
+    await page.goto(prefix + '/v2/chat?demo=1');
+    await expect(page.locator('html')).toHaveAttribute('data-look', 'graphite');
+    const before = await drawn(page);
+    expect(before.face).toContain('monospace');
+
+    await page.keyboard.press('Control+k');
+    await page.getByRole('dialog').getByRole('combobox').fill('Resetează aspectul');
+    await page.keyboard.press('Enter');
+    const cancel = page.getByRole('button', {name: 'Anulează', exact: true});
+    await expect(cancel).toBeFocused();
+    expect((await (await request.get(prefix + '/api/preferences/appearance')).json()).preferences.look).toBe('graphite');
+    const saved = page.waitForResponse((r) => r.url().endsWith('/api/preferences/appearance') && r.request().method() === 'PUT');
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Enter');
+    expect((await saved).status()).toBe(200);
+    await expect(page.getByText('Resetat. Nerva arată ca la început.')).toBeFocused();
+    const after = await drawn(page);
+    expect(after).toMatchObject(shipped);
+    expect(after.ground).not.toBe(before.ground);
+    expect(after.face).not.toBe(before.face);
+
+    const fresh = await browser.newContext({baseURL, extraHTTPHeaders: headers});
+    try {
+      const second = await fresh.newPage();
+      await second.goto(prefix + '/v2/chat?demo=1');
+      await expect(second.locator('.hud-root')).toBeVisible();
+      expect(await drawn(second)).toEqual(after);
+    } finally {
+      await fresh.close();
+      await request.put(prefix + '/api/preferences/appearance', {data: {lang: 'en'}});
+    }
+  });
+}

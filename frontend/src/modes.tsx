@@ -317,7 +317,7 @@ function MemoryMode({ t, demo = false }) {
                   const r = n.id==='andrei'?22:15;
                   return <g key={n.id} className={'kg-node'+(on?'':' faded')} transform={`translate(${n.x},${n.y})`}>
                     <circle r={r} style={n.id==='andrei'?{fill:'var(--accent-faint)',stroke:'var(--accent)'}:{}}/>
-                    <text y={r+12} textAnchor="middle">{n.label}</text>
+                    <text y={r+15} textAnchor="middle">{n.label}</text>
                   </g>;
                 })}
               </svg>

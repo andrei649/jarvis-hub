@@ -29,6 +29,9 @@
 - A skill that tells you to run `docker compose run -u user:group …`, or `docker run` with the options on several lines, is no longer kept on this computer as if that were a password.
 - An imported chat whose messages share the same second keeps both of two equal messages when it grows long.
 - When you accept a proposed job twice at the same moment, the second answer says that its setup is not confirmed yet. Before, it said that the setup did not finish.
+- **Reset the look in one step (H617).** **Settings → Personalisation → Reset the look** (or Ctrl+K, `reset the look`) names what changes, asks, and puts the theme, scheme, typeface, density, layout, motion and accent back to what Nerva ships, on every browser. The language and your own themes stay.
+- When an administrator has set one choice of look, you can change the others again. Before, every change on Personalisation was refused then, and stayed "not synced". The page says which choices are set.
+- The names on the lines of the sample map on the Memory page are readable in the dark themes. Before, they were black.
 - When Nerva finishes an answer after another page took its microphone and gave it back, the sign for an open microphone keeps saying what the microphone does now.
 - A card whose worker Nerva's rules refuse no longer leaves one more record on the board every minute.
 - A browser plan can be approved with `/approve` in a chat, also one for a browser that you lent. Before, the hub's own checksums on the request looked like a secret, so the chat sent you to the Decision Inbox.
