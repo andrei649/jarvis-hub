@@ -1531,6 +1531,8 @@ _NOT_A_SKILL = {
     ("nerva_import.py", "cleanup_source"): "the folder that is imported from",
     ("orchestrator.py", "Orchestrator.promote_bench_agent"): "an agent's folder",
     ("paths.py", "ensure_user_home"): "the empty skills folder itself",
+    ("paths.py", "lock_beside"): "the folder of the locks",
+    ("install_preview.py", "unpack"): "the package folder of a preview, not yet an installed skill",
     ("skill_sources.py", "_write_private"): "an exported list of sources",
     ("skills.py", "_recover_interrupted_procedure"): "a reservation without a SKILL.md",
     ("skills.py", "_submit_procedure.keep_receipt"): "the receipts of requests",

@@ -16,6 +16,7 @@ untrusted: every name, size and count is checked here before it is used.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import io
@@ -34,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import archive_safe
 from .env_config import env_flag, env_json_object
 from .environments.local_transport import destructive_argv
 from .file_checkpoint_history import (
@@ -496,12 +498,10 @@ def _read(archive: bytes, lines: list[str], known: set[str]) -> RemoteTree:
         raise RemoteRefusal("scope_file_limit")
     seen = total = 0
     try:
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:", ignore_zeros=True) as members:
-            for member in members if archive else ():
+        with contextlib.closing(archive_safe.iter_tar_bytes(archive, max_file_bytes=MAX_CAPTURE_BYTES)) as members:
+            for member, data in members:
                 seen += 1
                 rel = _relative(member.name)
-                stream = members.extractfile(member) if member.isreg() else None
-                data = stream.read(MAX_CAPTURE_BYTES + 1) if stream is not None else None
                 if rel is None or data is None or len(data) > MAX_CAPTURE_BYTES or len(data) != member.size:
                     tree.excluded.add(rel or _unprintable(member.name))
                     continue

@@ -767,6 +767,18 @@ def tar_listing(path: Path, *, compression: str = "gz",
 _ZIP_ENCRYPTED = 0x1
 
 
+def iter_tar_bytes(data: bytes, *, max_file_bytes: int) -> Iterator[tuple[tarfile.TarInfo, bytes | None]]:
+    """The members of the uncompressed tar held in *data*, each with its content, read in memory:
+    nothing is written and no name is checked here, so the caller does both. ``None`` is the content
+    of what is no regular file; a file larger than *max_file_bytes* comes cut at one byte past it.
+    Several archives written one after another are read as one. ``tarfile.TarError``, ``EOFError``
+    or ``ValueError`` when the bytes are not a tar."""
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:", ignore_zeros=True) as tar:
+        for member in tar if data else ():
+            stream = tar.extractfile(member) if member.isreg() else None
+            yield member, stream.read(max_file_bytes + 1) if stream is not None else None
+
+
 def _zip_kind(info: zipfile.ZipInfo) -> str:
     mode = (info.external_attr >> 16) & 0xFFFF
     ftype = stat.S_IFMT(mode)

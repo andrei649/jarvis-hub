@@ -319,7 +319,8 @@ class Round:
         downloads, version = self.work / "downloads", _version(REPO)
         place = self.work / "unpacked"
         place.mkdir()
-        shutil.unpack_archive(self.archive(version, downloads, "main"), place)
+        # With the computer's own tar, as an owner unpacks a download: it reads a zip too (Windows 10 on).
+        self.run(["tar", "-xf", str(self.archive(version, downloads, "main"))], place)
         root = place / f"jarvis-{version}"
         self.step("install from a release archive", lambda: self.install_here(root))
         report = self.step("the doctor finds an archive install", lambda: self.healthy(root, "archive"))
