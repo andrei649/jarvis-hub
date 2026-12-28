@@ -11,9 +11,14 @@ from ..channels.descriptor import DIALECT_MARKDOWN, DIALECT_PLAIN, SEND_KIND, SE
 
 MANIFEST_VERSION = 1
 API_VERSION = 1
+#: Every version of the host API (``host_api.py``) that is still taken. A next one is added beside it.
+SUPPORTED_API_VERSIONS = (API_VERSION,)
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_EXTENSIONS = 128
 MAX_DECLARATIONS = 64
+REQUIRED_FIELDS = frozenset({"manifest_version", "api_version", "id", "version", "capabilities", "tools", "commands",
+                             "events", "requires"})
+OPTIONAL_FIELDS = frozenset({"command_requires_args", "channels"})
 CAPABILITIES = frozenset({"tools", "commands", "events.observe", "channels"})
 EVENTS = frozenset({"command.started", "command.completed", "session.started", "session.ended", "tool.completed",
                     "approval.smart.requested", "approval.smart.decided"})
@@ -191,13 +196,12 @@ def _channels(value, extension: str) -> tuple[ChannelDeclaration, ...]:
 
 
 def parse_manifest(value) -> ExtensionManifest:
-    fields = {"manifest_version", "api_version", "id", "version", "capabilities", "tools", "commands", "events", "requires"}
-    if (not isinstance(value, dict) or not fields <= set(value)
-            or set(value) - fields - {"command_requires_args", "channels"}):
+    if (not isinstance(value, dict) or not REQUIRED_FIELDS <= set(value)
+            or set(value) - REQUIRED_FIELDS - OPTIONAL_FIELDS):
         raise ManifestError("invalid_manifest_fields")
     if type(value["manifest_version"]) is not int or value["manifest_version"] != MANIFEST_VERSION:
         raise ManifestError("unsupported_manifest_version")
-    if type(value["api_version"]) is not int or value["api_version"] != API_VERSION:
+    if type(value["api_version"]) is not int or value["api_version"] not in SUPPORTED_API_VERSIONS:
         raise ManifestError("unsupported_api_version")
     if not isinstance(value["id"], str) or _NAME.fullmatch(value["id"]) is None:
         raise ManifestError("invalid_extension_id")

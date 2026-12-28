@@ -63,7 +63,7 @@ out; it does not grant trust or enable execution. Exit 1 reports malformed input
 collisions, cycles, missing dependencies or version mismatches. Dependencies are
 checked in this interpreter, not in any future sandbox image. Nothing is installed.
 
-Both version fields must be integer 1. Every field in the example is required.
+Both version fields must be integer 1 (`api_version` is the [host API](#the-host-api-version-1-h566)). Every field in the example is required.
 An extension that adds a messenger also has `channels`; see [Add a messenger](#add-a-messenger-h091).
 The optional `command_requires_args` list may name only commands declared in
 `commands`; absent or empty means no commands have this metadata. Other
@@ -77,7 +77,7 @@ range expressions and direct URLs are unsupported.
 
 `boats.summarize` is the qualified tool declaration. Commands cannot collide with
 the core command registry or another descriptor in the batch. Capabilities must
-exactly match non-empty declaration categories. Events are `command.completed`,
+exactly match non-empty declaration categories. Events are `command.started`, `command.completed`,
 `session.started`, `session.ended`, `tool.completed`, `approval.smart.requested`
 and `approval.smart.decided`. Only activated, consented sandbox observers receive
 events; descriptor inspection alone delivers none. Extension dependencies are exact versions, sorted before
@@ -85,6 +85,40 @@ dependents; cycles fail the batch, and missing or failed dependencies propagate 
 dependents. `validate_registration` is what S2's activation compares the isolated
 registration against — validating a descriptor still registers nothing and authorizes
 no dispatch, so a clean `doctor` run is not permission.
+
+## The host API, version 1 (H566)
+
+What an extension can count on is one contract with a number, `api_version`. This is version 1:
+
+```console
+nerva extensions api           # what this Nerva gives an extension, for a person
+nerva extensions api --json    # the same as docs/extension-host-api-v1.json
+```
+
+[`extension-host-api-v1.json`](extension-host-api-v1.json) is the published contract. Both come from the code that
+keeps it, and a test fails when the file and the code differ.
+
+| Nerva calls | with | reads back |
+|---|---|---|
+| `register()` | nothing | the declared tools, commands, events and channels; exactly the ones in `extension.json` |
+| `call(tool, payload)` | `<id>.<tool>` and an object | any value that JSON can hold |
+| `command(name, args)` | the command and the text behind it | a text |
+| `on_event(event, payload)` | a declared event and its fixed fields | nothing |
+| `channel(name, step, data)` | one step of a messenger, see [Add a messenger](#add-a-messenger-h091) | what the step asks for |
+
+Each call is a new Python process in a sealed container, with the arguments in that order. Nothing is kept from one
+call to the next. The code may import only the modules that the contract lists, and has 30 seconds, 128 MB, 64 KiB
+of input and 32 KiB of output. It never gets the network, a file of this computer, a key or an object of the host.
+
+### What may change
+
+- **Inside version 1 Nerva only adds:** a field of the descriptor that may be left out, an event, a field of an
+  event, a module, a higher limit. Your code should skip what it does not know in a payload.
+- **What takes something away needs version 2:** a handler with other arguments, a field that is gone or newly
+  required, a lower limit, another reason for a refusal. A test compares the contract with the one of the first day.
+- **Version 2 comes beside version 1, not in its place.** `supported_api_versions` in the contract says which ones
+  this Nerva takes. An extension for one that is not in the list is refused before anything of it runs, with
+  `unsupported_api_version`. When a version is to leave the list, the changelog says so at least two releases before.
 
 ## Declarations in installed Python distributions
 

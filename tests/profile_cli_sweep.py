@@ -161,6 +161,7 @@ r trial report --from 2026-12-01 --counts out/counts.json
 r prompt-size --agent jarvis --window 8000
 r extensions doctor extension.json
 r extensions doctor --installed
+r extensions api
 h extensions consent extension.json --yes
 h extensions consent extension.json --revoke
 h extensions consent extension.json --preview

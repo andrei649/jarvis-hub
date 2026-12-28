@@ -63,6 +63,16 @@ UNDECLARED_COMMAND_EXIT = 95
 NO_COMMAND_HANDLER_EXIT = 94
 UNDECLARED_CHANNEL_EXIT = 93
 NO_CHANNEL_HANDLER_EXIT = 92
+#: What the code in the sandbox may end with, and what the owner reads (part of the host API, H566).
+#: The first one is ``event_not_declared`` when an event was delivered.
+EXIT_REASONS = {
+    UNDECLARED_EXIT: "tool_not_declared",
+    NO_OBSERVER_EXIT: "observer_missing",
+    UNDECLARED_COMMAND_EXIT: "command_not_declared",
+    NO_COMMAND_HANDLER_EXIT: "command_handler_missing",
+    UNDECLARED_CHANNEL_EXIT: "channel_not_declared",
+    NO_CHANNEL_HANDLER_EXIT: "channel_handler_missing",
+}
 MAX_INPUT_BYTES = 64 * 1024
 #: H091 - one page of a messenger's answer, JSON-escaped, and what the code made of it.
 MAX_CHANNEL_INPUT_BYTES = 8 * 1024 * 1024
@@ -542,21 +552,12 @@ class ExtensionRuntime:
             result = await (runner or self.runner).run(command, container_name=container_name)
         if result.timed_out:
             raise ExtensionRuntimeError("extension_timeout")
-        if result.exit_code == UNDECLARED_EXIT:
-            # The sandbox refused it, not us: the code no longer declares this tool
-            # or event. Worth its own reason — an owner reading "failed" would go
-            # looking for a bug that is not there.
-            raise ExtensionRuntimeError("tool_not_declared" if envelope else "event_not_declared")
-        if result.exit_code == NO_OBSERVER_EXIT:
-            raise ExtensionRuntimeError("observer_missing")
-        if result.exit_code == UNDECLARED_COMMAND_EXIT:
-            raise ExtensionRuntimeError("command_not_declared")
-        if result.exit_code == NO_COMMAND_HANDLER_EXIT:
-            raise ExtensionRuntimeError("command_handler_missing")
-        if result.exit_code == UNDECLARED_CHANNEL_EXIT:
-            raise ExtensionRuntimeError("channel_not_declared")
-        if result.exit_code == NO_CHANNEL_HANDLER_EXIT:
-            raise ExtensionRuntimeError("channel_handler_missing")
+        if result.exit_code == UNDECLARED_EXIT and not envelope:
+            raise ExtensionRuntimeError("event_not_declared")
+        if result.exit_code in EXIT_REASONS:
+            # The sandbox refused it, not us, such as a tool the code no longer declares. Worth its
+            # own reason: an owner reading "failed" would go looking for a bug that is not there.
+            raise ExtensionRuntimeError(EXIT_REASONS[result.exit_code])
         if result.exit_code != 0:
             raise ExtensionRuntimeError("extension_failed")
         if not envelope:
@@ -796,5 +797,5 @@ class ExtensionRuntime:
         return envelope["result"]
 
 
-__all__ = ["Activation", "ExtensionRuntime", "ExtensionRuntimeError", "NO_OBSERVER_EXIT",
+__all__ = ["EXIT_REASONS", "Activation", "ExtensionRuntime", "ExtensionRuntimeError", "NO_OBSERVER_EXIT",
            "RESULT_PREFIX", "UNDECLARED_EXIT"]

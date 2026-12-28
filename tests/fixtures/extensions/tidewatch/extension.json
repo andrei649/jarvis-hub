@@ -1,0 +1,12 @@
+{
+  "manifest_version": 1,
+  "api_version": 1,
+  "id": "tidewatch",
+  "version": "1.0.0",
+  "capabilities": ["tools", "commands", "events.observe"],
+  "tools": ["highest"],
+  "commands": ["tide_report"],
+  "command_requires_args": ["tide_report"],
+  "events": ["command.completed", "session.started", "tool.completed"],
+  "requires": {"extensions": {}, "python": {}}
+}

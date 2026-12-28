@@ -20,6 +20,7 @@ faked is the container, not the checks. Real Docker isolation is not proven here
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import subprocess
@@ -100,6 +101,8 @@ class LocalRunner:
     def __init__(self, scratch: Path):
         self.scratch = scratch
         self.runs = []
+        self.inputs = []        # what the hub handed to the code, in order
+        self.seconds = 60.0
 
     async def run(self, command, *, container_name):
         image = command.index(PINNED_IMAGE)
@@ -110,6 +113,9 @@ class LocalRunner:
                 mounts[fields["target"]] = fields["source"]
         inner = list(command[image + 1:])
         source = mounts["/workspace/source"]
+        given = Path(mounts.get("/workspace/contract", source)) / "input.json"
+        if given.is_file():
+            self.inputs.append(json.loads(given.read_text(encoding="utf-8")))
         if inner[:2] == ["python", "-I"] and inner[2].startswith("/workspace/contract/"):
             script = Path(mounts["/workspace/contract"]) / Path(inner[2]).name
             local = self.scratch / f"{container_name}.py"
@@ -119,7 +125,11 @@ class LocalRunner:
         inner = [sys.executable if part == "python" else part.replace("/workspace/source", source)
                  for part in inner]
         started = time.monotonic()
-        done = subprocess.run(inner, cwd=source, capture_output=True, text=True, timeout=60)
+        try:
+            done = await asyncio.to_thread(subprocess.run, inner, cwd=source, capture_output=True, text=True,
+                                           timeout=self.seconds)
+        except subprocess.TimeoutExpired:       # the real runner kills the container and says so
+            return SandboxExecution(-1, "", "", True, time.monotonic() - started)
         self.runs.append((container_name, done.returncode))
         return SandboxExecution(done.returncode, done.stdout, done.stderr, False, time.monotonic() - started)
 

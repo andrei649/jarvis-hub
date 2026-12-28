@@ -15,6 +15,7 @@
 - A picture or a file that you paste or drop where it cannot be added now says why: whole files are chosen, vault notes are open, or the message already carries a passage.
 - The first page of Nerva (`/v1`) names the files that came with a reply, and says why another one was not sent.
 - Under a Telegram conversation, the Comms page names more of what it does not list: a picture or a place that Nerva could not read, a `/deny` that was not accepted, a pairing link, and an answer that was stopped midway.
+- What an extension can count on from Nerva is published as version 1: what Nerva calls, what each event carries, which modules it may use and its limits. `nerva extensions api` prints it. Inside version 1 things are only added, so an extension that works now keeps working.
 - A desktop or browser plan that you approved runs to its last step. Before, the loop breaker took a longer plan (from about ten steps) for a runaway, stopped it part way and then refused every new task until you reset it.
 - A stored password that waits for a paired browser is handed over only after the browser has answered the steps before it (when an answer is lost: has named its page since), and only when the page it named last is still on the site you approved. A page that did not open or led elsewhere does not get it, nor does one that you used yourself meanwhile without saying where it is now.
 - A guest no longer reads what plays on a device when you marked it private. They read only that the device is in use.

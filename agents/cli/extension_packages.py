@@ -36,7 +36,7 @@ GIT_INSTALL = "/api/plugins/extension-packages/git/install"
 WAIT = 300.0
 NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 SOURCES = "/api/plugins/extension-sources"
-VERBS = ("show", "update", "remove", "search", "source")
+VERBS = ("show", "update", "remove", "search", "source", "api")
 
 
 def _plain(text: Any, width: int = 200) -> str:
@@ -81,6 +81,10 @@ def register(verbs) -> None:
         verb.add_argument("name", metavar="NAME")
     for verb in (add, refresh, drop):
         verb.add_argument("--json", action="store_true")
+
+
+    api = verbs.add_parser("api", help="what an extension can count on from this Nerva: handlers, events, limits (offline)")
+    api.add_argument("--json", action="store_true", help="the contract as published in docs/extension-host-api-v1.json")
 
 
 def register_pack(pack_verbs) -> None:
@@ -578,9 +582,22 @@ def _activate_member(ctx, found: dict, yes: bool, screen, hub_error) -> str:
     return "active"
 
 
+def _api(ns: argparse.Namespace, ctx) -> int:
+    from agents.core.extensions.host_api import contract, render
+
+    found = contract()
+    if ns.json:
+        ctx.dump(found)
+    else:
+        for line in render(found):
+            ctx.say(line)
+    return 0
+
+
 def run_pack(ns: argparse.Namespace, ctx) -> int:
     return {"show": _pack_show, "activate": _pack_activate}[ns.pack_action](ns, ctx)
 
 
 def run(ns: argparse.Namespace, ctx) -> int:
-    return {"show": _show, "update": _update, "remove": _remove, "search": _search, "source": _source}[ns.action](ns, ctx)
+    return {"show": _show, "update": _update, "remove": _remove, "search": _search, "source": _source,
+            "api": _api}[ns.action](ns, ctx)
