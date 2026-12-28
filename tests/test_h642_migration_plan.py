@@ -369,6 +369,23 @@ def test_a_key_in_the_name_of_a_skill_or_of_a_memory_file_is_not_shown_nor_kept_
     assert SECRETS["env"] not in (hub.data / "imports" / "runs" / f"{run['id']}.jsonl").read_text(encoding="utf-8")
 
 
+def test_the_page_names_what_stays_of_the_skills_and_memory_files_and_the_imported_skill_keeps_its_list(hub):
+    root = claude_code(hub.home)
+    put(root / "skills" / "tidy-notes" / "references" / "order.md", "By month.\n")
+    put(root / "skills" / "heavy" / "SKILL.md", SKILL.format(name="heavy") + "x" * 300_000)
+    put(root / "projects" / "p1" / "memory" / "MEMORY.md", "- Likes short answers\n```\nmake\n```\n- " + "long " * 500 + "\n")
+    plan = hub.plan()
+    skills, facts = rows(plan, "skills"), rows(plan, "memory")
+    assert skills["tidy-notes"]["left_behind"] == ["references"]
+    assert (skills["heavy"]["status"], skills["heavy"]["reason"]) == ("left_out", "its SKILL.md is too large to read")
+    assert {name: row["reason"] for name, row in facts.items() if row["status"] == "left_out"} == {
+        "MEMORY.md, line 3": "a code block is not read as facts",
+        "MEMORY.md, line 5": "it is longer than the 2000 characters of a fact"}
+    hub.bring("skills")
+    folder = Path(hub.orch.skill_importer.skills_dir) / "tidy-notes"
+    assert json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["left_behind"] == ["references"]
+
+
 def test_a_codex_rule_that_allows_more_commands_than_are_read_is_one_line_that_stays(hub):
     many = [f"a{number}" for number in range(30)]
     put(codex(hub.home) / "rules" / "default.rules", f'prefix_rule(pattern={json.dumps(["cargo", many, many])})\n'

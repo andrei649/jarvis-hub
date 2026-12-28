@@ -184,6 +184,20 @@ def _named_values(root: Path, config: dict) -> Iterator[tuple[str, str]]:
             waiting += [(str(k), v) for k, v in value.items()] if isinstance(value, dict) else [(name, v) for v in value]
 
 
+def keys_of(source: Any) -> Keys:
+    """:func:`known_keys` of an install whose own files may be unreadable."""
+    from scripts import import_sources
+
+    config, servers = {}, []
+    try:
+        config, servers = import_sources.servers_of(source)
+    except ValueError:
+        if source.source == SOURCE:
+            with contextlib.suppress(ValueError):
+                config = _config(source.root)
+    return known_keys(source, config, servers)
+
+
 def known_keys(source: Any, config: dict, servers: Iterable[tuple[Any, Any]]) -> Keys:
     """The keys in the installation's own files and every value its servers were given."""
     from agents.core.security.key_recognition import MIN_KNOWN, credential_named, is_key
@@ -953,4 +967,4 @@ def count(source: Any) -> dict[str, int]:
     return out
 
 
-__all__ = ["SECTIONS", "Refused", "count", "exclusive", "failed", "left_line", "report_lines", "run", "wanted"]
+__all__ = ["SECTIONS", "Keys", "Refused", "count", "exclusive", "failed", "keys_of", "left_line", "report_lines", "run", "wanted"]

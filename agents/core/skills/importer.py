@@ -1218,6 +1218,7 @@ class SkillImporter:
         backup_dir: Optional[Path] = None,
         revoke_approval: Optional[Callable[[Path], bool]] = None,
         source_root: Optional[Path] = None,
+        left_behind: tuple[str, ...] = (),
     ) -> dict:
         """Copy one local ``SKILL.md`` (a Hermes/OpenClaw/Claude Code install) into
         the skills tree, **quarantined** — see ``_import_local_skill`` below.
@@ -1243,7 +1244,8 @@ class SkillImporter:
         and this one declares the same name, so it reads ``unchanged``/``changed``
         with reason ``source_moved`` and ``moved_from``, and a re-import records
         the new path. Without it a moved source reads ``skipped``/``exists``.
-        A dry run touches nothing on disk.
+        ``left_behind`` names the other files of the folder, as the caller tells them;
+        ``manifest.json`` keeps the list. A dry run touches nothing on disk.
         """
         return await _import_local_skill(
             self,
@@ -1255,6 +1257,7 @@ class SkillImporter:
             backup_dir=backup_dir,
             revoke_approval=revoke_approval,
             source_root=source_root,
+            left_behind=left_behind,
         )
 
     def list_imported(self) -> list[dict]:
@@ -1380,6 +1383,9 @@ class DetectedSource:
     memory_files: tuple[Path, ...] = ()
     token_files: tuple[Path, ...] = ()
     skill_dirs: tuple[Path, ...] = ()
+    #: What stands where a skill or a memory file is looked for and is not read: ``(path, reason)``.
+    skills_not_read: tuple[tuple[Path, str], ...] = ()
+    memory_not_read: tuple[tuple[Path, str], ...] = ()
 
     def __post_init__(self) -> None:
         if self.source not in MIGRATION_SOURCES:
@@ -1414,6 +1420,18 @@ def _is_plain_file(path: Path, max_bytes: int = _MAX_SKILL_MD_BYTES) -> bool:
         return False
 
 
+def _why_not_plain(path: Path, max_bytes: int = _MAX_SKILL_MD_BYTES) -> str:
+    """Why :func:`_is_plain_file` refuses something that is there, or "" when nothing is."""
+    try:
+        if path.is_symlink():
+            return "linked"
+        if not path.exists():
+            return ""
+        return "too_large" if path.is_file() and path.stat().st_size > max_bytes else "unreadable"
+    except OSError:
+        return "unreadable"
+
+
 def _is_plain_dir(path: Path) -> bool:
     try:
         return path.is_dir() and not path.is_symlink()
@@ -1431,9 +1449,13 @@ def _glob_plain_files(root: Path, patterns: tuple[str, ...]) -> tuple[Path, ...]
     return tuple(found)
 
 
-def _scan_skill_dirs(skills_root: Path) -> tuple[Path, ...]:
-    """Directories holding a plain ``SKILL.md`` under *skills_root* (bounded walk)."""
+def _scan_skill_dirs(skills_root: Path, left: Optional[list[tuple[Path, str]]] = None) -> tuple[Path, ...]:
+    """Directories holding a plain ``SKILL.md`` under *skills_root* (bounded walk). *left* gets
+    each folder that is not read, with the reason."""
+    left = [] if left is None else left
     if not _is_plain_dir(skills_root):
+        if skills_root.is_symlink():
+            left.append((skills_root, "linked"))
         return ()
     found: list[Path] = []
     stack: list[tuple[Path, int]] = [(skills_root, 0)]
@@ -1442,14 +1464,25 @@ def _scan_skill_dirs(skills_root: Path) -> tuple[Path, ...]:
         try:
             children = sorted(current.iterdir(), reverse=True)
         except OSError:
+            if (current, "unreadable") not in left:
+                left.append((current, "unreadable"))
             continue
         for child in children:
-            if not _is_plain_dir(child) or child.name.startswith("."):
+            if child.name.startswith("."):
+                continue
+            if not _is_plain_dir(child):
+                if child.is_symlink() and child.is_dir():
+                    left.append((child, "linked"))
                 continue
             if _is_plain_file(child / "SKILL.md"):
                 found.append(child)
-            elif depth + 1 < _MAX_SKILL_SCAN_DEPTH:
+                continue
+            if why := _why_not_plain(child / "SKILL.md"):
+                left.append((child, why))
+            if depth + 1 < _MAX_SKILL_SCAN_DEPTH:
                 stack.append((child, depth + 1))
+    if stack:
+        left.append((skills_root, "too_many"))
     return tuple(sorted(found))
 
 
@@ -1494,8 +1527,9 @@ def detect_sources(home: Optional[Path] = None, only: Optional[str] = None) -> l
         if not _is_plain_dir(root):
             continue
         skill_dirs: list[Path] = []
+        skills_left: list[tuple[Path, str]] = []
         for rel in layout["skills"]:
-            for skill_dir in _scan_skill_dirs(root / rel):
+            for skill_dir in _scan_skill_dirs(root / rel, skills_left):
                 if skill_dir not in skill_dirs:
                     skill_dirs.append(skill_dir)
         detected.append(
@@ -1506,6 +1540,10 @@ def detect_sources(home: Optional[Path] = None, only: Optional[str] = None) -> l
                 memory_files=_glob_plain_files(root, layout["memory"]),
                 token_files=_glob_plain_files(root, layout["tokens"]),
                 skill_dirs=tuple(skill_dirs),
+                skills_not_read=tuple(sorted(skills_left)),
+                memory_not_read=tuple((path, why) for pattern in layout["memory"]
+                                      for path in (sorted(root.glob(pattern)) if "*" in pattern else [root / pattern])
+                                      if not _is_plain_file(path) and (why := _why_not_plain(path))),
             )
         )
     return detected
@@ -1767,6 +1805,7 @@ async def _reimport_checked(
     revoke_approval: Optional[Callable[[Path], bool]],
     local_modified: bool = False,
     moved_from: str = "",
+    left_behind: tuple[str, ...] = (),
 ) -> dict:
     slug = target.name
     info = {
@@ -1842,6 +1881,7 @@ async def _reimport_checked(
             "previous_sha256": old_digest,
             "reimported_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "quarantined": True,
+            **({"left_behind": list(left_behind)} if left_behind else {}),
         },
         admission=admission,
     )
@@ -1880,6 +1920,7 @@ async def _import_local_skill(
     backup_dir: Optional[Path] = None,
     revoke_approval: Optional[Callable[[Path], bool]] = None,
     source_root: Optional[Path] = None,
+    left_behind: tuple[str, ...] = (),
 ) -> dict:
     if source not in MIGRATION_SOURCES:
         return _local_skill_result(None, "rejected", "unknown_source")
@@ -1961,6 +2002,7 @@ async def _import_local_skill(
             revoke_approval=revoke_approval,
             local_modified=state["local_modified"],
             moved_from=state.get("moved_from", ""),
+            left_behind=left_behind,
         )
     if dry_run:
         return _local_skill_result(
@@ -1983,6 +2025,7 @@ async def _import_local_skill(
                     "source_path": str(skill_md),
                     "content_sha256": digest,
                     "quarantined": True,
+                    **({"left_behind": list(left_behind)} if left_behind else {}),
                 },
                 admission=admission,
             )

@@ -711,8 +711,6 @@ Before you start:
 
 - Do not add rows to the trial log of SW-01 between the backup in step 3 and the way back in step 7. The way back removes them again.
 - Do not use the page **Connect**, **Move in** for this trial. It reads the `.hermes` folder of your own account and not the copy.
-- Of each skill only `SKILL.md` comes over. Its other files stay in the copy, and the report does not name them yet, so look in the skill's folder yourself.
-- For skills and memory the report only counts what it leaves out, for example `1 skipped` or `1 rejected`. Add `--json` to the `import plan` line in step 6 to see the names of the skills and the reasons.
 
 Why this is yours: the copy holds your private conversations. Agents work only on made-up profiles. This does not switch anything over.
 
@@ -745,7 +743,7 @@ Why this is yours: the copy holds your private conversations. Agents work only o
    python scripts/nerva.py -p trial import apply --from hermes --home "$copy" --only skills,persona,memory,mcp,schedules
    Get-ChildItem "$data\imports", "$data\skills"
    ```
-   The new files must be listed. Skills wait for your review. The persona is only a preview file. The servers are not connected and the jobs are paused. Each imported fact waits in **Memory**, then **Long-Term Memory**, once the profile runs (step 7). Approving one needs saved facts to be on: `python scripts/nerva.py -p trial config set cognition.enabled true`.
+   What stays in the copy has a line of its own, with `Left behind`, `not imported` or `not carried over` in it. The new files must be listed. Skills wait for your review. The persona is only a preview file. The servers are not connected and the jobs are paused. Each imported fact waits in **Memory**, then **Long-Term Memory**, once the profile runs (step 7). Approving one needs saved facts to be on: `python scripts/nerva.py -p trial config set cognition.enabled true`.
 7. Start the profile with `python scripts/nerva.py profile start trial --port 8130`, open **Work**, then **Sessions**, and read both conversations. Then go back. With the hub running, as here, the restore is an approval that you accept in another window. With the hub stopped, `python scripts/nerva.py -p trial backup restore ARCHIVE_NAME --exact --confirm RESTORE` restores at once and you can skip the approval and the restart below:
    ```powershell
    python scripts/nerva.py -p trial backup restore ARCHIVE_NAME --exact

@@ -82,7 +82,16 @@ _SKILL_WORDS = {
     "invalid_skill_md": "its SKILL.md is not a valid skill",
     "unsafe_skill_name": "its name is not one Nerva can use",
     "source_changed_since_authorized": "it changed while it was brought over; read the plan again",
+    "skill_linked": "it is a link, and a link is not followed",
+    "skill_too_large": "its SKILL.md is too large to read",
+    "skill_unreadable": "it cannot be read",
+    "skill_too_many": "it holds more skills than are read from one folder; the rest stays there",
 }
+
+
+def skill_reason(code: str) -> str:
+    """Why a skill is not brought over, in the words of the plan."""
+    return _SKILL_WORDS.get(code, code.replace("_", " "))
 
 
 class Refused(Exception):
@@ -280,9 +289,9 @@ class _Reader:
         rows = asyncio.run(runner._skills(True))
         for place, row in enumerate(rows):
             folder = self.source.skill_dirs[place] if place < len(self.source.skill_dirs) else None
-            name = self._said(row.get("slug") or (folder.name if folder else ""), "a skill without a name")
+            name = self._said(row.get("slug") or Path(row.get("source_dir") or "").name, "a skill without a name")
             why, state = str(row.get("reason") or ""), row["status"]
-            reason = _SKILL_WORDS.get(why, why.replace("_", " "))
+            reason = skill_reason(why)
             status = {"would_import": NEW, "changed": CHANGED, "skipped": CONFLICT, "rejected": STAYS}.get(state, SAME)
             if why == "exists" and not (self.hub.skills_dir / name).exists():
                 reason = "another skill of this name is listed above"
@@ -302,7 +311,7 @@ class _Reader:
                 status, reason = STAYS, HOLDS_KEY
             yield self._item("skills", f"{row.get('source_dir') or ''}:{row.get('slug') or place}", name, status, reason,
                              details=tuple(details), flags=_flags(row.get("injection_flags")),
-                             left_behind=tuple(self._said(name, "a file") for name in _other_files(folder)),
+                             left_behind=tuple(self._said(name, "a file") for name in other_files(folder)),
                              content=[row.get("sha256"), row.get("old_sha256"), state],
                              payload=(self, folder, row))
 
@@ -336,8 +345,7 @@ class _Reader:
                 {"kind": KG_WRITE_KIND, **fact.kernel_payload()}))
             there = known.status(fact.fingerprint)
             status = STAYS if denial else SAME if there else NEW
-            reason = ("it reads like an instruction to an assistant" if denial == "injection_detected" else
-                      str(denial or words.get(there or "", "")).replace("_", " "))
+            reason = self.importer.memory_reason(denial) if denial else words.get(there or "", "")
             if status == NEW and self.keys.in_text(fact.line):       # the owner could not read what he ticks
                 status, reason = STAYS, HOLDS_KEY
             yield self._item("memory", fact.fingerprint,
@@ -345,11 +353,10 @@ class _Reader:
                              details=tuple(map(self._file, fact.origin_file.split("\n"))), flags=_flags(fact.injection_flags),
                              content=fact.fingerprint, payload=(runner, fact))
         for left in runner.memory_left_out:
-            count = left["lines"]
-            yield self._item("memory", f"left:{left['file']}", self._file(Path(left["file"]).name), STAYS,
-                             "it could not be read" if count is None else
-                             f"{count} line{' is' if count == 1 else 's are'} too long or too many to bring over",
-                             details=(self._file(left["file"]),))
+            where = self.importer.lines_said(left)
+            yield self._item("memory", f"left:{left['file']}:{left['line'] or ''}",
+                             self._file(Path(left["file"]).name) + (f", {where}" if where else ""), STAYS,
+                             self.importer.memory_reason(left["reason"]), details=(self._file(left["file"]),))
 
     def _mcp(self) -> Iterator[Item]:
         from agents.core.mcp.catalog import staging
@@ -486,13 +493,13 @@ def _exact(text: str) -> str:
     return "".join(char if char.isprintable() or char == "\n" else f"\\u{ord(char):04x}" for char in text)
 
 
-def _other_files(folder: Path | None) -> tuple[str, ...]:
-    """What an import leaves of a skill's folder: only its SKILL.md is read."""
+def other_files(folder: Path | None, most: int = 20) -> tuple[str, ...]:
+    """What an import leaves of a skill's folder: only its SKILL.md is read. A folder in it is one name."""
     try:
         names = sorted(path.name for path in folder.iterdir() if path.name != "SKILL.md") if folder else []
     except OSError:
-        return ()
-    return (*names[:20], *([f"{len(names) - 20} more files"] if len(names) > 20 else []))
+        return ("its other files, which could not be listed",)
+    return (*names[:most], *([f"{len(names) - most} more files"] if len(names) > most else []))
 
 
 def _flags(found: Any) -> tuple[str, ...]:
@@ -734,7 +741,7 @@ class _Skill(_Step):
         if result["status"] in ("imported", "reimported"):
             return ""
         why = str(result.get("reason") or result["status"])
-        return _SKILL_WORDS.get(why, why.replace("_", " "))
+        return skill_reason(why)
 
     async def take(self, hub: Hub, run: Run, back: dict) -> str:
         return await asyncio.to_thread(self._take, hub, back)
@@ -1152,4 +1159,5 @@ async def undo(hub: Hub, ident: str) -> dict[str, Any]:
         return {"ok": True, **await asyncio.to_thread(_view, hub, run)}
 
 
-__all__ = ["MAX_CARDS", "SECTIONS", "Hub", "Item", "Plan", "Refused", "apply", "build", "runs", "sources", "undo"]
+__all__ = ["MAX_CARDS", "SECTIONS", "Hub", "Item", "Plan", "Refused", "apply", "build", "other_files", "runs", "skill_reason",
+           "sources", "undo"]

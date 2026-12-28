@@ -80,6 +80,7 @@ from agents.core.learning.imported_memory import (  # noqa: E402, F401 - also th
     ImportedMemoryView,
     PendingMemoryStore,
 )
+from agents.core.migration_plan import other_files, skill_reason  # noqa: E402
 from agents.core.security import quarantine, taint  # noqa: E402
 from agents.core.skills.importer import (  # noqa: E402
     MIGRATION_SOURCES,
@@ -106,6 +107,11 @@ _MAX_FACTS_PER_FILE = 200
 #: A longer line could never be saved whole (``core_block.MEMORY_CHAR_BUDGET``): it is left out and counted.
 _MAX_OBJECT_CHARS = 2000
 _MAX_PERSONA_CHARS = 64 * 1024
+#: What becomes of a skill whose SKILL.md is, or can be, here.
+_SKILL_COMES = ("would_import", "imported", "changed", "reimported", "unchanged")
+#: Names of left files that a report and a manifest.json list for one skill, and how many a line of text shows.
+MAX_LEFT_NAMES = 200
+_NAMES_SHOWN = 20
 _PREDICATE_RE = re.compile(r"[^a-z0-9]+")
 _BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*)$")
 _KV_RE = re.compile(r"^\**([A-Za-z][A-Za-z0-9 _/-]{0,63})\**\s*[:=]\s*(.+)$")
@@ -262,6 +268,7 @@ class MemoryFact:
     origin_file: str
     injection_flags: tuple[str, ...] = ()
     line: str = ""                       # as written in the file, without its bullet
+    places: tuple[tuple[str, int], ...] = ()    # each file and line number it stands at
 
     def __post_init__(self) -> None:
         if self.source not in MIGRATION_SOURCES:
@@ -322,17 +329,40 @@ def parse_memory_facts(text: str, source: str, origin_file: str = "") -> tuple[M
     return _read_memory(text, source, origin_file)[0]
 
 
-def _read_memory(text: str, source: str, origin_file: str) -> tuple[tuple[MemoryFact, ...], int]:
-    """The facts of one MEMORY.md, and how many lines the bounds left out of them."""
+def _left_out(file: str, reason: str, line: int | None = None) -> dict:
+    """Lines of a memory file that are not read: ``lines`` of them from ``line`` to ``last_line``. All None: the file."""
+    return {"file": file, "line": line, "last_line": line, "lines": None if line is None else 1, "reason": reason}
+
+
+def _read_memory(text: str, source: str, origin_file: str) -> tuple[tuple[MemoryFact, ...], list[dict]]:
+    """The facts of one MEMORY.md, and where the lines stand that are not read as facts."""
     facts: list[MemoryFact] = []
-    left_out = 0
+    left_out: list[dict] = []
     in_fence = False
-    for raw_line in (text or "").splitlines():
+    block: dict | None = None            # the lines of this code block, or those after the last fact that fits
+    number, ended = 0, True
+    for raw_line in (text or "").splitlines(keepends=True):
+        number += ended                  # lines as an editor counts them: splitlines also parts at a form feed
+        ended = raw_line.endswith(("\n", "\r"))
         line = raw_line.rstrip()
+        full = len(facts) >= _MAX_FACTS_PER_FILE
         if line.strip().startswith("```"):
             in_fence = not in_fence
+            block = block if full else None
             continue
-        if in_fence or not line.strip() or line.lstrip().startswith("#"):
+        if in_fence or full:
+            if not any(char.isalnum() for char in line) or (not in_fence and line.lstrip().startswith("#")):
+                continue
+            reason = "too_many" if full else "code_block"
+            if block is None and len(left_out) >= _MAX_FACTS_PER_FILE and left_out[-1]["reason"] == reason:
+                block = left_out[-1]     # a file of nothing but blocks: the rest of them is one entry
+            if block is None or block["reason"] != reason:
+                block = _left_out(origin_file, reason, number)
+                left_out.append(block)
+            else:
+                block.update(last_line=number, lines=block["lines"] + 1)
+            continue
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
         bullet = _BULLET_RE.match(line)
         body = (bullet.group(1) if bullet else line).strip()
@@ -343,14 +373,15 @@ def _read_memory(text: str, source: str, origin_file: str) -> tuple[tuple[Memory
             pred, obj = _predicate_slug(kv.group(1)), kv.group(2).strip()
         else:
             pred, obj = "note", body
-        if len(obj) > _MAX_OBJECT_CHARS or len(facts) >= _MAX_FACTS_PER_FILE:
-            left_out += 1
+        if len(obj) > _MAX_OBJECT_CHARS:
+            left_out.append(_left_out(origin_file, "too_long", number))
             continue
         facts.append(MemoryFact(
             subject="owner", predicate=pred, object=obj, source=source,
             origin_file=origin_file,
             # The whole line, the way the prompt block that would carry it is scanned.
             injection_flags=tuple(quarantine.detect_injection_normalized(body)), line=body,
+            places=((origin_file, number),),
         ))
     return tuple(facts), left_out
 
@@ -673,25 +704,27 @@ class ImportRunner:
         #: The profile this import is for. ``mcp`` and ``schedules`` are written to it (the caller holds it:
         #: :func:`import_inactive.exclusive`).
         self.data_root = data_root
-        #: Memory files with lines the last read left out: ``{file, lines}`` (``lines`` None: all of it).
+        #: What the last read of the memory files left out, as :func:`_left_out` has it.
         self.memory_left_out: list[dict] = []
+        self._known_keys: import_inactive.Keys | None = None
 
     # -- read side (shared by plan and apply; never writes) --
 
     def memory_facts(self) -> tuple[MemoryFact, ...]:
         facts: dict[str, MemoryFact] = {}
-        self.memory_left_out = []
+        self.memory_left_out = [_left_out(str(path), why) for path, why in self.source.memory_not_read]
         for path in self.source.memory_files:
             try:
                 text = path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError):
-                self.memory_left_out.append({"file": str(path), "lines": None})
+                self.memory_left_out.append(_left_out(str(path), "unreadable"))
                 continue
             found, left_out = _read_memory(text, self.source.source, str(path))
-            if left_out:
-                self.memory_left_out.append({"file": str(path), "lines": left_out})
+            self.memory_left_out += left_out
             for fact in found:
                 known = facts.setdefault(fact.fingerprint, fact)
+                if known is not fact:
+                    known = facts[fact.fingerprint] = replace(known, places=known.places + fact.places)
                 if str(path) not in known.origin_file.split("\n"):    # one name per line
                     facts[fact.fingerprint] = replace(known, origin_file=f"{known.origin_file}\n{path}")
         return tuple(facts.values())
@@ -699,10 +732,17 @@ class ImportRunner:
     def _importer(self, dry_run: bool) -> SkillImporter | None:
         return SkillImporter(str(self.skills_dir), read_only=dry_run) if self.skills_dir else None
 
+    def _left_behind(self, skill_dir: Path) -> list[str]:
+        """The other files of a skill's folder, as a report and its manifest.json name them."""
+        names = other_files(skill_dir, MAX_LEFT_NAMES)
+        if names and self._known_keys is None:
+            self._known_keys = import_inactive.keys_of(self.source)
+        return [self._known_keys.label(name, 255) or "a file whose name looks like it holds a key" for name in names]
+
     async def _skills(self, dry_run: bool) -> list[dict]:
         importer = self._importer(dry_run)
         results = []
-        planned: set[str] = set()
+        planned: dict[str, str] = {}
         for skill_dir in self.source.skill_dirs:
             if importer is None:
                 results.append({"slug": skill_dir.name, "status": "skipped", "reason": "skills_dir_unset"})
@@ -717,28 +757,42 @@ class ImportRunner:
             )
             # An install can hold skills in more than one folder: say which one this row is.
             probe["source_dir"] = skill_dir.relative_to(self.source.root).as_posix()
-            if dry_run and probe["status"] == "would_import":
-                if probe["slug"] in planned:
+            if first := planned.get(probe["slug"]):
+                if dry_run and probe["status"] == "would_import":
                     # The write would find the first skill of this name already there.
                     probe.update(status="skipped", reason="exists")
                     probe.pop("quarantined", None)
-                planned.add(probe["slug"])
+                if probe["status"] == "skipped":
+                    probe["same_name_as"] = first
+            if probe["status"] in _SKILL_COMES:
+                planned.setdefault(probe["slug"], probe["source_dir"])
+                if names := self._left_behind(skill_dir):
+                    probe["left_behind"] = names
             if dry_run or not wanted:
                 results.append(probe)
                 continue
             result = await self._install_skill(importer, skill_dir, probe)
+            if result["status"] not in _SKILL_COMES:      # then all of it stays
+                result.pop("left_behind", None)
+            elif "left_behind" in probe:
+                result["left_behind"] = probe["left_behind"]
             results.append({**result, "source_dir": probe["source_dir"]})
+        rescanned: list[dict] = []
         if importer is not None:
             # A record already followed to its new folder is not "removed".
             followed = {row["slug"] for row in results if row.get("moved_from")}
-            results.extend(
+            rescanned = [
                 row
                 for row in rescan_imported(
                     importer.skills_dir, self.source.source, root=self.source.root
                 )
                 if row["slug"] not in followed
-            )
-        return results
+            ]
+        told = {row["source_path"] for row in rescanned}         # imported before: its own row says it
+        results += [{"slug": None, "status": "rejected", "reason": f"skill_{why}",
+                     "source_dir": path.relative_to(self.source.root).as_posix()}
+                    for path, why in self.source.skills_not_read if str(path / "SKILL.md") not in told]
+        return results + rescanned
 
     async def _install_skill(self, importer: SkillImporter, skill_dir: Path, probe: dict) -> dict:
         """One skill write, after crossing ``skill.install`` (contract, then authorizer)."""
@@ -772,6 +826,7 @@ class ImportRunner:
             backup_dir=self.skill_backup_dir,
             revoke_approval=self.approval_revoker,
             source_root=self.source.root,
+            left_behind=tuple(probe.get("left_behind") or ()),
         )
         result.update(kernel=verdict, kernel_reason=reason)
         return result
@@ -795,7 +850,8 @@ class ImportRunner:
         out = []
         for fact in self.memory_facts():
             row = {"fingerprint": fact.fingerprint, "predicate": fact.predicate,
-                   "tainted": True, "kind": KG_WRITE_KIND}
+                   "tainted": True, "kind": KG_WRITE_KIND,
+                   "places": [{"file": file, "line": line} for file, line in fact.places]}
             denial = contract_denial(
                 MEMORY_IMPORT_CONTRACT.evaluate({"kind": KG_WRITE_KIND, **fact.kernel_payload()})
             )
@@ -1086,15 +1142,56 @@ def tokens_left_line(reports: list[dict]) -> str:
             f"run the same command with {left[0][1]['include_with']})")
 
 
+_MEMORY_WORDS = {
+    "injection_detected": "it reads like an instruction to an assistant",
+    "too_long": f"it is longer than the {_MAX_OBJECT_CHARS} characters of a fact",
+    "too_many": f"at most {_MAX_FACTS_PER_FILE} facts are read from a file",
+    "code_block": "a code block is not read as facts",
+    "unreadable": "it could not be read as text",
+    "linked": "it is a link, and a link is not followed",
+    "too_large": "the file is too large to read",
+}
+
+
+def memory_reason(code: str) -> str:
+    """Why a memory line or file is left out, in words."""
+    return _MEMORY_WORDS.get(code, code.replace("_", " "))
+
+
+def lines_said(item: dict) -> str:
+    """Which lines an entry of ``memory_left_out`` is about, or "" for the whole file."""
+    if item["line"] is None:
+        return ""
+    if item["line"] == item["last_line"]:
+        return f"line {item['line']}"
+    return f"lines {item['line']} to {item['last_line']}"
+
+
+def _shown(text: Any) -> str:
+    """*text* from the other installation as one line of a terminal, without a key in it."""
+    return import_inactive.Keys().label(text, 1000) or "(not shown: it looks like it holds a key)"
+
+
+def _shown_path(path: str, root: str = "") -> str:
+    """*path* the same way, name by name. *root*, which a report prints anyway, is left as it is."""
+    inside = path.removeprefix(root) if root else path
+    return path[:len(path) - len(inside)] + "".join(part if part in ("", "/", "\\") else _shown(part)
+                                                      for part in re.split(r"([/\\])", inside))
+
+
 def memory_lines(reports: list[dict]) -> list[str]:
     """What a person has to know about the imported facts beyond their counts."""
     out = []
-    for item in (item for report in reports for item in report.get("memory_left_out") or []):
-        if item["lines"] is None:
-            out.append(f"  ({item['file']} could not be read as text and was left out)")
-        else:
-            out.append(f"  ({item['lines']} line{'' if item['lines'] == 1 else 's'} of {item['file']} left out: "
-                       f"at most {_MAX_FACTS_PER_FILE} facts are read from a file, each up to {_MAX_OBJECT_CHARS} characters)")
+    for report in reports:
+        root = report["source"]["root"]
+        for item in report.get("memory_left_out") or []:
+            where = lines_said(item)
+            out.append(f"  memory {f'{where} of ' if where else 'file '}{_shown_path(item['file'], root)}: not imported "
+                       f"({memory_reason(item['reason'])})")
+        for row in report["sections"].get("memory") or []:
+            if row.get("status") == "denied":
+                out += [f"  memory line {place['line']} of {_shown_path(place['file'], root)}: not imported "
+                        f"({_shown(memory_reason(row['reason']))})" for place in row["places"]]
     waiting = sum(row.get("status") in ("queued", "already_pending")
                   for report in reports for row in report["sections"].get("memory") or [])
     if waiting:
@@ -1418,19 +1515,41 @@ def _approval_revoker() -> Callable[[Path], bool]:
     return _revoke
 
 
-def _count(rows, status: str) -> int:
-    return sum(1 for row in (rows or []) if row.get("status") == status)
+def _not_imported(row: dict) -> str:
+    """The line that names one skill that stays where it is, and why."""
+    code = str(row.get("reason") or row["status"])
+    if row["status"] == "denied":
+        why = f"refused at skill.install: {_shown(code)}"
+    elif row.get("same_name_as"):
+        why = f"another skill of this name comes first, in {_shown_path(row['same_name_as'])}"
+    else:
+        why = code if code == "invalid_skill_md" else _shown(skill_reason(code))      # its problems follow
+    # H350 — the reason and every problem, as --json has them (review-H350 F7).
+    problems = "; ".join(
+        f"{p.get('field')}: {p.get('message')}" + (f" (line {p['line']})" if "line" in p else "")
+        for p in row.get("problems") or [] if isinstance(p, dict)
+    )
+    folder = str(row.get("source_dir") or "")
+    name = row.get("slug") or folder.rpartition("/")[2] or "a skill"
+    return (f"  ! {_shown(name)}: not imported ({why})" + (f": {_shown(problems)}" if problems else "")
+            + (f" [{_shown_path(folder)}]" if folder else ""))
 
 
-def _skill_notes(rows, *, applied_update: bool) -> list[str]:
-    """What the counts alone would hide from the owner, one line each."""
+def _skill_notes(rows, *, applied_update: bool, again: str = "--apply --update") -> list[str]:
+    """What the counts alone would hide from the owner, one line each. *again* is how this command
+    is told to bring a changed skill over."""
     rows = list(rows or [])
     notes: list[str] = []
+    for row in rows:
+        if names := row.get("left_behind"):
+            more = ", and more, listed with --json" if len(names) > _NAMES_SHOWN else ""
+            notes.append(f"  skill {_shown(row['slug'])}: only its SKILL.md is imported. Left behind: "
+                         f"{', '.join(names[:_NAMES_SHOWN])}{more}")
     changed = [row for row in rows if row.get("status") == "changed"]
     if changed and not applied_update:
         notes.append(
-            f"  ({len(changed)} skill(s) changed at the source: see the diff with --json; "
-            "re-run with --apply --update to re-import them into quarantine)"
+            f"  ({len(changed)} skill(s) changed at the source: {', '.join(_shown(row['slug']) for row in changed)}. "
+            f"See the diff with --json; re-run with {again} to re-import them into quarantine)"
         )
         edited = [row["slug"] for row in changed if row.get("local_modified")]
         if edited:
@@ -1441,36 +1560,9 @@ def _skill_notes(rows, *, applied_update: bool) -> list[str]:
     moved = [row["slug"] for row in rows if row.get("moved_from")]
     if moved:
         notes.append(f"  (followed to a new folder inside the install: {', '.join(moved)})")
-    removed = _count(rows, "source_removed")
-    if removed:
-        notes.append(
-            f"  ({removed} imported skill(s) lost their source: the imported copies "
-            "stay until you remove them)"
-        )
-    untrusted = _count(rows, "source_untrusted")
-    if untrusted:
-        notes.append(
-            f"  ({untrusted} imported skill record(s) name a file outside the install: "
-            "not followed)"
-        )
-    for row in rows:
-        if row.get("status") != "rejected":
-            continue
-        # H350 — the reason and every problem, as --json has them (review-H350 F7).
-        problems = "; ".join(
-            f"{p.get('field')}: {p.get('message')}" + (f" (line {p['line']})" if "line" in p else "")
-            for p in row.get("problems") or [] if isinstance(p, dict)
-        )
-        notes.append(
-            f"  ! {row.get('slug') or 'a skill'}: not imported ({row.get('reason') or 'rejected'})"
-            + (f": {problems}" if problems else "")
-        )
-    denied = [row for row in rows if row.get("status") == "denied"]
-    if denied:
-        notes.append(
-            f"  ({len(denied)} skill write(s) refused at skill.install, nothing written: "
-            f"{denied[0].get('reason') or 'denied'})"
-        )
+    notes += [f"  ! {_shown(row['slug'])}: {skill_reason(row['status'])}" for row in rows
+              if str(row.get("status")).startswith("source_")]
+    notes += [_not_imported(row) for row in rows if row.get("status") in ("skipped", "rejected", "denied")]
     for row in rows:
         if row.get("status") != "reimported":
             continue

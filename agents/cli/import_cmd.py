@@ -193,6 +193,10 @@ async def _migrate(ns: argparse.Namespace, ctx, ni, sections: tuple[str, ...], d
         ctx.say(f"  into {report['destination']}")
         for section in sections:
             ctx.say(ni._summary_line(section, report["sections"].get(section)))
+        updated = apply and bool(getattr(ns, "update", False))
+        for line in ni._skill_notes(report["sections"].get("skills"), applied_update=updated,
+                                    again="`nerva import apply --update`"):
+            ctx.say(line)
     for line in (*ni.memory_lines(reports), *ni.import_inactive.report_lines(reports)):
         ctx.say(line)
     for line in filter(None, (ni.tokens_left_line(reports), ni.import_inactive.left_line(reports))):
