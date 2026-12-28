@@ -1150,6 +1150,7 @@ NOT_MEMORY = {
     "agents/core/voice/command_settings.py: log",
     "agents/core/voice/speak_tool.py: sink",
     "agents/core/worktrees.py: chunks",
+    "agents/core/worktrees.py: _REMOVING",                                 # the trees a reclaim is taking away right now (H474)
     "agents/cli/skill_sources.py: skills",
     "agents/core/agent.py: only",
     "agents/core/desktop_control.py: KERNEL_METRICS",
