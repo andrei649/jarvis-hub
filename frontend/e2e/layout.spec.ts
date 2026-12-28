@@ -339,6 +339,43 @@ for (const size of [{ width: 1280, height: 720 }, { width: 1366, height: 650 }])
   });
 }
 
+/** The order in which it happens: the reply runs, then two more questions are held. */
+async function holdTwoWhileItRuns(page: Page, path: string, size: { width: number; height: number }) {
+  await answerWhileMessagesWait(page, path, size, 0);
+  const items: object[] = [];
+  await page.route(url => url.pathname === '/chat/held', route => {
+    if (route.request().method() === 'POST') {
+      items.push({ id: `held-${items.length + 1}`, number: items.length + 1, agent: 'jarvis', surface: 'web', state: 'held', text: route.request().postDataJSON().text });
+    }
+    return route.fulfill({ json: { ok: true, session_id: 'layout-held-session', session_instance: 'layout-held-instance', paused: false, items } });
+  });
+  for (const count of [1, 2]) {
+    await page.locator('[data-composer]').fill(`Then compare region ${count} with the total of the month before.`);
+    await page.getByRole('button', { name: 'Hold', exact: true }).click();
+    await expect(page.locator('[data-held-message="held"]')).toHaveCount(count);
+  }
+}
+
+for (const size of [{ width: 1280, height: 720 }, { width: 1440, height: 900 }, { width: 1920, height: 1080 }]) {
+  test(`Home at ${size.width}x${size.height} keeps Stop in reach when messages start to wait during the reply`, async ({ page }) => {
+    await holdTwoWhileItRuns(page, '/v2/', size);
+    await expectInReach(page);
+  });
+}
+
+test('who scrolled up in the conversation stays there when it gets lower', async ({ page }) => {
+  await answerWhileMessagesWait(page, '/v2/', { width: 1280, height: 720 }, 0);
+  const log = page.locator('[data-transcript]');
+  await log.hover();
+  await page.mouse.wheel(0, -2000);
+  await expect.poll(() => log.evaluate(el => el.scrollTop)).toBe(0);
+  const before = (await log.boundingBox())!.height;
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await expect.poll(async () => (await log.boundingBox())!.height).toBeLessThan(before);
+  await page.waitForTimeout(200);
+  expect(await log.evaluate(el => el.scrollTop)).toBe(0);
+});
+
 test('Stop stays in reach on Home while a long reply runs and ten messages wait', async ({ page }) => {
   await answerWhileMessagesWait(page, '/v2/', { width: 1280, height: 720 }, 10, 900);
   await expectInReach(page);

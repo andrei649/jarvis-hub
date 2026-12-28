@@ -115,6 +115,7 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
   variant = 'home', turns = [], agents = [], outcome = null, outcomeTurnId, power, awaitingAnswer = false, unanswered = null, onAskAgain, onRevise, demo = false }: any) {
   const [revising, setRevising] = useState<{ message: any; edit: boolean; scope: string } | null>(null);
   const endRef = useRef(null);
+  const following = useRef(true);
   const [action, setAction] = useState<{ kind: 'remember' | 'task' | 'teach' | 'obsidian' | 'saved-source'; message: any; scope: string; opener: HTMLElement; credential?: string } | null>(null);
   const [sourceAllowed, setSourceAllowed] = useState(mayFindSavedSource);
   const [meshReview, setMeshReview] = useState<{ source: string; message: any; scope: string; opener: HTMLElement } | null>(null);
@@ -153,7 +154,23 @@ function Conversation({ messages, thinking, onStop, onProv, onArtifactSaved, exp
     window.addEventListener('storage', changed);
     return () => window.removeEventListener('storage', changed);
   }, []);
-  useEffect(()=>{ if(endRef.current) endRef.current.scrollTop = endRef.current.scrollHeight; }, [messages, thinking]);
+  useEffect(()=>{ if(endRef.current) endRef.current.scrollTop = endRef.current.scrollHeight; following.current = true; }, [messages, thinking]);
+  // The newest reply, with its Stop, stays in view when the conversation gets lower without a new word
+  // (a message starts to wait). Who scrolled up to read stays there.
+  useEffect(() => {
+    const log = endRef.current as HTMLElement | null;
+    if (!log || typeof ResizeObserver === 'undefined') return undefined;
+    let last = log.scrollTop;
+    const moved = () => {
+      if (log.scrollHeight - log.clientHeight - log.scrollTop < 2) following.current = true;
+      else if (log.scrollTop < last) following.current = false;
+      last = log.scrollTop;
+    };
+    const observer = new ResizeObserver(() => { if (following.current) log.scrollTop = log.scrollHeight; });
+    log.addEventListener('scroll', moved, { passive: true });
+    observer.observe(log);
+    return () => { observer.disconnect(); log.removeEventListener('scroll', moved); };
+  }, []);
   // Explicit save-to-artifacts (never auto): only completed, non-system, non-empty
   // assistant replies get the control — while a turn streams, its (last) message is
   // still in flight — and only on surfaces that opt in by passing onArtifactSaved
