@@ -92,6 +92,7 @@
   "skills.tap_add": "kernel",
   "social.*": "kernel",
   "summarize": "kernel",
+  "system.uninstall": "kernel",
   "tech_scout.finding": "kernel",
   "terminal.exec": "kernel",
   "tool.rpc": "kernel",

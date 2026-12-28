@@ -38,9 +38,11 @@
     "skills_list",
     "speak",
     "terminal_run",
+    "text_to_speech",
     "time",
     "todo",
     "video_generate",
+    "vision_analyze",
     "web_extract",
     "web_search"
   ],
@@ -69,9 +71,11 @@
       "skills_list",
       "speak",
       "terminal_run",
+      "text_to_speech",
       "time",
       "todo",
       "video_generate",
+      "vision_analyze",
       "web_extract",
       "web_search"
     ],
@@ -90,6 +94,7 @@
       "skills_list",
       "time",
       "todo",
+      "vision_analyze",
       "web_extract",
       "web_search"
     ],
@@ -107,8 +112,10 @@
       "skill_propose",
       "skill_view",
       "skills_list",
+      "text_to_speech",
       "time",
       "todo",
+      "vision_analyze",
       "web_extract",
       "web_search"
     ],
@@ -131,8 +138,10 @@
       "skill_propose",
       "skill_view",
       "skills_list",
+      "text_to_speech",
       "time",
       "todo",
+      "vision_analyze",
       "web_extract",
       "web_search"
     ]

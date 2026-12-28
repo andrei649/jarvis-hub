@@ -95,6 +95,61 @@ async function saveBackup(req) {
   return response;
 }
 
+// H181 — a click on a notification (src/notifications.ts) goes to one page, once. The address is
+// built here from checked values, never read from the notification, and nothing is decided or sent.
+const clicked = new Set();
+const text = (value, shape) => (typeof value === 'string' && shape.test(value) ? value : '');
+
+function noteTarget(data, action) {
+  const nonce = text(data?.nonce, /^[a-f0-9]{32}$/), from = text(data?.from, /^[a-f0-9]{32}$/);
+  if (!nonce || !from || !['chat', 'decisions', 'settings'].includes(data.open)) return null;
+  const session = text(data.session, /^[A-Za-z0-9_-]{1,128}$/), instance = text(data.instance, /^[\x21-\x7e]{1,200}$/);
+  const hub = text(data.hub, /^gw_[0-9a-f]{16}$/);
+  const card = Number.isSafeInteger(data.card) && data.card > 0 ? data.card : 0;
+  const open = action === 'chat' && session ? 'chat' : data.open;
+  const query = new URLSearchParams();
+  if (open === 'chat' && session) {
+    query.set('session', session);
+    if (instance) query.set('instance', instance);
+    if (hub) query.set('hub', hub);
+  } else if (open === 'decisions' && card && !hub) query.set('card', String(card));
+  // A new window opens on this hub, where a card of the same number is another decision: the owner
+  // chooses the other hub first.
+  const path = {chat: '/v2/chat', decisions: hub ? '/v2/console/gateways' : '/v2/console/decision-inbox', settings: '/v2/console/appearance'}[open];
+  return {open, nonce, from, hub, ...(session ? {session} : {}), ...(instance ? {instance} : {}), ...(card ? {card} : {}),
+    url: self.location.origin + BASE + path + (query.size ? '?' + query : '')};
+}
+
+// A page that is closing or asleep does not answer: it counts as one that cannot show it.
+const seek = (page, target) => new Promise((resolve) => {
+  const {port1, port2} = new MessageChannel();
+  const timer = setTimeout(() => resolve(0), 1000);
+  port1.onmessage = ({data}) => { clearTimeout(timer); port1.close(); resolve(data === 1 || data === 2 ? data : 0); };
+  page.postMessage({type: 'notification-seek', target}, [port2]);
+});
+
+async function openTarget({url, ...target}) {
+  const pages = (await self.clients.matchAll({type: 'window', includeUncontrolled: true})).filter((page) => {
+    const at = new URL(page.url);
+    return page.frameType !== 'nested' && at.searchParams.get('desktop') !== 'floating' &&
+      (at.pathname === SHELL || at.pathname === BASE + '/v2' || at.pathname.startsWith(BASE + '/v2/'));
+  });
+  const ranks = await Promise.all(pages.map((page) => seek(page, target)));
+  const best = Math.max(0, ...ranks);
+  if (!best) { await self.clients.openWindow(url); return; }
+  const page = pages[ranks.indexOf(best)];
+  await page.focus().catch(() => {});   // the browser may keep it behind; it still goes there
+  page.postMessage({type: 'notification-go', target});
+}
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const target = noteTarget(event.notification.data, event.action);
+  if (!target || clicked.has(target.nonce)) return;
+  clicked.add(target.nonce);
+  event.waitUntil(openTarget(target));
+});
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method === 'POST' && req.mode === 'navigate' && req.destination === 'iframe' &&
