@@ -83,6 +83,7 @@ const SENTENCES = {
   'system.uninstall': ['Removes Nerva or its desktop app from this computer.', 'Elimină Nerva sau aplicația ei desktop de pe acest calculator.'],
   'backup.restore': ['Restores a backup over the current data.', 'Restaurează o copie de siguranță peste datele curente.'],
   'files.delete': ['Deletes a file, a link or an empty folder.', 'Șterge un fișier, un link sau un dosar gol.'],
+  'files.move': ['Moves a file or a folder to another folder. A file it replaces goes to the trash.', 'Mută un fișier sau un dosar în alt dosar. Fișierul pe care îl înlocuiește ajunge la coșul de gunoi.'],
   'files.rename': ['Renames a file or a folder.', 'Redenumește un fișier sau un dosar.'],
   'lsp.install': ['Installs a language server.', 'Instalează un server de limbaj.'],
   'extensions.install': ['Installs an extension.', 'Instalează o extensie.'],

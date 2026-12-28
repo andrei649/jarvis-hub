@@ -53,9 +53,10 @@ BUILTIN_KINDS: dict[str, tuple[str, str]] = {
     # H352: a repository skills may be published to, and each pull request opened or closed there.
     "skills.publish_target": ("agents.core.skills.publish_targets", "apply_target"),
     "skills.publish": ("agents.core.skills.remote_publish", "apply_approved"),
-    # G21 · H142: the HUD file browser's rename and delete, re-walked before they apply.
+    # G21 · H142: the HUD file browser's rename, move and delete, re-walked before they apply.
     "files.delete": ("agents.core.file_browser", "apply_approved"),
     "files.rename": ("agents.core.file_browser", "apply_approved"),
+    "files.move": ("agents.core.file_browser", "apply_approved"),
     # H186: discarding changes, a commit, a push and a pull request, and taking one of them back.
     "git.action": ("agents.core.git_actions", "apply_approved"),
     # H055: a language server is third-party code; installing one is a pinned registry fetch.

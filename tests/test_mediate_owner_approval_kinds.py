@@ -48,7 +48,7 @@ COMMIT = "c" * 40
 #: ``report.export``, ``settings.voice_command``, ``skills.publish``, ``git.action`` and ``ui_plugins.install``, which have
 #: their own test files.
 OWNER_KINDS = (
-    "backup.restore", "extensions.install", "files.delete", "files.rename", "hooks.define",
+    "backup.restore", "extensions.install", "files.delete", "files.move", "files.rename", "hooks.define",
     "hub.update_channel", "hub.update_rollback", "hub.update_trust", "lsp.install", "session.purge", "settings.retention",
     "skills.publish_target", "skills.tap_add", "system.uninstall",
 )
@@ -114,6 +114,18 @@ def _ask_rename(rig):
     root = file_browser.roots()[0].id
     task = _post(rig, "/api/files/rename", {"root": root, "path": "a.txt", "new_name": "b.txt"})["pending"]
     return task, lambda: (rig.share / "b.txt").exists() and not (rig.share / "a.txt").exists()
+
+
+def _ask_move(rig):
+    """Onto a taken name: the card pins both files, so it is the largest of these payloads."""
+    rig.patch.setenv("XDG_DATA_HOME", str(rig.tmp / "xdg"))
+    (rig.share / "box").mkdir()
+    (rig.share / "c.txt").write_text("new", encoding="utf-8")
+    (rig.share / "box" / "c.txt").write_text("old", encoding="utf-8")
+    root = file_browser.roots()[0].id
+    task = _post(rig, "/api/files/move", {"root": root, "path": "c.txt", "to_root": root, "to_path": "box",
+                                          "on_conflict": "replace"})["pending"]
+    return task, lambda: (rig.share / "box" / "c.txt").read_bytes() == b"new" and not (rig.share / "c.txt").exists()
 
 
 def _ask_restore(rig):
@@ -251,7 +263,7 @@ def _ask_uninstall(rig):
 
 ASK = {
     "backup.restore": _ask_restore, "extensions.install": _ask_extension, "files.delete": _ask_delete,
-    "files.rename": _ask_rename, "hooks.define": _ask_hook, "hub.update_rollback": _ask_rollback,
+    "files.move": _ask_move, "files.rename": _ask_rename, "hooks.define": _ask_hook, "hub.update_rollback": _ask_rollback,
     "hub.update_channel": _ask_channel, "hub.update_trust": _ask_trust, "lsp.install": _ask_language_server,
     "session.purge": _ask_erase_chats, "settings.retention": _ask_retention, "skills.tap_add": _ask_skill_source,
     "skills.publish_target": _ask_publish_target, "system.uninstall": _ask_uninstall,

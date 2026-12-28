@@ -603,9 +603,15 @@ async function downloadWithTicket(path: string, onRefused?: (error: Error) => vo
 }
 
 /** A raw-body PUT (G21 file browser upload): the bytes as sent, never JSON-encoded. */
-export async function apiPutBytes<T = unknown>(path: string, data: Blob, opts?: { admin?: boolean }): Promise<T> {
-  const res = await request('PUT', path, data, opts);
-  if (!res.ok) await failMutation('PUT', path, res);
+export async function apiPutBytes<T = unknown>(path: string, data: Blob, opts?: { admin?: boolean; accept?: AcceptRefusal }): Promise<T> {
+  const { accept, ...sent } = opts || {};
+  const res = await request('PUT', path, data, sent);
+  if (!res.ok) {
+    let refusal: unknown;
+    try { refusal = await res.json(); } catch { /* non-JSON, empty, or already-consumed body */ }
+    if (accept?.(res.status, refusal)) return refusal as T;
+    failWithBody('PUT', path, res, refusal);
+  }
   return res.json() as Promise<T>;
 }
 

@@ -1388,6 +1388,7 @@ def _exercise(kind, spy, tmp_path, monkeypatch=None):
         "backup.restore",
         "extensions.install",
         "files.delete",
+        "files.move",
         "files.rename",
         "hooks.define",
         "hub.update_channel",

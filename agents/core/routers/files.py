@@ -14,10 +14,12 @@ lives in ``agents/core/file_browser.py``; a refusal is a bounded reason, never a
   type told by the content; never an SVG or a page, which could carry a script.
 * ``GET  /api/files/download?root=&path=`` — the bytes, as an attachment
   (``application/octet-stream``, ``nosniff``), within ``JARVIS_FILE_BROWSER_MAX_BYTES``.
-* ``PUT  /api/files/upload?root=&path=&name=`` — a new file; never replaces one (409).
+* ``PUT  /api/files/upload?root=&path=&name=`` — a new file. A taken name is a 409 with the file that is
+  there, a mark of it and a free name; sent again with ``replace=<mark>`` it takes the place of exactly that
+  file, which goes to the trash, and with ``keep_both=true`` it takes a free name.
 * ``POST /api/files/mkdir`` — a new folder; never replaces one (409).
-* ``POST /api/files/rename`` / ``POST /api/files/delete`` — **never applied here**: a
-  ``files.rename`` / ``files.delete`` card at the approval queue's irreversible tier,
+* ``POST /api/files/rename`` / ``/move`` / ``/delete`` — **never applied here**: a
+  ``files.rename`` / ``files.move`` / ``files.delete`` card at the approval queue's irreversible tier,
   answered 202 ``{"pending": task id}`` (an identical card already waiting is answered
   instead); 503 when no approval queue can take it.
 """
@@ -26,6 +28,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
+from typing import Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -62,6 +66,12 @@ class FilesMkdirBody(BaseModel):
 
 class FilesRenameBody(FilesTargetBody):
     new_name: StrictStr = Field(min_length=1, max_length=fb.MAX_NAME_CHARS)
+
+
+class FilesMoveBody(FilesTargetBody):
+    to_root: StrictStr = Field(min_length=1, max_length=32)
+    to_path: StrictStr = Field("", max_length=fb.MAX_REL_CHARS)
+    on_conflict: Literal["ask", "keep_both", "replace"] = "ask"
 
 
 def _refusal(exc: fb.FileBrowserError):
@@ -136,15 +146,40 @@ async def files_download(root: str = _ROOT, path: str = _PATH):
                              background=BackgroundTask(download.close))
 
 
+def _kernel_may_replace(name: str) -> None:
+    """The kill switch and the Action Kernel may refuse a replace (``file.write``). The owner's own
+    click with the file's mark is the approval, so an answer that only asks for one passes."""
+    from agents.core.kernel import Action, Verdict, kernel_enabled
+    from agents.core.kernel.binding import make_action_kernel
+
+    orch = get_orch()
+    if not kernel_enabled() or orch is None:
+        return
+    try:
+        decision = make_action_kernel(orch)(Action(
+            kind="file.write", agent="owner", title=f"Replace {name}", payload={"op": "write"}, origin="manual"))
+        allowed = decision.verdict in (Verdict.GRANT, Verdict.QUEUE)
+    except Exception:  # noqa: BLE001 — a gate that fails is a refusal
+        logger.warning("the kernel check of a file replace failed closed", exc_info=True)
+        allowed = False
+    if not allowed:
+        raise fb.FileBrowserError("stopped")
+
+
 @router.put("/api/files/upload", dependencies=WRITE_GUARDS)
 async def files_upload(request: Request, root: str = _ROOT, path: str = _PATH,
-                       name: str = Query(..., min_length=1, max_length=fb.MAX_NAME_CHARS)):
-    """A new file from the raw request body; never replaces an existing name."""
+                       name: str = Query(..., min_length=1, max_length=fb.MAX_NAME_CHARS),
+                       replace: str | None = Query(None, min_length=32, max_length=32, pattern="^[0-9a-f]+$"),
+                       keep_both: bool = False):
+    """A new file from the raw request body. It replaces a file only when *replace* is the mark of that very
+    file, which the 409 for the taken name gave out: the owner saw it and said yes."""
     declared = request.headers.get("content-length")
     if declared and declared.isdigit() and int(declared) > fb.max_bytes():
         return _refusal(fb.FileBrowserError("too_large"))
     try:
-        upload = await asyncio.to_thread(fb.Upload, root, path, name)
+        if replace is not None:
+            await asyncio.to_thread(_kernel_may_replace, name)
+        upload = await asyncio.to_thread(partial(fb.Upload, root, path, name, replaces=replace, keep_both=keep_both))
     except fb.FileBrowserError as exc:
         return _refusal(exc)
     try:
@@ -156,7 +191,8 @@ async def files_upload(request: Request, root: str = _ROOT, path: str = _PATH,
         return _refusal(exc)
     finally:
         await asyncio.to_thread(upload.close)
-    await fb.audit(get_orch(), f"uploaded {result['size']} bytes into {upload.root.label}",
+    kept = "; the file it replaced is in the trash" if result.get("replaced_kept_in") else ""
+    await fb.audit(get_orch(), f"uploaded {result['size']} bytes into {upload.root.label}{kept}",
                    "file_browser_upload")
     return nocache_json({"ok": True, **result}, status_code=201)
 
@@ -179,13 +215,13 @@ async def _queue(kind: str, request: dict):
     for task in await asyncio.to_thread(irreversible.pending, orch, kind):
         payload = getattr(task, "payload", None) or {}
         if all(payload.get(k) == request["payload"].get(k)
-               for k in ("op", "root_id", "path", "new_name", "target")):
+               for k in ("op", "root_id", "path", "new_name", "target", "source", "dest_root_id", "dest_path", "replaces")):
             return nocache_json({"pending": int(task.id), "existing": True}, status_code=202)
     queued = irreversible.enqueue(orch, kind, **request)
     if "pending" not in queued:
         return nocache_json({"error": "approval_queue_unavailable", "reason": queued.get("refused"),
                              "detail": queued.get("detail")
-                             or "a rename or delete needs the approval queue; nothing was changed"},
+                             or "a rename, a move or a delete needs the approval queue; nothing was changed"},
                             status_code=503)
     await fb.audit(orch, f"{kind} requested (task {queued['pending']}): {request['payload']['path']}",
                    "file_browser_request")
@@ -210,3 +246,15 @@ async def files_rename(body: FilesRenameBody):
     except fb.FileBrowserError as exc:
         return _refusal(exc)
     return await _queue(fb.KIND_RENAME, request)
+
+
+@router.post("/api/files/move", dependencies=WRITE_GUARDS)
+async def files_move(body: FilesMoveBody):
+    """Queue a move to another approved folder for the owner's decision; nothing moves on this request.
+    A taken name is a 409 that shows what is there, until ``on_conflict`` says what to do about it."""
+    try:
+        request = await asyncio.to_thread(fb.move_request, body.root, body.path, body.to_root, body.to_path,
+                                          body.on_conflict)
+    except fb.FileBrowserError as exc:
+        return _refusal(exc)
+    return await _queue(fb.KIND_MOVE, request)

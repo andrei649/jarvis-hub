@@ -6,8 +6,9 @@
    shows what it is given and says why something was refused.
 
    - Browse a folder, look at a text, a picture, a sound or a video, download a file.
-   - Upload a new file or make a folder: these never replace anything.
-   - Rename and delete are never done here. They become a card in the decision inbox, and
+   - Upload a new file or make a folder. A name that is taken is shown with the file that has it:
+     the owner keeps both, or replaces exactly that file, which goes to the trash.
+   - Rename, move and delete are never done here. They become a card in the decision inbox, and
      happen only when the owner accepts it there, after the hub checks that the file is
      still the one on the card. */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -17,12 +18,12 @@ import { navigatePage } from '../hud-routing';
 import { Card, Tag, inpS, mono, refusalReason, useApi } from '../panel-kit';
 import { FilePreview, humanSize, type FileTarget } from '../preview/FilePreview';
 import { remember } from '../preview/remembered';
+import { MoveChooser, TakenName, takenBy, type Choice, type Root, type Taken } from './files-move';
 
 export { humanSize };
 
 export const FILES_ROOTS_PATH = '/api/files/roots';
 
-type Root = { id: string; label: string; path: string };
 type Entry = { name: string; kind: 'dir' | 'file' | 'link' | 'other'; size?: number; modified: number; hard_link?: boolean };
 type Listing = { path: string; entries: Entry[]; hidden: number; truncated: boolean; max_bytes: number };
 
@@ -46,6 +47,8 @@ export function FilesPanel() {
   const [renaming, setRenaming] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
   const [folder, setFolder] = useState('');
+  const [moving, setMoving] = useState<Entry | null>(null);
+  const [asked, setAsked] = useState<{ name: string; size?: number; taken: Taken; answer: (choice: Choice) => void } | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => { if (!root && list.length) setRoot(list[0].id); }, [list, root]);
@@ -54,7 +57,7 @@ export function FilesPanel() {
     if (!r) return;
     setErr(null);
     apiGet<Listing>(`/api/files/list?${q({ root: r, path: p })}`, { admin: true })
-      .then((d) => { setListing(d); setPath(p); })
+      .then((d) => { setListing(d); setPath(p); setMoving(null); })
       .catch((e: any) => setErr(why(e)));
   };
   useEffect(() => { if (root) { setPreview(null); load(root, ''); } }, [root]);  // eslint-disable-line react-hooks/exhaustive-deps
@@ -82,15 +85,31 @@ export function FilesPanel() {
       })
       .catch((x: any) => setNote(`not downloaded · ${why(x)}`));
   };
+  // The owner answers in the page; the upload or the move waits for it.
+  const choose = (name: string, taken: Taken, size?: number) => new Promise<Choice>((resolve) => {
+    setNote(null);
+    setAsked({ name, size, taken, answer: (choice) => { setAsked(null); resolve(choice); } });
+  });
   // One file after another (a drop can carry several); each says how it went.
   const upload = async (files: FileList | File[] | null) => {
     const list = files ? Array.from(files) : [];
     const said: string[] = [];
     for (const file of list) {
-      setNote(`uploading ${file.name}…`);
       try {
-        const r = await apiPutBytes<{ path: string; size: number }>(`/api/files/upload?${q({ root, path, name: file.name })}`, file, { admin: true });
-        said.push(`uploaded ${r.path} · ${humanSize(r.size)}`);
+        let more: Record<string, string> = {};
+        for (;;) {
+          setNote(`uploading ${file.name}…`);
+          const r = await apiPutBytes<any>(`/api/files/upload?${q({ root, path, name: file.name, ...more })}`, file,
+            { admin: true, accept: (status, body) => !!takenBy(status, body) });
+          const taken = takenBy(409, r);
+          if (!taken) {
+            said.push(`uploaded ${r.path} · ${humanSize(r.size)}${r.replaced_kept_in ? ` · the one it replaced is in the trash (${r.replaced_kept_in})` : ''}`);
+            break;
+          }
+          const choice = await choose(file.name, taken, file.size);
+          if (choice === 'skip') { said.push(`${file.name} not uploaded · the one that is there stays`); break; }
+          more = choice === 'replace' ? { replace: taken.existing.mark } : { keep_both: 'true' };
+        }
       } catch (x: any) {
         said.push(`${file.name} not uploaded · ${why(x)}`);
       }
@@ -123,13 +142,30 @@ export function FilesPanel() {
       .catch((x: any) => setNote(`not asked · ${why(x)}`));
   };
 
+  const move = async (e: Entry, toRoot: string, toPath: string) => {
+    setMoving(null);
+    try {
+      let onConflict = 'ask';
+      for (;;) {
+        const r = await apiPost<any>('/api/files/move',
+          { root, path: join(e.name), to_root: toRoot, to_path: toPath, on_conflict: onConflict },
+          { admin: true, accept: (status, body) => !!takenBy(status, body) });
+        const taken = takenBy(409, r);
+        if (!taken) { queued(r, `move ${e.name}`); return; }
+        const choice = await choose(e.name, taken, e.size);
+        if (choice === 'skip') { setNote(`${e.name} stays where it is`); return; }
+        onConflict = choice;
+      }
+    } catch (x: any) { setNote(`not asked · ${why(x)}`); }
+  };
+
   const maxBytes = (roots.d as any)?.max_bytes;
   return (
     <Card title="FILES" live={roots.d ? 'live' : undefined} onReload={() => { roots.reload(); load(); }}
       sub={current ? `${current.label} · ${listing ? listing.entries.length : 0} shown${listing?.hidden ? ` · ${listing.hidden} hidden` : ''}` : null}>
       {roots.e && <div role="status" style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>not loaded · {String(roots.e)}</div>}
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 6 }}>
-        Only approved folders (<span style={mono}>NERVA_FILE_BROWSER_DIRS</span>). Credentials, keys, databases and hidden files are never shown. Rename and delete become a card in the decision inbox.
+        Only approved folders (<span style={mono}>NERVA_FILE_BROWSER_DIRS</span>). Credentials, keys, databases and hidden files are never shown. Rename, move and delete become a card in the decision inbox.
         {maxBytes ? ` Limit ${humanSize(maxBytes)} per file.` : null}
       </div>
       {roots.d && !list.length && ((roots.d as any).supported === false
@@ -159,6 +195,9 @@ export function FilesPanel() {
       )}
       {err && <div role="status" style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>refused · {err}</div>}
       {note && <div role="status" style={{ color: 'var(--ink-2)', fontSize: 'var(--n-fs-meta)', marginBottom: 4 }}>{note}</div>}
+      {asked && <TakenName name={asked.name} size={asked.size} taken={asked.taken} onChoice={asked.answer} />}
+      {moving && <MoveChooser key={moving.name} name={moving.name} roots={list} from={{ root, path }}
+        onPick={(toRoot, toPath) => { void move(moving, toRoot, toPath); }} onClose={() => setMoving(null)} />}
       {root && (
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
           <label htmlFor="files-upload" style={{ fontSize: 'var(--n-fs-meta)' }}>Upload</label>
@@ -198,6 +237,8 @@ export function FilesPanel() {
                 ) : (
                   <button className="tool-btn" onClick={() => { setRenaming(e.name); setNewName(e.name); }}>rename…</button>
                 )}
+                {(e.kind === 'file' || e.kind === 'dir') && !e.hard_link
+                  && <button className="tool-btn" onClick={() => setMoving(e)}>move…</button>}
                 {e.kind !== 'other' && <button className="tool-btn" onClick={() => remove(e)}>delete…</button>}
               </span>
             </li>

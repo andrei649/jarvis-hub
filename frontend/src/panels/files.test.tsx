@@ -1,10 +1,11 @@
 // @ts-nocheck
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { FilesPanel, humanSize } from './files';
 import { CONSOLE_PANELS } from '../console-routes';
 import { useDocket } from '../docket/useDocket';
+import { actionFailures, clearActionFailures } from '../api/client';
 
 const ROOTS = { roots: [{ id: 'r1', label: 'share', path: '/srv/share' }], max_bytes: 104857600, preview_bytes: 262144,
   configured_by: 'JARVIS_FILE_BROWSER_DIRS' };
@@ -38,7 +39,7 @@ const standard = (url, method) => {
   return { status: 404, body: {} };
 };
 
-beforeEach(() => { localStorage.clear(); vi.restoreAllMocks(); });
+beforeEach(() => { localStorage.clear(); clearActionFailures(); vi.restoreAllMocks(); });
 
 describe('Files panel', () => {
   it('is registered as an admin console panel', () => {
@@ -129,6 +130,62 @@ describe('Files panel', () => {
     fireEvent.drop(screen.getByLabelText('drop files here to upload'), { dataTransfer: { files } });
     await waitFor(() => expect(calls.filter((c) => c.method === 'PUT').length).toBe(2));
     expect(calls.filter((c) => c.method === 'PUT').map((c) => new URL(c.url, 'http://x').searchParams.get('name'))).toEqual(['a.txt', 'b.txt']);
+  });
+
+  const TAKEN = { error: 'exists', detail: 'something with that name already exists', can_replace: true, free_name: 'notes (2).txt',
+    existing: { path: 'notes.txt', kind: 'file', size: 12, modified: 1, mark: 'a'.repeat(32) } };
+
+  it('shows the file that has the name, and replaces it or keeps both only when the owner says so', async () => {
+    const calls = hub((url, method) => {
+      if (method !== 'PUT') return standard(url, method);
+      const asked = new URL(url, 'http://x').searchParams;
+      if (asked.get('replace') === 'a'.repeat(32)) return { status: 201, body: { path: 'notes.txt', size: 3, replaced_kept_in: '/t/files/notes.txt' } };
+      if (asked.get('keep_both') === 'true') return { status: 201, body: { path: 'notes (2).txt', size: 3 } };
+      return { status: 409, body: TAKEN };
+    });
+    render(<FilesPanel />);
+    await screen.findByLabelText('open notes.txt');
+    const puts = () => calls.filter((c) => c.method === 'PUT').length;
+    const send = () => fireEvent.change(screen.getByLabelText('Upload'), { target: { files: [new File(['new'], 'notes.txt')] } });
+    send();
+    const question = await screen.findByRole('alertdialog');
+    expect(question.textContent).toMatch(/already there.*notes\.txt · 12 B · changed .*New: 3 B.*goes to the trash/s);
+    expect(puts()).toBe(1);
+    fireEvent.click(screen.getByText('do nothing'));
+    expect(await screen.findByText(/notes\.txt not uploaded · the one that is there stays/)).toBeTruthy();
+    expect(puts()).toBe(1);
+    send();
+    fireEvent.click(await screen.findByText('replace it'));
+    expect(await screen.findByText(/the one it replaced is in the trash \(\/t\/files\/notes\.txt\)/)).toBeTruthy();
+    send();
+    fireEvent.click(await screen.findByText('keep both · as notes (2).txt'));
+    expect(await screen.findByText(/uploaded notes \(2\)\.txt/)).toBeTruthy();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(actionFailures()).toEqual([]);   // a question is not a failed action
+  });
+
+  it('offers no replace when the hub cannot keep the file that is there', async () => {
+    hub((url, method) => (method === 'PUT' ? { status: 409, body: { ...TAKEN, error: 'no_trash', can_replace: false, detail: 'no trash here' } } : standard(url, method)));
+    render(<FilesPanel />);
+    await screen.findByLabelText('open notes.txt');
+    fireEvent.change(screen.getByLabelText('Upload'), { target: { files: [new File(['new'], 'notes.txt')] } });
+    expect((await screen.findByRole('alertdialog')).textContent).toContain('It is not replaced: no trash here.');
+    expect(screen.queryByText('replace it')).toBeNull();
+  });
+
+  it('asks to move a file to a folder the owner picks, and what to do about a taken name', async () => {
+    const calls = hub((url, method, body) => (url.includes('/api/files/move')
+      ? (body.on_conflict === 'replace' ? { status: 202, body: { pending: 43 } } : { status: 409, body: TAKEN }) : standard(url, method)));
+    render(<FilesPanel />);
+    await screen.findByLabelText('open notes.txt');
+    fireEvent.click(screen.getAllByText('move…')[1]);
+    expect(await screen.findByText(/It is in this folder now/)).toBeTruthy();
+    fireEvent.click(await within(await screen.findByRole('list', { name: 'folders to move to' })).findByText('▸ docs'));
+    fireEvent.click(await screen.findByText('ask to move it to share/docs'));
+    fireEvent.click(await screen.findByText('replace it'));
+    expect(await screen.findByText(/move notes\.txt waits for your decision · card #43/)).toBeTruthy();
+    expect(calls.filter((c) => c.url.includes('/api/files/move')).map((c) => c.body)).toEqual(['ask', 'replace'].map((on_conflict) => (
+      { root: 'r1', path: 'notes.txt', to_root: 'r1', to_path: 'docs', on_conflict })));
   });
 
   it('makes a folder', async () => {

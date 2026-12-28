@@ -32,10 +32,15 @@ def switches_sentence(missing: list[str]) -> str:
 
 def kept_copy(kind: Any, mode: str | None = None) -> dict | None:
     """``{"restorable", "label", "text"}`` for a request that keeps the file as it was, else None."""
-    if str(kind or "") not in FILE_KINDS:
-        return None
     from ..owner_language import say
 
+    if kind == "files.move":
+        return {"restorable": True, "label": "restorable", "text": say(
+            "Nothing is lost: it can be moved back, and a file that it replaces goes to the trash of the computer.",
+            "Nu se pierde nimic: îl poți muta înapoi, iar fișierul pe care îl înlocuiește ajunge la coșul de gunoi "
+            "al calculatorului.")}
+    if str(kind or "") not in FILE_KINDS:
+        return None
     missing = missing_switches(mode)
     text = say("The file as it is before this change is kept as a checkpoint, or the change is refused. ",
                "Fișierul de dinaintea modificării se păstrează ca punct de revenire, altfel modificarea este refuzată. ")
