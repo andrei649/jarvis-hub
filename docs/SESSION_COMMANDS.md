@@ -787,10 +787,11 @@ A command that it asks for still names its own folder on the card.
   not. With several profiles of Nerva on one project, a profile does not know what another one holds. Trees of
   cards on the board belong to the board.
 - **It keeps what is not committed.** `use` goes on with changed and new files as they are, and counts them for you. A restart of
-  the hub changes nothing. `/new`, `/undo`, `/retry` and `/compress` take the tree along to the new conversation;
-  `/branch` leaves it with the original.
-- **When the folder is gone,** the chat says so and changes no file until `/worktree off`. It does not go on in the
-  project folder by itself.
+  the hub changes nothing. `/new`, `/undo`, `/retry`, `/compress` and `nerva sessions continue` take the tree along
+  to the new conversation, and the old one is back in the project folder. `/branch`, and a copy that an editor makes,
+  leave it with the original.
+- **When the folder is gone,** the chat says so, and its file tools, `/diff` and `/review` reach nothing until
+  `/worktree off`. It does not go on in the project folder by itself.
 - **Removing.** Changes that are not committed, and commits that are neither pushed nor merged, are never removed.
   Files that git does not know go into an archive first. `prune` keeps a tree with files that git ignores.
   `/worktree remove login --archive-ignored` lists them and gives you a line with a code. That line archives exactly the

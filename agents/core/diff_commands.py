@@ -129,6 +129,8 @@ def _untracked(top, pathspecs: tuple[str, ...] = ()) -> str:
 
 def _read_diff(orch, mode: str, stat_only: bool, paths: tuple[str, ...] = ()) -> str:
     """All filesystem and Git reads run on the worker, with fixed output messages."""
+    if gone := worktrees.gone_tree(getattr(orch, "session_id", None) or "default"):
+        return gone
     if mode == "session":
         return _read_session_diff(orch, stat_only, paths)
     root = review_command.project_root(orch)

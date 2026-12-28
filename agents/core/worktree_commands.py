@@ -48,6 +48,7 @@ import json
 import logging
 import shlex
 import subprocess  # nosec B404 - its exceptions only
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -344,6 +345,8 @@ def _is_saved(orch: Any, session: str) -> bool:
         return False
 
 
+#: One tree is made at a time: of several who ask for the same name the first has it, and the others hear so.
+_MAKING = threading.Lock()
 #: What a git that refuses, fails or takes too long raises here, with the refusals (an ``OSError``).
 REFUSED = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
 
@@ -408,7 +411,7 @@ def _in_it(facts: dict) -> str:
 def _status(record: dict) -> str:
     path = Path(record["path"])
     if not path.is_dir():
-        return (f"The tree of this conversation, {path}, is gone. It reads and changes no file until /worktree off moves "
+        return (f"The tree of this conversation, {path}, is gone. Its file tools reach nothing until /worktree off moves "
                 "it back to the project folder.")
     try:
         said = _in_it(_facts(worktrees.Tree(path=str(path), branch=record.get("branch"))))
@@ -449,9 +452,13 @@ async def _make(orch: Any, session: str, repo: Path, name: str, spec: str | None
         if existing:
             raise worktrees.WorktreeRefused(f"This conversation already works in {existing['path']}. /worktree off first")
         path, branch = repo / worktrees.TREES_DIR / _name(name), f"nerva/{name}"
-        if any(Path(t.path) == path.resolve() for t in worktrees.list_trees(repo)):
-            _there(repo, name)                       # its folder is gone, or it is a card's: that is the reason
-            raise worktrees.WorktreeRefused(f"{name} exists already. /worktree use {name} goes on in it")
+
+        def free() -> None:
+            if any(Path(t.path) == path.resolve() for t in worktrees.list_trees(repo)):
+                _there(repo, name)                   # its folder is gone, or it is a card's: that is the reason
+                raise worktrees.WorktreeRefused(f"{name} exists already. /worktree use {name} goes on in it")
+
+        free()
         note = ""
         if worktrees.git_out(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"):
             if spec or ask_remote:
@@ -465,18 +472,20 @@ async def _make(orch: Any, session: str, repo: Path, name: str, spec: str | None
             if base.behind:
                 note = (f" {base.upstream} is {_count(base.behind, 'commit')} ahead of it, as this computer last heard; "
                         f"--from {base.upstream} --fetch begins at the newest.")
-        worktrees.acquire(path)                      # nobody else takes it between these steps
-        try:
-            tree = worktrees.create(repo, path, branch, base=commit)
+        with _MAKING:
+            free()                                   # somebody may have made it since
+            worktrees.acquire(path)                  # nobody else takes it between these steps
             try:
-                worktrees.remember_tree(tree.path, facts)
-                worktrees.claim_session_tree(session, _binding(orch, session, repo, tree, facts.get("base") or ""),
-                                             HubOwners(orch), leased=1)
-            except REFUSED as exc:
-                raise _MadeOnly(f"The tree {name} was made, but this conversation is not in it: {refused_text(exc)} "
-                                f"/worktree use {name} tries again.") from exc
-        finally:
-            worktrees.release(path)
+                tree = worktrees.create(repo, path, branch, base=commit)
+                try:
+                    worktrees.remember_tree(tree.path, facts)
+                    worktrees.claim_session_tree(session, _binding(orch, session, repo, tree, facts.get("base") or ""),
+                                                 HubOwners(orch), leased=1)
+                except REFUSED as exc:
+                    raise _MadeOnly(f"The tree {name} was made, but this conversation is not in it: {refused_text(exc)} "
+                                    f"/worktree use {name} tries again.") from exc
+            finally:
+                worktrees.release(path)
         logger.info("session %s moved into worktree %s", session[:80], tree.path)
         return {"path": tree.path, "branch": tree.branch, "made": True, "begun_at": worktree_base.said(facts),
                 "base": facts.get("base") or "", "changed": 0, "new_files": 0, "commits": 0, "note": note}

@@ -186,6 +186,10 @@ async def review_command(ctx: Any) -> str:
         return "The approval mode is off: nothing a machine decides runs, so no reviewer was started."
     memory = getattr(orch, "memory", None)
     session = getattr(orch, "session_id", None)
+    from .worktrees import gone_tree
+
+    if gone := await asyncio.to_thread(gone_tree, session or "default"):
+        return gone
     messages: list = []
     if memory is not None and session:
         try:

@@ -806,6 +806,7 @@ async def create_continuation(orch, source, request, *, child_id=None):
     from .acp import sessions as acp_sessions
     from .foreign_history import ForeignHistoryRefused
 
+    editors_copy = child_id is not None
     try:
         if not is_valid_session_id(source) or str(uuid.UUID(request)) != request:
             raise ValueError
@@ -854,9 +855,11 @@ async def create_continuation(orch, source, request, *, child_id=None):
         from .session_runtime import carry_choices
 
         carry_choices(source, created["session_id"], keep=True, once=False)   # H076
-        from .worktrees import move_session_tree
+        from .worktrees import move_session_tree, note_saved
 
-        await asyncio.to_thread(move_session_tree, source, created["session_id"])   # H474: the work goes on there
+        # H474: the work goes on there. An editor's copy has a folder of its own, and the original stays in use.
+        if not editors_copy and await asyncio.to_thread(move_session_tree, source, created["session_id"]):
+            await asyncio.to_thread(note_saved, orch.checkpoints, created["session_id"])
     return created
 
 

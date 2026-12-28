@@ -836,7 +836,13 @@ def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float =
 
     *confirm* is the owner's answer to :func:`removal_plan`: the git-ignored files it listed go
     into the archive too. When the tree no longer holds exactly those, it is kept."""
-    repo, tree_path = Path(repo), Path(tree_path).resolve()
+    with _being_removed(Path(tree_path).resolve()):     # nobody claims it while its files go into the archive
+        return _reclaim(Path(repo), Path(tree_path).resolve(), min_age_seconds=min_age_seconds, base=base,
+                        archive_to=archive_to, owners=owners, automatic=automatic, confirm=confirm)
+
+
+def _reclaim(repo: Path, tree_path: Path, *, min_age_seconds: float, base: str | None, archive_to: Path | None,
+             owners: Owners | None, automatic: bool, confirm: str | None) -> dict[str, Any]:
     trees = {Path(t.path): t for t in list_trees(repo)}
     tree = trees.get(tree_path)
     if tree is None:
@@ -876,17 +882,16 @@ def reclaim(repo: Path | str, tree_path: Path | str, *, min_age_seconds: float =
         out["reason"] = "changed_since_classified"
         return out
     owners.refresh()
-    with _being_removed(tree_path):                     # nobody claims it from here on
-        held = _hold(tree_path, owners, dict(row))      # a chat restored, or a child started, meanwhile
-        if held is not None:
-            out["reason"] = held
-            return out
-        removed = run_git(repo, "worktree", "remove", str(tree_path), mutate=True, timeout=GIT_TREE_TIMEOUT)
-        if removed.returncode:
-            out["reason"] = "git_remove_refused"
-            return out
-        out.update(removed=True, reason="removed")
-        _drop_bindings(tree_path)
+    held = _hold(tree_path, owners, dict(row))      # a chat restored, or a child started, meanwhile
+    if held is not None:
+        out["reason"] = held
+        return out
+    removed = run_git(repo, "worktree", "remove", str(tree_path), mutate=True, timeout=GIT_TREE_TIMEOUT)
+    if removed.returncode:
+        out["reason"] = "git_remove_refused"
+        return out
+    out.update(removed=True, reason="removed")
+    _drop_bindings(tree_path)
     branch = tree.branch
     if branch and branch.startswith(GENERATED_PREFIXES):
         # git's safe delete also takes a branch that only its remote copy holds, by what was last
@@ -1152,8 +1157,8 @@ def set_session_tree(session_id: str, record: dict | None) -> None:
         _write_sessions(data)
 
 
-#: The trees a reclaim is taking away right now; read and written under ``_SESSIONS_LOCK``.
-_REMOVING: set[str] = set()
+#: The trees a reclaim is taking away right now, once for each; read and written under ``_SESSIONS_LOCK``.
+_REMOVING: list[str] = []
 
 
 @contextlib.contextmanager
@@ -1162,12 +1167,12 @@ def _being_removed(path: Path) -> Iterator[None]:
     it either was there before the reclaim looks for holders, or it sees this and is refused."""
     key = str(path)
     with _SESSIONS_LOCK:
-        _REMOVING.add(key)
+        _REMOVING.append(key)
     try:
         yield
     finally:
         with _SESSIONS_LOCK:
-            _REMOVING.discard(key)
+            _REMOVING.remove(key)
 
 
 def claim_session_tree(session_id: str, record: dict, owners: Owners | None = None, *, leased: int = 0) -> None:
@@ -1186,7 +1191,8 @@ def claim_session_tree(session_id: str, record: dict, owners: Owners | None = No
         except (OSError, ValueError) as exc:
             raise WorktreeRefused("which conversation holds which tree could not be read") from exc
         if str(path) in _REMOVING or not path.is_dir():
-            raise WorktreeRefused("the tree is gone, or it is being removed right now")
+            raise WorktreeRefused("the tree is gone, or it is being removed right now; /worktree list shows "
+                                  "whether it is still there")
         bound = {sid: rec for sid, rec in data.items() if rec.get("path") and Path(rec["path"]).resolve() == path}
         for sid, rec in bound.items():
             if sid == key:
@@ -1304,6 +1310,27 @@ def mark_saved(session_id: str) -> None:
         if data.get(session_id, {}).get("saved") is False:
             data[session_id]["saved"] = True
             _write_sessions(data)
+
+
+def note_saved(store: Any, session_id: str, record: dict | None = None) -> None:
+    """:func:`mark_saved` when *store* has the conversation. Blocking; never raises: not known, the tree stays held."""
+    record = record or session_tree_or_none(session_id)
+    if record is None or record.get("saved") is not False:
+        return
+    try:
+        if store.session_row(session_id) is not None:
+            mark_saved(session_id)
+    except Exception:  # noqa: BLE001
+        logger.debug("whether a worktree's conversation is saved could not be read", exc_info=True)
+
+
+def gone_tree(session_id: str) -> str:
+    """What a conversation whose own worktree is gone is told instead of the project's files, or ""."""
+    record = session_tree_or_none(session_id)
+    if not record or not record.get("branch") or not record.get("path") or Path(record["path"]).is_dir():
+        return ""
+    return (f"The worktree of this conversation, {record['path']}, is gone, so its file tools reach nothing. "
+            "/worktree off moves it back to the project folder.")
 
 
 def session_tree_or_none(session_id: str) -> dict | None:
@@ -1518,8 +1545,9 @@ __all__ = [
     "ARCHIVE_MAX_BYTES", "ChildTree", "GENERATED_PREFIXES", "Owners", "PROTECTED_BRANCHES", "TREES_DIR", "Tree",
     "WorktreeRefused", "apply_session_tree", "archive_scratch", "bind_session_tree", "bound_child_tree", "bound_tree",
     "check_branch", "child_tree_facts", "child_tree_scope", "claim_session_tree", "classify", "classify_all",
-    "commit_all", "config_refusal", "create", "create_child_tree", "finish_child_tree", "git_out", "ignored_files",
-    "in_use_paths", "is_protected", "lease", "list_trees", "main_repo", "move_session_tree", "open_holder", "prune", "reclaim",
+    "commit_all", "config_refusal", "create", "create_child_tree", "finish_child_tree", "git_out", "gone_tree", "ignored_files",
+    "in_use_paths", "is_protected", "lease", "list_trees", "main_repo", "move_session_tree", "note_saved", "open_holder", "prune",
+    "reclaim",
     "remember_tree", "removal_plan", "repo_root", "require_plain", "run_git", "session_tree", "set_session_tree",
     "tree_branch", "tree_record", "tree_scope", "tree_state",
     "valid_name", "waiting_paths", "waits_for", "write_refusal",

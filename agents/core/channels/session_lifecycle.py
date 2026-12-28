@@ -151,8 +151,10 @@ class ChannelSessionLifecycle:
             carry_choices(old, new, keep=True, once=once)
             return
         from ..session_loops import migrate_session
+        from ..worktrees import note_saved
 
         migrate_session(str(old), str(new), channel=channel)   # G2: its loop and plan mode too
+        note_saved(getattr(self.orch, "checkpoints", None), str(new))          # H474: its tree
 
     def reset_requested(self, text: str) -> bool:
         return reset_triggered(self.orch.get_setting, text)

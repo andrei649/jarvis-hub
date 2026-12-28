@@ -689,17 +689,11 @@ def _tree_of_this_turn(orch, session: str, record: dict) -> None:
     this conversation is saved, for one that took its tree before it was. Blocking."""
     from . import worktrees
 
-    if not Path(record.get("path") or "").is_dir():
+    if gone := worktrees.gone_tree(session):
         from .turn_notices import record_turn_notice
 
-        record_turn_notice("worktree_gone", f"The worktree of this conversation, {record.get('path')}, is gone, so it reads "
-                           "and changes no file. /worktree off moves it back to the project folder.")
-    if record.get("saved") is False:
-        try:
-            if orch.checkpoints.session_row(session) is not None:
-                worktrees.mark_saved(session)
-        except Exception:  # noqa: BLE001 — not known: the tree stays held
-            logger.debug("whether a worktree's conversation is saved could not be read", exc_info=True)
+        record_turn_notice("worktree_gone", gone)
+    worktrees.note_saved(getattr(orch, "checkpoints", None), session, record)
 
 
 async def _begin_project_context(orch) -> None:
@@ -3789,6 +3783,9 @@ class Orchestrator:
             raise
         session_commands.follow(base, sid, prepared)   # G2: its loop and plan mode
         if prepared.continues:
+            from . import worktrees
+
+            worktrees.note_saved(getattr(self, "checkpoints", None), sid)     # H474: deleted before its first turn, it holds no tree
             # H060: what waits unsent goes along; the pause too, unless this is a new conversation.
             held_input.follow(self, base, sid, fresh=change.kind in {"new", "reset", "topic"})
         if base == self._session_id_default:

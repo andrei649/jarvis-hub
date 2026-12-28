@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tarfile
 import threading
@@ -213,6 +214,15 @@ def test_the_remote_is_asked_over_https_at_the_address_that_was_checked(hub, pro
                           lambda name: ["elsewhere.test"] if name == child_network.HOSTS_SETTING else [])
             assert "could not be fetched" in project.say(one, "/worktree new x --fetch")
         assert remote.asked == [] and not project.tree("x").exists()
+        if child_network.can_hold():             # held, and the host is on the list: it gets there
+            found, there = socket.getaddrinfo, ("git.outside.test", b"git.outside.test")
+            with monkeypatch.context() as owner:
+                owner.setattr(socket, "getaddrinfo",
+                              lambda host, *a, **kw: found("127.0.0.1" if host in there else host, *a, **kw))
+                owner.setattr(child_network, "_setting",
+                              lambda name: ["git.outside.test"] if name == child_network.HOSTS_SETTING else [])
+                assert "asked of the remote just now" in project.say(two, "/worktree new held --fetch")
+            project.say(two, "/worktree off")
         made = project.say(one, "/worktree new x --fetch")
         assert f"origin/main at {new[:12]} (asked of the remote just now)" in made and remote.asked
         assert _git(project.tree("x"), "rev-parse", "HEAD") == new
@@ -306,6 +316,58 @@ def test_a_tree_that_is_being_reclaimed_cannot_be_claimed(hub, project, monkeypa
     assert not project.tree("x").exists() and worktrees.session_tree(two) is None
 
 
+def test_a_tree_is_not_given_away_while_its_files_are_being_archived(hub, project, monkeypatch):  # noqa: F811
+    one, two = project.chats("one", "two")
+    project.say(one, "/worktree new x")
+    project.say(one, "/worktree off")
+    (project.tree("x") / "notes.txt").write_text("mine", encoding="utf-8")
+    real, seen = worktrees._archive_scratch, []
+
+    def slow(*args, **kw):
+        done = real(*args, **kw)
+        try:
+            worktrees.claim_session_tree(two, {"path": str(project.tree("x")), "branch": "nerva/x"})
+            seen.append("claimed")
+        except worktrees.WorktreeRefused as exc:
+            seen.append(str(exc))
+        return done
+
+    monkeypatch.setattr(worktrees, "_archive_scratch", slow)
+    assert "is removed" in project.say(one, "/worktree remove x")
+    assert len(seen) == 1 and "being removed" in seen[0] and worktrees.session_tree(two) is None
+
+
+def test_of_many_terminals_that_make_one_tree_at_once_one_gets_it(hub, project):  # noqa: F811
+    names, start, said = project.chats(*"abcd"), threading.Barrier(4), {}
+
+    def make(name: str) -> None:
+        start.wait()
+        try:
+            hub.client.portal.call(worktree_commands.enter, hub.orch, name, "x")
+            said[name] = "made"
+        except worktree_commands.REFUSED as exc:
+            said[name] = str(exc)
+
+    threads = [threading.Thread(target=make, args=(name,)) for name in names]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    [holder] = [name for name in names if said[name] == "made"]
+    assert worktrees.session_tree(holder) and [n for n in names if worktrees.session_tree(n)] == [holder]
+    assert all("exists already" in text or "works in it" in text for name, text in said.items() if name != holder), said
+
+
+def test_the_copy_an_editor_makes_of_its_conversation_leaves_the_original_in_its_tree(hub, project):  # noqa: F811
+    opened = hub.client.post("/api/acp/sessions", headers=OWNER, json={"cwd": str(project.repo)}).json()["session_id"]
+    hub.model.script = []
+    project.say(opened, "hello")
+    assert "now works in its own tree" in project.say(opened, "/worktree new x")
+    copy = hub.client.post("/api/acp/sessions", headers=OWNER, json={"cwd": str(project.repo), "fork": opened})
+    assert copy.status_code == 200, copy.text
+    assert worktrees.session_tree(opened) and worktrees.session_tree(copy.json()["session_id"]) is None
+
+
 def test_a_card_a_sub_agent_and_an_editor_keep_their_trees(hub, project, monkeypatch):  # noqa: F811
     [one] = project.chats("one")
     worktrees.create(project.repo, project.tree("card-7"), "wt/card-7")
@@ -327,7 +389,7 @@ def test_a_card_a_sub_agent_and_an_editor_keep_their_trees(hub, project, monkeyp
 
 
 def test_the_tree_of_an_archived_chat_is_held_and_that_of_a_deleted_one_is_free(hub, project):  # noqa: F811
-    one, two = project.chats("one", "two")
+    one, two, three = project.chats("one", "two", "three")
     project.say(one, "/worktree new x")
     hub.write(one, project.tree("x") / "app.py")
     hub.orch.checkpoints.set_archived(one, True)
@@ -335,6 +397,11 @@ def test_the_tree_of_an_archived_chat_is_held_and_that_of_a_deleted_one_is_free(
     hub.orch.checkpoints.delete_session_rows(one)
     assert "1 changed file" in project.say(two, "/worktree use x")
     assert worktrees.session_tree(one) is None                     # restored later, it does not come back into it
+    # So is that of a conversation that got its tree with /new and was deleted before anything was said in it.
+    new = hub.client.post("/chat", headers=OWNER, json={"message": "/new", "session_id": two}).json()["session_id"]
+    assert worktrees.session_tree(new)
+    hub.orch.checkpoints.delete_session_rows(new)
+    assert "This conversation now works" in project.say(three, "/worktree use x")
 
 
 def test_a_conversation_that_goes_on_under_another_id_keeps_its_tree(hub, project):  # noqa: F811
@@ -368,6 +435,10 @@ def test_a_conversation_whose_tree_is_gone_says_so_and_touches_no_file_of_the_pr
             hub.client.portal.call(lambda card=card: hub.orch.autonomy.tick(limit=5, task_id=card))
     assert (project.repo / "app.py").read_bytes() == b"value = 1\n" and not project.tree("x").exists()
     assert "is gone" in project.say(one, "/worktree status")
+    (project.repo / "app.py").write_bytes(b"value = 'of the project'\n")
+    for command in ("/diff", "/diff session", "/review --wait"):
+        shown = project.say(one, command)
+        assert "is gone" in shown and "of the project" not in shown, command
     assert "gone already" in project.say(one, "/worktree off")
     assert "folder of x is gone" in project.say(one, "/worktree use x")
     project.say(one, "/worktree prune --apply")
