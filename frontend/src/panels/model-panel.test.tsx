@@ -228,7 +228,8 @@ describe('model panel (H144)', () => {
     await screen.findByText('saved moa:council');
     expect(hub.writes).toEqual([{ method: 'PUT', path: '/api/llm/moa/presets/council', body: {
       proposers: ['local', 'gemini:gemini-2.5-flash', 'claude:claude-sonnet-5'], aggregator: 'gemma',
-      description: 'two views', min_quorum: 1, timeout_s: 30, temperature: 0.9 } }]);
+      description: 'two views', min_quorum: 1, timeout_s: 30, temperature: 0.9,
+      max_seconds: 0, max_output_tokens: 0, max_cost_usd: 0 } }]);      // H419: no budget set, so none is added
   });
 
   it('reads the choices again when the window gets the focus back', async () => {
