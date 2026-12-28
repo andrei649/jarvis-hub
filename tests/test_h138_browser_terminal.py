@@ -58,6 +58,11 @@ for word in words:
             say("hello " + line.strip())
             say("name? ", end="")
         say("no more")
+    elif kind == "measure":
+        say("name? ", end="")
+        for line in sys.stdin:
+            say("got %d" % len(line.strip()))
+            say("name? ", end="")
     elif kind == "tty":
         say("tty %s %s %s" % (sys.stdin.isatty(), sys.stdout.isatty(), os.environ.get("TERM")))
     elif kind == "exit":
@@ -108,7 +113,10 @@ class Page:
         self.ws.send_json(frame)
 
     def shows(self, text):
-        until(lambda: text in self.plain())
+        try:
+            until(lambda: text in self.plain())
+        except AssertionError as late:
+            raise AssertionError(f"{late}: {text[:80]!r} is not in the end of the page, {self.plain()[-600:]!r}") from None
         return self.plain()
 
     def plain(self):
@@ -481,13 +489,14 @@ def test_more_than_a_terminal_takes_at_once_is_refused_whole_and_not_cut(hub):
     """A terminal keeps 4,095 bytes of a line and drops the rest; a letter may take several."""
     ident = hub.open()
     page = Page(hub, ident)
-    hub.run(ident, f"{RUN} ask", typed_input=True)
+    hub.run(ident, f"{RUN} measure", typed_input=True)
     page.shows("name? ")
     page.send(type="input", text="\u0103" * 3000 + "\n")
     until(lambda: any(f["type"] == "refused" and f["reason"] == "typing_too_long" for f in page.frames))
     longest = "a" * (terminal_sessions.TYPED_CHARS - 1)
     page.send(type="input", text=longest + "\n")
-    assert "hello " + longest in page.shows("a\nname? ")
+    # The program says how much reached it: a Windows console repaints a line longer than its window.
+    page.shows(f"got {len(longest)}")
 
 
 def test_where_the_computer_gives_no_terminal_the_program_still_streams_and_can_be_typed_into(hub, monkeypatch):
