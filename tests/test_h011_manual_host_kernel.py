@@ -7,7 +7,7 @@ from dataclasses import replace
 
 import pytest
 
-from agents.core.environments import TargetRegistry, TerminalTarget
+from agents.core.environments import TargetRegistry, TerminalTarget, target_config
 from agents.core.environments.legacy_terminal_dispatch import (
     LegacyTerminalDispatchScope,
     bind_legacy_terminal_dispatch,
@@ -56,6 +56,9 @@ def prepare_host(runtime, monkeypatch, tmp_path, backend, *, spawn=None):
         approval_required=frozenset({"terminal.exec"}),
     )])
     monkeypatch.setattr(orch._test_coordinator, "_target_registry", lambda: registry)
+    # H219: the request is screened against the declared inventory, which is what the hub's registry reads.
+    declared = registry.snapshot(target)
+    monkeypatch.setattr(target_config, "default_targets", lambda: (declared,))
     if backend == "local":
         monkeypatch.setenv("JARVIS_TERMINAL_LOCAL_HOST", "1")
         transport = LocalHostTransport([root], spawn=spawn)

@@ -1717,6 +1717,21 @@ class AutonomyCoordinator:
             from .environments.execution import _MAX_COMMAND_CHARS
             from .tool_rpc import ToolRPCValidationError, checking_a_card
 
+            if len(str(args.get("command") or "")) > _MAX_COMMAND_CHARS:
+                # The runner refuses it even once approved, and reading it would hold the hub.
+                raise ToolRPCValidationError(
+                    "command_too_long", detail=f"A terminal command has at most {_MAX_COMMAND_CHARS} characters. "
+                                               "Nothing ran.")
+            # What the command itself is refused for comes first: no target changes it, so the
+            # answer is not to switch one on and ask again.
+            from .environments.terminal_contract import hardline_match
+
+            rule = hardline_match(args.get("command") or "")
+            if rule is not None:
+                raise ToolRPCValidationError(
+                    "hardline_denied",
+                    detail=f"The terminal never runs this command ({rule}), and no approval can. "
+                           "It was not put to the owner and nothing ran.")
             if not checking_a_card():
                 args = self._with_target(args)      # H219: settled now, and read on the card
                 # H402: what a sub-agent asks for is held to its own tree
@@ -1725,11 +1740,6 @@ class AutonomyCoordinator:
                     local_target=self._background_target())
             elif not args.get("target"):            # changed on its card: nobody saw where it would run
                 raise ToolRPCValidationError("target_missing", detail="This request names no execution target. Nothing ran.")
-            if len(str(args.get("command") or "")) > _MAX_COMMAND_CHARS:
-                # The runner refuses it even once approved, and reading it would hold the hub.
-                raise ToolRPCValidationError(
-                    "command_too_long", detail=f"A terminal command has at most {_MAX_COMMAND_CHARS} characters. "
-                                               "Nothing ran.")
             boundary = getattr(self._orch, "credential_boundary", None)
             if boundary is not None and boundary.holds_known_value(
                     f"{args.get('command') or ''}\n{args.get('cwd') or ''}"):
@@ -1743,14 +1753,6 @@ class AutonomyCoordinator:
                          if args.get("timeout") is not None else "")
                 if wrong:
                     raise ToolRPCValidationError("background_unsupported", detail=f"{wrong} Nothing ran.")
-            from .environments.terminal_contract import hardline_match
-
-            rule = hardline_match(args.get("command") or "")
-            if rule is not None:
-                raise ToolRPCValidationError(
-                    "hardline_denied",
-                    detail=f"The terminal never runs this command ({rule}), and no approval can. "
-                           "It was not put to the owner and nothing ran.")
             return args
 
         server.register_tool(
@@ -2581,6 +2583,10 @@ class AutonomyCoordinator:
             board = getattr(current_context(), "task_id", None) is not None
             bound = target_config.UNCHOSEN if board else self._background_target() if worktrees.bound_child_tree() else ""
             target = named or bound or target_config.chosen_target()
+            # H402: another place than this computer is refused to a sub-agent with its own copy by the
+            # binding that follows, which says where its commands run.
+            if worktrees.bound_child_tree() is not None and not target_config.on_this_computer(target):
+                return {**args, "target": target}
             refused = target_config.refusal(target, current_tool_actor(), sandbox=getattr(self._orch, "sandbox", None),
                                             chosen=not named or named == target_config.chosen_target())
             args = target_config.within_limits(target, args)
@@ -2610,7 +2616,9 @@ class AutonomyCoordinator:
         try:
             from .environments.target_config import chosen_target
 
-            offered["properties"]["target"]["description"] = f"Where it runs. Leave it out for {chosen_target()}, the owner's choice."
+            chosen = chosen_target()
+            if chosen in names:            # one that no command runs on is not offered as the way to leave it out
+                offered["properties"]["target"]["description"] = f"Where it runs. Leave it out for {chosen}, the owner's choice."
         except Exception:
             logger.debug("the chosen execution target is not named to the model", exc_info=True)
         child = worktrees.bound_child_tree()

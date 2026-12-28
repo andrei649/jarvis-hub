@@ -2128,7 +2128,9 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "target": {"type": "string", "maxLength": 64},
+                    # H219: left out, the command goes to the target the owner chose.
+                    "target": {"type": "string", "maxLength": 64,
+                               "description": "Where it runs. Leave it out for the target the owner chose."},
                     "command": {"type": "string", "maxLength": 4000},
                     # 1.1.0: the local-host backend needs a working directory and a
                     # bounded timeout. The durable approval id is NOT here on purpose —
@@ -2147,7 +2149,7 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
                         "type": "string", "maxLength": 201, "pattern": "^/[!-~]{0,200}$",
                         "description": "With ready_port: the page that answers once the program is ready (/ when absent)."},
                 },
-                "required": ["target", "command"],
+                "required": ["command"],
                 "additionalProperties": False,
             },
             "capability_id": "tool:terminal_run",

@@ -562,6 +562,7 @@ async def test_terminal_run_approved_from_the_queue_notes_its_cwd(root, tmp_path
         return {"ok": True, "backend": "local", "exit_code": 0, "stdout": ""}
 
     monkeypatch.setenv("JARVIS_TERMINAL_TARGETS", "1")
+    monkeypatch.setenv("JARVIS_TERMINAL_LOCAL_HOST", "1")   # H219: a target that is off is refused at the ask
     monkeypatch.setattr(environments.GovernedTargetRunner, "run", run)
     queue = TaskQueue(db_path=str(tmp_path / "autonomy.db")).initialize()
     try:

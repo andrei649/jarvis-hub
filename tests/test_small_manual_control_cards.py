@@ -76,10 +76,11 @@ def _cards(rig):
     return [task.kind for task in rig.queue.list()]
 
 
-def test_a_command_without_its_target_is_refused_before_the_owner_is_asked(hub):  # noqa: F811
-    answer = _call(hub, "terminal_run", {"command": "ls"})
+def test_a_call_without_what_the_command_needs_is_refused_before_the_owner_is_asked(hub):  # noqa: F811
+    # H219: the target may be left out; the command may not.
+    answer = _call(hub, "terminal_run", {"target": "local-host"})
     assert answer["reason"] == "bad_args"
-    assert answer["detail"] == "terminal_run needs 'target', which is missing. The owner was not asked and nothing ran."
+    assert answer["detail"] == "terminal_run needs 'command', which is missing. The owner was not asked and nothing ran."
     said = _call(hub, "terminal_run", {"command": "ls", "target": "local-host", "reason": "to look"})
     assert said["reason"] == "bad_args" and "no argument 'reason'" in said["detail"]
     late = _call(hub, "terminal_run", {"command": "ls", "target": "local-host", "timeout": "private words"})
