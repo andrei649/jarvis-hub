@@ -108,6 +108,11 @@ class Hub(ChatHub):
         return said.get("result", said)
 
 
+def _asked(hub):
+    """The queued tasks without the system monitor's own alerts, which arrive whenever a service of this computer is down."""
+    return [task for task in hub.orch.autonomy_queue.list(limit=1000) if task.kind != "monitor.alert"]
+
+
 @pytest.fixture(scope="module")
 def hub(tmp_path_factory):
     from agents import web
@@ -258,11 +263,11 @@ def test_it_ends_at_its_time_limit_and_on_the_emergency_stop(hub, monkeypatch):
     ({"background_minutes": 5, "target": "docker-sandbox"}, "Only a command on this computer"),
 ])
 def test_a_start_that_cannot_be_kept_is_refused_before_it_is_put_to_the_owner(hub, more, why):
-    before = len(hub.orch.autonomy_queue.list(limit=1000))
+    before = len(_asked(hub))
     answer = hub.client.portal.call(hub.orch.tool_rpc.handle, {"tool": "terminal_run", "args": {
         "target": "local-host", "command": "echo x", **more}})
     assert answer["ok"] is False and answer["reason"] == "background_unsupported" and why in answer["detail"], answer
-    assert len(hub.orch.autonomy_queue.list(limit=1000)) == before
+    assert len(_asked(hub)) == before
 
 
 def test_every_start_asks_a_person_also_where_the_same_command_does_not(hub):

@@ -80,6 +80,11 @@ class Project:
         return [row for row in evidence.recent(limit=50) if row["root"] == str(self.folder) and row["kind"] == "start"]
 
 
+def _asked(hub):
+    """The queued tasks without the system monitor's own alerts, which arrive whenever a service of this computer is down."""
+    return [task for task in hub.orch.autonomy_queue.list(limit=1000) if task.kind != "monitor.alert"]
+
+
 @pytest.fixture(autouse=True)
 def not_a_loop(hub):
     """The guard against an agent that repeats itself counts the starts of all these tests together."""
@@ -192,14 +197,14 @@ def test_the_app_that_runs_is_found_whatever_became_of_the_recipe(hub):
     assert (row["status"], row["command"]) == ("passed", started["command"])
 
     manifest = project.folder / ".hermes" / "environment.json"
-    cards = len(hub.orch.autonomy_queue.list(limit=1000))
+    cards = len(_asked(hub))
     for change in (lambda: None, manifest.unlink, (area / ".git").mkdir, (area / ".git").rmdir,
                    (project.folder / "package.json").unlink):
         change()
         assert f"Running: {started['id']}" in hub.say(f"/verify status {project.folder}")
         again = hub.say(f"/verify start {project.folder}")
         assert started["id"] in again and "/verify stop ends it" in again, again
-    assert len(hub.orch.autonomy_queue.list(limit=1000)) == cards
+    assert len(_asked(hub)) == cards
     assert started["id"] in hub.say(f"/verify stop {project.folder}")
     assert not alive(pid) and not alive(child)
     assert "No project found" in hub.say(f"/verify stop {project.folder}")
@@ -320,10 +325,10 @@ def test_a_port_that_is_taken_is_not_mistaken_for_the_project(hub, project):
 ])
 def test_what_cannot_be_started_says_why_and_asks_nothing(hub, project, command, why):
     project.recipe(command)
-    before = len(hub.orch.autonomy_queue.list(limit=1000))
+    before = len(_asked(hub))
     said = hub.say(f"/verify start {project.folder}")
     assert why in said and "refused" in said or "nothing" in said, said
-    assert len(hub.orch.autonomy_queue.list(limit=1000)) == before
+    assert len(_asked(hub)) == before
 
 
 def test_verify_run_still_never_starts_the_server(hub, project):
