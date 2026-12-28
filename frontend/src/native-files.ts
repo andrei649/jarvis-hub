@@ -5,6 +5,8 @@
    dialog (Firefox, Safari, an address without HTTPS) keeps its own download. `readDataUrl` is how a
    file becomes base64: one larger than the limit is refused before a byte of it is read. */
 
+import { onOwnerClock, two, type When } from './clock';
+
 export type Saved = 'saved' | 'handed_over' | 'cancelled';
 type Writer = { write(data: Blob | BufferSource): Promise<void>; close(): Promise<void>; abort?(): Promise<void> };
 type Picker = (options: { suggestedName: string; types?: { description: string; accept: Record<string, string[]> }[] }) => Promise<{ createWritable(): Promise<Writer> }>;
@@ -94,10 +96,10 @@ export const readBase64 = (file: Blob, limit?: number): Promise<string> =>
 const ENDINGS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
 
 /** The files of a paste. A copied picture comes without a name of its own ("image.png"): it gets the time. */
-export function pastedFiles(data: DataTransfer | null, now = new Date()): File[] {
-  const two = (n: number) => String(n).padStart(2, '0');
-  const at = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())} ${two(now.getHours())}.${two(now.getMinutes())}.${two(now.getSeconds())}`;
+export function pastedFiles(data: DataTransfer | null, now: When = Date.now()): File[] {
+  const at = onOwnerClock(now);
+  const stamp = `${at.year}-${two(at.month)}-${two(at.day)} ${two(at.hour)}.${two(at.minute)}.${two(at.second)}`;
   return Array.from(data?.files || []).map((file) => (ENDINGS[file.type] && (!file.name || /^image\.\w+$/i.test(file.name))
-    ? new File([file], `pasted ${at}.${ENDINGS[file.type]}`, { type: file.type }) : file));
+    ? new File([file], `pasted ${stamp}.${ENDINGS[file.type]}`, { type: file.type }) : file));
 }
 

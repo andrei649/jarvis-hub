@@ -11,6 +11,7 @@ import stat
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import unquote
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -232,8 +233,11 @@ def test_a_move_onto_a_taken_name_needs_the_owners_choice_and_loses_nothing(env)
     assert {p.name: p.read_bytes() for p in env.archive.iterdir()} == {"a.txt": b"theirs, longer", "a (2).txt": b"mine"}
 
     (env.share / "a.txt").write_bytes(b"mine again")
+    noon = 1_782_907_200        # 2026-07-01 12:00 UTC
+    os.utime(env.archive / "a.txt", (noon, noon))
+    env.patch.setattr("agents.core.owner_clock.zone", lambda: ZoneInfo("Europe/Bucharest"))
     card = env.queue.get(_move(env, "a.txt", on_conflict="replace").json()["pending"])
-    assert "Replace archive/a.txt (14 B, changed" in card.title and "trash" in card.title
+    assert "Replace archive/a.txt (14 B, changed 2026-07-01 15:00; it goes to the trash)" in card.title    # on the owner's clock
     assert (env.archive / "a.txt").read_bytes() == b"theirs, longer"
     result = _accept(env, card.id)
     assert result["status"] == "ok" and Path(result["replaced_kept_in"]).read_bytes() == b"theirs, longer"

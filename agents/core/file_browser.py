@@ -1050,7 +1050,9 @@ def rename_request(root_id: object, rel: object, new_name: object) -> dict:
 
 
 def _when(mtime_ns: int) -> str:
-    return time.strftime("%Y-%m-%d %H:%M", time.localtime(mtime_ns / 1e9))
+    from agents.core import owner_clock
+
+    return owner_clock.shown(mtime_ns / 1e9)
 
 
 def _pinned(found: dict) -> dict:
