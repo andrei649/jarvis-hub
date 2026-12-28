@@ -96,9 +96,23 @@ to follow. Press **ask for the video**.
 - When you decline a clip, or one fails, the render stops and says why. **Continue** asks again for that one only. What was
   paid for is kept and is not ordered twice, also after a restart.
 
-A program does the same with `POST /api/creative/render` (`title`, `aspect`, and `scenes` with `seconds`, `transition`,
-`caption` and either `source` or `prompt`, `image`, `references`, `model`), `GET /api/creative/render/{id}` and
-`POST /api/creative/render/{id}/continue`.
+### Which plan a video came from
+
+A plan on the same page has a name (`plan-…`) and one record for each of its five stages, each linked to the one before. The
+name changes when any stage changes. **make a video of these scenes** under a plan fills the form with its scenes; you only
+give each its picture or clip. You can still change them.
+
+The video is kept with the name and the records of its plan. Its row on the page says **each stage matches the plan**, or
+names the stages that were changed after it. **check its files** reads the video and the file of each scene and names each
+that is gone or is another file. A storyboard that you typed yourself names the plan of its own scenes. A video from before
+plans were kept names none.
+
+### From a program
+
+`POST /api/creative/render` takes `title`, `aspect`, and `scenes` with `seconds`, `transition`, `caption` and either `source`
+or `prompt`, `image`, `references`, `model`. Add `brief`, what you sent to `POST /api/creative/plan`, to name that plan.
+`GET /api/creative/render/{id}` answers the state and, under `provenance`, what still matches.
+`POST /api/creative/render/{id}/continue` asks again.
 
 ## Where the video goes
 

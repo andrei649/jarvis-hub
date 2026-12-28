@@ -10,7 +10,8 @@ it names an approved `cut` from the media catalog, renders those packs from it a
 
 `POST /api/creative/render` turns such scenes into one video (`creative/render_job.py`): each names a
 picture or clip of the media catalog, or the words for a new clip. The render waits for a yes, and so
-does each clip that a service has to make.
+does each clip that a service has to make. The video keeps the plan it came from, and
+`GET /api/creative/render/{id}` says whether the storyboard and its files still match it.
 
 Honest + offline: the plan never generates media, and nothing here publishes. Generating a clip
 (image/video models) is owner-gated; releasing a finished campaign is an irreversible
@@ -69,6 +70,9 @@ class RenderSceneBody(SceneBody):
 class RenderBody(BaseModel):
     title: str = Field("", max_length=120)
     aspect: Literal["16:9", "9:16", "1:1"] = "16:9"
+    #: What `POST /api/creative/plan` was asked with, when the scenes come from that plan. Without it
+    #: the video names the plan of the scenes as they are sent.
+    brief: BriefBody | None = None
     scenes: list[RenderSceneBody] = Field(..., min_length=1, max_length=32)
     base_lang: str = Field("en", max_length=12)
     target_langs: list[Annotated[str, Field(max_length=12)]] = Field(default_factory=list, max_length=20)
@@ -168,7 +172,8 @@ async def creative_renders():
 
 @router.get("/api/creative/render/{render_id}", dependencies=[Depends(user_guard)])
 async def creative_render_state(render_id: str):
-    """One storyboard render: its scenes, what each waits for, its cost and its video."""
+    """One storyboard render: its scenes, what each waits for, its cost, its video, and whether that
+    still matches its plan and its files."""
     return await _render_answer(lambda jobs: jobs.one(render_id))
 
 

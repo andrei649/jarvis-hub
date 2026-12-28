@@ -1,18 +1,22 @@
 /* STORYBOARD RENDER (H516): the scenes of a storyboard become one video on this computer.
    POST /api/creative/render checks them and asks; every yes is given in the Decision Inbox, one for each
    clip a service has to make and one for the render. This panel approves nothing and says what each
-   scene waits for, in the hub's words when it was refused. */
+   scene waits for, in the hub's words when it was refused. The scenes can come from a plan of the
+   Creative page: the video then names that plan, and the hub says which stages still match it. */
 import React, { useEffect, useState } from 'react';
 import { useApi, arr, note, Row, Tag, act, inpS, taS } from '../panel-kit';
-import { LABEL } from '../theme/type';
+import { apiGet } from '../api/client';
+import { IDENT, LABEL } from '../theme/type';
 import { appUrl } from '../base-path';
 import { showDateTime } from '../clock';
 import { BinaryCard } from './binary-artifacts';
 
 type Scene = {
   from: 'media' | 'words'; media: string; words: string; image: string; follow: string; model: string;
-  seconds: string; transition: string; caption: string;
+  seconds: string; transition: string; caption: string; id?: string;
 };
+/** A plan of the Creative page: its name, what it was asked with, and its scenes. */
+export type PlannedStoryboard = { planId: string; brief: any; scenes: { id: string; seconds: number; transition: string; caption: string }[] };
 const TRANSITIONS: [string, string][] = [
   ['cut', 'cut'], ['dissolve', 'dissolve, 0.5 s'], ['fade', 'fade, 1 s'], ['fadeblack', 'fade through black, 1 s'],
   ['wipe', 'wipe, 0.5 s'], ['slide', 'slide, 0.5 s'],
@@ -38,6 +42,44 @@ const said = (err: any): string => {
     || err?.message || 'The hub does not answer.');
 };
 
+/* Which stages of the plan still match. The files are read only when asked, one after the other. */
+function WhereFrom({ job }: { job: any }) {
+  const [read, setRead] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const from = read || job.provenance;
+  if (!from?.plan_id) return null;
+  const changed = arr(from, 'stages').filter((stage: any) => !stage.matches).map((stage: any) => String(stage.title));
+  const files = arr(from, 'files').filter((file: any) => !file.matches);
+  const check = async () => {
+    setBusy(true); setError('');
+    try {
+      setRead((await apiGet<any>(`/api/creative/render/${encodeURIComponent(String(job.id))}`)).provenance);
+    } catch (err) { setRead(null); setError(said(err)); }
+    setBusy(false);
+  };
+  return (
+    <div role="group" aria-label="where it comes from" style={small}>
+      <div>
+        from <span style={IDENT}>{String(from.plan_id)}</span>{from.goal ? ` · ${String(from.goal)}` : ''}
+        {' · '}
+        {changed.length > 0
+          ? <span style={{ color: 'var(--amber)' }}>no longer matches the plan: {changed.join(', ')}</span>
+          : from.matches === false && from.video !== false && files.length === 0
+            ? <span style={{ color: 'var(--amber)' }}>the record of the plan was changed</span>
+            : <span>each stage matches the plan</span>}
+      </div>
+      {files.map((file: any) => (
+        <div key={String(file.scene)} style={{ color: 'var(--amber)' }}>the file of {String(file.scene)} ({String(file.media)}) is gone or another one</div>
+      ))}
+      {from.video === false && <div style={{ color: 'var(--amber)' }}>the video is gone from the media store or is another file</div>}
+      {from.video === true && files.length === 0 && <div>the video and the files of its scenes are the ones it was made with</div>}
+      {job.state === 'done' && <button className="tool-btn" disabled={busy} onClick={check}>{busy ? 'reading the files…' : 'check its files'}</button>}
+      {error && <div role="alert" style={{ color: 'var(--amber)' }}>{error}</div>}
+    </div>
+  );
+}
+
 function Render({ job, onContinue, busy, reload }: { job: any; onContinue: () => void; busy: boolean; reload: () => void }) {
   const video = job.video;
   return (
@@ -58,6 +100,7 @@ function Render({ job, onContinue, busy, reload }: { job: any; onContinue: () =>
           {scene.cost ? ` · up to $${Number(scene.cost.usd).toFixed(2)}` : ''}
         </div>
       ))}
+      <WhereFrom job={job} />
       {job.clips_cost_usd > 0 && <div style={small}>its clips together · up to ${Number(job.clips_cost_usd).toFixed(2)}</div>}
       {(job.state === 'waiting_for_your_yes' || arr(job, 'scenes').some((scene: any) => scene.state === 'waiting')) && (
         <div style={small}><a href={appUrl('/v2/console/decision-inbox')} style={{ color: 'var(--accent-light)' }}>Open Decision Inbox</a></div>
@@ -84,12 +127,19 @@ function Render({ job, onContinue, busy, reload }: { job: any; onContinue: () =>
   );
 }
 
-export function StoryboardRender() {
+export function StoryboardRender({ planned = null }: { planned?: PlannedStoryboard | null }) {
   const [title, setTitle] = useState('');
   const [aspect, setAspect] = useState('16:9');
   const [scenes, setScenes] = useState<Scene[]>([{ ...EMPTY }]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [plan, setPlan] = useState<PlannedStoryboard | null>(null);
+  useEffect(() => {
+    if (!planned) return;
+    setPlan(planned); setError('');
+    setTitle(String(planned.brief?.goal || '').slice(0, 120));
+    setScenes(planned.scenes.map((scene) => ({ ...EMPTY, ...scene, seconds: String(scene.seconds) })));
+  }, [planned]);
   const media = useApi('/api/media/catalog?limit=200');
   const renders = useApi('/api/creative/render');
   const jobs = arr(renders.d, 'renders');
@@ -115,7 +165,9 @@ export function StoryboardRender() {
     if (wrong >= 0) { setError(`Scene ${wrong + 1} needs a length in seconds.`); return; }
     post('/api/creative/render', {
       title: title.trim(), aspect,
+      ...(plan ? { brief: plan.brief, base_lang: plan.brief.base_lang, target_langs: plan.brief.target_langs } : {}),
       scenes: scenes.map((scene, index) => ({
+        ...(scene.id ? { id: scene.id } : {}),
         seconds: Number(scene.seconds), caption: scene.caption.trim(), transition: index ? scene.transition : 'cut',
         ...(scene.from === 'media' ? { source: scene.media.trim() } : {
           prompt: scene.words.trim(), image: scene.image.trim(), model: scene.model.trim(),
@@ -141,6 +193,15 @@ export function StoryboardRender() {
           {SHAPES.map(([value, name]) => <option key={value} value={value}>{name} {value}</option>)}
         </select>
       </div>
+      {plan && (
+        <div style={line}>
+          <span style={small}>
+            Scenes of <span style={IDENT}>{plan.planId}</span>. Give each its picture or clip. The video names this plan, and
+            says which stages you changed.
+          </span>
+          <button className="tool-btn" onClick={() => setPlan(null)}>leave the plan out</button>
+        </div>
+      )}
       <datalist id="storyboard-media">
         {items.map((item: any) => <option key={String(item.id)} value={String(item.id)}>{String(item.prompt || item.id)}</option>)}
       </datalist>
@@ -151,7 +212,7 @@ export function StoryboardRender() {
         const n = index + 1;
         return (
           <fieldset key={index} style={{ border: '1px solid var(--panel-line)', margin: '6px 0', padding: '4px 8px' }}>
-            <legend style={small}>Scene {n}</legend>
+            <legend style={small}>Scene {n}{scene.id ? ` · ${scene.id}` : ''}</legend>
             <div style={line}>
               <select style={inpS} aria-label={`scene ${n} shows`} value={scene.from}
                 onChange={(e) => change(index, { from: e.target.value as Scene['from'] })}>

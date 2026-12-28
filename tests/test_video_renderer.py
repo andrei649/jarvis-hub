@@ -91,6 +91,31 @@ def test_renderer_refuses_network_urls_outside_roots_and_option_injection(tmp_pa
         assert exc_info.value.code == expected_code
 
 
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="local ffmpeg not installed")
+def test_two_stills_with_a_dissolve_last_as_planned_and_another_transition_is_named(tmp_path: Path):
+    from PIL import Image
+
+    scenes = []
+    for name, colour in (("a", "red"), ("b", "blue")):
+        Image.new("RGB", (160, 120), colour).save(tmp_path / f"{name}.png")
+        scenes.append({"id": name, "source": str(tmp_path / f"{name}.png"), "seconds": 2, "transition": "dissolve"})
+    plan, out = build_video_plan({"scenes": scenes}), tmp_path / "out.mp4"
+    receipt = render_video_plan_local(plan, out, allowed_roots=[tmp_path], width=160, height=120, timeout_seconds=30.0)
+    measured = float(subprocess.run([shutil.which("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(out)],
+                                    check=True, capture_output=True, text=True).stdout)
+    assert plan["runtime_seconds"] == receipt["planned_seconds"] == 3.5
+    assert abs(measured - 3.5) < 0.05 and abs(receipt["runtime_seconds"] - measured) < 0.001
+    # Half of the way through the dissolve both pictures are seen.
+    pixel = subprocess.run([shutil.which("ffmpeg"), "-loglevel", "error", "-i", str(out), "-ss", "1.75", "-frames:v", "1", "-vf", "scale=1:1",
+                            "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], check=True, capture_output=True).stdout
+    assert min(pixel[0], pixel[2]) > 40
+
+    scenes[1]["transition"] = "spiral"
+    with pytest.raises(VideoRenderError, match="cannot make the transition 'spiral'") as refused:
+        render_video_plan_local(build_video_plan({"scenes": scenes}), tmp_path / "no.mp4", allowed_roots=[tmp_path], width=160, height=120)
+    assert refused.value.code == "transition_unsupported" and not (tmp_path / "no.mp4").exists()
+
+
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="local ffmpeg not installed")
 def test_real_local_ffmpeg_renders_two_scene_plan_and_subtitle_sidecars(tmp_path: Path):
     ffmpeg = shutil.which("ffmpeg")

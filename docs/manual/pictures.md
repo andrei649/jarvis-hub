@@ -22,7 +22,7 @@ Nerva can look at a picture or at your screen and answer questions about it, whe
 - **Says how a picture was made.** Under each one, **How this was made** shows your words, the service and model, the settings, the pictures it started from, and when you approved it.
 - **Lets you ask again.** When a picture did not come, one button makes the same request once more. It waits for your yes like the first.
 - **Orders a short video** from FAL, xAI or DeepInfra, when you ask for one in a chat. The card that waits for your yes names the seconds and the most it can cost.
-- **Joins pictures and clips into one video.** Under **Build → Creative**, **Render a storyboard** takes scenes from your media gallery, or new clips that a service makes from your words, with transitions between them. The video is made on this computer. Each new clip needs a yes of its own, and so does the video.
+- **Joins pictures and clips into one video.** Under **Build → Creative**, **Render a storyboard** takes scenes from your media gallery, or new clips that a service makes from your words, with transitions between them. The video is made on this computer. Each new clip needs a yes of its own, and so does the video. It names the plan it came from, and what was changed since.
 - **Works with a picture or video program that Nerva does not know.** Give its address and its models under **Connect → Integrations → Your own media backends**.
 - **Asks before each one.** You approve the exact text and size, and one yes makes one picture or video.
 

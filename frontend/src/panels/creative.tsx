@@ -60,7 +60,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useApi, arr, mono, note, asLive, Card, Row, Tag, act, inpS, taS, Json } from '../panel-kit';
 import { IDENT, LABEL } from '../theme/type';
 import { BinaryCard } from './binary-artifacts';
-import { StoryboardRender } from './storyboard-render';
+import { StoryboardRender, type PlannedStoryboard } from './storyboard-render';
 
 /* The backend's export table keys (pipeline.py:26-35), in table order for the chips and
    alphabetical in the "supported:" sentence. Matching is EXACT and lowercase. */
@@ -180,6 +180,7 @@ export function CreativePanel() {
   const [captionLangs, setCaptionLangs] = useState('en');
   const [planSent, setPlanSent] = useState<any>(null);
   const [planErr, setPlanErr] = useState('');
+  const [toRender, setToRender] = useState<PlannedStoryboard | null>(null);
 
   // ── 2 · export specs (its own title + its own targets, see header note 3) ──
   const [packTitle, setPackTitle] = useState('');
@@ -260,13 +261,24 @@ export function CreativePanel() {
       scenes.push({ id: m[1].trim(), seconds: Number(m[2]), caption: (m[3] || '').trim() });
     }
     const [baseLang, ...otherLangs] = captionLangs.split(',').map((s) => s.trim()).filter(Boolean);
-    setPlanSent({ platforms: [...picked], format: format.trim() });
-    act('/api/creative/plan',
-      { goal: goal.trim(), format: format.trim(), platforms: picked, inputs,
-        ...(scenes.length ? { scenes, base_lang: baseLang || 'en', target_langs: otherLangs } : {}) },
+    const brief = { goal: goal.trim(), format: format.trim(), platforms: [...picked], inputs,
+      ...(scenes.length ? { scenes, base_lang: baseLang || 'en', target_langs: otherLangs } : {}) };
+    setPlanSent(brief);
+    act('/api/creative/plan', brief,
       (r: any) => { setPlan(r); setPlanErr(''); },
       (err: any) => { setPlan(null); setPlanErr(why(err)); });
   };
+
+  const planScenes = arr(plan?.storyboard?.assembly, 'scenes');
+  const chain = arr(plan?.provenance, 'chain');
+  /* The storyboard form below takes the scenes over, and the video will name this plan. */
+  const useScenes = () => setToRender({
+    planId: String(plan.provenance.plan_id), brief: planSent,
+    scenes: planScenes.map((scene: any, i: number) => ({
+      id: String(scene.id), seconds: Number(scene.seconds), transition: String(scene.transition || 'cut'),
+      caption: String(planSent?.scenes?.[i]?.caption ?? ''),
+    })),
+  });
 
   const planExports = arr(plan, 'exports');
   const gotTargets = planExports.map((p: any) => String(p?.target ?? ''));
@@ -540,14 +552,32 @@ export function CreativePanel() {
                 ))}
               </Note>
             )}
+            {chain.length > 0 && (
+              <details style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', padding: '3px 0', lineHeight: 1.5 }}>
+                <summary>where it comes from · <span style={IDENT}>{String(plan.provenance.plan_id)}</span></summary>
+                <div>One record for each stage, linked to the one before. When a stage changes, its fingerprint and the name of the plan change.</div>
+                {chain.map((record: any) => (
+                  <div key={String(record?.id)} style={IDENT}>
+                    {String(record?.stage)} · {String(record?.content_hash ?? '').slice(0, 12)}
+                    {record?.parent_id ? ` ← ${String(record.parent_id).split(':').pop()}` : ''}
+                  </div>
+                ))}
+              </details>
+            )}
             {plan.storyboard && <Storyboard s={plan.storyboard} />}
+            {planScenes.length > 0 && plan.provenance?.plan_id && (
+              <div style={{ padding: '5px 0' }}>
+                <button className="tool-btn" disabled={planScenes.length > 32} onClick={useScenes}>make a video of these scenes</button>
+                {planScenes.length > 32 && <Note>A video takes up to 32 scenes.</Note>}
+              </div>
+            )}
             {planExports.length > 0 && <Head>PLANNED EXPORT SPECS · <span style={IDENT}>plan.exports</span></Head>}
             {planExports.map((p: any, i: number) => <PackRow key={`px-${p?.target ?? i}`} p={p} />)}
             {showRaw && <Json v={plan} max={200} />}
           </>
         )}
 
-        <StoryboardRender />
+        <StoryboardRender planned={toRender} />
 
         {/* ── export specs and files — own title, own targets, no substitution ── */}
         <Head>EXPORT SPECS · <span style={IDENT}>POST /api/creative/export-packs</span></Head>

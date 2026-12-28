@@ -86,6 +86,29 @@ describe('StoryboardRender', () => {
     await waitFor(() => expect(posts(fn).map(([url]) => url)).toEqual([expect.stringContaining('/api/creative/render/vr-0123456789abcdef/continue')]));
   });
 
+  it('says which stages no longer match the plan, and reads the files only when asked', async () => {
+    const stage = (title, matches) => ({ stage: title, title, matches });
+    const origin = { plan_id: 'plan-0123456789abcdef', goal: 'Launch teaser', matches: true, files: null, video: null,
+      stages: [stage('Script & beats', true), stage('Assemble cut', true)] };
+    const job = { ...JOB, state: 'done', why: '', can_continue: false, provenance: origin };
+    let one = { ...job, provenance: { ...origin, video: true, files: [{ scene: 'hook', media: 'md-aaaaaaaaaaaa', matches: true }] } };
+    const fn = hub((_method, url) => (url.includes('/api/media/catalog') ? [200, MEDIA] : url.includes('/api/creative/render/vr-') ? [200, one] : [200, { renders: [job] }]));
+    render(<StoryboardRender />);
+    const shown = within(await screen.findByRole('group', { name: 'where it comes from' }));
+    expect(shown.getByText('plan-0123456789abcdef')).toBeTruthy();
+    expect(shown.getByText('each stage matches the plan')).toBeTruthy();
+    expect(fn.mock.calls.some(([url]) => String(url).includes('/api/creative/render/vr-'))).toBe(false);
+    fireEvent.click(shown.getByText('check its files'));
+    expect(await shown.findByText('the video and the files of its scenes are the ones it was made with')).toBeTruthy();
+    one = { ...job, provenance: { ...origin, matches: false, video: false, files: [{ scene: 'hook', media: 'md-aaaaaaaaaaaa', matches: false }],
+      stages: [stage('Script & beats', true), stage('Assemble cut', false)] } };
+    fireEvent.click(shown.getByText('check its files'));
+    expect(await shown.findByText('no longer matches the plan: Assemble cut')).toBeTruthy();
+    expect(shown.getByText('the file of hook (md-aaaaaaaaaaaa) is gone or another one')).toBeTruthy();
+    expect(shown.getByText('the video is gone from the media store or is another file')).toBeTruthy();
+    expect(shown.queryByText('each stage matches the plan')).toBeNull();
+  });
+
   it('looks again while a card waits, and then offers the video', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let done = false;

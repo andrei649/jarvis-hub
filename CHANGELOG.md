@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **A video made from a storyboard says which plan it came from (T-0.47).** On the Creative page a plan shows one linked record for each stage, and **make a video of these scenes** takes its scenes over. The video keeps the plan. The page names each stage that you changed since, and **check its files** says whether the video and the files of its scenes are still the same.
 - A desktop or browser plan that you approved runs to its last step. Before, the loop breaker took a longer plan (from about ten steps) for a runaway, stopped it part way and then refused every new task until you reset it.
 - A stored password that waits for a paired browser is handed over only after the browser has answered the steps before it (when an answer is lost: has named its page since), and only when the page it named last is still on the site you approved. A page that did not open or led elsewhere does not get it, nor does one that you used yourself meanwhile without saying where it is now.
 - A guest no longer reads what plays on a device when you marked it private. They read only that the device is in use.

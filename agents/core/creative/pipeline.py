@@ -22,6 +22,7 @@ API, the platform upload APIs) is owner-gated (`docs/OWNER_TASKS.md`).
 
 from __future__ import annotations
 
+from .provenance import build_chain, plan_id
 from .video_pipeline import build_video_plan
 
 # Export targets → a deterministic render spec (NOT a rendered file). Aspect/size/format
@@ -63,7 +64,8 @@ def plan_pipeline(brief) -> dict:
     it would call + ``generated: False``) and the export-pack specs for the requested
     platforms. A brief with ``scenes`` also gets its ``storyboard``: those scenes in order on
     one timeline, with their captions as one track per language (``video_pipeline.py``). The
-    scenes are the ones given; none is invented from the goal. Pure + deterministic; an
+    scenes are the ones given; none is invented from the goal. ``provenance`` has the ``plan_id``
+    and the ``chain``: one linked record for each stage (``provenance.py``). Pure + deterministic; an
     empty/garbage brief yields a minimal honest plan.
     """
     b = brief if isinstance(brief, dict) else {}
@@ -97,6 +99,8 @@ def plan_pipeline(brief) -> dict:
             "title": goal, "scenes": b["scenes"],
             "base_lang": b.get("base_lang"), "target_langs": b.get("target_langs"),
         })
+    chain = build_chain(plan)
+    plan["provenance"].update(plan_id=plan_id(chain), chain=chain)
     return plan
 
 

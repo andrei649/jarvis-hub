@@ -13,7 +13,9 @@ or the words from which ``video_generation`` makes a clip. The rules:
 * **The render is one more card**, raised when every scene has its file. It names each file. What runs
   is what it names: the job's record and the files' digests are compared again before ffmpeg starts.
 * **The video carries where it came from.** Its catalog row names the approved task and the digest of
-  each file it is made of, so ``export_render`` takes it as an approved cut. Nothing is published.
+  each file it is made of, so ``export_render`` takes it as an approved cut. It also keeps the plan it
+  came from: one linked record for each stage (``provenance``). A storyboard that was changed after its
+  plan is rendered as it was sent, and says which stages no longer match. Nothing is published.
 
 The render card has the kind ``media.video``, whose other cards no provider answers
 (``media_gen.refuse_without_a_maker``).
@@ -44,7 +46,9 @@ from ..security.store_seal import open_text, seal_text, unopened
 from ..vault import _file_lock
 from . import video_providers as vp
 from .export_render import ExportRefused, _check_open, _megabytes, _tools
-from .provenance import fingerprint
+from .pipeline import plan_pipeline
+from .provenance import compare, fingerprint, plan_id
+from .provenance import one_line as _clean
 from .video_pipeline import TRANSITIONS, build_video_plan
 from .video_renderer import (
     MAX_RENDER_SCENES,
@@ -66,6 +70,8 @@ SIZES = {"16:9": (1280, 720), "9:16": (720, 1280), "1:1": (720, 720)}
 FPS = 24
 #: The media store keeps files of :data:`MAX_UPLOAD`; a longer video would have to look worse than this.
 MAX_SECONDS = 180.0
+#: The brief of the plan a storyboard came from is kept in the record of its render.
+MAX_BRIEF_CHARS = 64 * 1024
 JOB_ID = re.compile(r"vr-[a-f0-9]{16}")
 _RECENT = 20
 _SUFFIXES = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp",
@@ -95,11 +101,6 @@ _CLIP_REASONS = {
 }
 
 
-def _clean(text: object, limit: int) -> str:
-    """One line a person can read whole: a character that hides or reorders text becomes a space."""
-    return " ".join("".join(ch if ch.isprintable() else " " for ch in str(text or "")).split())[:limit]
-
-
 def _refuse_render(exc: VideoRenderError) -> ExportRefused:
     if exc.code in _SAID:
         return ExportRefused(exc.code, f"{exc}.")
@@ -127,6 +128,22 @@ def _plan(job: dict) -> dict:
     })
 
 
+def _planned(job: dict) -> dict:
+    """The plan as the storyboard is now: the brief of its plan with the scenes of the job."""
+    return plan_pipeline({**job["brief"], "base_lang": job["base_lang"], "target_langs": job["target_langs"], "scenes": job["scenes"]})
+
+
+def _origin(job: dict, kept: dict | None) -> dict | None:
+    """The plan a storyboard came from, and which of its stages still match. None for a storyboard
+    from before plans were kept."""
+    if not isinstance(kept, dict) or not isinstance(job.get("brief"), dict):
+        return None
+    chain = kept.get("chain") or []
+    stages = compare(chain, _planned(job))
+    return {"plan_id": kept.get("id"), "goal": kept.get("goal"), "stages": stages, "files": None, "video": None,
+            "matches": kept.get("id") == plan_id(chain) and all(stage["matches"] for stage in stages)}
+
+
 def _named(index: int, scene: dict) -> str:
     return f"scene {index + 1}" + (f" ({scene['id']})" if scene["id"] != f"scene {index + 1}" else "")
 
@@ -140,7 +157,7 @@ def _identity(job: dict) -> str:
     """What the render card binds: the files and how they are joined."""
     return fingerprint([VERSION, job["title"], job["aspect"], [
         [scene["id"], scene["seconds"], scene["transition"], scene["caption"], (scene["source"] or {}).get("id"),
-         (scene["source"] or {}).get("sha256")] for scene in job["scenes"]]])
+         (scene["source"] or {}).get("sha256")] for scene in job["scenes"]], *([job["plan"]] if job.get("plan") else [])])
 
 
 def _card(job: dict) -> tuple[str, dict]:
@@ -284,12 +301,37 @@ class RenderJobs:
             "render_task_id": (job["render"] or {}).get("task_id"), "video": video, "generated": state == "done",
             "captions": [{"lang": track["lang"], "needs_translation": track["needs_translation"], "srt": format_srt(track)}
                          for track in plan["localization"]["tracks"] if track["cues"]],
+            "provenance": _origin(job, job.get("plan")),
             "published": False, "release_held": True,
         }
 
     def one(self, job_id: str) -> dict:
+        """One render. A finished one is held against its files as they are now, which reads each of them."""
         self._readable()
-        return self.view(self._load(job_id))
+        job = self._load(job_id)
+        found = self.view(job)
+        if found["video"] and found["provenance"]:
+            found["provenance"] = self._checked(job, found["video"])
+        return found
+
+    def _checked(self, job: dict, video: dict) -> dict:
+        """What the media store keeps with the video, held against the storyboard, its files and the video itself."""
+        records, _ = catalog_snapshot(self.root)
+        meta = (records.get(video["artifact_id"]) or {}).get("meta") or {}
+        # Without its row the video is gone from the store, and the job still knows the plan.
+        found = _origin(job, meta.get("plan") if meta else job["plan"]) or {**_origin(job, job["plan"]), "matches": False}
+
+        def same(item_id: str, digest: str) -> bool:
+            try:
+                return self._read(item_id, 0, {"id": ""}, records)[0]["sha256"] == digest
+            except ExportRefused:
+                return False
+
+        found["video"] = same(video["artifact_id"], video["sha256"])
+        found["files"] = [{"scene": scene["id"], "media": item.split(" ")[0], "matches": same(*item.split(" "))}
+                          for scene, item in zip(job["scenes"], video["inputs"], strict=False)]
+        found["matches"] = found["matches"] and found["video"] and all(item["matches"] for item in found["files"])
+        return found
 
     def recent(self) -> list[dict]:
         self._readable()
@@ -331,7 +373,7 @@ class RenderJobs:
                "target_langs": [_clean(lang, 12) for lang in request.get("target_langs") or []],
                "scenes": [], "render": None, "problem": None}
         for index, asked in enumerate(given):
-            name = _clean(asked.get("id"), 60) or f"scene {index + 1}"
+            name = _clean(asked.get("id"), 80) or f"scene {index + 1}"
             transition = _clean(asked.get("transition"), 40).lower() or "cut"
             source, prompt = str(asked.get("source") or "").strip(), str(asked.get("prompt") or "").strip()
             seconds = float(asked.get("seconds") or 0)
@@ -362,7 +404,16 @@ class RenderJobs:
         if plan["runtime_seconds"] > MAX_SECONDS:
             raise ExportRefused("too_long", f"The scenes last {plan['runtime_seconds']:g} s, and a video here can last {MAX_SECONDS:g} s: the "
                                             f"media store keeps files of up to {_megabytes(MAX_UPLOAD)}.")
-        job["asked"] = fingerprint([job[key] for key in ("title", "aspect", "base_lang", "target_langs", "scenes")])
+        brief = request.get("brief")
+        given_brief = brief or {"goal": job["title"]}
+        job["brief"] = {key: given_brief.get(key) for key in ("goal", "format", "platforms", "inputs")}
+        if len(json.dumps(job["brief"], ensure_ascii=False)) > MAX_BRIEF_CHARS:
+            raise ExportRefused("plan_too_large", f"The plan has more than {MAX_BRIEF_CHARS // 1024} KB of text, too much to keep with a video. "
+                                                  "Shorten its source inputs, or ask for the video without the plan.")
+        planned = plan_pipeline(brief) if brief else _planned(job)
+        job["plan"] = {"id": planned["provenance"]["plan_id"], "goal": planned["goal"], "chain": planned["provenance"]["chain"]}
+        job["asked"] = fingerprint([*(job[key] for key in ("title", "aspect", "base_lang", "target_langs", "scenes")),
+                                    *([job["plan"]["id"]] if brief else [])])
         return job
 
     def _read(self, item_id: str, index: int, scene: dict, records: dict) -> tuple[dict, bytes]:
@@ -614,7 +665,8 @@ class RenderJobs:
             return None
         meta, _data = read_catalog_blob(record_id, self.root, records=records)
         return {"artifact_id": record_id, "sha256": meta["sha256"], "bytes": meta["size"], **{
-            key: records[record_id]["meta"].get(key) for key in ("seconds", "width", "height", "sound", "inputs")}}
+            key: records[record_id]["meta"].get(key) for key in ("seconds", "width", "height", "sound", "inputs")},
+            "plan_id": (records[record_id]["meta"].get("plan") or {}).get("id")}
 
     def _render(self, task, stopped) -> dict:
         job = self._approved(task)
@@ -656,12 +708,14 @@ class RenderJobs:
             MediaCatalog(self.root / "media" / "catalog.json").add(
                 kind="video", prompt=job["title"], path=str(path), now=time.time(), backend=BACKEND, cloud=False, record_id=record_id,
                 sha256=digest, meta={"task_id": task.id, "sha256": digest, "render": job["id"], "generator": VERSION,
-                                     "plan_sha256": task.payload["plan_sha256"], "inputs": inputs, **measured})
+                                     "plan_sha256": task.payload["plan_sha256"], "inputs": inputs, **measured,
+                                     **({"plan": job["plan"]} if job.get("plan") else {})})
         except (OSError, ValueError) as exc:
             path.unlink(missing_ok=True)
             logger.warning("storyboard: the video was not kept: %s", exc)
             raise ExportRefused("store_unavailable", "The video was made, but the media store did not take it.", 503) from None
-        return {"artifact_id": record_id, "sha256": digest, "bytes": len(data), "inputs": inputs, **measured}
+        return {"artifact_id": record_id, "sha256": digest, "bytes": len(data), "inputs": inputs, **measured,
+                "plan_id": (job.get("plan") or {}).get("id")}
 
     async def run(self, task) -> dict:
         """The accepted card: render once, off the loop. The emergency stop and the worker end it."""

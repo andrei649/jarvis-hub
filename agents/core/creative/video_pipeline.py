@@ -101,7 +101,7 @@ def plan_assembly(scenes, *, default_transition: str = "cut") -> dict:
     t = 0.0
     for i, sc in enumerate(items):
         sc = sc if isinstance(sc, dict) else {}
-        seconds = _num(sc.get("seconds"), 0.0)
+        seconds = round(_num(sc.get("seconds"), 0.0), 3)
         req = _s(sc.get("transition"), 40) or (dt if i > 0 else "cut")
         if req not in TRANSITIONS:
             unknown.append(req)
@@ -113,7 +113,7 @@ def plan_assembly(scenes, *, default_transition: str = "cut") -> dict:
         end = start + seconds
         timeline.append({
             "index": i,
-            "id": _s(sc.get("id"), 80) or f"scene{i}",
+            "id": _s(sc.get("id"), 80) or f"scene {i + 1}",
             "source": _s(sc.get("source"), 300),
             "seconds": seconds,
             "transition": trans,

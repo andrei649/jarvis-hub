@@ -126,6 +126,42 @@ describe('CreativePanel — the planner never claims to have generated anything'
     expect(screen.getByText(/captions · ro · needs translation/)).toBeTruthy();
   });
 
+  it('shows the linked records of a plan and sends its scenes and its brief with the storyboard', async () => {
+    const chain = STAGES.map((stage, i) => ({ id: `teaser:${stage.id}`, stage: stage.id, content_hash: String(i).repeat(64),
+      parent_id: i ? `teaser:${STAGES[i - 1].id}` : null, generator: stage.generator, generated: false }));
+    const fn = routes({
+      '/api/market/watchlist/saved': SAVED([]),
+      '/api/creative/plan': { body: {
+        goal: 'Launch teaser', format: 'short-video', slug: 'teaser', stages: STAGES, exports: [README_PACK],
+        provenance: { source_inputs: [], generated: false, note: 'plan only', plan_id: 'plan-0123456789abcdef', chain },
+        storyboard: { runtime_seconds: 7, generated: false, localization: { tracks: [] }, assembly: { unknown_transitions: [],
+          scenes: [{ id: 'hook', seconds: 3, start: 0, end: 3, transition: 'cut' }, { id: 'reveal', seconds: 4, start: 3, end: 7, transition: 'cut' }] } },
+      } },
+      '/api/creative/render': { body: { renders: [] } },
+    });
+    render(<CreativePanel />);
+    fireEvent.change(screen.getByPlaceholderText('goal (what this campaign is for)'), { target: { value: 'Launch teaser' } });
+    fireEvent.change(screen.getByPlaceholderText(/^storyboard scenes/), { target: { value: 'hook | 3\nreveal | 4 | Meet Nerva' } });
+    fireEvent.click(screen.getByText('plan'));
+    fireEvent.click(await screen.findByText('make a video of these scenes'));
+    expect(screen.getByText('image_prompts · 111111111111 ← script')).toBeTruthy();
+    expect(screen.getByLabelText('video title').value).toBe('Launch teaser');
+    expect(screen.getByLabelText('scene 2 caption').value).toBe('Meet Nerva');
+    fireEvent.change(screen.getByLabelText('scene 1 picture or clip'), { target: { value: 'md-aaaaaaaaaaaa' } });
+    fireEvent.change(screen.getByLabelText('scene 2 picture or clip'), { target: { value: 'md-bbbbbbbbbbbb' } });
+    fireEvent.click(screen.getByText('ask for the video'));
+    const sent = () => fn.mock.calls.filter(([url, init]) => String(url).includes('/api/creative/render') && init?.method === 'POST').map(([, init]) => JSON.parse(init.body));
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    expect(sent()[0]).toMatchObject({ title: 'Launch teaser', base_lang: 'en', target_langs: [], brief: bodyOf(fn, '/api/creative/plan'),
+      scenes: [{ id: 'hook', seconds: 3, source: 'md-aaaaaaaaaaaa' }, { id: 'reveal', seconds: 4, caption: 'Meet Nerva', source: 'md-bbbbbbbbbbbb' }] });
+    // Without the plan the scenes stay, and the video names no plan of somebody else.
+    fireEvent.click(screen.getByText('leave the plan out'));
+    fireEvent.click(await screen.findByText('ask for the video'));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[1].brief).toBeUndefined();
+    expect(sent()[1].scenes).toEqual(sent()[0].scenes);
+  });
+
   it('renders a 422 from /api/creative/plan as a refusal with the pydantic msg intact', async () => {
     routes({
       '/api/market/watchlist/saved': SAVED([]),
