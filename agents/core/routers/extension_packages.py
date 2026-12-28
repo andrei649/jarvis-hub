@@ -50,10 +50,11 @@ async def extension_packages():
     """The installed extensions, with what was left over from ones that are gone."""
     from agents.core.extensions import lifecycle
 
-    acquisition = getattr(get_orch(), "acquisition", None)
+    orch = get_orch()
+    acquisition = getattr(orch, "acquisition", None)
     try:
         lifecycle.opened(acquisition)       # composed here, on the loop, never by two threads at once
-        return nocache_json(await asyncio.to_thread(lifecycle.listing, acquisition))
+        return nocache_json(await asyncio.to_thread(lifecycle.listing, acquisition, orch))
     except lifecycle.LifecycleRefused as exc:
         return _refused(exc)
 
@@ -63,10 +64,11 @@ async def extension_package(extension_id: str = Path(pattern=NAME_PATTERN)):
     """One installed extension: declared against granted, its signature, source and versions."""
     from agents.core.extensions import lifecycle
 
-    acquisition = getattr(get_orch(), "acquisition", None)
+    orch = get_orch()
+    acquisition = getattr(orch, "acquisition", None)
     try:
         lifecycle.opened(acquisition)
-        return nocache_json(await asyncio.to_thread(lifecycle.show, acquisition, extension_id))
+        return nocache_json(await asyncio.to_thread(lifecycle.show, acquisition, extension_id, orch))
     except lifecycle.LifecycleRefused as exc:
         return _refused(exc)
 

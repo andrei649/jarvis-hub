@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .git_read import COMMIT, Ask, GitRefused
+from .git_read import COMMIT, Ask, GitRefused, Snapshot
 from .git_source import Address, open_repository, three_files, valid_path, valid_ref
 from .manifest import _NAME, _VERSION, MAX_MANIFEST_BYTES, ManifestError, parse_manifest
 from .store_lock import StoreLockError, locked_store
@@ -58,19 +58,7 @@ async def read_index(address: Address, ask: Ask) -> dict:
     A folder that does not hold up is a row with its reason, and is never offered."""
     address, repository = await open_repository(address, ask)
     snapshot = await repository.at(await repository.resolve(address.ref))
-    if snapshot.folder(address.path) is None:
-        raise GitRefused("folder_not_found", f"that commit has no folder {address.path}")
-    folders = await asyncio.to_thread(snapshot.folders_with, DESCRIPTOR_FILE, address.path, MAX_ENTRIES)
-    truncated, folders = len(folders) > MAX_ENTRIES, folders[:MAX_ENTRIES]
-    where, entries = {}, []
-    for folder in folders:
-        if not valid_path(folder):
-            entries.append({"path": "", "refused": "unsafe_path"})
-            continue
-        try:
-            where[folder] = three_files(snapshot, folder)[DESCRIPTOR_FILE]
-        except GitRefused as exc:
-            entries.append({"path": folder, "refused": exc.reason})
+    where, entries, truncated = await asyncio.to_thread(_folders, snapshot, address.path)
     held = await snapshot.files(list(where.values()), MAX_MANIFEST_BYTES, leave_out=True) if where else {}
     seen: set[str] = set()
     for folder, oid in where.items():
@@ -84,6 +72,23 @@ async def read_index(address: Address, ask: Ask) -> dict:
     entries.sort(key=lambda entry: (entry.get("id") is None, entry.get("id") or entry["path"]))
     return {"url": address.url, "path": address.path, "ref": address.ref, "commit": snapshot.commit,
             "entries": entries, "truncated": truncated, "read_at": time.time()}
+
+
+def _folders(snapshot: Snapshot, under: str) -> tuple[dict[str, str], list[dict], bool]:
+    """folder -> object id of its descriptor, the folders that do not hold up, and whether there are more."""
+    if snapshot.folder(under) is None:
+        raise GitRefused("folder_not_found", f"that commit has no folder {under}")
+    folders = snapshot.folders_with(DESCRIPTOR_FILE, under, MAX_ENTRIES)
+    where, entries = {}, []
+    for folder in folders[:MAX_ENTRIES]:
+        if not valid_path(folder):
+            entries.append({"path": "", "refused": "unsafe_path"})
+            continue
+        try:
+            where[folder] = three_files(snapshot, folder)[DESCRIPTOR_FILE]
+        except GitRefused as exc:
+            entries.append({"path": folder, "refused": exc.reason})
+    return where, entries, len(folders) > MAX_ENTRIES
 
 
 def _entry(folder: str, raw: bytes | None) -> dict:
@@ -228,7 +233,8 @@ def request_add(orch: Any, name: str, row: dict) -> dict:
     if not _row_ok(row):
         raise SourceRefused("source_unreadable", "what that repository holds cannot be listed")
     with _locked():
-        rows = _read()
+        # A source whose card was declined holds no place: nothing shows it, so nobody could remove it.
+        rows = {key: row for key, row in _read().items() if key == name or row["active"] or _waits(orch, row)}
         held = rows.setdefault(name, {"active": None, "pending": None})
         active = held["active"]
         if active is not None and (active["url"], active["path"]) != (row["url"], row["path"]):

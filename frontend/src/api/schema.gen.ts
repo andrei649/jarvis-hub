@@ -7396,6 +7396,158 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/plugins/extension-packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Extension Packages
+         * @description The installed extensions, with what was left over from ones that are gone.
+         */
+        get: operations["extension_packages_api_plugins_extension_packages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/extension-packages/{extension_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Extension Package
+         * @description One installed extension: declared against granted, its signature, source and versions.
+         */
+        get: operations["extension_package_api_plugins_extension_packages__extension_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Extension Package Remove
+         * @description Remove an extension: agreement, tools, restart hint, waiting card and every version of its package.
+         */
+        delete: operations["extension_package_remove_api_plugins_extension_packages__extension_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/extension-packages/git/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Extension Git Preview
+         * @description Read an extension at a Git address and show it. Installs nothing and keeps nothing. It is a
+         *     POST because it leaves the machine, which a page from another site must not make it do.
+         */
+        post: operations["extension_git_preview_api_plugins_extension_packages_git_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/extension-packages/git/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Extension Git Install
+         * @description Queue the install card of exactly what a preview showed: the same commit, read again, with the
+         *     same digests. The rest is the author's path: static checks, sandbox, card, signing.
+         */
+        post: operations["extension_git_install_api_plugins_extension_packages_git_install_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/extension-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Extension Sources
+         * @description The owner's sources and what the approved ones offer for *q*. Reads only what is kept here.
+         */
+        get: operations["extension_sources_api_plugins_extension_sources_get"];
+        put?: never;
+        /**
+         * Extension Source Add
+         * @description Read which extensions a repository holds and queue the card that lists them. Nothing is offered
+         *     before a person accepts it.
+         */
+        post: operations["extension_source_add_api_plugins_extension_sources_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/extension-sources/{name}/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Extension Source Refresh
+         * @description Ask the repository of a source for a newer commit. A newer one is a card; the approved one stays
+         *     until it is accepted.
+         */
+        post: operations["extension_source_refresh_api_plugins_extension_sources__name__refresh_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/plugins/extension-sources/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Extension Source Remove
+         * @description Take a source off the list, its waiting card with it. Installed extensions stay.
+         */
+        delete: operations["extension_source_remove_api_plugins_extension_sources__name__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ui-plugins": {
         parameters: {
             query?: never;
@@ -27604,6 +27756,8 @@ export interface components {
             manifest: {
                 [key: string]: unknown;
             };
+            /** Package Hash */
+            package_hash?: string | null;
         };
         /**
          * ExtensionConsentBody
@@ -27651,6 +27805,8 @@ export interface components {
             provenance?: {
                 [key: string]: unknown;
             } | null;
+            /** Updates */
+            updates?: string | null;
         };
         /** FactBody */
         FactBody: {
@@ -27877,6 +28033,51 @@ export interface components {
         GenerateStepBody: {
             /** Description */
             description: string;
+        };
+        /** GitAddressBody */
+        GitAddressBody: {
+            /** Url */
+            url: string;
+            /**
+             * Ref
+             * @default
+             */
+            ref: string;
+            /**
+             * Path
+             * @default
+             */
+            path: string;
+            /**
+             * Source
+             * @default
+             */
+            source: string;
+        };
+        /** GitInstallBody */
+        GitInstallBody: {
+            /** Url */
+            url: string;
+            /** Commit */
+            commit: string;
+            /**
+             * Path
+             * @default
+             */
+            path: string;
+            /**
+             * Ref
+             * @default
+             */
+            ref: string;
+            /**
+             * Source
+             * @default
+             */
+            source: string;
+            pins: components["schemas"]["Pins"];
+            /** Updates */
+            updates?: string | null;
         };
         /**
          * GoalProposalBody
@@ -29488,6 +29689,20 @@ export interface components {
         PetSelectBody: {
             /** Pet Id */
             pet_id: string;
+        };
+        /**
+         * Pins
+         * @description The sha256 of everything that was shown.
+         */
+        Pins: {
+            /** Declared Digest */
+            declared_digest: string;
+            /** Descriptor Sha256 */
+            descriptor_sha256: string;
+            /** Source Sha256 */
+            source_sha256: string;
+            /** Test Sha256 */
+            test_sha256: string;
         };
         /** PlaceBody */
         PlaceBody: {
@@ -31121,6 +31336,26 @@ export interface components {
              * @default
              */
             message: string;
+        };
+        /** SourceBody */
+        SourceBody: {
+            /** Url */
+            url: string;
+            /**
+             * Ref
+             * @default
+             */
+            ref: string;
+            /**
+             * Path
+             * @default
+             */
+            path: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
         };
         /** SourceRange */
         SourceRange: {
@@ -44760,6 +44995,284 @@ export interface operations {
             header?: never;
             path: {
                 publication: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extension_packages_api_plugins_extension_packages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    extension_package_api_plugins_extension_packages__extension_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                extension_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extension_package_remove_api_plugins_extension_packages__extension_id__delete: {
+        parameters: {
+            query?: {
+                package_hash?: string | null;
+            };
+            header?: never;
+            path: {
+                extension_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extension_git_preview_api_plugins_extension_packages_git_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitAddressBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extension_git_install_api_plugins_extension_packages_git_install_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GitInstallBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extension_sources_api_plugins_extension_sources_get: {
+        parameters: {
+            query?: {
+                q?: string;
+                source?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extension_source_add_api_plugins_extension_sources_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extension_source_refresh_api_plugins_extension_sources__name__refresh_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extension_source_remove_api_plugins_extension_sources__name__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
             };
             cookie?: never;
         };

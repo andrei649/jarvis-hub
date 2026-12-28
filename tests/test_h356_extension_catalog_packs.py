@@ -240,6 +240,63 @@ def test_folders_that_do_not_hold_up_are_named_and_never_offered(rig):
     assert empty and rig.nerva("source", "add", rig.server.url("acme/none")).code == 1
 
 
+def test_declined_sources_hold_no_place(rig, monkeypatch):
+    monkeypatch.setattr(catalog, "MAX_SOURCES", 2)
+    rig.server.commit("acme/sea", files())
+    for number in range(4):
+        asked = rig.nerva("source", "add", rig.url, "--name", f"s{number}")
+        assert asked.code == 0, asked.all
+        rig.closed.add(number + 1)
+    rig.closed -= {4}                                                          # that one waits, so it counts
+    assert rig.nerva("source", "add", rig.url, "--name", "s5").code == 0
+    full = rig.nerva("source", "add", rig.url, "--name", "s6")
+    assert full.code == 1 and "at most 2 sources" in full.err and rig.nerva("source", "list").out.count("waits") == 2
+
+
+def test_a_folder_with_very_many_files_is_read_once_and_does_not_hold_the_hub(monkeypatch):
+    """The server decides how large a folder is: 40 extensions beside 20,000 files."""
+    import asyncio
+    import threading
+
+    from agents.core.extensions import git_read
+    from agents.core.extensions.git_source import Address
+
+    objects, read = {}, []
+
+    def put(kind, body):
+        oid = git_read._name(kind, body)
+        objects[oid] = (kind, body)
+        return oid
+
+    def tree(rows):
+        return put("tree", b"".join(f"{mode} {name}".encode() + b"\0" + bytes.fromhex(oid) for name, mode, oid in rows))
+
+    raw = put("blob", json.dumps(DESCRIPTOR).encode())
+    inner = tree((name, "100644", raw) for name in ("extension.json", "main.py", "test_extension.py"))
+    top = tree([(f"e{n}", "40000", inner) for n in range(40)] + [(f"f{n}", "100644", raw) for n in range(20_000)])
+    real = git_read.Snapshot._entries
+
+    def counted(self, oid):
+        read.append((oid, threading.current_thread() is threading.main_thread()))
+        return real(self, oid)
+
+    class Repository:
+        async def resolve(self, _ref):
+            return "a" * 40
+
+        async def at(self, commit):
+            return git_read.Snapshot(self, commit, top, objects)
+
+    async def opened(address, _ask):
+        return address, Repository()
+
+    monkeypatch.setattr(git_read.Snapshot, "_entries", counted)
+    monkeypatch.setattr(catalog, "open_repository", opened)
+    row = asyncio.run(catalog.read_index(Address("https://git.example.com/a/b"), None))
+    assert len(row["entries"]) == 40 and sum(oid == top for oid, _here in read) <= 2
+    assert not any(here for _oid, here in read)
+
+
 def test_a_damaged_list_of_sources_is_said_and_never_written_over(rig):
     _listed(rig)
     path = catalog._path()

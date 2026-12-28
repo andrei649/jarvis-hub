@@ -672,10 +672,13 @@ def forget_descriptors(broker) -> None:
         logger.warning("the descriptors of a removed extension wait for the next install", exc_info=True)
 
 
-def waiting_cards() -> dict[str, int]:
-    """extension id -> its waiting install card."""
+def waiting_cards(orch: Any = None) -> dict[str, int]:
+    """extension id -> its waiting install card. With *orch*, only one that the queue still holds for
+    a decision: a declined card stays in the list of requests for a while."""
+    asked = _waiting_task_ids(orch) if orch is not None else None
     return {row["payload"]["extension"]: row["task_id"] for row in _read_requests(_requests_path()).values()
             if row.get("status") == "pending" and isinstance(row.get("task_id"), int)
+            and (asked is None or row["task_id"] in asked)
             and isinstance((row.get("payload") or {}).get("extension"), str)}
 
 

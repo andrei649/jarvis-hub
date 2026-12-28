@@ -866,13 +866,15 @@ class PromotionBroker:
 
     async def remove(self, name: str) -> list:
         """Take every version of a package away for good (H028). A rollback brings the earlier one
-        back and a revoke keeps the files; after this there is nothing of it to run. Calling it
-        again finishes what a crash left."""
+        back and a revoke keeps the files; after this there is nothing of it to run. The package
+        goes last: while its record is there, calling this again finishes what a crash or a store
+        that refused has left."""
         current = self.packages.get(name)
         await self._unregister(name)
-        gone = self.packages.remove_all(name)
         self.marketplace.remove_acquired_package(name)
-        for record in gone:
+        for record in self.packages.list_records(include_retained=True):
+            if record.name != name:
+                continue
             request = self.requests.get(record.manifest["request_id"])
             if request is not None and request.status == RequestStatus.INSTALLED:
                 self.requests.transition(request.request_id, RequestStatus.REVOKED, actor="owner")
@@ -882,6 +884,7 @@ class PromotionBroker:
                     self.quarantine.transition(kept.package.artifact_id, "revoked")
             except QuarantineError:
                 logger.warning("the quarantined copy of a removed package could not be marked", exc_info=True)
+        gone = self.packages.remove_all(name)
         if current is not None:
             self._emit_package("rollback.completed", current, status="uninstalled")
         return gone

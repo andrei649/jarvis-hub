@@ -185,6 +185,7 @@ class Snapshot:
         self.commit = commit
         self._root = tree
         self._objects = objects
+        self._known: dict[str, str] = {}        # folders found below; a big folder above is not read again for each
 
     def _entries(self, oid: str) -> dict[str, tuple[str, str]]:
         """name -> (mode, id) of one folder. A name that is no text is left out: nothing of ours has one."""
@@ -202,6 +203,8 @@ class Snapshot:
         return found
 
     def _folder_id(self, path: str) -> str | None:
+        if path in self._known:
+            return self._known[path]
         oid = self._root
         for part in path.split("/") if path else []:
             mode, oid = self._entries(oid).get(part, ("", ""))
@@ -226,6 +229,7 @@ class Snapshot:
                 raise _too_large()
             if name in entries:
                 found.append(path)
+                self._known[path] = oid
             waiting.extend((f"{path}/{child}" if path else child, below, depth + 1)
                            for child, (mode, below) in sorted(entries.items())
                            if mode in _FOLDER and depth < 6 and "/" not in child)

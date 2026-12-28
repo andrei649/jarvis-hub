@@ -71,10 +71,10 @@ def _is_extension(record: Any) -> bool:
     return record.manifest.get("model_route") == OWNER_SUBMITTED
 
 
-def leftovers(acquisition: Any, broker: Any) -> list[dict]:
+def leftovers(acquisition: Any, broker: Any, orch: Any = None) -> list[dict]:
     """An agreement or a restart hint whose package is not there. One whose install card waits is
     no leftover: agreeing first is allowed."""
-    held = {record.name for record in broker.packages.list_records(include_retained=True)} | set(waiting_cards())
+    held = {record.name for record in broker.packages.list_records(include_retained=True)} | set(waiting_cards(orch))
     agreed, hinted = set(_consent(acquisition).granted_ids()), _hints(acquisition)
     return [{"id": name, "consent": name in agreed, "restart": name in hinted}
             for name in sorted((agreed | hinted) - held)]
@@ -92,7 +92,7 @@ def _live(acquisition: Any, record: Any) -> tuple[list[str], list[str], bool]:
     return list(row.surface.qualified_tools), commands, True
 
 
-def _row(acquisition: Any, broker: Any, record: Any) -> dict:
+def _row(acquisition: Any, broker: Any, record: Any, orch: Any) -> dict:
     kept = descriptors.read(record.manifest)
     decision = _consent(acquisition).check(kept.manifest).as_dict() if kept else None
     return {
@@ -100,17 +100,17 @@ def _row(acquisition: Any, broker: Any, record: Any) -> dict:
         "extension": _is_extension(record),
         "signed": broker.packages.verify(record.name), "active": _live(acquisition, record)[2],
         "consent": decision, "provenance": kept.provenance if kept else None,
-        "waiting_card": waiting_cards().get(record.name),
+        "waiting_card": waiting_cards(orch).get(record.name),
     }
 
 
-def listing(acquisition: Any) -> dict:
+def listing(acquisition: Any, orch: Any = None) -> dict:
     """The installed extensions, and what was left over from ones that are gone. A capability that
     Nerva generated shares the store and is not one of them."""
     broker = opened(acquisition)
-    return {"packages": [_row(acquisition, broker, record) for record in broker.packages.list_records()
+    return {"packages": [_row(acquisition, broker, record, orch) for record in broker.packages.list_records()
                          if _is_extension(record)],
-            "leftovers": leftovers(acquisition, broker)}
+            "leftovers": leftovers(acquisition, broker, orch)}
 
 
 def _found(broker: Any, ident: str) -> Any:
@@ -129,7 +129,7 @@ def needed_by(broker: Any, ident: str) -> list[str]:
                   if kept and ident in dict(kept.manifest.extension_requires))
 
 
-def show(acquisition: Any, ident: str) -> dict:
+def show(acquisition: Any, ident: str, orch: Any = None) -> dict:
     """Everything the owner may want to know before he agrees to an installed extension or takes it
     away. ``declared`` is None when the descriptor is not kept."""
     from .capabilities import consent_screen
@@ -138,12 +138,12 @@ def show(acquisition: Any, ident: str) -> dict:
     broker = opened(acquisition)
     record = _found(broker, ident)
     if record is None:
-        left = next((row for row in leftovers(acquisition, broker) if row["id"] == ident), None)
+        left = next((row for row in leftovers(acquisition, broker, orch) if row["id"] == ident), None)
         raise LifecycleRefused("not_installed", f"{ident} is not installed" + (
             f"; an agreement or a restart hint of it is left over, which `nerva extensions remove {ident}` clears"
             if left else ""))
     kept = descriptors.read(record.manifest)
-    row = _row(acquisition, broker, record)
+    row = _row(acquisition, broker, record, orch)
     tools, commands, _active = _live(acquisition, record)
     files = {item["path"]: item["sha256"] for item in record.manifest["files"]}
     declared = None
@@ -175,7 +175,7 @@ async def remove(acquisition: Any, ident: str, *, orch: Any, withdraw: Callable[
     broker = opened(acquisition)
     record = _found(broker, ident)
     held = [item for item in broker.packages.list_records(include_retained=True) if item.name == ident]
-    left = next((row for row in leftovers(acquisition, broker) if row["id"] == ident), None)
+    left = next((row for row in leftovers(acquisition, broker, orch) if row["id"] == ident), None)
     if not held and left is None and ident not in waiting_cards():
         raise LifecycleRefused("not_installed", f"{ident} is not installed and nothing of it is left")
     if package_hash is not None and (record.package_hash if record else "") != package_hash:

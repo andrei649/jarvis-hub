@@ -165,6 +165,36 @@ def test_remove_during_an_in_flight_call_and_after_a_crash_leaves_nothing_callab
     assert rig.nerva("show", "boats").code == 1 and not rig.rpc.allows("boats.summarize")
 
 
+def test_a_removal_that_a_store_interrupts_is_finished_by_the_same_command(tmp_path, rig, monkeypatch):
+    _installed(rig, author(tmp_path))
+    artifact = rig.packages.get("boats").manifest["artifact_id"]
+    real, broken = rig.market.remove_acquired_package, [True]
+
+    def once(name):
+        if broken and broken.pop():
+            raise OSError("locked")
+        return real(name)
+
+    monkeypatch.setattr(rig.market, "remove_acquired_package", once)
+    told = rig.nerva("remove", "boats", "--yes")
+    assert told.code == 1 and "Ask again" in told.err and not rig.rpc.allows("boats.summarize")
+    assert rig.nerva("remove", "boats", "--yes").code == 0 and rig.package_files() == []
+    assert real("boats") is False                                              # its row in the list is gone as well
+    assert rig.broker.quarantine.get_record(artifact).status == "revoked"
+
+
+def test_a_declined_card_is_not_said_to_wait_and_a_preview_of_a_folder_asks_for_nothing(tmp_path, rig):
+    _installed(rig, author(tmp_path))
+    newer = author(tmp_path, "newer", descriptor=V2, source=COMMANDS_SOURCE)
+    for option in (("--preview",), ("--ref", "main")):
+        told = rig.nerva("update", "boats", newer, *option)
+        assert told.code == 1 and "Git address" in told.err and len(rig.tasks) == 1, option
+    assert rig.nerva("update", "boats", newer).code == 0
+    assert "#2 waits" in rig.nerva("show", "boats").out and "#2 waits" in rig.nerva("show").out
+    rig.closed.add(2)                                                          # the owner said no
+    assert "waits" not in rig.nerva("show", "boats").out + rig.nerva("show").out
+
+
 def test_what_a_removed_package_left_behind_is_shown_and_can_be_cleared(tmp_path, rig):
     """An agreement or a restart hint without its package: ``nerva extensions show`` names it, and
     ``remove`` clears it. A package from before Nerva kept descriptors can still be removed."""

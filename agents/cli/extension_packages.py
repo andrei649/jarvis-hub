@@ -339,6 +339,9 @@ def _update(ns: argparse.Namespace, ctx) -> int:
     if ns.directory and ns.installed:
         ctx.err.write("name the folder with the newer version, or pass --installed (not both)\n")
         return 1
+    if ns.preview or ns.ref:
+        ctx.err.write("--preview and --ref are for an extension from a Git address; nothing was asked for\n")
+        return 1
     try:
         authored = read_installed(ns.extension) if ns.installed else read_directory(Path(ns.directory))
     except SubmissionError as exc:
