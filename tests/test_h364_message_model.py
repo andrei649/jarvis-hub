@@ -349,6 +349,20 @@ async def test_an_agent_that_works_only_here_never_answers_through_ollamas_cloud
 
 
 @on_the_hub
+@pytest.mark.parametrize("allowed", [False, True], ids=["off", "on"])
+async def test_nor_does_an_agent_that_the_registry_keeps_here(door, hub, away, monkeypatch, allowed):  # noqa: F811
+    from agents.core.llm import hybrid_router
+
+    shipped = hybrid_router._registry_policies()
+    monkeypatch.setattr(hybrid_router, "_registry_policies", lambda: {**shipped, "steve": "local"})
+    session = await door.conversation("steve-here")
+    runtime.default_store().update("session", session, model={"provider": "ollama", "model": away["tagged"]})
+    hub.set("llm", chat_cloud_models=allowed)
+    reply = (await door.say("/chat", "a question", session, agent="steve"))["reply"]
+    assert "answer from lm-studio" in reply and hub.ollama.requests == []
+
+
+@on_the_hub
 async def test_a_setting_that_gives_such_an_agent_a_model_of_ollamas_cloud_is_refused(hub):  # noqa: F811
     problems = settings_db.validate_category("llm", {"agent_overrides": {
         "frigga": {"provider": "ollama", "model": "gpt-oss:120b-cloud"}}})

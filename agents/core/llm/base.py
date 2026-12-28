@@ -475,10 +475,13 @@ class ThinkingStreamFilter:
     Feed chunks one by one via .feed(chunk); each call returns the text that
     is safe to emit right now (may be empty if we are inside a think block).
     Call .flush() at the end of the stream to get any remaining buffered text.
+    The tags count in capitals too, as in ``strip_thinking``.
     """
 
     _OPEN_TAG = "<think>"
     _CLOSE_TAG = "</think>"
+    _OPEN = re.compile(_OPEN_TAG, re.IGNORECASE)
+    _CLOSE = re.compile(_CLOSE_TAG, re.IGNORECASE)
 
     def __init__(self):
         self._in_think: bool = False
@@ -491,10 +494,10 @@ class ThinkingStreamFilter:
 
         while self._buf:
             if self._in_think:
-                end = self._buf.find(self._CLOSE_TAG)
-                if end >= 0:
+                end = self._CLOSE.search(self._buf)
+                if end:
                     self._in_think = False
-                    self._buf = self._buf[end + len(self._CLOSE_TAG):]
+                    self._buf = self._buf[end.end():]
                 else:
                     # Still inside thinking — discard all but a tail guard
                     # (keep enough chars to detect a split </think> tag)
@@ -502,19 +505,19 @@ class ThinkingStreamFilter:
                     self._buf = self._buf[-guard:] if len(self._buf) > guard else self._buf
                     break
             else:
-                start = self._buf.find(self._OPEN_TAG)
-                if start >= 0:
+                start = self._OPEN.search(self._buf)
+                if start:
                     # Emit everything before <think>
-                    if start > 0:
-                        out_parts.append(self._buf[:start])
+                    if start.start() > 0:
+                        out_parts.append(self._buf[:start.start()])
                     self._in_think = True
-                    self._buf = self._buf[start + len(self._OPEN_TAG):]
+                    self._buf = self._buf[start.end():]
                 else:
                     # No opening tag yet — emit safely (keep back an end that may
                     # be the first part of a <think> split across chunks, and only
                     # that: a stream that breaks off has shown what was written)
                     held = next((size for size in range(len(self._OPEN_TAG) - 1, 0, -1)
-                                 if self._buf.endswith(self._OPEN_TAG[:size])), 0)
+                                 if self._buf[-size:].lower() == self._OPEN_TAG[:size]), 0)
                     safe_len = len(self._buf) - held
                     if safe_len > 0:
                         out_parts.append(self._buf[:safe_len])

@@ -103,6 +103,14 @@ async def test_reasoning_written_in_the_answer_is_never_shown_and_alone_is_no_an
     assert events[-1]["text"] == "Two < three." and nudges(rig) == [False, True]
 
 
+async def test_a_tag_in_capitals_is_the_same_tag_while_the_answer_is_written(rig):  # noqa: F811
+    rig.tools([])
+    rig.on("anthropic", in_pieces("anthropic", "<THINK>PRIVATE</Think>Two < three."))
+    events = await events_of(rig)
+    assert "PRIVATE" not in json.dumps(events)
+    assert "".join(event["text"] for event in events if event["type"] == "token") == "Two < three."
+
+
 @pytest.mark.parametrize("wire", ["anthropic", "gemini", "openai-responses"])
 async def test_nor_in_an_answer_that_comes_whole_after_a_turn_with_tools(rig, wire):  # noqa: F811
     rig.tools([])

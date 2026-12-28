@@ -976,7 +976,7 @@ def begin(orch: Any, *, channel: str, chat: str | None, session: object, owner: 
     the message has been sent anywhere. Only a message the owner sent uses a one-turn choice,
     and the model's thinking is shown only to the owner where nobody else reads (*private*)."""
     from .llm import job_selection, request_context
-    from .llm.hybrid_router import LOCAL_ONLY_AGENTS, HybridRouter
+    from .llm.hybrid_router import HybridRouter
 
     turn = _turn.get()
     if (turn is None or turn.frame is not None or channel in INTERNAL_CHANNELS
@@ -995,8 +995,8 @@ def begin(orch: Any, *, channel: str, chat: str | None, session: object, owner: 
             refuse(frame, "this hub's model router cannot take a chosen model")
         return
     choice = choice_for(router, agent or "jarvis")
-    if choice is not None and (agent not in LOCAL_ONLY_AGENTS or choice.local and not ollamas_cloud(
-            router, choice.provider, choice.model)):
+    if choice is not None and (choice.local and not ollamas_cloud(router, choice.provider, choice.model)
+                               or not (agent and _kept_here(router, agent))):
         chosen_route(router, choice, agent or "jarvis")
 
 
