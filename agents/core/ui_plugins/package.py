@@ -27,6 +27,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from agents.core.security.quarantine import unseen_characters
 from agents.core.skills.taps import valid_path
 
 MANIFEST = "nerva-ui.json"
@@ -114,7 +115,7 @@ def _text(value: object, name: str, limit: int, *, empty: bool = False) -> str:
     """One visible line. A character a reader cannot see could make a name read as another one."""
     if not isinstance(value, str) or len(value) > limit or value != value.strip() or (not value and not empty):
         raise _refuse(f"{name} must be one line of 1 to {limit} characters")
-    if any(unicodedata.category(ch)[0] == "C" or unicodedata.category(ch) in ("Zl", "Zp") for ch in value):
+    if unseen_characters(value) or set(value) & {"\n", "\t"}:
         raise _refuse(f"{name} has a control or invisible character")
     return value
 
@@ -213,15 +214,18 @@ def build(raw_manifest: bytes, files: dict[str, bytes]) -> Package:
 def shown(text: str) -> tuple[str, list[str]]:
     """``text`` as a reviewer has to see it, and what makes it hard to review.
 
-    A character that is invisible or turns the direction of a line is written out, so that code
-    cannot read as something other than what runs."""
-    out, hidden = [], 0
-    for ch in text.replace("\r\n", "\n"):
-        if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf", "Co", "Cn", "Zl", "Zp"):
-            out.append(ch)
-        else:
+    A character that no screen draws, or that turns the direction of a line, is written out: in code it
+    can be a name of its own, or make one name look like another. The mark that colours an emoji stays,
+    behind an emoji. A letter that only looks like another alphabet's is not found here."""
+    text = text.replace("\r\n", "\n")
+    unseen, out, hidden, before = unseen_characters(text) | {"\ufe0f"}, [], 0, ""
+    for ch in text:
+        if ch in unseen and not (ch == "\ufe0f" and before and unicodedata.category(before) == "So"):
             hidden += 1
             out.append(f"\\u{{{ord(ch):x}}}")
+        else:
+            out.append(ch)
+        before = ch
     notes = []
     if hidden:
         notes.append("hidden_characters")

@@ -173,6 +173,25 @@ def test_code_that_reads_as_something_else_is_written_out_for_the_reviewer(hub):
     assert row["notes"] == ["hidden_characters", "long_lines"]
 
 
+@pytest.mark.parametrize("ch", ["\u3164", "\u115f", "\uffa0", "\u2800", "\u034f", "\ufe0e", "\ufe0f", "\U000e0101", "\u200b", "\r"],
+                         ids=lambda ch: f"{ord(ch):x}")
+def test_a_letter_or_mark_that_no_screen_draws_is_written_out_too(hub, ch):
+    """A Hangul filler is a valid name in JavaScript, and a variation selector makes a second name that
+    looks like the first: neither is a control character."""
+    files = example()
+    files["main.js"] = f"let a{ch} = 1, b = '\u26a0\ufe0f';\n".encode()
+    hub.github.push(TWO, files)
+    row = next(r for r in hub.review()["files"] if r["path"] == "main.js")
+    assert row["text"] == f"let a\\u{{{ord(ch):x}}} = 1, b = '\u26a0\ufe0f';\n" and row["notes"] == ["hidden_characters"]
+    if ch != "\ufe0f":                                     # an emoji in a name carries this one
+        hub.github.push(TWO, example(name=f"Word{ch}count"))
+        assert hub.review(422)["error"] == "invalid_manifest"
+
+
+def test_an_emoji_is_not_reported_as_a_hidden_character(hub):
+    assert package.shown("ok \u26a0\ufe0f \U0001f3f3\ufe0f\r\n\tdone") == ("ok \u26a0\ufe0f \U0001f3f3\ufe0f\n\tdone", [])
+
+
 # ── a card is used once, by a person, for what it says ──────────────────────────
 
 async def test_a_machine_a_replay_an_edit_and_an_older_card_install_nothing(hub):

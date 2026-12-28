@@ -55,7 +55,7 @@ The test prints the text that the agent would get: "Build failed on main: say in
 - Google and Spotify first need an app of your own, which you make on their page for developers. You type its client ID and secret under **Integrations**, and then **connect** appears. Nerva sends no mail and saves no draft at Google. Spotify plays only with a Premium account. The tests use stand-ins, not real accounts.
 - A webhook can be reached only by what can reach this computer. A service on the internet needs a public address that you set up.
 - Hooks need an owner token first. You approve each hook with its exact files, and a changed file stops it. Extensions need Docker and `acquisition.enabled`.
-- A UI plugin gets only what its page lists: the look, the language, how many agents there are, how many chats you used today. You can take each of them away. It can still draw something false in its own box, so type no password there.
+- A UI plugin gets only what its page lists: the look, the language, how many agents there are, how many chats you used today. You can take each of them away. It can still draw something false in its own box, so type no password there. If one makes the window hang, close the window: a plugin never opens by itself.
 
 ## More
 

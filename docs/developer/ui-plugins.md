@@ -73,11 +73,14 @@ The frame has an origin of its own that belongs to nobody. In it:
 `frontend/e2e/ui-plugin-isolation.spec.ts` tries more than forty ways out of the frame in a real browser, with the
 requests of the hub and two sockets outside it recorded. Add a way there when you find one.
 
-Two limits are the browser's own. A plugin can draw anything in its box, so the bar above it, which Nerva
+Some limits are the browser's own. A plugin can draw anything in its box, so the bar above it, which Nerva
 draws, says whose box it is. And a browser may look up or greet an address before it checks whether the
 page may use it; what a plugin can read is therefore limited to facts that do no harm outside. WebRTC is
 taken away by Nerva's first script; an older browser without Trusted Types does not refuse frames built from
 text, in which it could come back. The trial runs in Chromium.
+
+A script that never ends can make the whole window hang, so that Nerva cannot close it either. Close the window: a
+plugin never opens by itself. After a click in its box a plugin can also put a text on the clipboard, as any page can.
 
 ## What the hub does
 
