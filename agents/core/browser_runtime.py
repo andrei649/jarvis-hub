@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
-import importlib.util
 import json
 import logging
 import os
@@ -20,6 +19,7 @@ from . import (
     browser_attached,
     browser_dialogs,
     browser_preview,
+    browser_providers,
     browser_recording,
     browser_scripts,
     browser_vision,
@@ -459,13 +459,12 @@ def missing_for_browser(*, kernel=None, queue=None, fixture_origin=None) -> str:
             return 'browser_needs_action_kernel'
         if getattr(queue, 'mediation_mode', None) != 'enforce':
             return 'browser_needs_mediation'
-        if env_str('JARVIS_PLAYWRIGHT_BROWSER', 'chromium') != 'chromium':
+        provider = browser_providers.selected()
+        if provider is None:
             return 'browser_engine_unsupported'
         if fixture_origin is None:
             _server_domains()
-        if importlib.util.find_spec('playwright') is None or importlib.util.find_spec('psutil') is None:
-            return 'browser_package_missing'
-        return '' if _chrome_binary() else 'browser_chrome_missing'
+        return provider.missing()
     except BrowserPlanRefused as exc:
         return str(exc)
     except (ImportError, ValueError):
@@ -646,6 +645,13 @@ class BrowserRuntime:
             if found.number != binding['dialog']:           # another one, whatever it says
                 raise BrowserPlanRefused('browser_dialog_changed')
 
+    def _provided_driver(self, pins):
+        """The driver of the browser the owner named; nothing is started yet."""
+        provider = browser_providers.selected()
+        if provider is None:
+            raise BrowserPlanRefused('browser_engine_unsupported')
+        return provider.driver(transport=pins, allow_private_urls=bool(self.fixture_origin))
+
     def _attached(self) -> dict[str, str]:
         broker = self.attached_browsers()
         return broker.attached() if broker is not None else {}
@@ -664,13 +670,13 @@ class BrowserRuntime:
                  'browser_playwright.py', 'browser_kernel.py', 'browser_session.py',
                  'browser_profile.py', 'browser_recording.py', 'browser_attached.py',
                  'browser_broker.py', 'browser_dialogs.py', 'browser_scripts.py', 'browser_vision.py',
-                 'browser_preview.py')
+                 'browser_preview.py', 'browser_providers.py')
         if os.name == 'nt':
             files += ('browser_windows_journal.py', 'checkpoint_windows_fs.py', 'persistence/private_file.py')
         for name in files:
             source.append(hashlib.sha256((Path(__file__).parent / name).read_bytes()).hexdigest())
         encoded = json.dumps([domains, source, _chrome_binary(),
-                              env_str('JARVIS_PLAYWRIGHT_BROWSER', 'chromium')],
+                              browser_providers.chosen()],
                              separators=(',', ':')).encode()
         return hashlib.sha256(encoded).hexdigest()
 
@@ -941,7 +947,6 @@ class BrowserRuntime:
             return await self.execute_session(args)
         from .browser_agent import BrowserPolicy, GovernedBrowser
         from .browser_kernel import BrowserActionExecutor, approved_step_scope
-        from .browser_playwright import PlaywrightBrowserDriver
         from .browser_transport import PinnedResolver
 
         task = self.approved_task()
@@ -976,12 +981,7 @@ class BrowserRuntime:
                         await pins.pin_async(step['url'])
                         if not self._current(task, args):
                             raise BrowserPlanRefused('browser_approval_invalid')
-            if self.driver_factory:
-                driver = self.driver_factory()
-            else:
-                driver = PlaywrightBrowserDriver.from_env(
-                    browser='chromium', headless=True, **_launch_target(),
-                    allow_private_urls=bool(self.fixture_origin), transport=pins)
+            driver = self.driver_factory() if self.driver_factory else self._provided_driver(pins)
             driver.set_transport(pins)
             driver.set_url_guard(policy.domain_allowed)
             bind_execution = getattr(driver, 'set_execution_guard', None)
@@ -1455,7 +1455,6 @@ class BrowserRuntime:
 
     async def execute_session(self, args):
         from .browser_agent import BrowserPolicy, FixtureBrowserPolicy
-        from .browser_playwright import PlaywrightBrowserDriver
         from .browser_session import BrowserSession
         from .browser_transport import PinnedResolver
 
@@ -1494,9 +1493,7 @@ class BrowserRuntime:
                             if not allowed or not self._current(task, args):
                                 raise BrowserPlanRefused('browser_egress_denied')
                             await pins.pin_async(step['url'])
-                driver = self.driver_factory() if self.driver_factory else PlaywrightBrowserDriver.from_env(
-                    browser='chromium', headless=True, **_launch_target(),
-                    allow_private_urls=bool(self.fixture_origin), transport=pins)
+                driver = self.driver_factory() if self.driver_factory else self._provided_driver(pins)
                 sid = secrets.token_hex(16)
                 session = BrowserSession(sid, driver, policy, pins, task.agent,
                                          task.decided_by, task, self._head(),

@@ -684,7 +684,7 @@ enable LAN browsing through this library flag. Its separate prerequisites follow
 `JARVIS_UNIFIED_ACTION_API=1`, the enabled Action Kernel, task mediation in `enforce`
 mode, a current registered worker, optional `requirements-browser.txt` dependencies,
 an installed Chrome/Chromium engine and a nonempty server-owned
-`JARVIS_BROWSER_ALLOWED_DOMAINS` list. `JARVIS_PLAYWRIGHT_BROWSER` remains `chromium`;
+`JARVIS_BROWSER_ALLOWED_DOMAINS` list. `JARVIS_PLAYWRIGHT_BROWSER` names a browser of `agents/core/browser_providers.py`: `chromium`, the only one today;
 Firefox/WebKit pinned transports are not supported by this path.
 
 **ON with every prerequisite:** Operator **Run with approval** proposes an exact

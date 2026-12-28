@@ -5,7 +5,8 @@ commands for it. You tell Nerva where the program is. Nerva installs nothing of 
 of it inside itself.
 
 **Connect → Integrations → Your own media backends** lists all seven kinds: what is registered, whether
-it can be used now, and how one is added.
+it can be used now, and how one is added. **Who does what** below it lists the backends that come with Nerva as well
+([all families](PROVIDER_FAMILIES.md)).
 
 | Kind | What it is | Where you register it |
 |---|---|---|

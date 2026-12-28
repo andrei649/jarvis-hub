@@ -38,6 +38,7 @@ import { ChatGptPlan, ClaudePlanNote } from './chatgpt-plan';
 import { NousPortal, PORTAL_WORDS } from './nous-portal';
 import { LocalEndpoints, type LocalServer } from './local-endpoints';
 import { OwnBackends } from './own-backends';
+import { ProviderFamilies } from './provider-families';
 import { ModelFinder } from './model-finder';
 import { modelFacts, type ModelAbout } from '../model-facts';
 import { ProviderModels, type ModelRow } from './provider-models';
@@ -499,6 +500,7 @@ export function IntegrationsPanel() {
     <section id="integrations-endpoints" aria-label="Local and your own endpoints">
       {servers.length > 0 && <LocalEndpoints servers={servers} onChanged={reload} />}
       {d && !demo && <OwnBackends onChanged={reload} />}
+      {d && !demo && <ProviderFamilies />}
     </section>
     <section id="integrations-advanced" aria-label="Advanced">
       <details>

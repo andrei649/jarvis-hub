@@ -280,6 +280,7 @@ h skills learn --edit x
 - skills learn --blank  # asks the hub once the editor closes
 h insights --days 7
 h limits
+h backends
 h monitoring status
 h traces list --day 2026-12-22 --by-cost
 h traces export --day 2026-12-22 --out traces.jsonl

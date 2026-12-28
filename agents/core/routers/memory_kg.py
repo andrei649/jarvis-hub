@@ -586,7 +586,8 @@ def _structured_recall(query: str, top_k: int = 5) -> list:
                 hits.append({"source": "graph", "text": node.get("name", ""),
                              "type": node.get("type", ""), "score": 1})
         except Exception:
-            pass  # best-effort recall: a graph-search failure must not break the response
+            # best-effort recall: a graph-search failure must not break the response
+            logger.debug("the memory map could not be searched", exc_info=True)
     return hits[:top_k]
 
 
@@ -1797,7 +1798,7 @@ async def memory_move(body: MemoryMoveBody):
         return shown_json({"ok": False, "reason": "memory_unavailable", "error": "the hub is not ready"}, status_code=503)
     if safe_mode.enabled():
         return shown_json({"ok": False, "reason": "safe_mode", "error": "safe mode changes no memory"}, status_code=409)
-    host = providers.host_of(providers.address(body.provider)) if providers.PROVIDERS[body.provider].service else ""
+    host = providers.host_of(providers.address(body.provider)) if providers.provider(body.provider).service else ""
     if body.allow.strip():
         if body.allow.strip().lower() != host:
             return shown_json({"ok": False, "reason": "other_address", "address": host,

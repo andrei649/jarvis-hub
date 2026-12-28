@@ -175,7 +175,9 @@ async def memory_stats(request: Request):
         stored = stats.get("vectors")
         backend = getattr(orch.memory, "vector_backend", None)
         dimension = getattr(getattr(orch.memory, "vectors", None), "dimension", 768)
-        if backend not in ("memory", "sqlite", "qdrant", "off"):
+        from agents.core.memory.provider_check import STORES
+
+        if backend not in STORES:
             backend = "memory" if stored else ""
         if not isinstance(dimension, int):
             dimension = 768

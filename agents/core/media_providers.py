@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from types import MappingProxyType
 
-PROVIDER_KINDS = frozenset({"image", "video", "tts", "stt", "browser", "web", "terminal"})
+PROVIDER_KINDS = frozenset({"image", "video", "tts", "stt", "browser", "web", "terminal", "memory"})
 _NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 _SOURCE = Path(__file__)
 _IMPORTED_SHA = hashlib.sha256(_SOURCE.read_bytes()).hexdigest()

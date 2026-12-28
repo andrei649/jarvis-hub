@@ -373,6 +373,8 @@ def build_parser() -> argparse.ArgumentParser:
     configure_insights(verbs)
     from .limits_cmd import register_parser as configure_limits
     configure_limits(verbs)
+    from .backends_cmd import register_parser as configure_backends
+    configure_backends(verbs)
     from .insights_cmd import register_monitoring as configure_monitoring
     configure_monitoring(verbs)
     from .traces_cmd import register_parser as configure_traces
@@ -11880,6 +11882,12 @@ def cmd_limits(ns: argparse.Namespace, ctx: Context) -> int:
     return run_limits(ns, ctx)
 
 
+def cmd_backends(ns: argparse.Namespace, ctx: Context) -> int:
+    from .backends_cmd import run as run_backends
+
+    return run_backends(ns, ctx)
+
+
 def cmd_monitoring(ns: argparse.Namespace, ctx: Context) -> int:
     from .insights_cmd import run_monitoring
 
@@ -11955,6 +11963,7 @@ _VERBS: dict[str, Callable[[argparse.Namespace, Context], int]] = {
     "usage": cmd_usage,
     "insights": cmd_insights,
     "limits": cmd_limits,
+    "backends": cmd_backends,
     "monitoring": cmd_monitoring,
     "traces": cmd_traces,
     "browser": cmd_browser,

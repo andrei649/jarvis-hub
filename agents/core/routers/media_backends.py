@@ -2,6 +2,8 @@
 
 Owner/admin only, and a write must come from this origin (``integrations_setup.WRITE_GUARDS``).
 
+* ``GET  /api/admin/backends``: every family of providers with the built-in ones too
+  (``provider_families``). Read only.
 * ``GET  /api/admin/media/backends``: per kind, what is registered, whether it can be used now and
   how one is added. It asks no backend anything.
 * ``POST /api/admin/media/backends``: register a picture, video or search backend: ``{kind, name,
@@ -203,6 +205,19 @@ def listing() -> dict:
 @router.get("/api/admin/media/backends", dependencies=[Depends(admin_guard)])
 async def media_backends_list():
     return nocache_json(await asyncio.to_thread(listing))
+
+
+@router.get("/api/admin/backends", dependencies=[Depends(admin_guard)])
+async def provider_families_list():
+    """H357 — for each kind of work (search memory, web search, pictures, videos, speech both ways, the
+    browser, long conversations): who does it now, who else could, and what keeps each from it. Read from
+    the registries the work itself goes through; no provider is asked anything."""
+    from agents.core.provider_families import listing as families
+
+    from .voice import _voice_engines
+
+    engines = await _voice_engines()
+    return nocache_json(await asyncio.to_thread(families, get_orch(), engines))
 
 
 @router.post("/api/admin/media/backends", dependencies=WRITE_GUARDS, status_code=201)

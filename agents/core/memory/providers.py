@@ -1,8 +1,9 @@
 """The providers of search memory: what each one is, where it keeps things, and the rules for one
 outside this computer (H289, H431, H432, H600).
 
-``PROVIDERS`` is what an owner can choose from. The names are the hub's own and nothing found in a
-folder or a skill can add or replace one. A provider's life has the same steps for all of them:
+``PROVIDERS`` is what an owner can choose from, in the registry all kinds of providers share. The
+names are the hub's own and nothing found in a folder or a skill can add or replace one. The manager,
+the check before a choice and a move all take the store from there. A provider's life has the same steps for all of them:
 *chosen* (``nerva memory provider`` or the memory page), *opened* at a start or by a move, *asked*
 (add, search, correct, delete), *exported* (every store lists what it holds with ``every``), and *left*: what it
 held is copied to the next one and erased there.
@@ -28,16 +29,19 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..env_config import env_str
+from ..media_providers import ProviderBase, ProviderRegistry
 from ..paths import data_path, profile_name
 from ..persistence import JsonStore
-from .store import VectorRecord, VectorStore
+from .store import InMemoryVectorStore, VectorRecord, VectorStore
 
 logger = logging.getLogger("jarvis.memory.providers")
 
 
 @dataclass(frozen=True)
-class Provider:
-    name: str
+class Provider(ProviderBase):
+    """A row an owner can choose: its facts, how it is opened and what keeps it from working."""
+
+    provider_id: str
     #: Where the texts are, in the owner's words.
     place: str
     #: They are still there after a restart.
@@ -49,12 +53,91 @@ class Provider:
     #: The variables that say how to reach it.
     needs: tuple[str, ...] = ()
 
+    @property
+    def name(self) -> str:
+        return self.provider_id
 
-PROVIDERS: dict[str, Provider] = {p.name: p for p in (
-    Provider("sqlite", "a file in this profile, on this computer", keeps=True, words=True),
-    Provider("memory", "this hub's memory, empty after a restart", keeps=False),
-    Provider("qdrant", "a Qdrant service", keeps=True, service=True, needs=("QDRANT_URL",)),
-)}
+    @property
+    def kind(self) -> str:
+        return "memory"
+
+    def get_setup_schema(self) -> dict:
+        return {"name": self.name, "badge": "service" if self.service else "local", "tag": self.place,
+                "env_vars": [{"key": key} for key in self.needs]}
+
+    def address(self) -> str:
+        """Where the service is; ``""`` for a store of the hub's own."""
+        return ""
+
+    def open(self, manager: Any) -> VectorStore:
+        """The store of the hub's :class:`MemoryManager`, which owns the paths and the embedding model."""
+        raise NotImplementedError
+
+    def why_not(self, chosen_in_the_environment: bool) -> str | None:
+        """Why it would not store or find anything now, in the owner's words, or None."""
+        return None
+
+    def is_available(self) -> bool:
+        """Set up as far as this computer can tell; nothing is asked of a service."""
+        return refusal(self.name) is None
+
+
+class SqliteProvider(Provider):
+    def open(self, manager: Any) -> VectorStore:
+        return manager._init_sqlite()
+
+    def why_not(self, chosen_in_the_environment: bool) -> str | None:
+        from ..ingestion.embedder import Embedder
+        from .provider_check import embeds_as_configured
+
+        if embeds_as_configured(Embedder.from_env()):
+            return None
+        return ("The embedding model is not set up as EMBED_BACKEND says, so the local store would not open. "
+                "Check EMBED_BACKEND, EMBED_MODEL and the model's address.")
+
+    def is_available(self) -> bool:
+        return self.why_not(False) is None
+
+
+class HubMemoryProvider(Provider):
+    def open(self, manager: Any) -> VectorStore:
+        from ..ingestion.embedder import vector_size
+
+        return InMemoryVectorStore(dimension=vector_size())
+
+
+class QdrantProvider(Provider):
+    def address(self) -> str:
+        return env_str("QDRANT_URL", "http://localhost:6333")
+
+    def open(self, manager: Any) -> VectorStore:
+        return manager._init_qdrant()
+
+    def why_not(self, chosen_in_the_environment: bool) -> str | None:
+        """One request asks how the collection is made; no text is read or sent."""
+        from ..ingestion.embedder import vector_size
+        from .qdrant_store import QdrantVectorStore
+
+        refused = refusal(self.name, chosen_in_the_environment)
+        if refused:
+            return refused
+        qdrant = QdrantVectorStore(self.address(), collection(), vector_size())
+        try:
+            return qdrant.trouble()
+        finally:
+            qdrant.close()
+
+
+PROVIDERS: ProviderRegistry[Provider] = ProviderRegistry((
+    SqliteProvider("sqlite", "a file in this profile, on this computer", keeps=True, words=True),
+    HubMemoryProvider("memory", "this hub's memory, empty after a restart", keeps=False),
+    QdrantProvider("qdrant", "a Qdrant service", keeps=True, service=True, needs=("QDRANT_URL",)),
+))
+
+
+def provider(name: Any) -> Provider | None:
+    """The store an owner calls *name*, or None: "off", or no store Nerva has."""
+    return PROVIDERS.get("memory", name)
 
 #: How long a service that did not answer is left alone, in seconds.
 RETRY_S = 30.0
@@ -78,7 +161,8 @@ def leaves_this_computer(url: str) -> bool:
 
 def address(name: str) -> str:
     """Where the service *name* is, as this profile is set up; ``""`` for a store of the hub's own."""
-    return env_str("QDRANT_URL", "http://localhost:6333") if name == "qdrant" else ""
+    found = provider(name)
+    return found.address() if found else ""
 
 
 #: The one collection every profile used to share.
@@ -117,7 +201,7 @@ def withdraw() -> tuple[str, bool]:
     was = str(get_value(*CONSENT, "") or "").strip()
     put_category(CONSENT[0], {CONSENT[1]: ""})
     store, source = next_start()
-    return was, source == "VECTOR_BACKEND" and PROVIDERS.get(store, PROVIDERS["memory"]).service \
+    return was, source == "VECTOR_BACKEND" and (found := provider(store)) is not None and found.service \
         and leaves_this_computer(address(store))
 
 
@@ -570,7 +654,7 @@ def listed(used: str | None, places: Places, *, chosen_in_the_environment: bool 
     """The providers as the owner chooses among them."""
     held = places.rows()
     rows = []
-    for p in PROVIDERS.values():
+    for p in PROVIDERS.list():
         url = address(p.name)
         rows.append({"name": p.name, "place": p.place, "kept_after_restart": p.keeps, "service": p.service,
                      "needs": list(p.needs), "in_use": p.name == used,
@@ -599,5 +683,5 @@ def same_answers(old: VectorStore, new: VectorStore, rows: list[dict], *, most: 
 
 
 __all__ = ["CONSENT", "PROVIDERS", "Beside", "DeletedLater", "NotGone", "Places", "Provider", "address", "agreement", "collection",
-           "give_up", "holding", "host_of", "left_behind", "leaves_this_computer", "listed", "marked_left", "open_place", "pay", "put_back", "refusal",
-           "same_answers", "settle_left", "withdraw"]
+           "give_up", "holding", "host_of", "left_behind", "leaves_this_computer", "listed", "marked_left", "open_place", "pay", "provider",
+           "put_back", "refusal", "same_answers", "settle_left", "withdraw"]

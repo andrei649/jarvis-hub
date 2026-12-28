@@ -29,10 +29,9 @@ from . import earlier_turns, persistence
 from .conversation import ConversationMemory, PendingTurn, UnverifiedRewind
 from .graph import KnowledgeGraph, create_graph, keeps_its_own_data
 from .graph_edits import BACKEND, NATIVE, STAND_IN, GraphEdits
-from .provider_check import KEPT
+from .provider_check import KEPT, STORES, named_in_the_environment, why_not
 from .providers import (
     EVERYTHING,
-    PROVIDERS,
     Beside,
     DeletedLater,
     Places,
@@ -42,6 +41,7 @@ from .providers import (
     marked_left,
     settle_left,
 )
+from .providers import provider as memory_provider
 from .seed_graph import seed_graph
 from .store import InMemoryVectorStore, VectorStore
 
@@ -147,7 +147,11 @@ class MemoryManager:
         self._chosen_by = "code"
         if vector_backend is None:
             vector_backend, self._chosen_by = _configured_vector_backend()
-        self.vector_backend = vector_backend if vector_backend in PROVIDERS else "off"
+        chosen = memory_provider(vector_backend)
+        if self._chosen_by == "VECTOR_BACKEND" and named_in_the_environment() not in STORES:
+            self._unknown_store = why_not("environment")          # off, and never another store in its place
+            logger.error(self._unknown_store)
+        self.vector_backend = chosen.name if chosen else "off"
         self._places = Places()              # the services that hold texts of this profile
         self._vector_path = data_path("vector_memory", "vectors.db")
         self._embedder = None
@@ -157,9 +161,9 @@ class MemoryManager:
             max_turns=int(get_value("memory", "max_turns", 100)),
             persist=bool(get_value("memory", "persist", True)),
         )
-        if self.vector_backend in KEPT:
+        if chosen is not None:
             try:
-                self.vectors = self._init_qdrant() if self.vector_backend == "qdrant" else self._init_sqlite()
+                self.vectors = chosen.open(self)
             except Exception as exc:
                 self.vectors = InMemoryVectorStore(dimension=vector_size())
                 if self._chosen_by == "default":
@@ -268,6 +272,8 @@ class MemoryManager:
 
     #: Why nothing can be stored or found, in the owner's words; None while the sizes match.
     _size_problem: str | None = None
+    #: The name in VECTOR_BACKEND that no store has, in the owner's words; None when there is no such name.
+    _unknown_store: str | None = None
     #: Whether a text may be waiting for its vector, and the task that is giving them theirs.
     _some_wait = True
     _refill: asyncio.Task | None = None
@@ -275,7 +281,9 @@ class MemoryManager:
     _tidying: asyncio.Task | None = None
 
     def vector_problem(self) -> str | None:
-        return None if self.vector_backend in (None, "off") else self._size_problem or getattr(self.vectors, "problem", None)
+        if self.vector_backend == "off":
+            return self._unknown_store
+        return None if self.vector_backend is None else self._size_problem or getattr(self.vectors, "problem", None)
 
     def _fits(self, vec: list[float]) -> bool:
         """Whether the store takes *vec*. The model's vectors have the wrong size for good, so the
@@ -1228,10 +1236,11 @@ class MemoryManager:
 
     def _open_kept(self, name: str) -> VectorStore:
         """The store *name*, checked to work now; raises with the reason in the owner's words."""
-        if name == "sqlite":
-            return self._init_sqlite()
+        found = memory_provider(name)
         self._chosen_by = "setting"
-        store = self._init_qdrant()
+        store = found.open(self)
+        if not found.service:
+            return store
         if not isinstance(store, Beside):
             raise RuntimeError("the file that is kept beside Qdrant could not be opened")
         store.waited = list(store.local.every())       # the service gets these as soon as it answers
@@ -1250,6 +1259,7 @@ class MemoryManager:
         if to not in KEPT:
             raise ValueError("search memory can only be moved to a place that keeps it after a restart")
         was, old = self.vector_backend, self.vectors
+        to_service = memory_provider(to).service
         if was == to:
             raise ValueError(f"search memory is already in {to}")
         async with self._store_lock:
@@ -1258,7 +1268,7 @@ class MemoryManager:
             def copy() -> tuple[VectorStore, dict]:
                 rows = list(old.every()) if was not in (None, "off") else []
                 new = self._open_kept(to)
-                if to != "qdrant":
+                if not to_service:
                     return new, carry(new, rows)
                 had, sent = set(), []
                 try:
@@ -1275,8 +1285,8 @@ class MemoryManager:
                     rows = [{**row, "vector": self._own_vector(row["metadata"].get("text"))} for row in rows]
                 for row in rows:
                     new.add(row["id"], row["vector"] or None, row["metadata"])
-                kept = {row["id"]: row for row in (new.service if to == "qdrant" else new).every()}
-                lost = [row for row in rows if (row["vector"] or to == "sqlite")
+                kept = {row["id"]: row for row in (new.service if to_service else new).every()}
+                lost = [row for row in rows if (row["vector"] or memory_provider(to).words)
                         and kept.get(row["id"], {}).get("metadata") != row["metadata"]]
                 if lost:
                     raise RuntimeError(f"{len(lost)} of {len(rows)} texts did not arrive")

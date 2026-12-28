@@ -1,5 +1,6 @@
 """The selected browser plan is exact, bounded, and inert without owner authority."""
 import asyncio
+import importlib.util
 from types import SimpleNamespace
 
 import pytest
@@ -360,7 +361,7 @@ def test_readiness_requires_all_server_prerequisites_and_ignores_private_optin(m
     queue = SimpleNamespace(mediation_mode='enforce')
     def gate(action):
         return action
-    monkeypatch.setattr(runtime.importlib.util, 'find_spec', lambda name: object())
+    monkeypatch.setattr(importlib.util, 'find_spec', lambda name: object())
     monkeypatch.setattr(runtime, '_chrome_binary', lambda: '/installed/chrome')
     monkeypatch.setenv('JARVIS_UNIFIED_ACTION_API', '1')
     monkeypatch.setenv('JARVIS_ACTION_KERNEL', '1')

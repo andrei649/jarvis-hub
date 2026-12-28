@@ -38,7 +38,7 @@ def hub_names():
         ("panels/job-words.ts", "BLUEPRINTS"): (set(BLUEPRINTS), 2),
         ("panels/job-words.ts", "FIELDS"): (typed | options, 1),
         ("panels/job-builder.tsx", "ROUTES_RO"): ({"origin", "all"}, 2),
-        ("panels/search-memory.tsx", "RO"): (set(PROVIDERS), 1),
+        ("panels/search-memory.tsx", "RO"): ({one.name for one in PROVIDERS.list()}, 1),
         ("turn-failure.tsx", "FAILURE_RO"): (set(failure_surface.CODES), 2),
         ("turn-failure.tsx", "SIGN_IN_RO"): (set(failure_surface._SIGN_IN), 2),
         ("turn-failure.tsx", "PORTAL_RO"): (set(failure_surface._PORTAL), 2),

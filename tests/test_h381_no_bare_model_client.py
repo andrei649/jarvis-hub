@@ -332,16 +332,12 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         frozenset({"MemoryManager._init_qdrant"})),
     "agents/core/memory/providers.py": (
         "opens a Qdrant store this profile used before (Qdrant REST API, memory vectors) to delete what it "
-        "still owes, to find the copies of a turn that a removal has to reach (H425), to read the owner's "
+        "still owes, to ask how its collection is made before the owner chooses it (H357), to find the copies of a turn that a removal has to reach (H425), to read the owner's "
         "texts for an export, or to ask whether one that the owner calls gone still answers; no model prompt",
-        frozenset({"give_up", "marked_left", "open_place", "settle_left"})),
+        frozenset({"give_up", "marked_left", "open_place", "settle_left", "QdrantProvider.why_not"})),
     "agents/core/data_export.py": (
         "reads the owner's texts from the Qdrant stores of this profile for their own export; no model prompt",
         frozenset({"_dump_search_memory"})),
-    "agents/core/memory/provider_check.py": (
-        "constructs the Qdrant vector store to ask how its collection is made (GET /collections/NAME) "
-        "before the owner chooses it; no text",
-        frozenset({"why_not"})),
     "agents/web.py": (
         "constructs the Telegram channel (Bot API transport to the owner's chat) at hub start, or when "
         "the owner activates it (H017)",
