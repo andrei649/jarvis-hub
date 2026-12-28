@@ -544,7 +544,10 @@ async def run_hook(row: dict, event: str, fields: dict, *, orch: Any = None, tes
             stdin = build_stdin(row, event, fields)
             limit = _limit(row, timeout_s)
             async with _slot(event in store.BLOCKING_EVENTS):
-                result = await _spawn(row, stdin, limit, orch)
+                # It may have waited for its slot: what was switched off meanwhile starts nothing.
+                stopped = _stop_reason(row, orch)
+                result = ({"ok": False, "reason": stopped} if stopped is not None
+                          else await _spawn(row, stdin, limit, orch))
     except asyncio.CancelledError:
         # The turn that waited for it was stopped, or the hub stops: its process is gone.
         run.update(outcome="stopped", reason="cancelled", duration_ms=int((time.monotonic() - started) * 1000))
@@ -694,6 +697,15 @@ def observe(event: str, **fields: Any) -> int:
         return 0
 
 
+def withdraw(ident: str) -> int:
+    """The hook *ident* was switched off, removed or replaced: drop the events that wait for
+    it. The run under way is not cancelled here: :func:`_spawn` sees that the hook is off,
+    kills its process group and records the run as stopped."""
+    gone = _LANES.cancel(ident, running=False)
+    _LANES.forget_counts(ident)
+    return gone
+
+
 def backlog(ident: str) -> dict:
     """``waiting`` and ``dropped`` events of one hook since the hub started (or its last change)."""
     return _LANES.counts(ident)
@@ -727,4 +739,4 @@ def status() -> dict:
 
 
 __all__ = ["BLOCK_EXIT_CODE", "aclose", "backlog", "before_stop", "before_tool", "build_stdin", "drain", "evaluate", "intent_log", "observe",
-           "recent_runs", "run_hook", "status"]
+           "recent_runs", "run_hook", "status", "withdraw"]

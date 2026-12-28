@@ -799,11 +799,21 @@ async def apply_approved(task: Any, orch: Any) -> dict:
         row["approved_by"] = str(getattr(task, "decided_by", "") or "owner")
         row["approved_at"] = time.time()
         _write(data)
+    if replaced:
+        _withdraw(replaced)
     _audit(orch, row["approved_by"], "hook.activate",
            f"hook {row['id']} on {row['event']} approved (task {task_id}): {command_line(row['argv'])[:200]}",
            {"hook": row["id"], "event": row["event"], "task_id": task_id, "replaced": replaced,
             "guard": row["guard"], "binding": binding_digest(row)})
     return {"status": "ok", "hook": row["id"]}
+
+
+def _withdraw(ident: str) -> int:
+    """The hook *ident* may no longer run: drop the events that wait for it, now. (One that
+    runs is killed by the runner's own check, :func:`agents.core.hooks.runner._stop_reason`.)"""
+    from . import runner
+
+    return runner.withdraw(ident)
 
 
 def disable(orch: Any, ident: str, *, actor: str = "owner") -> dict:
@@ -818,7 +828,7 @@ def disable(orch: Any, ident: str, *, actor: str = "owner") -> dict:
         row["disabled_at"] = time.time()
         _write(data)
     _audit(orch, actor, "hook.disable", f"hook {ident} switched off",
-           {"hook": ident})
+           {"hook": ident, "waiting_events_dropped": _withdraw(ident)})
     return {"disabled": ident, "hook": public(row)}
 
 
@@ -830,7 +840,7 @@ def remove(orch: Any, ident: str, *, actor: str = "owner") -> dict:
             raise HookRefused("not_found")
         data["hooks"] = [r for r in data["hooks"] if r["id"] != ident]
         _write(data)
-    _audit(orch, actor, "hook.remove", f"hook {ident} removed", {"hook": ident, "event": row["event"]})
+    _audit(orch, actor, "hook.remove", f"hook {ident} removed", {"hook": ident, "event": row["event"], "waiting_events_dropped": _withdraw(ident)})
     return {"removed": ident}
 
 

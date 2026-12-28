@@ -60,6 +60,7 @@
 - **WAKE WORD on a page is heard by your own hub**, not by the maker of the browser. The recognition of the browser is a choice of its own, **BROWSER**.
 - **Your own program or extension can hear more of what Nerva does (H567).** New moments are a model that is asked, answers or fails, a sub-agent and a card of the board that begin or end, and a chat that moves to a new conversation, also in Telegram. `nerva hooks events` lists them all, says at which ones a program may stop something, and where the events of Hermes are. Each program hears events in the order they happened.
 - **Withdrawing your agreement to an extension also stops what it is being told (H615).** Its container is stopped at once and the events that wait for it are dropped; so it is when you agree to less, and when Nerva stops. Before, a container could go on for up to a minute.
+- **A hook that you switch off or remove starts nothing more (H622).** Events that wait for it are dropped at once, also one that waited for its turn to run.
 - A hook on a Telegram message is told which conversation the message belongs to. Before, that was empty.
 - When Nerva finishes an answer after another page took its microphone and gave it back, the sign for an open microphone keeps saying what the microphone does now.
 - A card whose worker Nerva's rules refuse no longer leaves one more record on the board every minute.

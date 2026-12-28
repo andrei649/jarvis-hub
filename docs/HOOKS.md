@@ -109,7 +109,8 @@ card, not a `nerva kanban` command that you run beside it.
 One program hears its events in the order they happened, one at a time, also when several hooks run it: the
 same command line is one line of events. Different programs do not wait for each other, except that
 at most four of those that watch run at the same time. At most 32 events wait for one program; more are dropped, and `nerva hooks list` and the Hooks page say how many.
-A run that reaches its time limit is killed with everything it started, and the next event follows.
+A run that reaches its time limit is killed with everything it started, and the next event follows. When you switch a hook off or remove it,
+its run is killed and what waits for it is dropped.
 
 ### Where Hermes's 37 events are
 
