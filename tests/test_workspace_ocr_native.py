@@ -184,6 +184,8 @@ def test_another_tesseract_than_the_pinned_one_ends_the_job(workflow, tmp_path, 
     ("Which reader and which languages this Windows has", "engine: the Windows reader (x), languages eng", 0, True),
     ("Which reader and which languages this Windows has", "missing: language eng is not installed in Windows", 1, False),
     ("Which reader and which languages this Windows has", "engine: Tesseract (x), languages eng", 0, False),
+    ("Which reader and which languages this Windows has", "engine: the Windows reader (x), languages eng\nnote: "
+     "Windows did not list its OCR languages, so they were not checked", 0, False),
     ("The discount and return trial", "exact rows: 20/32", 0, True),
     ("The discount and return trial", "exact rows: 20/32", 1, False),
     ("The discount and return trial", "nothing was scored", 0, False),

@@ -124,6 +124,10 @@ jobs:
           python -c "import platform; print(platform.platform())" | tee ocr-check.txt
           python -m agents.core.workspace ocr-check 2>&1 | tee -a ocr-check.txt
           grep -q '^engine: the Windows reader ' ocr-check.txt
+          if grep -q 'so they were not checked' ocr-check.txt; then
+            echo "::error::Windows did not list its OCR languages, so nobody knows whether it has English. Run the job again."
+            exit 1
+          fi
       - name: The Windows reader in its own process
         run: >-
           python -m pytest tests/test_workspace_windows_ocr_job.py -k native_windows -v --tb=short --timeout=180
