@@ -18,6 +18,7 @@ digest builders, …) stay inline at call time as in the originals.
 """
 
 import asyncio
+import logging
 from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import datetime, UTC
@@ -33,6 +34,8 @@ from agents.core.routers._component import require_component
 
 from agents.core.web_helpers import nocache_json, error_json, shown_json
 from agents.core.app_state import get_orch
+
+logger = logging.getLogger("jarvis.routers.autonomy")
 
 
 router = APIRouter(tags=["autonomy"])
@@ -328,6 +331,25 @@ def _review_tool_args(preview: dict, payload: dict) -> None:
     preview["effects"] = [{"field": key, "value": value} for key, value in fields.items()]
 
 
+async def _review_match(preview: dict, task, payload: dict) -> None:
+    """H304: say before the yes that an edit was not found word for word, or cannot be made."""
+    status = task.get("status") if isinstance(task, dict) else getattr(task, "status", None)
+    args = payload.get("args")
+    if preview["kind"] != "toolrpc.file_patch" or payload.get("tool") != "file_patch" or not isinstance(args, dict) or (
+            getattr(status, "value", status) != "blocked"):
+        return
+    from agents.core.file_tools import FileTools
+
+    try:
+        said = await asyncio.to_thread(lambda: FileTools.from_env().patch_outlook(args))
+    except Exception:
+        logger.warning("an edit is shown without how its text was found", exc_info=True)
+        return
+    if said:
+        preview["effects"] += [{"field": "match" if index == 1 else f"match ({index})", "value": part}
+                               for index, part in enumerate(_docket_parts(said), 1)]
+
+
 # Admin like every sibling autonomy read (ch05 gap 7): the preview echoes the
 # queued task's real payload values (to/body/amount/command/path) via effects[].
 @router.get("/api/autonomy/tasks/{task_id}/preview", dependencies=[Depends(admin_guard)])
@@ -347,6 +369,7 @@ async def autonomy_task_preview(task_id: int):
         _review_media(preview, task)
         _review_goal(preview, payload)
         _review_publication(preview, payload)
+        await _review_match(preview, task, payload)
     return nocache_json(preview)
 
 

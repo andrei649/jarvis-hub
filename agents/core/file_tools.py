@@ -166,6 +166,15 @@ from agents.core.local_docs import (
     page_ranges,
     pdf_coverage_warning,
 )
+from agents.core.patch_match import (
+    STRATEGIES,
+    Applied,
+    Edit,
+    PatchRefused,
+    apply_edits,
+    refuse_repeated,
+    split_lines,
+)
 from agents.core.paths import (
     data_path,
     install_root,
@@ -180,6 +189,7 @@ from agents.core.tool_rpc import (
     MAX_IMAGE_BYTES,
     ToolContent,
     ToolRPCValidationError,
+    checking_a_card,
     current_tool_actor,
     current_tool_turn,
 )
@@ -1107,15 +1117,6 @@ def patch_new_text(args: Mapping[str, Any]) -> str:
     return "\n".join(str(hunk["new_text"]) for hunk in hunks)
 
 
-class PatchRefused(ValueError):
-    """A patch text that asks for something this editor does not do (H406): the code, and a
-    sentence the model can act on."""
-
-    def __init__(self, reason: str, detail: str):
-        super().__init__(reason)
-        self.detail = detail
-
-
 #: Parts of the V4A form that change more than the one file of the call. They were dropped in
 #: silence once, so the rest of such a patch ran and looked complete.
 _V4A_REFUSED = {
@@ -1159,122 +1160,113 @@ def _check_patch_files(patch_text: str, path: str, *, resolved: bool) -> None:
                                                          "file_patch changes one file: send one call for each file.")
 
 
+#: Bytes that the look before a card may read: it runs on the event loop.
+_MAX_INTAKE_LOOK = 2_000_000
+_V4A_LINE = "Each line of a hunk must begin with a space (unchanged), '-' (removed) or '+' (new)."
+#: ``@@ -12,7 +12,8 @@ name`` of a unified diff. A model's line numbers are often wrong and a file
+#: moves on, so they never choose a place.
+_UNIFIED_AT = re.compile(r"-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?(?:\s|@|$)")
+
+
+def _v4a_anchor(header: str) -> str:
+    """The line that an ``@@ text`` header names, or ``""``."""
+    said = header[2:].strip()
+    if _UNIFIED_AT.match(said):
+        return ""
+    said = said.removesuffix("@@").strip()
+    return said if any(c.isalnum() for c in said) else ""
+
+
 def _parse_v4a_hunks(patch_text: str) -> list[dict[str, Any]]:
-    """H304: parse V4A ``*** Begin Patch`` / ``@@`` hunks into ``{old_text, new_text}`` pairs."""
-    lines = patch_text.splitlines()
+    """H304: a V4A text, or the hunks of a unified diff, as :class:`Edit` fields. Nothing in it is
+    passed over: a line that is not understood refuses the patch, so no part of it runs alone."""
     hunks: list[dict[str, Any]] = []
-    cur_old: list[str] = []
-    cur_new: list[str] = []
-    in_hunk = False
+    cur: list[tuple[str, str]] = []             # ("-", "+" or " ", the line)
+    anchors: list[str] = []
+    in_hunk = begun = ended = at_end = False
+
+    def _refuse(detail: str) -> None:
+        raise PatchRefused("invalid_v4a_patch", detail)
 
     def _flush() -> None:
-        if cur_old != cur_new or any(cur_old):      # else only empty lines, between two places or after the end
-            hunks.append({"old_text": "\n".join(cur_old), "new_text": "\n".join(cur_new)})
-        cur_old.clear()
-        cur_new.clear()
+        nonlocal at_end
+        while cur and cur[-1] == ("", ""):      # empty lines between two places or after the end
+            cur.pop()
+        if any(mark in ("-", "+") or line for mark, line in cur):
+            old = [line for mark, line in cur if mark != "+"]
+            if not any(line.strip() for line in old):
+                _refuse("A place has no text of the file in it, so nothing says where it is. Add an unchanged line "
+                        "beside the change.")
+            hunks.append({"old_text": "".join(line + "\n" for line in old),
+                          "new_text": "".join(line + "\n" for mark, line in cur if mark != "-"),
+                          "whole_lines": True, "anchors": tuple(anchors), "at_end": at_end})
+            anchors.clear()
+        cur.clear()
+        at_end = False
 
-    for raw in lines:
+    for number, raw in enumerate(split_lines(patch_text), 1):
         raw = raw if in_hunk else raw.lstrip()
         refused = next((said for mark, said in _V4A_REFUSED.items() if raw.startswith(mark)), None)
         if refused is not None:
             raise PatchRefused(*refused)
-        if raw.startswith(("*** Begin Patch", "*** End Patch", "*** Update File:")):
+        if raw.startswith("*** Begin Patch"):
+            if begun and not ended:
+                _refuse(f"Line {number} begins a second patch before the first one ends.")
+            _flush()
+            in_hunk = begun = True
+            ended = False
+        elif raw.startswith("*** End Patch"):
+            _flush()
+            ended = True
+        elif ended:
+            if raw.strip() and not raw.startswith("```"):
+                _refuse(f"Line {number} comes after *** End Patch.")
+        elif raw.startswith("*** Update File:"):
+            _flush()
+            anchors.clear()
+            in_hunk = True
+        elif raw.startswith("@@"):
             _flush()
             in_hunk = True
-            continue
-        if raw.startswith("@@"):
-            _flush()
-            in_hunk = True
-            continue
-        if not in_hunk:
-            continue
-        if raw.startswith("-"):
-            cur_old.append(raw[1:])
-        elif raw.startswith("+"):
-            cur_new.append(raw[1:])
-        elif raw.startswith(" "):
-            cur_old.append(raw[1:])
-            cur_new.append(raw[1:])
+            if anchor := _v4a_anchor(raw):
+                anchors.append(anchor)
+        elif not in_hunk:
+            if raw.startswith(("+", "-")) and not raw.startswith(("+++ ", "--- ")):
+                _refuse(f"Line {number} is a change above the first @@ line. Begin every place with @@.")
+        elif raw[:1] in ("-", "+", " "):
+            if at_end:
+                _refuse(f"Line {number} comes after *** End of File. Begin the next place with @@.")
+            cur.append((raw[0], raw[1:]))
         elif raw == "":
-            cur_old.append("")
-            cur_new.append("")
-        elif not raw.startswith(("*** End of File", "\\ No newline")):
-            raise PatchRefused("invalid_v4a_patch", "Each line of a hunk must begin with a space (unchanged), '-' (removed) or "
-                                                    "'+' (new).")
+            cur.append(("", ""))
+        elif raw.startswith("*** End of File"):
+            at_end = True
+        elif not raw.startswith("\\ No newline"):
+            _refuse(f"{_V4A_LINE} Line {number} does not.")
+    if begun and not ended:
+        _refuse("The patch has no *** End Patch line, so its end may be missing. Send all of it again.")
     _flush()
+    if anchors:
+        _refuse("The last @@ line has no change below it.")
     if not hunks:
-        raise ValueError("invalid_v4a_patch")
-    if not all(hunk["old_text"] for hunk in hunks):
-        raise PatchRefused("invalid_v4a_patch", "A place has no text of the file in it, so nothing says where it is. Add an "
-                                                "unchanged line beside the change.")
-    return hunks
+        _refuse("The patch has no change in it: begin each place with an @@ line.")
+    if all(hunk["old_text"] == hunk["new_text"] for hunk in hunks):
+        _refuse("The patch removes nothing and adds nothing: mark the changed lines with '-' and '+'.")
+    # A place that is shown and left alone changes nothing.
+    return [hunk for hunk in hunks if hunk["old_text"] != hunk["new_text"]]
 
 
-def _fuzzy_line_replace(text: str, old_text: str, new_text: str) -> tuple[str, int] | None:
-    """Line-trimmed fuzzy fallback when exact ``old_text`` differs only in trailing/leading indent."""
-    src_lines = text.splitlines(keepends=True)
-    needle_lines = [ln.strip() for ln in old_text.splitlines()]
-    if not needle_lines or not any(needle_lines):
-        return None
-    n = len(needle_lines)
-    matches: list[int] = []
-    for i in range(len(src_lines) - n + 1):
-        if [src_lines[i + j].strip() for j in range(n)] == needle_lines:
-            matches.append(i)
-    if len(matches) != 1:
-        return None
-    idx = matches[0]
-    ending = "\r\n" if src_lines[idx].endswith("\r\n") else ("\n" if src_lines[idx].endswith("\n") else "")
-    rep_lines = new_text.splitlines()
-    rebuilt = [ln + (ending or "\n") for ln in rep_lines]
-    if rebuilt and not src_lines[idx + n - 1].endswith(("\n", "\r\n")) and not new_text.endswith("\n"):
-        rebuilt[-1] = rep_lines[-1]
-    updated = "".join(src_lines[:idx] + rebuilt + src_lines[idx + n :])
-    return updated, 1
-
-
-def _apply_patch_args(original: str, args: Mapping[str, Any]) -> tuple[str, int, bool]:
-    """Apply ``old_text``/``new_text``, ``patches`` list, or V4A ``patch`` to *original*."""
-    v4a = args.get("patch")
-    raw_patches = args.get("patches")
+def _patch_edits(args: Mapping[str, Any]) -> list[Edit]:
+    """What ``old_text``/``new_text``, a ``patches`` list or a V4A ``patch`` asks for."""
+    v4a, patches = args.get("patch"), args.get("patches")
     if isinstance(v4a, str) and v4a.strip():
-        hunks = _parse_v4a_hunks(v4a)
-    elif isinstance(raw_patches, list) and raw_patches:
-        hunks = list(raw_patches)
-    elif isinstance(args.get("old_text"), str) and isinstance(args.get("new_text"), str):
-        hunks = [{
-            "old_text": args["old_text"],
-            "new_text": args["new_text"],
-            "replace_all": bool(args.get("replace_all")),
-        }]
-    else:
-        raise ValueError("bad_patch")
-
-    current = original
-    total_replacements = 0
-    used_fuzzy = False
-    for hunk in hunks:
-        if not isinstance(hunk, Mapping):
+        return [Edit.from_mapping(hunk) for hunk in _parse_v4a_hunks(v4a)]
+    if isinstance(patches, list) and patches:
+        if not all(isinstance(hunk, Mapping) for hunk in patches):
             raise ValueError("bad_patch")
-        old_t = hunk.get("old_text")
-        new_t = hunk.get("new_text")
-        rep_all = hunk.get("replace_all") is True
-        if not isinstance(old_t, str) or not old_t or not isinstance(new_t, str):
-            raise ValueError("bad_patch")
-        count = current.count(old_t)
-        if count == 1 or (count > 1 and rep_all):
-            current = current.replace(old_t, new_t) if rep_all else current.replace(old_t, new_t, 1)
-            total_replacements += count if rep_all else 1
-            continue
-        if count > 1 and not rep_all:
-            raise ValueError("ambiguous_patch")
-        fuzzy = _fuzzy_line_replace(current, old_t, new_t)
-        if fuzzy is None:
-            raise ValueError("patch_not_found")
-        current, added = fuzzy
-        total_replacements += added
-        used_fuzzy = True
-    return current, total_replacements, used_fuzzy
+        return [Edit(e.old, e.new, e.replace_all) for e in map(Edit.from_mapping, patches)]
+    plain = Edit.from_mapping(args)
+    return [Edit(plain.old, plain.new, plain.replace_all)]
 
 
 def _unified_diff_preview(label: str, before: str, after: str, *, max_chars: int = 4000) -> str:
@@ -1296,8 +1288,10 @@ def _unified_diff_preview(label: str, before: str, after: str, *, max_chars: int
 
 
 def _post_edit_syntax_check(target: Path, content: str) -> dict[str, Any]:
-    """H304: lightweight deterministic syntax check on Python and JSON edits."""
+    """H304: lightweight deterministic syntax check on Python and JSON edits. The file is written
+    by now, so whatever the parser says is an answer, never an error."""
     suffix = target.suffix.lower()
+    content = content.removeprefix("\ufeff")
     if suffix == ".py":
         import ast
 
@@ -1310,6 +1304,8 @@ def _post_edit_syntax_check(target: Path, content: str) -> dict[str, Any]:
                 "syntax_ok": False,
                 "syntax_error": f"line {exc.lineno}: {exc.msg}",
             }
+        except (ValueError, RecursionError, MemoryError) as exc:
+            return {"syntax_checked": False, "syntax_ok": True, "syntax_error": f"not checked: {type(exc).__name__}"}
     if suffix == ".json":
         try:
             json.loads(content)
@@ -1320,6 +1316,8 @@ def _post_edit_syntax_check(target: Path, content: str) -> dict[str, Any]:
                 "syntax_ok": False,
                 "syntax_error": str(exc)[:200],
             }
+        except (RecursionError, MemoryError) as exc:
+            return {"syntax_checked": False, "syntax_ok": True, "syntax_error": f"not checked: {type(exc).__name__}"}
     return {"syntax_checked": False, "syntax_ok": True}
 
 
@@ -1982,12 +1980,33 @@ class FileTools:
             target = self.scope.resolve(args.get("path"))
         except FileScopeError as exc:
             return {"ok": False, "reason": exc.reason}
+        planned = await asyncio.to_thread(self._plan_patch, target, args)
+        if isinstance(planned, dict):
+            return planned
+        raw_bytes, original, applied = planned
+        result = await self.write_file({"path": str(target), "content": applied.text}, approved=approved,
+                                       replaces=raw_bytes)
+        if result.get("ok") is True:
+            loose = [name for name in dict.fromkeys(applied.strategies) if name != "exact"]
+            result["op"] = "patch"
+            result["replacements"] = applied.replacements
+            result["fuzzy_matched"] = bool(loose)
+            result["matched_lines"] = [list(span) for span in applied.lines[:20]]
+            if loose:
+                result["matched_by"] = loose
+                result["match_note"] = "The text was found " + "; ".join(STRATEGIES[name] for name in loose) + "."
+            result["diff"] = await asyncio.to_thread(_unified_diff_preview, target.name, original, applied.text)
+            result.update(await asyncio.to_thread(_post_edit_syntax_check, target, applied.text))
+        return result
+
+    def _plan_patch(self, target: Path, args: Mapping[str, Any]) -> tuple[bytes, str, Applied] | dict:
+        """The file as it is and as the edit would leave it, or the refusal. Writes nothing."""
         if not target.exists():
             return {"ok": False, "reason": "not_found"}
         if not target.is_file():
             return {"ok": False, "reason": "not_a_file"}
         try:
-            raw_bytes = await asyncio.to_thread(target.read_bytes)
+            raw_bytes = target.read_bytes()
         except OSError as exc:
             return {"ok": False, "reason": "io_error", "detail": exc.__class__.__name__}
         if len(raw_bytes) > self.max_bytes:
@@ -1999,19 +2018,29 @@ class FileTools:
         try:
             if isinstance(args.get("patch"), str):
                 _check_patch_files(args["patch"], str(target), resolved=True)
-            updated, replacements, used_fuzzy = _apply_patch_args(original, args)
+            return raw_bytes, original, apply_edits(original, _patch_edits(args))
         except ValueError as exc:
             detail = getattr(exc, "detail", "")
             return {"ok": False, "reason": str(exc) or "bad_patch", **({"detail": detail} if detail else {})}
-        result = await self.write_file({"path": str(target), "content": updated}, approved=approved,
-                                       replaces=raw_bytes)
-        if result.get("ok") is True:
-            result["op"] = "patch"
-            result["replacements"] = replacements
-            result["fuzzy_matched"] = used_fuzzy
-            result["diff"] = _unified_diff_preview(target.name, original, updated)
-            result.update(_post_edit_syntax_check(target, updated))
-        return result
+
+    def patch_outlook(self, args: Mapping[str, Any]) -> str | None:
+        """What the owner cannot see in a waiting ``file_patch`` request: that its text is not
+        exactly the file's, or that the edit would be refused as the file is now. No text of the
+        file is in it."""
+        try:
+            target = self.scope.resolve(args.get("path"))
+        except FileScopeError:
+            return None                 # another worker's folder: not this hub's to say
+        planned = self._plan_patch(target, args)
+        if isinstance(planned, dict):
+            return f"As the file is now, this edit would be refused ({planned['reason']}). {planned.get('detail', '')}".strip()
+        applied = planned[2]
+        loose = [STRATEGIES[name] for name in dict.fromkeys(applied.strategies) if name != "exact"]
+        if not loose:
+            return None
+        spans = ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in applied.lines[:8]) + (" and more" if len(applied.lines) > 8 else "")
+        return (f"Not an exact match: the text was found {'; '.join(loose)} (lines {spans}). "
+                "New lines take the indentation of the file, and what the edit leaves alone stays as the file has it.")
 
     def _lsp_target(self, raw_path: object) -> tuple[Path, Path] | None:
         """``(target, scope root)`` when a language server could check this write; None (no
@@ -2464,7 +2493,23 @@ class FileTools:
             clean["tree"] = str(tree)
         if name == "file_write" and len(clean["content"].encode("utf-8")) > self.max_bytes:
             raise ToolRPCValidationError("too_large")
+        if name == "file_patch" and not checking_a_card():
+            self._refuse_repeated_text(target, clean)
         return clean
+
+    def _refuse_repeated_text(self, target: Path, args: Mapping[str, Any]) -> None:
+        """H304: an edit whose text stands in several places is sent back in the turn that asks for
+        it, not put before the owner first. A card runs later, so it is checked again then."""
+        try:
+            if not target.is_file() or target.stat().st_size > min(self.max_bytes, _MAX_INTAKE_LOOK):
+                return
+            text = target.read_bytes().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            return
+        try:
+            refuse_repeated(text, _patch_edits(args))
+        except PatchRefused as exc:
+            raise ToolRPCValidationError(str(exc), detail=exc.detail) from None
 
     def _record(self, action: str, why: str, **meta) -> None:
         if self._audit is None:
@@ -3823,9 +3868,10 @@ FILE_TOOL_SPECS: dict[str, dict[str, Any]] = {
         "description": (
             "Propose a targeted edit to one UTF-8 file inside the owner's file roots "
             "(old_text/new_text, a patches list of hunks, or V4A '*** Begin Patch' text); "
-            "runs only after approval with preimage snapshot restore, fuzzy line-trimmed "
-            "matching when exact whitespace drifted, unified diff output, and post-edit "
-            "Python/JSON syntax checks. Instruction files (SOUL.md, AGENTS.md, ...) are "
+            "runs only after approval with preimage snapshot restore, unified diff output, and "
+            "post-edit Python/JSON syntax checks. The old text is found when only its spaces, "
+            "indentation or typographic characters differ from the file; text that stands in "
+            "more than one place, or is only similar, is refused. Instruction files (SOUL.md, AGENTS.md, ...) are "
             "classed like file_write."
         ),
         "gated": True,
@@ -3839,7 +3885,9 @@ FILE_TOOL_SPECS: dict[str, dict[str, Any]] = {
                 "new_text": {"type": "string"},
                 "replace_all": {"type": "boolean"},
                 "patch": {"type": "string", "minLength": 1,
-                          "description": "V4A text for the file in path alone: another file, an added, deleted or moved one is refused."},
+                          "description": "V4A text for the file in path alone, from *** Begin Patch to *** End Patch; "
+                                         "another file, an added, deleted or moved one is refused. "
+                                         "'@@ def name' looks below that line."},
                 "patches": {
                     "type": "array",
                     "minItems": 1,

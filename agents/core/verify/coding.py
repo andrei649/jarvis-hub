@@ -62,7 +62,7 @@ _OWN_FORMS = {
     "patch": ("for edits to existing code use `file_patch` with `path` and `patch`, a V4A text for that one file: "
               "`*** Begin Patch`, then for each place a line `@@` and the lines there (a space before an unchanged "
               "line, `-` before a removed one, `+` before a new one), then `*** End Patch`. Give each place enough "
-              "unchanged lines to be found once."),
+              "unchanged lines to be found once, or write the function's own line after the `@@`."),
     "replace": ("for edits to existing code use `file_patch` with `path`, `old_text` (copied exactly from the file, "
                 "with enough lines to be found once) and `new_text`; for several places in that file send `patches`, "
                 "a list of such pairs."),
