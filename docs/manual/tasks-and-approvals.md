@@ -56,7 +56,7 @@ The rule is for the agent `jarvis` unless you name another with `--agent`. For `
 To see beforehand what would happen with a command, and which rule fits what you approved so far:
 
 ```bash
-nerva approvals test "sh -c 'cd app && cargo test'"
+nerva approvals test "sh -c 'cargo test'"
 nerva approvals suggest
 ```
 
