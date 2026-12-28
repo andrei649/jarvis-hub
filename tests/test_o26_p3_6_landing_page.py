@@ -378,6 +378,8 @@ def _held_sender(folder: Path) -> str:
 @file_browser_posix
 async def test_the_filmed_approval_runs_after_the_owner_signs_in_every_mode(plain_place, tmp_path, monkeypatch):
     """The footage runbook's section 6.3, step by step, on the hub's own queue and executor."""
+    from starlette.requests import Request
+
     from agents.core import settings_db
     from agents.core.autonomy import mode as mode_module
     from agents.core.config import JarvisConfig
@@ -423,7 +425,9 @@ async def test_the_filmed_approval_runs_after_the_owner_signs_in_every_mode(plai
             mode_module.set_global_mode(orch, approval_mode, actor="admin", surface="test")
             note = folder / "old-notes.txt"
             note.write_text("Notes from last spring\n", encoding="utf-8")
-            root = json.loads((await files.files_roots()).body)["roots"][0]["id"]
+            here = Request({"type": "http", "method": "GET", "path": "/api/files/roots", "query_string": b"", "headers": [],
+                            "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 8080), "scheme": "http"})
+            root = json.loads((await files.files_roots(here)).body)["roots"][0]["id"]
             answer = await files.files_delete(files.FilesTargetBody(root=root, path=note.name))
             task_id = json.loads(answer.body)["pending"]
             await orch.autonomy.settle_pushes()

@@ -244,7 +244,8 @@ def test_a_restored_backup_is_checked_again(tmp_path, monkeypatch):
 #: Writers of encrypted text whose files need no second look: written anew in each run, or whole.
 _NOT_LISTED = {
     "channels/redelivery.py": "lives for the minutes until a reply was delivered", "checkpoint_payloads.py": "copies of files, encrypted whole",
-    "file_tools.py": "copies of files, encrypted whole", "persistence/json_store.py": "the base class", "security/store_seal.py": "seals",
+    "file_tools.py": "copies of files, encrypted whole", "channels/packages.py": "switches and page marks, no text of anybody",
+    "persistence/json_store.py": "the base class", "security/store_seal.py": "seals",
     "autonomy/reflection.py": "learning/ and reflection/, by its owner", "learning/memory_proposals.py": "learning/", "learning/review_policy.py": "learning/",
     "skills/batch.py": "learning/", "skills/consolidation.py": "learning/", "skills/proposals.py": "learning/", "skills/usage.py": "learning/",
     "autonomy/tech_scout.py": "named by the orchestrator", "cognition/memory.py": "named by the orchestrator", "cognition/store.py": "a base class",
