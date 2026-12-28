@@ -67,5 +67,12 @@
   (insert text)
   (call-interactively (key-binding (kbd "RET"))))
 
+(defun nerva-steer (text)
+  "Type TEXT while an answer runs, and send it into that answer."
+  (switch-to-buffer nerva-chat)
+  (goto-char (point-max))
+  (insert text)
+  (call-interactively (key-binding (kbd "M-RET"))))
+
 (provide 'agent_shell)
 ;;; agent_shell.el ends here

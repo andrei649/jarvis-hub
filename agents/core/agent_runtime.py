@@ -62,6 +62,7 @@ from .llm.tool_protocol import (
     ToolTurn,
 )
 from .native_human_wait import current_human_wait_scope, runtime_human_wait_scope
+from .observability.tool_events import note_place, places_wanted
 from .security.quarantine import (
     fence_flags,
     fence_text,
@@ -232,6 +233,7 @@ _MAX_ITERATIONS = 32
 _MAX_TOOL_CALLS_PER_TURN = MAX_PARSED_TOOL_CALLS - 1
 _EVENT_IDENTITY_BYTES = 256
 _EVENT_TIMEOUT_SECONDS = 0.1
+_PLACE_TIMEOUT_SECONDS = 1.0        # a folder on a slow disk must not hold a call back
 #: The MCP bridge sync (H557) is local bookkeeping plus, for a vanished server, the
 #: cancellation of its in-flight calls; this caps what a turn waits for it.
 _TOOL_SYNC_TIMEOUT_SECONDS = 5.0
@@ -2827,6 +2829,7 @@ class AgentToolRuntime:
         spent: dict[str, int] | None = None,
         gated: bool = False,
     ) -> tuple[dict[str, Any], str]:
+        await self._note_place(call, agent_id)
         await self._emit(
             event_sink,
             self._event(call, agent_id, "tool_started", "running"),
@@ -2881,6 +2884,8 @@ class AgentToolRuntime:
                 await asyncio.wait({heartbeat})
 
         raw_result, images = _split_images(raw_result)
+        if call.name == "file_read" and isinstance(raw_result, Mapping) and raw_result.get("ok") is True:
+            await self._note_place(call, agent_id, raw_result.get("result"))
         if spent is not None:
             spent.setdefault("ran", set()).add(call.id)
         if images and spent is not None:
@@ -2888,6 +2893,21 @@ class AgentToolRuntime:
         result, content = self._prepare_result(raw_result, call.name, spent)
         await self._emit_result(event_sink, call, agent_id, result, raw_result)
         return result, content
+
+    async def _note_place(self, call: ToolCall, agent_id: str, answer: Any = None) -> None:
+        """H544 — the file and lines of this call for the turn's own client, when it asked to be told. A
+        view: whatever goes wrong here, the call goes on without it."""
+        find = getattr(self._server, "place_of", None)
+        if find is None or not places_wanted():
+            return
+        try:
+            place = await asyncio.wait_for(asyncio.to_thread(find, call.name, call.arguments, answer),
+                                           _PLACE_TIMEOUT_SECONDS)
+        except Exception:
+            logger.debug("the place of a tool call is not known", exc_info=True)
+            return
+        if place is not None:
+            note_place(_bounded_identity(agent_id), _bounded_identity(call.id), place)
 
     async def _heartbeat(
         self, call: ToolCall, agent_id: str, event_sink: ToolEventSink | None,

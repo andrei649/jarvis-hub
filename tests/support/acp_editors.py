@@ -67,6 +67,14 @@ class Editor:
         self.until(lambda: self.screen().count(text) >= times, f"never showed {text!r}")
         return self.screen()
 
+    #: What stands in the chat when the editor asks for permission.
+    asking = ""
+
+    def asks(self, about: str) -> str:
+        """The permission prompt about *about*; the card of the call itself names the file before that."""
+        self.shows(self.asking)
+        return self.shows(about)
+
     def close(self) -> None:
         if self.process.poll() is None:
             self.process.terminate()
@@ -80,6 +88,7 @@ class Editor:
 
 class Neovim(Editor):
     name = "Neovim with CodeCompanion"
+    asking = "Please select an option"
 
     def command(self):
         return [str(EDITORS / "nvim/bin/nvim"), "--headless", "--clean", "-u", str(CONFIG / "codecompanion.lua"),
@@ -144,6 +153,7 @@ class Neovim(Editor):
 
 class Emacs(Editor):
     name = "Emacs with agent-shell"
+    asking = "Tool Permission"
 
     def command(self):
         return ["emacs", "-Q", f"--fg-daemon={self.socket}", "-l", str(CONFIG / "agent_shell.el")]
@@ -169,6 +179,9 @@ class Emacs(Editor):
 
     def send(self, text: str) -> None:
         self.lisp(f"(progn (nerva-type {json.dumps(text)}) nil)")
+
+    def steer(self, text: str) -> None:
+        self.lisp(f"(progn (nerva-steer {json.dumps(text)}) nil)")
 
     def accept(self) -> None:
         self.shows("Tool Permission")

@@ -8,7 +8,8 @@ open/close a session        ``POST``/``DELETE /api/acp/sessions``
 load/resume/fork a session  ``POST /api/acp/sessions`` (``load`` / ``fork``)
 list the editor sessions    ``GET /api/acp/sessions``
 replay a loaded session     ``GET /sessions/{id}/transcript`` (redacted)
-a turn                      ``POST /chat/stream`` (``tool_events`` on)
+a turn                      ``POST /chat/stream`` (``tool_events`` and ``tool_places`` on)
+a word to a running turn    ``POST /chat/steer``
 the command catalog         ``GET /api/commands``
 the turn's approval cards   ``GET /autonomy/approvals``
 decide a card               ``POST /autonomy/tasks/{id}/decision`` / ``/consent``
@@ -54,6 +55,8 @@ class HubBackend:
         self._opener = opener
         #: session id -> the binding's holder token the hub handed back (H542 review m1).
         self._holders: dict[str, str] = {}
+        #: session id -> the id of the turn that runs in it now.
+        self._turns: dict[str, str] = {}
 
     def _held(self, session_id: str) -> dict[str, str]:
         holder = self._holders.get(session_id)
@@ -195,6 +198,16 @@ class HubBackend:
 
     # ── the turn ─────────────────────────────────────────────────────────────
 
+    async def steer(self, session_id: str, text: str) -> dict[str, Any]:
+        """Pass *text* to the turn that this process started in the session, and to no other one.
+        Answers its place in that turn's inbox (``queue``, ``position``)."""
+        turn = self._turns.get(session_id)
+        if turn is None:
+            raise BackendRefused(404, "no_active_turn")
+        reply = await self._call("POST", "/chat/steer", {"message": text, "turn_id": turn})
+        receipt = reply.get("steering") if isinstance(reply, dict) else None
+        return receipt if isinstance(receipt, dict) else {}
+
     async def stream_turn(self, session_id: str, message: str, on_event, cancel: asyncio.Event, *,
                           attachments=None):
         """``POST /chat/stream`` read event by event on a worker thread. A cancel closes
@@ -202,10 +215,12 @@ class HubBackend:
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
         holder: dict[str, Any] = {}
-        payload: dict[str, Any] = {"message": message, "session_id": session_id, "tool_events": True}
+        payload: dict[str, Any] = {"message": message, "session_id": session_id, "tool_events": True,
+                                   "tool_places": True}
         if attachments:
             payload["attachments"] = list(attachments)
         stopping = threading.Event()
+        turn = self._turns[session_id] = uuid.uuid4().hex
 
         def put(item):
             loop.call_soon_threadsafe(queue.put_nowait, item)
@@ -219,7 +234,7 @@ class HubBackend:
             # H177: the client picks a dropped connection up again after the last event.
             events = self.client.stream(
                 "/chat/stream", payload, timeout=STREAM_TIMEOUT_SECONDS, opener=self._opener,
-                headers={"X-Nerva-Turn-Id": uuid.uuid4().hex}, stopped=stopping.is_set,
+                headers={"X-Nerva-Turn-Id": turn}, stopped=stopping.is_set,
                 on_response=opened, largest=MAX_MESSAGE_BYTES)
             answered = False
             try:
@@ -258,6 +273,8 @@ class HubBackend:
                     continue
                 await on_event(data)
         finally:
+            if self._turns.get(session_id) == turn:
+                del self._turns[session_id]
             waiter.cancel()
             if worker.is_alive():
                 # Cancelled, or the editor is gone. The hub keeps a turn whose connection merely

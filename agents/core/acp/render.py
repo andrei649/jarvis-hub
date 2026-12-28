@@ -3,8 +3,8 @@
 Everything here is projection. Nothing decides, approves or runs anything.
 
 * A live tool call arrives from the hub as a bounded tool event (``event``, ``tool``,
-  ``call_id``, ``status`` — never its arguments or its result, the same promise
-  ``observability.tool_events`` makes the HUD) and becomes an ACP ``tool_call`` /
+  ``call_id``, ``status``, and for a file tool the file and its lines; no other argument and no
+  result, the promise of ``observability.tool_events``) and becomes an ACP ``tool_call`` /
   ``tool_call_update`` with a kind the editor knows how to draw.
 * An approval card the turn queued becomes the ``toolCall`` of a
   ``session/request_permission``: a file write is drawn as the real diff of the text it
@@ -52,6 +52,10 @@ _STATUSES = {"requested": "pending", "running": "in_progress", "ok": "completed"
              "completed": "completed", "failed": "failed", "error": "failed"}
 
 
+def has_unsafe(text: str) -> bool:
+    return any(unicodedata.category(ch) in _UNSAFE for ch in text)
+
+
 def safe_line(text: Any, width: int = MAX_TITLE_CHARS) -> str:
     """One line of UI text: unsafe characters removed, whitespace collapsed, bounded."""
     kept = [" " if unicodedata.category(ch) in _UNSAFE else ch for ch in str("" if text is None else text)]
@@ -84,6 +88,13 @@ def tool_title(name: Any) -> str:
         if len(parts) >= 3:
             return f"MCP {parts[1]} · {'__'.join(parts[2:])}"
     return name.replace("_", " ")
+
+
+def place_text(path: str, first: int | None, last: int | None) -> str:
+    """``src/a.py:10-40``, as a compiler writes a place."""
+    lines = "" if first is None else f":{first}" + (f"-{last}" if last is not None and last > first else "")
+    room = MAX_TITLE_CHARS - 40
+    return (path if len(path) <= room else "\u2026" + path[1 - room:]) + lines
 
 
 def tool_status(event: dict[str, Any]) -> str:
@@ -342,7 +353,7 @@ def plan_entries(todos: Any) -> list[dict[str, Any]]:
 
 
 __all__ = [
-    "card_target", "card_tool_call", "card_warnings", "consent_offer", "patch_args", "permission_options",
-    "plan_entries", "prompt_usage",
+    "card_target", "card_tool_call", "card_warnings", "consent_offer", "has_unsafe", "patch_args", "permission_options",
+    "place_text", "plan_entries", "prompt_usage",
     "safe_block", "safe_line", "text_block", "tool_kind", "tool_status", "tool_title",
 ]

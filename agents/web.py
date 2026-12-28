@@ -1773,6 +1773,9 @@ class ChatRequest(BaseModel):
     # G11 (H544): /chat/stream only — also send the turn's bounded tool events (tool, call
     # id, status; never arguments or results) as `tool` events, for an editor's tool cards.
     tool_events: bool = False
+    # H544: with tool_events, the owner's: the file and lines a file tool's call is about go with it
+    # (path, line, end_line), for an editor that shows them. Nothing else of the arguments.
+    tool_places: bool = False
     # H194: /chat/stream only, the owner's: what the turn does, in order, as `turn_event`
     # events: tool calls (name and state), the model's thinking, the approvals it asks for.
     turn_events: bool = False
@@ -2831,7 +2834,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
                              tool_events=False, turn_id=None, pending_poll=False, pending_answers=(), pending_shows=True, pending_owner=None, board_sources=None,
                              disclosure=None, local_projects=False, still_bound=None, expected_session_instance=None,
                              save_partial="off", save_tool_outcomes=False, entry=None, message_model=None, read_as="",
-                             turn_events=False):
+                             turn_events=False, tool_places=False):
     """SSE producer for /chat/stream — cancellation-safe (AUD-7 / F8).
 
     The model turn runs in a background ``runner`` task feeding a queue; this
@@ -2938,7 +2941,7 @@ async def _chat_event_stream(orch, message: str, agent: str, agent_override, pri
         from agents.core import turn_events as turn_log
         from agents.core import turn_status
         from agents.core.observability.tool_events import turn_listener
-        listening = turn_listener(tool_progress) if tool_events else nullcontext()
+        listening = turn_listener(tool_progress, places=tool_places) if tool_events else nullcontext()
         with (chat_cloud_history.web_turn(disclosure), turn_usage_scope() as collector, turn_stops_scope() as stops,
               listening, turn_log.listening((lambda row: row_progress("turn_event", row)) if turn_events else None),
               turn_status.listening(lambda row: row_progress("status", row))):      # H412
@@ -3356,7 +3359,8 @@ async def _stream_turn(req: ChatRequest, request: Request, run=None):
                             save_tool_outcomes=(keeps == "auto"
                                                 or request.headers.get("x-nerva-save-tool-outcomes") == "1"),
                             save_partial=keeps, message_model=model, read_as=_read_as(request),
-                            turn_events=req.turn_events and _web_principal(request).admin)
+                            turn_events=req.turn_events and _web_principal(request).admin,
+                            tool_places=req.tool_places and _web_principal(request).admin)
     if run is not None:
         return stream
     if reconnect:

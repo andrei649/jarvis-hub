@@ -59,8 +59,9 @@ Rows: G11 / H542, H543, H544, H545, H056.
 - **Usage.** A prompt's answer carries the turn's measured token counts (`usage`) when the hub
   measured them; no model, provider or price is sent.
 - **Live rendering.** Answers stream as message chunks; each tool call appears as a card with
-  its kind (read, edit, execute, search, fetch…) and status. The tool's arguments and
-  results are not shown on these cards, which is the same rule the HUD's tool trail follows.
+  its kind (read, edit, execute, search, fetch…) and status. The card of a file tool also names the
+  file and the lines (`src/a.py:10-40`), and an editor that knows how opens it there. That is all
+  that is shown of a call: [what a card leaves out](#what-a-running-answer-shows).
   Nerva's `todo` checklist appears in the editor's plan panel. The hub's slash commands
   (`/plan`, `/review`, `/context`, `/compress`, `/goal`, `/verify`, …) are advertised for
   completion and dispatched by the hub as in the HUD. `/new`, `/reset`, `/undo`, `/retry`,
@@ -97,6 +98,25 @@ the editor itself hands over for a conversation are offered to that conversation
 - It follows the conversation: opened again, forked, or read in the desktop app, an editor's
   conversation has the editor's tools. What you type yourself as a slash command is yours and not on this list.
 - A list that cannot be read offers no tools.
+
+## What a running answer shows
+
+- A card names a file only for reading, listing, searching, writing, editing and deleting files. A read
+  names the lines it got, an edit the lines it would change. For a search it is the folder, not what was
+  searched for.
+- No other argument and no result is on a card: no command, no text of the file, no address.
+- The file is left out when it lies outside the folder of the conversation, when Nerva's file tools refuse
+  it (`.env`, a key file), and when its name holds a credential or a hidden character.
+- Only the editor is told. The list of tool calls that Nerva keeps for you does not hold the file.
+
+**To say something to an answer that runs**, use `/steer <words>`. The model reads them before its next step.
+A note says that they were passed on; it comes after the sentence or the call that is being shown, not in the
+middle of it. When the answer ends first, for example because it stops to ask you for permission, the
+chat says which words were not read. Words to a running answer never answer a request.
+
+Many editors hold a message back while an answer runs. agent-shell in Emacs sends it into the answer with
+`M-RET` (`RET` keeps it for afterwards). CodeCompanion in Neovim sends nothing until the answer has ended.
+Any other message that arrives while an answer runs is refused, and the refusal names `/steer`.
 
 ## Permissions: the editor is one more approval surface
 
@@ -276,8 +296,8 @@ require("codecompanion").setup({
 ```
 
 `M-x agent-shell` opens a chat and offers the earlier conversations of the folder, `C-c C-c` stops an
-answer, and killing the buffer closes the chat. agent-shell keeps a copy of each chat in the folder
-`.agent-shell` of the project; add it to `.gitignore`.
+answer, `M-RET` says something to an answer that runs, and killing the buffer closes the chat. agent-shell
+keeps a copy of each chat in the folder `.agent-shell` of the project; add it to `.gitignore`.
 
 **Zed** (`~/.config/zed/settings.json`):
 
@@ -326,8 +346,6 @@ environment. stdout carries only protocol messages; diagnostics go to stderr.
 - Images and audio in prompts are not accepted. The model is the hub's routing; an editor cannot switch it.
 - A clarify question that offers choices is put to you as a choice. A question that needs
   typed text is shown and skipped, because a permission dialog cannot take free text.
-- Tool-call cards carry the tool, its status and kind only; the HUD's tool trail has the same
-  bound.
 
 ## What was tried
 
@@ -343,6 +361,8 @@ The last run, on 28 December 2026 on Linux:
 | open a chat, ask, and get an answer that read a file of the project | passed | passed |
 | the model was offered the coding tools and no others | passed | passed |
 | close the chat, open it again and go on with its history | passed (`session/load`) | passed (`session/resume`) |
+| a read names its file | passed, the file | passed, the file and the lines |
+| say something to an answer that runs | the editor sends nothing then | passed (`M-RET`) |
 | an edit is shown first, and written after **Accept** | passed, as a diff in the chat | passed |
 | a command is shown whole; **Reject** stops it | passed | passed |
 | stop an answer in the middle; the hub stops writing it and the chat goes on | passed | passed |
@@ -357,6 +377,6 @@ yet.
 Code: `agents/core/acp/` (protocol, rendering, path confinement, the agent),
 `agents/cli/acp_hub.py` (the hub backend and stdio), `agents/core/routers/acp.py` (session and
 MCP routes). Tests: `tests/test_g11_acp.py`, `tests/test_h542_acp_sessions.py`,
-`tests/test_h056_editor_lifecycle.py`, `tests/test_h543_editor_approvals.py`, `tests/test_h542_editor_profile.py`, and with the editors
+`tests/test_h056_editor_lifecycle.py`, `tests/test_h543_editor_approvals.py`, `tests/test_h544_editor_thread.py`, `tests/test_h542_editor_profile.py`, and with the editors
 `tests/test_h542_two_hosts.py`.
 `nerva acp --version` prints the agent's and the protocol's version.

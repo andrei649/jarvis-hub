@@ -38,26 +38,46 @@ from agents.core.observability.tool_stats import TOOL_STATS
 logger = logging.getLogger("jarvis.tool_events")
 
 #: G11 (H544) — the fields of a row a turn's own client is shown live (an editor's
-#: tool-call card): which tool, which call, where it stands. Never more than the trail.
+#: tool-call card): which tool, which call, where it stands. Never more than the trail, unless the
+#: client asks for :data:`PLACE_FIELDS` too.
 LIVE_FIELDS = ("event", "tool", "call_id", "status")
+#: H544 — which file a call of a file tool is about, and which lines. The turn's own client alone is
+#: told, and only when it asks: this trail, the turn's record and the counts never hold it.
+PLACE_FIELDS = ("path", "line", "end_line")
 #: The turn's own listeners. The ContextVar holds a **mutable list** bound by whoever
 #: started the turn: a tool call runs in a child task or a worker thread with a *copy*
 #: of the context, and a copy still points at the same list (``turn_approvals`` does
 #: the same). Nothing outside that turn's context tree reaches it.
 _turn_listeners: ContextVar[list[Callable[[dict[str, Any]], None]] | None] = ContextVar(
     "nerva_turn_tool_listeners", default=None)
+#: ``(agent, call id)`` -> the place of a call that has not ended. None when nobody asked for places.
+_turn_places: ContextVar[dict[tuple[Any, Any], dict[str, Any]] | None] = ContextVar(
+    "nerva_turn_tool_places", default=None)
 
 
 @contextmanager
-def turn_listener(callback: Callable[[dict[str, Any]], None]) -> Iterator[None]:
+def turn_listener(callback: Callable[[dict[str, Any]], None], *, places: bool = False) -> Iterator[None]:
     """Tell *callback* about every tool event of the turn running in this context, as a
-    row cut to :data:`LIVE_FIELDS`. The callback may be called from a worker thread and
-    must not block; one that raises is dropped from this turn's list."""
-    token = _turn_listeners.set([callback])
+    row cut to :data:`LIVE_FIELDS` (with *places*, :data:`PLACE_FIELDS` too). The callback may be
+    called from a worker thread and must not block; one that raises is dropped from this turn's list."""
+    token, placed = _turn_listeners.set([callback]), _turn_places.set({} if places else None)
     try:
         yield
     finally:
+        _turn_places.reset(placed)
         _turn_listeners.reset(token)
+
+
+def places_wanted() -> bool:
+    return _turn_places.get() is not None
+
+
+def note_place(agent_id: str, call_id: str, place: dict[str, Any]) -> None:
+    """The next events of this call carry *place* (``FileTools.place``) to the turn's own client."""
+    places = _turn_places.get()
+    if places is not None:
+        places[(agent_id, call_id)] = {key: place[key] for key in PLACE_FIELDS if key in place}
+
 
 #: Events kept. A busy turn emits a handful per tool call, so this is roughly the last
 #: few dozen turns — enough to answer "what did it just do", short of a log file.
@@ -151,6 +171,11 @@ class ToolEventLog:
         if not listeners:
             return
         live = {key: row[key] for key in LIVE_FIELDS if key in row}
+        places, call = _turn_places.get(), (row.get("agent_id"), row.get("call_id"))
+        if places:
+            live |= places.get(call, {})
+            if row.get("event") in ("tool_result", "tool_failed"):
+                places.pop(call, None)              # a server may give the next call the same id
         for callback in list(listeners):
             try:
                 callback(dict(live))

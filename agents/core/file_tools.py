@@ -1546,6 +1546,34 @@ class FileTools:
         except (FileScopeError, OSError, ValueError):
             return False
 
+    def place(self, name: str, args: Mapping[str, Any], answer: Any = None) -> dict[str, Any] | None:
+        """H544 — ``{path, line, end_line}`` of what a call of these tools is about, for the owner's own
+        client to show beside the running call; None when that is not to be shown. *answer* is what
+        the call answered: a read then names the lines it got, not those it asked for.
+
+        Nothing else of the arguments leaves here: no text, no pattern. A path the scope refuses is
+        not named, and neither is one whose own words hold a credential or a character that a
+        screen does not show."""
+        raw = args.get("path")
+        try:
+            target = self.scope.roots[0] if raw is None and name in ("file_list", "file_search") else self.scope.resolve(raw)
+        except (FileScopeError, IndexError):
+            return None
+        from .security.store_scrub import scrub_stored_text
+
+        shown = str(target)
+        if any(unicodedata.category(char)[0] == "C" or char in "\u2028\u2029" for char in shown) \
+                or scrub_stored_text(shown) != shown:
+            return None
+        span = None
+        if name == "file_read":
+            span = _lines_read(target, args, answer)
+        elif name == "file_patch" and answer is None:
+            planned = self._plan_patch(target, args)
+            if isinstance(planned, tuple):
+                span = _changed_lines(planned[1], planned[2].text)
+        return {"path": shown, **({"line": span[0], "end_line": span[1]} if span else {})}
+
     # ── ungated ──────────────────────────────────────────────────────────────
 
     async def read_file(self, args: Mapping[str, Any]) -> dict:
@@ -2666,6 +2694,28 @@ def _line_window_args(args: Mapping[str, Any]) -> tuple[int, int] | str | None:
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= MAX_LINE_LIMIT:
         return "bad_line_limit"
     return start, count
+
+
+def _lines_read(target: Path, args: Mapping[str, Any], answer: Any) -> tuple[int, int] | None:
+    """The lines of the file a read is about. The text taken out of a document has lines of its own."""
+    if answer is None:
+        window = _line_window_args(args)
+        if not isinstance(window, tuple) or args.get("pages") is not None or target.suffix.lower() in DOCUMENT_SUFFIXES:
+            return None
+        return window[0], window[0] + window[1] - 1
+    if not isinstance(answer, Mapping) or answer.get("extracted") is True:
+        return None
+    first, count = answer.get("line_offset"), answer.get("lines")
+    return (first, first + count - 1) if type(first) is int and type(count) is int and count > 0 else None
+
+
+def _changed_lines(before: str, after: str) -> tuple[int, int]:
+    """The first and the last line of *before* that *after* does not have in that place."""
+    old, new = before.split("\n"), after.split("\n")
+    room = min(len(old), len(new))
+    top = next((i for i in range(room) if old[i] != new[i]), room)
+    tail = next((i for i in range(room - top) if old[-1 - i] != new[-1 - i]), room - top)
+    return min(top + 1, len(old)), max(min(top + 1, len(old)), len(old) - tail)
 
 
 def _line_format_args(args: Mapping[str, Any]) -> dict[str, Any] | str:
@@ -4253,6 +4303,9 @@ def register_file_tools(
 
     reviewed = ("file_write", "file_patch") if mutation_intake and mutation_review else ()
 
+    def _place(name):
+        return lambda args, answer: _current_instance().place(name, args, answer)
+
     handlers = {
         "file_read": _read, "file_list": _list, "file_search": _search,
         "file_write": _write, "file_patch": _patch, "file_delete": _delete,
@@ -4281,6 +4334,7 @@ def register_file_tools(
             # H325 — the ungated three only read; the gated two keep the gated contract
             # (they snapshot first, and the kernel's `file.write` rollback is `restore`).
             risk=None if spec["gated"] else "read_only",
+            place=_place(name),
         )
         registered.append(name)
     return registered

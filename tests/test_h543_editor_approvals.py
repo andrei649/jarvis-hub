@@ -63,6 +63,13 @@ class Desk(Editor):
             self.hub.model.play(*steps)
         return await self.ask("session/prompt", sessionId=sid, prompt=[{"type": "text", "text": text}])
 
+    async def held(self, sid, text, *steps):
+        """A prompt that runs, once the model has come to the HOLD in *steps*."""
+        self.hub.model.play(*steps)
+        running = asyncio.ensure_future(self.prompt(sid, text))
+        await _until(self.hub.model.held.is_set)
+        return running
+
     @property
     def said(self) -> str:
         return "".join(u["content"]["text"] for u in self.kinds("agent_message_chunk"))
@@ -211,9 +218,8 @@ async def test_read_only_mode_holds_from_the_next_step_of_an_answer_that_already
     file = price(hub)
     async with desk(hub) as editor:
         sid = await editor.new()
-        running = asyncio.ensure_future(editor.prompt(
-            sid, "raise the price", tool("file_read", path=str(file)), hub.model.HOLD, passage(file), ["I cannot."]))
-        await _until(hub.model.held.is_set)
+        running = await editor.held(sid, "raise the price", tool("file_read", path=str(file)), hub.model.HOLD,
+                                    passage(file), ["I cannot."])
         await editor.ask("session/set_mode", sessionId=sid, modeId="plan")
         hub.model.go.set()
         assert (await running)["stopReason"] == "end_turn"

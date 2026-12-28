@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import pytest
 
+from agents.core import turn_steer
 from tests.support.acp_editors import EDITORS, Emacs, Neovim
 from tests.terminal_chat_rig import OWNER, TOKEN, served, tool, until
 from tests.test_h542_editor_profile import EVERY_HUB_HAS, MAY_ALSO_HAVE
@@ -82,13 +83,35 @@ def test_a_conversation_is_opened_prompted_closed_and_resumed(hub, editor):
     editor.close_chat()
 
 
+def test_a_read_shows_its_file_and_lines_and_a_running_answer_takes_words(hub, editor):
+    code = editor.project / "a.py"
+    code.write_text("".join(f"line {n}\n" for n in range(1, 61)), encoding="utf-8")
+    editor.open_chat()
+    hub.model.play(tool("file_read", "one", path=str(code), line_offset=10, line_limit=31), hub.model.HOLD,
+                   tool("file_read", "two", path=str(code), line_offset=50, line_limit=2), ["It is ", "read."])
+    editor.send("read the middle")
+    assert hub.model.held.wait(20), editor.said()
+    editor.shows("a.py:10-40" if isinstance(editor, Emacs) else "**Read** a.py")     # CodeCompanion names the file
+    if isinstance(editor, Emacs):                                  # CodeCompanion sends nothing while an answer runs
+        editor.steer("mind the shelf")
+        editor.shows("mind the shelf")
+        until(lambda: any(turn.issued for turn in turn_steer._live), said=editor.said)
+    hub.model.go.set()
+    editor.shows("It is read.")
+    if isinstance(editor, Emacs):
+        editor.shows("a.py:50-51")
+        assert hub.model.asked[-1].count("mind the shelf") == 1
+        assert "declined" not in editor.screen()
+    editor.close_chat()
+
+
 def test_an_edit_is_shown_and_written_when_the_person_accepts_it(hub, editor):
     price = editor.project / "price.txt"
     price.write_text("price = 5\n", encoding="utf-8")
     editor.open_chat()
     hub.model.play(tool("file_patch", path=str(price), old_text="price = 5", new_text="price = 9"), ["I asked you."])
     editor.send("raise the price")
-    screen = editor.shows("price.txt")
+    screen = editor.asks("price.txt")
     if editor.name.startswith("Neovim"):                          # the diff stands in the chat, beside the keys
         assert "-price = 5" in screen and "+price = 9" in screen
     assert price.read_text(encoding="utf-8") == "price = 5\n"      # nothing before the answer
@@ -129,7 +152,7 @@ def test_a_running_answer_and_a_waiting_edit_are_cancelled(hub, editor):
     secret = editor.project / "never.txt"
     hub.model.play(tool("file_write", path=str(secret), content="x\n"), ["I asked you."])
     editor.send("write the file")                                  # the same conversation goes on
-    editor.shows("never.txt")
+    editor.asks("never.txt")
     assert len(cards(hub)) == 1
     editor.stop(asked=True)
     until(lambda: not cards(hub), said=editor.said)

@@ -54,7 +54,7 @@ from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from copy import deepcopy
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from . import project_context
 from .action_origin import INBOUND_ACTION_ORIGIN, current_action_origin
@@ -657,6 +657,7 @@ class ToolRPCServer:
         # H294 — what each registrar declared its tool stands on; read by the tool profile.
         self._available: dict[str, Callable[[], bool]] = {}
         self._on_queued: dict[str, Callable[[int], None]] = {}
+        self._places: dict[str, Callable[[dict, Any], Optional[dict]]] = {}
         # H321 — the MCP server and the server's own tool a name stands for.
         self._mcp_targets: dict[str, tuple[str, str]] = {}
         self._secrets = secret_broker
@@ -711,6 +712,7 @@ class ToolRPCServer:
         available: Callable[[], bool] | None = None,
         mcp_target: tuple[str, str] | None = None,
         on_queued: Callable[[int], None] | None = None,
+        place: Callable[[dict, Any], Optional[dict]] | None = None,
     ) -> "ToolRPCServer":
         """Expose one tool. ``gated=True`` ⇒ external/mutating ⇒ needs approval.
 
@@ -928,6 +930,10 @@ class ToolRPCServer:
             self._on_queued.pop(name, None)
         else:
             self._on_queued[name] = on_queued
+        if place is None:
+            self._places.pop(name, None)
+        else:
+            self._places[name] = place
         if available is None:
             self._available.pop(name, None)
         else:
@@ -974,6 +980,7 @@ class ToolRPCServer:
         getattr(self, "_visible", {}).pop(key, None)
         self._available.pop(key, None)
         self._on_queued.pop(key, None)
+        self._places.pop(key, None)
         self._mcp_targets.pop(key, None)
         current = asyncio.current_task()
         tasks = [task for task in tuple(spec.get("active_tasks", ())) if task is not current]
@@ -1101,6 +1108,13 @@ class ToolRPCServer:
                 # G11: the visibility rule (its identity) and whether it holds right now.
                 "visibility": _callable_identity(predicate) if predicate is not None else "",
                 "visible": self._is_visible(name)}
+
+    def place_of(self, name: str, args: dict, answer: Any = None) -> Optional[dict]:
+        """H544 — which file, and which lines of it, a call is about, for the client of the turn that
+        shows it; None for a tool that names no file. With *answer*, of the call that has run. It may
+        read the file: never on the event loop."""
+        find = self._places.get(name)
+        return find(args, answer) if find is not None else None
 
     def classify_call(self, name: str, args: dict):
         """H658 — the H506 labels for one call (``(labels, None)``/``(None, reason)``),
