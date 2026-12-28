@@ -326,6 +326,39 @@ async def test_a_paid_picture_is_cancelled_says_what_may_be_charged_and_is_never
     assert paid.queue.all_capability_outcome_stats() == {}
 
 
+async def test_a_stop_from_another_process_between_the_answer_of_a_provider_and_its_picture(paid, monkeypatch):
+    """FAL answers with an address, and the hub looks for a stop before it fetches the picture there."""
+    from agents.core import subagent_approvals
+    from agents.core.plugin_gate import BUILTIN_PLUGINS
+
+    monkeypatch.setattr(BUILTIN_PLUGINS["cloud-image-fal"], "enabled", True)
+    monkeypatch.setattr(paid.cloud.runtime, "fal_key", lambda: "fixture-credential")
+    arrived, answer = asyncio.Event(), asyncio.Event()
+
+    async def provider(request):
+        paid.cloud.requests.append(request)
+        arrived.set()
+        await answer.wait()
+        return httpx.Response(200, json={"images": [{"url": "https://v3.fal.media/files/result.png"}]})
+
+    paid.cloud.runtime.transport_factory = lambda _target: httpx.MockTransport(provider)
+    number = await paid.propose(prompt="a boat", cloud=True, backend="fal")
+    await paid.approve(number)
+    working = asyncio.create_task(paid.worker.tick())
+    await asyncio.wait_for(arrived.wait(), 5)
+    with monkeypatch.context() as elsewhere:
+        elsewhere.setattr(image_cancel, "_running", {})
+        assert (await paid.press(number, "cancel")).json()["state"] == "cancelled"
+    answer.set()
+    await asyncio.wait_for(working, 5)
+    shown = await paid.read(number)
+    assert shown["state"] == "cancelled" and "may still finish the picture and charge for it" in shown["note"]
+    [(said, _result)] = subagent_approvals.decisions(paid.queue, [{"task_id": number}])
+    assert said["outcome"] == "cancelled"
+    assert [request.method for request in paid.cloud.requests] == ["POST"] and pictures(paid.root) == []
+    assert paid.queue.all_capability_outcome_stats() == {}      # nor is it a failure of the provider
+
+
 @pytest.fixture
 async def krea(paid, monkeypatch):
     from agents.core.plugin_gate import BUILTIN_PLUGINS

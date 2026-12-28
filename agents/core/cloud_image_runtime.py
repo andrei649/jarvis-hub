@@ -1519,6 +1519,9 @@ def _attempt_result(phase, exc, *, reached=True):
         if not reached and isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
             # No connection was made, so the provider has no request and no payment.
             return {"status": "failed", "reason": PROVIDER_UNREACHABLE}
+        if declined and exc.reason == image_cancel.CANCELLED:
+            # A stop from another process, seen before the picture was fetched from the provider's address.
+            return {"status": "refused", "reason": exc.reason, "sent": True}
         # A transport error after the dial: the POST may have been processed (and
         # paid). Never replayed; its result is not known.
         return {

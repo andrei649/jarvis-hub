@@ -17522,6 +17522,87 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/media/generation-tasks/{task_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Media Generation Cancel
+         * @description Stop one picture, waiting, approved or being made. The answer is its state afterwards.
+         */
+        post: operations["media_generation_cancel_api_media_generation_tasks__task_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/generation-tasks/{task_id}/again": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Media Generation Again
+         * @description Ask once more, with the same words and settings, for a picture that did not come. It is a new
+         *     request with an approval of its own; nothing is sent by this.
+         */
+        post: operations["media_generation_again_api_media_generation_tasks__task_id__again_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/generation-tasks/{task_id}/provenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Media Generation Provenance
+         * @description Who asked for this picture, with which words, settings, service and sources, and who approved.
+         */
+        get: operations["media_generation_provenance_api_media_generation_tasks__task_id__provenance_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/generated/{artifact_id}/provenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Media Generated Provenance
+         * @description The same for a picture by its id. A picture without a record says so; nothing is guessed.
+         */
+        get: operations["media_generated_provenance_api_media_generated__artifact_id__provenance_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/ingestion/provenance": {
         parameters: {
             query?: never;
@@ -26607,6 +26688,64 @@ export interface components {
             /** Sha256 */
             sha256: string;
         };
+        /** ImageProvenance */
+        ImageProvenance: {
+            /** Recorded */
+            recorded: boolean;
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+            /** Task Id */
+            task_id?: number | null;
+            /** Where */
+            where?: ("local" | "cloud") | null;
+            /** Provider */
+            provider?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Prompt */
+            prompt?: string | null;
+            /**
+             * Options
+             * @default {}
+             */
+            options: {
+                [key: string]: unknown;
+            };
+            /**
+             * Sources
+             * @default []
+             */
+            sources: components["schemas"]["ImageSource"][];
+            /** Asked By */
+            asked_by?: string | null;
+            /** Asked At */
+            asked_at?: string | null;
+            /** Approved By */
+            approved_by?: string | null;
+            /** Approved At */
+            approved_at?: string | null;
+            /** Made At */
+            made_at?: string | null;
+            /** Artifact Id */
+            artifact_id?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
+        };
+        /**
+         * ImageSource
+         * @description A picture that the new one was made from: one of Nerva's own, or an address.
+         */
+        ImageSource: {
+            /** Id */
+            id?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
+            /** Url */
+            url?: string | null;
+        };
         /** ImageStyleReference */
         ImageStyleReference: {
             /** Url */
@@ -26622,7 +26761,7 @@ export interface components {
              * State
              * @enum {string}
              */
-            state: "awaiting_approval" | "queued" | "generating" | "ready" | "failed" | "rejected" | "deferred" | "refused" | "uncertain";
+            state: "awaiting_approval" | "queued" | "generating" | "ready" | "failed" | "rejected" | "deferred" | "refused" | "uncertain" | "cancelling" | "cancelled";
             artifact?: components["schemas"]["ImageArtifactView"] | null;
             /**
              * Resume Available
@@ -58706,6 +58845,144 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ImageTaskView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    media_generation_cancel_api_media_generation_tasks__task_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageTaskView"];
+                };
+            };
+            /** @description Nothing left to stop */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    media_generation_again_api_media_generation_tasks__task_id__again_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A new proposal waits for approval */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Not over, or already made */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    media_generation_provenance_api_media_generation_tasks__task_id__provenance_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageProvenance"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    media_generated_provenance_api_media_generated__artifact_id__provenance_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageProvenance"];
                 };
             };
             /** @description Validation Error */
