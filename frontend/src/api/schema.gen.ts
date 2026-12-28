@@ -17800,7 +17800,8 @@ export interface paths {
          * Voice Mic Arm
          * @description Arm (or renew) a HUD's or a phone's microphone lease. 403 when the owner has not
          *     allowed the kind, 409 naming the holder when the device's microphone is held (unless
-         *     ``take_over``). A browser or phone renews within 75 s, or its lease lapses.
+         *     ``take_over``). A browser or phone renews within 75 s, or its lease lapses. With ``renew`` a lease that was
+         *     stopped from another place is refused (409 ``mic_stopped``).
          */
         post: operations["voice_mic_arm_api_voice_mic_arm_post"];
         delete?: never;
@@ -17860,9 +17861,100 @@ export interface paths {
         put?: never;
         /**
          * Voice Mic Stop
-         * @description Release a surface's lease.
+         * @description End a surface's lease. The hub's own listener closes its microphone at once and keeps it closed until it is
+         *     started again (``POST /api/voice/wake/listen``) or the hub is; a page or a phone closes its own at its next renewal.
          */
         post: operations["voice_mic_stop_api_voice_mic_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/wake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Voice Wake Status
+         * @description Whether a wake word can start a conversation at the hub's computer: ``checks`` with what is missing and what helps,
+         *     ``words`` with who hears each of ``general.wake_words`` and what to say, ``models`` that can be set up, and whether it
+         *     listens now. Asks this computer only: no address is contacted and no microphone is opened.
+         */
+        get: operations["voice_wake_status_api_voice_wake_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/wake/listen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Voice Wake Listen
+         * @description Start the hub's own listener again after a stop. Consent (``voice.mic_surfaces``) and the holder of the microphone
+         *     are asked again.
+         */
+        post: operations["voice_wake_listen_api_voice_wake_listen_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/wake/models/{model_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Voice Wake Model Set Up
+         * @description Download one of the ``models`` of ``GET /api/voice/wake``, which also says how far it is. Each file must have the
+         *     size and SHA-256 that this version of Nerva names, or nothing is kept.
+         */
+        post: operations["voice_wake_model_set_up_api_voice_wake_models__model_id__post"];
+        /**
+         * Voice Wake Model Remove
+         * @description Delete a wake word model that was set up.
+         */
+        delete: operations["voice_wake_model_remove_api_voice_wake_models__model_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/voice/wake/feed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Voice Wake Feed
+         * @description Sound of a page that waits for the wake word: up to two seconds of 16-bit samples, one channel, 16 kHz. The page
+         *     ``client`` must hold its microphone lease. ``heard`` is the wake word once it was said, and ``said`` what came
+         *     after it, once that is over ("" when nothing did). The sound is not kept.
+         */
+        post: operations["voice_wake_feed_api_voice_wake_feed_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -29284,6 +29376,11 @@ export interface components {
              * @default false
              */
             take_over: boolean;
+            /**
+             * Renew
+             * @default false
+             */
+            renew: boolean;
         };
         /** MicSurfaceBody */
         MicSurfaceBody: {
@@ -61698,6 +61795,139 @@ export interface operations {
                 "application/json": components["schemas"]["MicSurfaceBody"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    voice_wake_status_api_voice_wake_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    voice_wake_listen_api_voice_wake_listen_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    voice_wake_model_set_up_api_voice_wake_models__model_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                model_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    voice_wake_model_remove_api_voice_wake_models__model_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                model_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    voice_wake_feed_api_voice_wake_feed_post: {
+        parameters: {
+            query: {
+                client: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {

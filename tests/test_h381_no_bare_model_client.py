@@ -394,6 +394,11 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         "server): speech synthesis of reply text, not a model prompt; its cloud vendors are a "
         "recorded, separate ledger gap (GET /api/admin/network/calls docstring)",
         frozenset({"post_audio", "synthesize"})),
+    "agents/core/voice/wake_setup.py": (
+        "H602: the files of a wake word model that somebody asked to set up, each a GET without a body through "
+        "outbound.download at the source and revision written in wake_models/models.json, kept only with the size and "
+        "digest written there, and refused where the owner's network lists refuse that host; no prompt",
+        frozenset({"begin", "_run", "_fetch", "_download"})),
     "agents/core/voice/tts.py": (
         "names the address of each speech service for post_audio: the owner's XTTS and Fish Audio addresses "
         "and api.elevenlabs.io; speech synthesis of reply text, not a model prompt",
