@@ -134,10 +134,20 @@ export function FilesPanel() {
       sub={current ? `${current.label} · ${listing ? listing.entries.length : 0} shown${listing?.hidden ? ` · ${listing.hidden} hidden` : ''}` : null}>
       {roots.e && <div role="status" style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>not loaded · {String(roots.e)}</div>}
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 6 }}>
-        Only approved folders (<span style={mono}>{(roots.d as any)?.configured_by || 'NERVA_FILE_BROWSER_DIRS'}</span>). Credentials, keys, databases and hidden files are never shown. Rename and delete become a card in the decision inbox.
+        Only approved folders (<span style={mono}>NERVA_FILE_BROWSER_DIRS</span>). Credentials, keys, databases and hidden files are never shown. Rename and delete become a card in the decision inbox.
         {maxBytes ? ` Limit ${humanSize(maxBytes)} per file.` : null}
       </div>
-      {roots.d && !list.length && <div style={{ fontSize: 'var(--n-fs-meta)' }}>No approved folder exists yet.</div>}
+      {roots.d && !list.length && ((roots.d as any).supported === false
+        ? <div style={{ fontSize: 'var(--n-fs-meta)' }}>This page does not work on this system.</div>
+        : (
+          <div style={{ fontSize: 'var(--n-fs-meta)' }}>
+            {(roots.d as any).listed
+              ? <p style={{ margin: '0 0 6px' }}>None of the folders you listed can be shown. A folder has to exist, be named by its full path, and hold neither Nerva's code nor keys or hidden data. The log of the hub says why each one was left out.</p>
+              : <p style={{ margin: '0 0 6px' }}>No folder can be shown yet. Nerva's own folders workspace, outputs and reports appear here once something is saved in them.</p>}
+            <p style={{ margin: 0 }}>To see a folder of yours, write its full path in the .env file of the hub, then restart the hub. Put {(roots.d as any).separator === ';' ? 'a semicolon' : 'a colon'} between two folders. For example:</p>
+            <code data-testid="files-example" style={mono}>{(roots.d as any).separator === ';' ? 'NERVA_FILE_BROWSER_DIRS=D:\\Papers;D:\\Photos' : 'NERVA_FILE_BROWSER_DIRS=/srv/papers:/srv/photos'}</code>
+          </div>
+        ))}
       {list.length > 0 && (
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
           <label htmlFor="files-root" style={{ fontSize: 'var(--n-fs-meta)' }}>Folder</label>

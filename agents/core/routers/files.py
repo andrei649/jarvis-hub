@@ -70,7 +70,7 @@ def _refusal(exc: fb.FileBrowserError):
 async def files_roots():
     """The approved folders the browser may show, and its limits."""
     found = await asyncio.to_thread(fb.roots)
-    return nocache_json({"roots": [r.view() for r in found], "max_bytes": fb.max_bytes(),
+    return nocache_json({"roots": [r.view() for r in found], **fb.standing(), "max_bytes": fb.max_bytes(),
                          "preview_bytes": fb.PREVIEW_BYTES, "configured_by": fb.DIRS_ENV})
 
 

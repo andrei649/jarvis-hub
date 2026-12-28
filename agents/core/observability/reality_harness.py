@@ -32,6 +32,7 @@ import threading
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 
 from agents.core import owner_clock
 from agents.core.capability_manifests import ACTION_CAPABILITY_MANIFESTS
@@ -1076,6 +1077,15 @@ def _make_skill_probe(orch, name: str):
         return skill is not None and getattr(skill, "module", None) is not None
 
     return _probe
+
+
+def skill_without_a_program(orch, name: str) -> bool:
+    """Whether the loaded skill is only a page for the model: its folder holds no ``main.py``.
+    Its case has nothing to run. A skill whose program did not load is not one of these."""
+    skill = (getattr(getattr(orch, "skills", None), "skills", None) or {}).get(name)
+    folder = getattr(skill, "path", None)
+    return (folder is not None and getattr(skill, "module", None) is None
+            and not (Path(folder) / "main.py").exists())
 
 
 def skill_reality_case(orch, name: str) -> RealityCase:

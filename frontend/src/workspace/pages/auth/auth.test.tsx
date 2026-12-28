@@ -170,6 +170,27 @@ describe('First-run setup', () => {
     expect(window.location.pathname).toBe('/workspace/admin/users');
   });
 
+  it.each([
+    [['en-US', 'en'], 'Set up Nerva Workspace', 'en'], [['ro-RO', 'en-US'], 'Configurează Nerva Workspace', 'ro'],
+    [['de-DE', 'ro'], 'Configurează Nerva Workspace', 'ro'], [['de-DE'], 'Set up Nerva Workspace', 'en'],
+  ])('opens the setup page in the language of a browser that asks for %s', async (languages, title, locale) => {
+    mockFetch({ 'GET /api/workspace/session': { ...SIGNED_OUT, org: undefined, setup_required: true } });
+    renderApp('/workspace/', languages);
+    expect(await screen.findByRole('heading', { name: title })).toBeTruthy();
+    expect(document.documentElement.lang).toBe(locale);
+    expect((screen.getByLabelText(locale === 'en' ? /^Default language/ : /^Limba implicită/) as HTMLSelectElement).value).toBe(locale);
+  });
+
+  it('keeps the language the reader chose before the one the browser asks for', async () => {
+    mockFetch({ 'GET /api/workspace/session': SIGNED_OUT });
+    const first = renderApp('/workspace/', ['ro-RO']);
+    expect(await screen.findByRole('heading', { name: 'Conectează-te' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'English' }));
+    first.unmount();
+    renderApp('/workspace/', ['ro-RO']);
+    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeTruthy();
+  });
+
   it('marks a wrong setup code on its field', async () => {
     mockFetch({
       'GET /api/workspace/session': { ...SIGNED_OUT, setup_required: true },

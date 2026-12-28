@@ -456,6 +456,17 @@ def _turn_is_tainted() -> bool:
         return True
 
 
+def search_refused(orch: Any, query: str) -> bool:
+    """Whether ``web_search`` would refuse *query* before it asks anyone: the owner's website
+    rules cannot be read, it carries a stored secret, or this turn read someone else's words.
+    The lookup that runs before a model does (``plugin_gatherer``) asks here, so it is no way
+    around the tool."""
+    from agents.core.security.website_policy import website_refusal
+
+    broker = getattr(getattr(orch, "tool_rpc", None), "_secrets", None)
+    return bool(website_refusal()) or _carries_secret(broker, query) or _turn_read_untrusted()
+
+
 def _turn_read_untrusted() -> bool:
     """True when this turn has already *read* untrusted content — the origin carries the
     tainted-recall label a fenced tool result or a tainted memory hit raises. Narrower

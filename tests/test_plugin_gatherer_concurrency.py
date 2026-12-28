@@ -10,6 +10,7 @@ import asyncio
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root))
@@ -63,9 +64,10 @@ def test_saved_chat_lookups_do_not_trigger_automatic_external_plugins():
         "Găsește mesajul în chatul importat din Hermes",
     ):
         assert pg._eligible_plugins(orch, text, _intent()) == []
-    assert [key for key, _ in pg._eligible_plugins(orch, "Search the web for weather", _intent())] == [
-        "weather", "websearch",
-    ]
+    asks = "Search the web for weather"
+    assert [key for key, _ in pg._eligible_plugins(orch, asks, _intent())] == ["weather"]       # no tool web_search here
+    orch.agent_tool_runtime = SimpleNamespace(offered_names=lambda agent: frozenset({"web_search"}))
+    assert [key for key, _ in pg._eligible_plugins(orch, asks, _intent())] == ["weather", "websearch"]
 
 
 async def test_plugins_run_concurrently_not_serially():

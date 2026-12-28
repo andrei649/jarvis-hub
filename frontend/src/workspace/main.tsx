@@ -4,11 +4,11 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
-import { cachedLocale, cachedTheme } from './app/storage';
+import { browserLocale, cachedLocale, cachedTheme } from './app/storage';
 import './workspace.css';
 
 document.documentElement.dataset.theme = cachedTheme();
-const locale = cachedLocale() ?? 'ro';
+const locale = cachedLocale() ?? browserLocale();
 document.documentElement.lang = locale;
 
 const root = document.getElementById('root');

@@ -6328,16 +6328,21 @@ def _skill_restore(ns: argparse.Namespace, ctx: Context) -> int:
 def _skill_verify(ns: argparse.Namespace, ctx: Context) -> int:
     """H354 — ``nerva skills verify <name>``: the hub runs the reality harness's case for
     that skill now; a green probe marks its capability record VERIFIED until the hub's
-    next boot, a red one leaves it ref-only. Exit 1 on a red probe, so a script can tell."""
+    next boot, a red one leaves it ref-only. Exit 1 on a red probe, so a script can tell. A skill
+    that is only a page for the model has no case to run, which is no failure."""
     from urllib.parse import quote
 
     reply = ctx.client().post(f"/api/capabilities/skills/{quote(ns.name, safe='')}/verify", {})
+    nothing = isinstance(reply, dict) and reply.get("verdict") == "nothing_to_verify"
     if ns.json:
         ctx.dump(reply)
-        return EXIT_OK if isinstance(reply, dict) and reply.get("passed") is True else EXIT_FAILED
+        return EXIT_OK if nothing or isinstance(reply, dict) and reply.get("passed") is True else EXIT_FAILED
     if not isinstance(reply, dict) or "passed" not in reply:
         ctx.err.write("unexpected reply from the hub: no verdict in it\n")
         return EXIT_FAILED
+    if nothing:
+        ctx.say(f"{reply.get('skill') or ns.name}: nothing to verify — {reply.get('detail', '')}")
+        return EXIT_OK
     record = reply.get("record") if isinstance(reply.get("record"), dict) else {}
     passed = bool(reply.get("passed"))
     ctx.say(f"{reply.get('skill') or ns.name}: {'passed' if passed else 'FAILED'} — "

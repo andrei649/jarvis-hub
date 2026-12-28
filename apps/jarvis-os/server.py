@@ -847,7 +847,7 @@ def sync_vault_index(cfg: dict) -> dict:
     """Reconcile one private FTS database with the allowed current vault inventory."""
     status = {"ok": False, "indexedNotes": 0, "filteredNotes": 0, "filterReasons": {}, "skippedHardlinks": 0,
               "lastIndexedAt": None, "excludedZones": 0, "sourceMtimeNs": 0,
-              "sourceSignature": "", "skippedReasons": {}}
+              "sourceSignature": "", "skippedReasons": {}, "unreadNotes": []}
     if cfg.get("vaultMode") == "demo_550":
         return status
     try:
@@ -866,7 +866,7 @@ def sync_vault_index(cfg: dict) -> dict:
                     if "index-vault.json" in files.list_names(marker_dir):
                         raise ValueError("structured vault requires explicit scope")
             identity = repr(files.root_identity())
-            policy = hashlib.sha256(repr(("v4", str(root.resolve()), identity, includes, excludes,
+            policy = hashlib.sha256(repr(("v5", str(root.resolve()), identity, includes, excludes,
                                           _allow_hardlinks(cfg))).encode()).hexdigest()
             with vault_index.connect(_index_db_path(cfg)) as db:
                 saved = db.execute("SELECT value FROM meta WHERE key='policy'").fetchone()
@@ -970,6 +970,10 @@ def sync_vault_index(cfg: dict) -> dict:
                 status["indexedNotes"] = db.execute("SELECT COUNT(*) FROM notes WHERE path LIKE '%.md'").fetchone()[0]
                 reasons = dict(db.execute("SELECT reason, COUNT(*) FROM hidden WHERE path LIKE '%.md' GROUP BY reason"))
                 status["filterReasons"] = reasons
+                # Named, so the owner can open and mend them. A note marked private is only counted.
+                status["unreadNotes"] = [{"path": path, "reason": reason} for path, reason in db.execute(
+                    "SELECT path, reason FROM hidden WHERE path LIKE '%.md' AND reason IN "
+                    "('format', 'size', 'incomplete', 'offline') ORDER BY path LIMIT ?", (_UNREAD_NAMED,))]
                 status["filteredNotes"] = sum(reasons.values())
                 status["ok"] = True
     except (OSError, ValueError, UnicodeError, sqlite3.Error):
@@ -977,12 +981,47 @@ def sync_vault_index(cfg: dict) -> dict:
     return status
 
 
+#: How many notes that could not be read are named; the counts by reason hold them all.
+_UNREAD_NAMED = 50
+
+
+def _plain_scalar(value: str) -> bool:
+    """Whether YAML reads *value*, written without quotes, as this one line of text: "Dinner (2024)",
+    "Salt & pepper", "What now?". A first character with a meaning of its own (an anchor, a tag, a
+    block, a map) and a ": " inside, which would start another key, are not that."""
+    return bool(value) and value.isprintable() and not re.match(r"[\s&*!|>%@`{}\[\],?:#\"'-]", value) and (
+        ": " not in value and not value.endswith(":"))
+
+
+def _folded(key: str) -> str:
+    return unicodedata.normalize("NFKC", key).casefold()
+
+
+def _list_item(value: str) -> bool:
+    """Whether one entry of a block list is a text: plain, in quotes, or an ``[[a link]]``."""
+    value = value.split(" #", 1)[0].strip()
+    if value.startswith(("'", '"')):
+        try:
+            return isinstance(ast.literal_eval(value), str)
+        except (SyntaxError, ValueError):
+            return False
+    return bool(re.fullmatch(r"\[\[[^\[\]]+\]\]", value)) or _plain_scalar(value)
+
+
 def _markdown_is_visible(data: bytes, size: int) -> bool:
     return _markdown_filter_reason(data, size) is None
 
 
 def _markdown_filter_reason(data: bytes, size: int) -> str | None:
-    """Return the first reason a note is withheld, without retaining header contents."""
+    """Return the first reason a note is withheld, without retaining header contents. A header
+    that speaks of privacy and cannot be read counts as private: such a note is never named."""
+    reason = _header_reason(data, size)
+    if reason == "format" and "privacy" in _folded(data[:20_000].decode("utf-8", "replace").replace("\0", "")):
+        return "privacy"
+    return reason
+
+
+def _header_reason(data: bytes, size: int) -> str | None:
     if size >= _NOTE_READ_CAP or len(data) < size:
         return "format"
     try:
@@ -1015,13 +1054,17 @@ def _markdown_filter_reason(data: bytes, size: int) -> str | None:
         block_key = None
         for line in header:
             if line.startswith("-"):
-                if block_key != "tags" or not re.fullmatch(r"-[ \t]+[\w .,/+@-]+", line):
+                tag = block_key == "tags" and re.fullmatch(r"-[ \t]+[\w .,/+@-]+", line)
+                item = re.fullmatch(r"-[ \t]+(\S.*)", line)
+                if not tag and (block_key is None or item is None or not _list_item(item[1])):
                     return "format"
                 continue
-            if line.startswith(("?", "[", "{")) or ":" not in line:
+            # A tag or an anchor before a key ("!!str privacy: …") would hide the key's name.
+            if line.startswith(("?", "[", "{", "!", "&", "*")) or ":" not in line:
                 return "format"
             key, value = (part.strip() for part in line.split(":", 1))
-            block_key = key.casefold() if isinstance(key, str) else None
+            # Only a key with nothing behind it opens a list, and the privacy label is never one.
+            block_key = key.casefold() if key.casefold() == "tags" or (not value and "privacy" not in _folded(key)) else None
             if key.startswith(("'", '"')):
                 try:
                     key = ast.literal_eval(key)
@@ -1035,7 +1078,7 @@ def _markdown_filter_reason(data: bytes, size: int) -> str | None:
                     return "format"
             elif value.startswith("[") and value.endswith("]"):
                 pass  # ordinary inline tags; privacy below rejects non-scalars
-            elif not re.fullmatch(r"[\w .,/:+@-]*", value, flags=re.UNICODE):
+            elif not re.fullmatch(r"[\w .,/:+@-]*", value, flags=re.UNICODE) and not _plain_scalar(value):
                 return "format"
             pairs.append((key, value))
     for key, value in pairs:
@@ -1643,7 +1686,7 @@ def build_real_brain_graph(cfg: dict, *, on_body=None) -> dict:
                             for reason in sorted({_skip_category(r) for _p, r in skipped_files})},
                         **index_status["skippedReasons"]},
         },
-        "indexStatus": index_status,
+        "indexStatus": {key: value for key, value in index_status.items() if key != "unreadNotes"},
         "fallbackHubNotes": fallback_hub_notes,
         "ambiguousTitles": len(ambiguous_titles),
         "nodes": public_nodes,
@@ -2052,6 +2095,8 @@ def retrieve_vault_context(query: str, cfg: dict, top_k: int = 6) -> tuple[str, 
     scored = [item for item in scored if item[2] in fts_rank or
               by_index[item[3]].get("sourceVault") == "Nerva Jarvis Hub" or
               (by_index[item[3]].get("projectId") and not by_index[item[3]].get("localOnly"))]
+    # Only the owner's notes are in the index, so they come first; Nerva's own documents take
+    # the places that they leave.
     scored.sort(key=lambda item: (0 if item[2] in fts_rank else 1,
                                   fts_rank.get(item[2], 0), -item[0], -item[1], item[2]))
 

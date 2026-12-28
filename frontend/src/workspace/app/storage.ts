@@ -49,3 +49,14 @@ export function cachedLocale(): Locale | null {
   const value = readPref('locale');
   return value === 'ro' || value === 'en' ? value : null;
 }
+
+/** The language the browser asks for, where neither the reader nor the organisation chose one: the
+    first of its languages that the app speaks, and English for a reader of any other. */
+export function browserLocale(): Locale {
+  const asked = typeof navigator === 'undefined' ? [] : (navigator.languages?.length ? navigator.languages : [navigator.language]);
+  for (const tag of asked) {
+    const language = String(tag || '').toLowerCase().split('-')[0];
+    if (language === 'ro' || language === 'en') return language;
+  }
+  return asked.some(Boolean) ? 'en' : 'ro';
+}

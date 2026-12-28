@@ -632,7 +632,7 @@ export function PetsPanel() {
             style={{ flex: 1, minWidth: 180, padding: '4px 6px' }}
           />
           <select
-            aria-label="Hatch image backend"
+            aria-label="Hatch drawing set"
             value={backendChoice}
             onChange={(ev) => setBackendChoice(ev.target.value)}
           >
@@ -646,6 +646,9 @@ export function PetsPanel() {
           <button className="tool-btn" onClick={generateDrafts}>
             generate 4 looks
           </button>
+        </div>
+        <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginBottom: 8 }}>
+          The three sets are the same built-in drawing with a different start. No picture model is asked.
         </div>
 
         {activeJob && (

@@ -10,6 +10,7 @@ Commands (see get_commands):
 """
 
 import logging
+import re
 from datetime import UTC, datetime, timedelta
 
 logger = logging.getLogger("jarvis.skills.email_triage")
@@ -44,6 +45,16 @@ def _get_gmail():
 
 def get_commands() -> list[str]:
     return ["triage"]
+
+
+def takes(command: str, args: str) -> bool:
+    """Whether the words after "triage" are what to look for in the mail (see the skill loader).
+    They are sent to Gmail, so "triage these bug reports for me" is left to an agent."""
+    words = re.findall(r"\w+", args.lower())
+    mail = {"email", "emails", "mail", "mails", "inbox", "unread", "messages", "mesaje", "mesajele", "emailuri", "emailurile"}
+    others = {"this", "that", "these", "those", "the", "my", "our", "a", "an", "bug", "bugs", "issue", "issues", "ticket",
+              "tickets", "patient", "patients", "is", "was", "should", "means"}
+    return bool(mail & set(words)) or (len(words) <= 4 and not others & set(words))
 
 
 def _priority_score(msg: dict) -> int:

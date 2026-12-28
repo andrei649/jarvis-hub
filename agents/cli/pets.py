@@ -70,7 +70,8 @@ def register_parser(verbs):
 
     gen = ops.add_parser("generate", help="generate 4 Hatch-a-Pet candidate drafts")
     gen.add_argument("prompt")
-    gen.add_argument("--backend", default="", help="procedural-pixel | svg-synth | local-vlm")
+    gen.add_argument("--backend", default="", help="procedural-pixel | svg-synth | local-vlm: three sets of the same built-in "
+                                                    "drawing; none of them asks a picture model")
 
     status = ops.add_parser("status", help="check Hatch-a-Pet candidate generation status")
     status.add_argument("job_id")

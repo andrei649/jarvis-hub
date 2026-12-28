@@ -304,8 +304,8 @@ def _setup(ns: argparse.Namespace, ctx: Any) -> int:
         ctx.say(note)
     name = str((tested.get("bot") or {}).get("username") or "")
     if answers["owner"] or _field(row, OWNERS).get("set"):
-        ctx.say(f"Write to {'@' + name if name else 'your bot'} in Telegram: it answers you. "
-                'Or try: nerva send --channel telegram "hello"')
+        ctx.say(f"Now write to {'@' + name if name else 'your bot'} in Telegram: it answers you. A bot cannot "
+                'write first, so only after that try: nerva send --channel telegram "hello"')
         return EXIT_OK
     try:
         link = ctx.client().post("/api/channels/pairing/link", {"channel": "telegram", "bot_username": name})

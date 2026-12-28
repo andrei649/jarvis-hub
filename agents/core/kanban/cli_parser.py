@@ -241,7 +241,7 @@ _SPECS = [
         _json_flag(help="Emit JSON output"),
     ], help="Create a Kanban Swarm v1 graph (parallel workers → verifier → synthesizer)"),
     _cmd("list", [
-        _arg("--mine", action="store_true", help="Filter by $HERMES_PROFILE as assignee"),
+        _arg("--mine", action="store_true", help="Only the cards that are yours"),
         _arg("--assignee"),
         _arg("--status", choices=sorted(kb.VALID_STATUSES)),
         _arg("--tenant"),
@@ -293,7 +293,7 @@ _SPECS = [
     _cmd("comment", [
         _TASK_ID,
         _arg("text", nargs="+", help="Comment body"),
-        _arg("--author", help="Author name (default: $HERMES_PROFILE or 'user')"),
+        _arg("--author", help="Not here: a comment always names who ran the command"),
         _arg("--max-len", type=int, help="Trim the stored comment body to this many characters"),
     ], help="Append a comment"),
     _cmd("attach", [
@@ -301,7 +301,7 @@ _SPECS = [
         _arg("path", help="Path to the local file to attach"),
         _arg("--content-type", help="MIME type (default: guessed from the file extension)"),
         _arg("--name", help="Stored filename (default: the source file's basename)"),
-        _arg("--author", help="uploaded_by label (default: $HERMES_PROFILE or 'user')"),
+        _arg("--author", help="Not here: a file always names who attached it"),
     ], help="Attach a local file to a task"),
     _cmd("attachments", [_TASK_ID, _json_flag()], help="List a task's attachments"),
     _cmd("attach-rm", [_arg("attachment_id", type=int)], help="Delete an attachment by id"),
@@ -395,10 +395,9 @@ _SPECS = [
         _arg("--failure-limit", type=int, default=kbd.DEFAULT_FAILURE_LIMIT),
         _arg("--pidfile", help="Write the daemon's PID to this file on start"),
         _arg("--verbose", "-v", action="store_true", help="Log each tick's outcome to stdout"),
-        # Escape hatch for hosts that truly cannot run the gateway; hidden from
-        # --help so nobody casually keeps the double-dispatcher pattern alive.
+        # Upstream's escape hatch for a host without its gateway; no effect here, so not in --help.
         _arg("--force", action="store_true", help=argparse.SUPPRESS),
-    ], help="DEPRECATED — dispatcher now runs in the gateway. Use `hermes gateway start`."),
+    ], help="Not needed: the hub looks after every board by itself while it runs"),
     _cmd("watch", [
         _arg("--assignee", help="Only show events for tasks assigned to this profile"),
         _arg("--tenant", help="Only show events from tasks in this tenant"),
@@ -430,7 +429,7 @@ _SPECS = [
     ], help="Hear in a chat how a card goes on, or wake the conversation when the card ends or stops"),
     _cmd("notify-list", [_arg("task_id", nargs="?"), _json_flag()],
          help="List notification subscriptions (optionally for a single task)"),
-    _cmd("notify-unsubscribe", [_TASK_ID, *_NOTIFY_TARGET], help="Remove a gateway subscription from a task"),
+    _cmd("notify-unsubscribe", [_TASK_ID, *_NOTIFY_TARGET], help="Stop telling a chat how a card goes on"),
     _cmd("log", [_TASK_ID, _arg("--tail", type=int, help="Only print the last N bytes")],
          help="Print the worker log for a task (from <kanban-root>/kanban/logs/)"),
     _cmd("runs", [_TASK_ID, _json_flag(), *_run_state_args("filter runs by task_runs column")],
@@ -440,7 +439,7 @@ _SPECS = [
         _arg("--note", help="Optional short note attached to the heartbeat event"),
     ], help="Emit a heartbeat event for a running task (worker liveness signal)"),
     _cmd("assignees", [_json_flag()],
-         help="List known profiles + per-profile task counts (union of ~/.hermes/profiles/ and current assignees on the board)"),
+         help="List the agents of this hub and everyone who has a card on the board, with how many each has"),
     _cmd("context", [_TASK_ID],
          help="Print the full context a worker sees for a task (title + body + parent results + comments)."),
     _cmd("specify", _triage_sweep_args("specify", "Specify", "specifier"),
@@ -474,20 +473,17 @@ def build_parser(parent_subparsers: argparse._SubParsersAction) -> argparse.Argu
     """Attach the ``kanban`` subcommand tree; returns the ``kanban`` parser."""
     kanban_parser = parent_subparsers.add_parser(
         "kanban",
-        help="Multi-profile collaboration board (tasks, links, comments)",
-        description="Durable SQLite-backed task board shared across Hermes profiles. "
-                    "Tasks are claimed atomically, can depend on other tasks, and "
-                    "are executed by a named profile in an isolated workspace. "
-                    "See https://hermes-agent.nousresearch.com/docs/user-guide/features/kanban.",
+        help="The boards of cards for you and the agents (cards, links, comments)",
+        description="Boards of cards that you and Nerva's agents work through. A card can wait for "
+                    "other cards, and an agent's start on one is a request that you decide. The same boards are under Work, Board in the app. "
+                    "The guide: docs/manual/board.md.",
     )
     # --board scopes every subcommand to one board's DB; when omitted the
-    # resolution is HERMES_KANBAN_BOARD, then the persisted current-board
-    # file, then "default" (kanban_db.get_current_board()).
+    # board is the one ``boards switch`` stored, then "default" (cli.selected_board).
     kanban_parser.add_argument("--board", default=None, metavar="<slug>",
                                help="Board slug to operate on. Defaults to the current board (set "
-                                    "via `nerva kanban boards switch <slug>` or the "
-                                    "HERMES_KANBAN_BOARD env var). Use `nerva kanban boards "
-                                    "list` to see all boards.")
+                                    "via `nerva kanban boards switch <slug>`). Use `nerva kanban "
+                                    "boards list` to see all boards.")
     _add_commands(kanban_parser.add_subparsers(dest="kanban_action"), _SPECS)
     kanban_parser.set_defaults(_kanban_parser=kanban_parser)
     return kanban_parser

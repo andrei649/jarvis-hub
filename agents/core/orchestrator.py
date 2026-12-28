@@ -5110,6 +5110,8 @@ class Orchestrator:
         if await read_pages(self):
             _taint_attached_context()       # the turn began before anything of them was here
         t_p0 = time.perf_counter()
+        if agent_override:                      # whose tools say whether a search may go out
+            intent.context = {**(intent.context or {}), "_answered_by": agent_override}
         plugin_data = await self._gather_plugin_data(text, intent)
         t_plugin = int((time.perf_counter() - t_p0) * 1000)
 
@@ -5170,7 +5172,7 @@ class Orchestrator:
             route_name = ""
 
         # Only this response path consumes legacy skill proposals via _detect_skill_learning.
-        response_context = {**(intent.context or {}), "_can_propose_skill_marker": True}
+        response_context = {**(intent.context or {}), "_can_propose_skill_marker": getattr(self.skills, "may_draft", bool)()}
         if intent.target_agents:
             responses = await self._call_agents_parallel(
                 self._route_candidates(intent), text, response_context, plugin_data

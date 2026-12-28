@@ -65,7 +65,7 @@ In **Memory → Consolidate**, a blank preview of a kept store (SQLite or Qdrant
 
 1. Open **Memory Write**. Enter a sample fact and its source. Submit it. Follow the link on the pending receipt to **Long-Term Memory**.
 2. Check the source, text, metadata, embedding provider and destination. Reject the first request. The hub does not embed a pending or rejected fact through this request.
-3. Submit a different fact. Approve it. Reload **Long-Term Memory** and check **Recent direct memory decisions**. A successful vector receipt means the hub read the fact back by ID. The default vector store lives in memory and clears when the hub stops. A receipt records what happened at the time.
+3. Submit a different fact. Approve it. Reload **Long-Term Memory** and check **Recent direct memory decisions**. A successful vector receipt means the hub read the fact back by ID. The default vector store is an SQLite file in Nerva's data folder, so the fact is still there after a restart: delete it under **Long-Term Memory** when you are done. A receipt records what happened at the time.
 4. Ask a model with the memory tool to update a preference. Review the old and new facts in order. A removal shows the full old fact. One decision covers the entire batch. Reject unexpected changes. After approval, open a fresh conversation to check the result. An existing chat can keep its earlier prompt.
 5. For a curated model change, use the matching undo reference while the affected stores still match. Vector writes have no corresponding ring undo. [Removing tracked records](memory-removal.md) is a separate operation.
 

@@ -307,6 +307,12 @@ def roots() -> list[Root]:
     return out
 
 
+def standing() -> dict[str, object]:
+    """What the page needs to say why no folder is shown, and how one is listed on this system."""
+    return {"supported": SUPPORTED, "separator": os.pathsep,
+            "listed": any(part.strip() for part in env_str(DIRS_ENV).split(os.pathsep))}
+
+
 def root_for(root_id: object) -> Root:
     if isinstance(root_id, str):
         for root in roots():

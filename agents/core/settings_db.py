@@ -671,9 +671,9 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="plugins", key="stark_ga4_" "enabled", value=False, label="Stark - also ask Google Analytics 4 (sends requests to Google; needs the account and the property)", kind="toggle"),
     dict(category="plugins", key="stark_ga4_" "property_id",     value="", label="Stark – GA4 Property ID",          kind="text"),
     # skills
-    dict(category="skills",  key="auto_generate",    value=True,                  label="Auto-generate skills",kind="toggle"),
+    dict(category="skills",  key="auto_generate",    value=True,                  label="Let Nerva draft skills by itself, from its answers and its reviews (each waits for your approval)", kind="toggle"),
     dict(category="skills",  key="sandbox_enabled",  value=True,                  label="Sandbox execution",  kind="toggle"),
-    dict(category="skills",  key="max_skills",       value=50,                    label="Max stored skills",  kind="number"),
+    dict(category="skills",  key="max_skills",       value=50,                    label="Most skills Nerva keeps of those it drafted by itself (0 = no limit)", kind="number"),
     dict(category="skills",  key="import_source",    value="hermes",              label="Import source",      kind="select", opts=["hermes","openclaw","none"]),
     # H340 — literal text a skill body may name as ${key} (skill_view renders it); never a
     # secret or an environment variable: a value holding "$", "env:" or "secret:" is ignored.
@@ -835,7 +835,7 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="pets", key="scale", value=1.0, label="Companion sprite scale (0.5–3.0)", kind="number"),
     dict(category="pets", key="roam", value=False, label="Allow floating companion to roam across the viewport", kind="toggle"),
     dict(category="pets", key="overlay_enabled", value=False, label="Show always-on-top floating companion overlay", kind="toggle"),
-    dict(category="pets", key="image_backend", value="procedural-pixel", label="Hatch-a-Pet candidate image backend", kind="select",
+    dict(category="pets", key="image_backend", value="procedural-pixel", label="Hatch-a-Pet drawing set (all three are the same built-in drawing; none asks a picture model)", kind="select",
          opts=["procedural-pixel", "svg-synth", "local-vlm"]),
 ]
 

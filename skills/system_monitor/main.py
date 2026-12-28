@@ -18,6 +18,7 @@ Commands (see get_commands):
 
 import asyncio
 import logging
+import re
 import shlex
 import subprocess
 from dataclasses import dataclass, field
@@ -326,7 +327,7 @@ async def gpu(args: str, context: dict = None) -> str:
 
 async def disk(args: str, context: dict = None) -> str:
     ps = _get_psutil()
-    path = (args or "").strip() or None
+    path = None if _only_asides(args or "") else args.strip()
     disks = _collect_disks(ps, path)
     if not disks:
         return "No disks found"
@@ -364,8 +365,37 @@ async def services(args: str, context: dict = None) -> str:
     return "Services: " + ", ".join(results)
 
 
+#: Words that may follow a command word without changing what is asked ("cpu usage", "status now").
+_ASIDE_WORDS = (
+    "all current free health info left level load memory now of please report show space speed stats status system "
+    "temperature temperatures temps the today usage use used utilization vram "
+    "acum azi liber memorie rog spatiu stare te toate utilizare")
+_ASIDE = frozenset(_ASIDE_WORDS.split())
+
+
+def _only_asides(args: str) -> bool:
+    words = re.findall(r"\w+", args.lower())
+    return all(word in _ASIDE for word in words) if words else not args.strip(" ?!.")
+
+
+def _service_of(args: str) -> str:
+    """The service that *args* names, "the ollama service?" included; else *args* as written."""
+    words = [word for word in re.findall(r"[\w-]+", args.lower()) if word not in ("the", "service", "status", "please", "now")]
+    return words[0] if len(words) == 1 else args.strip().lower()
+
+
+def takes(command: str, args: str) -> bool:
+    """Whether the words after a command word are for this skill (see the skill loader): "check
+    ollama" is, "check my security logs" is a sentence for an agent."""
+    if command == "check":
+        return _service_of(args) in SERVICES
+    if command == "disk" and re.fullmatch(r"(?:/|[A-Za-z]:)\S*", args.strip()):
+        return True
+    return _only_asides(args)
+
+
 async def check(args: str, context: dict = None) -> str:
-    name = (args or "").strip().lower()
+    name = _service_of(args or "")
     if not name:
         return "Usage: check <service_name>"
     cfg = SERVICES.get(name)

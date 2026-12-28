@@ -53,7 +53,7 @@ autonomy or approvals.
 
 Use these values in the app's "OpenAI-compatible" or "custom OpenAI" provider settings:
 
-- **Base URL:** `http://<your-nerva-host>:8765/v1` (the address you open the HUD on, plus `/v1`)
+- **Base URL:** `http://<your-nerva-host>:8080/v1` (the address you open the HUD on, plus `/v1`)
 - **API key:** the `nrv-…` key
 - **Model:** `nerva`, or `nerva/<agent>` to ask one of your Nerva agents directly
   (`GET /v1/models` lists them)
@@ -63,7 +63,7 @@ Python:
 ```python
 from openai import OpenAI
 
-client = OpenAI(base_url="http://127.0.0.1:8765/v1", api_key="nrv-...")
+client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="nrv-...")
 reply = client.chat.completions.create(
     model="nerva",
     messages=[{"role": "user", "content": "What's on my calendar tomorrow?"}],
@@ -74,7 +74,7 @@ print(reply.choices[0].message.content)
 curl, streamed:
 
 ```bash
-curl http://127.0.0.1:8765/v1/chat/completions \
+curl http://127.0.0.1:8080/v1/chat/completions \
   -H "Authorization: Bearer nrv-..." -H "Content-Type: application/json" \
   -d '{"model": "nerva", "stream": true, "messages": [{"role": "user", "content": "hi"}]}'
 ```

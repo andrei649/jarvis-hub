@@ -333,6 +333,7 @@ async def os_status():
         "indexedNotes": indexed.get("indexedNotes", 0),
         "filteredNotes": indexed.get("filteredNotes", 0),
         "filterReasons": indexed.get("filterReasons", {}),
+        "unreadNotes": indexed.get("unreadNotes", []),
         "excludedZones": indexed.get("excludedZones", 0),
         "skippedHardlinks": indexed.get("skippedHardlinks", 0),
         "lastIndexedAt": indexed.get("lastIndexedAt"),

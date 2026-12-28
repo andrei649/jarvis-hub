@@ -43,7 +43,7 @@ settings below apply to standalone mode. The integrated app hides the AI Connect
 
 **Keep a vault connected.** Set `NERVA_OS_VAULT_PATH` to the absolute vault directory in the hub's private environment. Named profiles read their own configuration. Set `NERVA_OS_REPOSITORY_DOCS=0` for a vault-only graph. Structured vaults require an explicit folder list in `NERVA_OS_VAULT_INCLUDE`. Separate relative paths with semicolons. Keep private areas in `NERVA_OS_VAULT_EXCLUDE`. Restart the hub after changing the configuration.
 
-Galaxy checks the local index every four seconds while the tab is visible. Large vaults can take longer to scan. Reopening the page uses the configured vault again. The sidebar counts indexed and filtered Markdown files within the allowed folders. Open **Which notes are included?** to see how many files matched each filter. The panel shows the first reason for each file and omits note names and text. If a note is missing, check its folder and whether the file is available locally. Galaxy filters out `*.local.md` files, including mixed-case names. A note with a `privacy` field needs the value `public` to qualify. Keep private labels intact. Unsupported front matter and file size can also keep notes out of the index. Folders outside the configured scope do not count toward the filtered total. A file that becomes available locally is checked again even if its size and timestamp stay the same.
+Galaxy checks the local index every four seconds while the tab is visible. Large vaults can take longer to scan. Reopening the page uses the configured vault again. The sidebar counts indexed and filtered Markdown files within the allowed folders. Open **Which notes are included?** to see how many files matched each filter. The panel shows the first reason for each file and none of its text. It names the files that could not be read, up to 50, so that you can mend them. A note marked private, and one whose unreadable header speaks of privacy, is only counted. If a note is missing, check its folder and whether the file is available locally. Galaxy filters out `*.local.md` files, including mixed-case names. A note with a `privacy` field needs the value `public` to qualify. Keep private labels intact. Unsupported front matter and file size can also keep notes out of the index. Folders outside the configured scope do not count toward the filtered total. A file that becomes available locally is checked again even if its size and timestamp stay the same.
 
 The first scan after upgrading rechecks previously filtered files and stores a reason in the derived SQLite index. If you return to an older build that writes the previous three-column cache, use a fresh index for that build. Leave the vault itself intact.
 
@@ -141,8 +141,9 @@ alone opens the note in Obsidian without attaching any text.
 
 Each capture creates a new file in the configured inbox. The default folder for a legacy vault is
 `08 Inbox`. Markdown with a private, restricted or unrecognized privacy value is
-hidden from the graph, direct reads, and retrieval. Unreadable or ambiguous headers
-are skipped. For standalone mode, set `vaultPath`, `vaultInclude`, `vaultExclude`,
+hidden from the graph, direct reads, and retrieval. Lists with one entry per line and
+unquoted text such as `Dinner (2024)` are read. Unreadable or ambiguous headers are skipped,
+for example a `|` block or an unquoted value with `: ` in it. For standalone mode, set `vaultPath`, `vaultInclude`, `vaultExclude`,
 `vaultInbox`, `projectIndex`, `projectIndexPath`, `projectRegisterDir`,
 `projectIndexSchema` and `vaultMode` in the private `apps/jarvis-os/config.json`.
 Use `"andrei_os"` to display only the vault.

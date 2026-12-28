@@ -116,6 +116,8 @@ def test_the_guided_setup_takes_a_token_to_a_bot_that_answers_without_a_restart(
 
     assert code == 0, err
     assert "@BotFather" in out and "@rehearsal_bot" in out and "No restart is needed" in out
+    # A bot cannot write to someone who has not written to it.
+    assert out.index("Now write to @rehearsal_bot") < out.index("only after that try: nerva send")
     methods = [name for name, _ in hub.api.calls]
     assert methods[0] == "getMe" and "getUpdates" in methods, methods
     shown = row(hub)

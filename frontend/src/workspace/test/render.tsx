@@ -6,8 +6,10 @@ import { App } from '../App';
 import { setCsrfToken, setSessionHooks } from '../api/client';
 import { setLocation } from './mockApi';
 
-export function renderApp(path = '/workspace/') {
+/** Opens the app in a browser that asks for *languages*, Romanian unless a test is about that. */
+export function renderApp(path = '/workspace/', languages = ['ro-RO', 'en-US']) {
   setLocation(path);
+  vi.spyOn(window.navigator, 'languages', 'get').mockReturnValue(languages);
   return render(<App initialLocale="ro" />);
 }
 

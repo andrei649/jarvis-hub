@@ -1714,6 +1714,12 @@ class Agent:
         return " | ".join(f"[{agent_id}]: {self._strip_control_tokens(resp)}"
                           for agent_id, resp in responses.items() if agent_id != "jarvis" and resp)
 
+    def _answers_as_given(self, responses: dict[str, str]) -> str:
+        """What was said, without a model: the agents' answers, or Jarvis's own when no other
+        agent said anything. Empty when nobody did. The turn then says that it has no answer;
+        a sentence made up here would claim a deed that nothing did."""
+        return self._join_answers(responses) or responses.get("jarvis") or ""
+
     def _unjoined(self, responses: dict[str, str], reply: str) -> str:
         """What to say when no model could join the answers: the answers themselves, or
         *reply*, the merge model's own failure, when there is none."""
@@ -1737,7 +1743,7 @@ class Agent:
         answer that a local model wrote."""
         jarvis_only = all(k == "jarvis" for k in responses)
         if jarvis_only:
-            return responses.get("jarvis", "Done, sir.")
+            return responses.get("jarvis") or ""
 
         said = {resp for resp in responses.values() if resp}
         if len(said) == 1 and said <= set(BANK_FIGURES_REPLIES):
@@ -1750,7 +1756,7 @@ class Agent:
                 agent_reports += f"\n{agent_id}: {clean}"
 
         if not agent_reports.strip() or not self.llm_router:
-            return self._join_answers(responses) or "Done, sir."
+            return self._answers_as_given(responses)
 
         model = self.default_model()
         system_prompt = self.system_prompt()
@@ -1878,7 +1884,7 @@ class Agent:
             # joins the list for SEC-B1 — a router with no `local_backend` at all must end
             # up here rather than falling back to select_backend, which is the cloud-
             # eligible path this whole floor exists to avoid.
-            return self._join_answers(responses) or "Done, sir."
+            return self._answers_as_given(responses)
 
     async def _merge_in_order(self, merge, backend, model, route_name, prompt, system,
                               max_tokens, temperature, local_work) -> str:

@@ -24,7 +24,7 @@ export const auth = defineMessages({
 
     'setup.title': 'Configurează Nerva Workspace',
     'setup.desc': 'Un singur pas: creezi organizația și contul de administrator. Vei putea invita colegii imediat după.',
-    'setup.codeHint': 'Codul este în fișierul business/setup-code.txt din directorul de date al serverului Nerva; îl poți afișa și pe server, cu comanda „nerva-run -m agents.core.workspace setup-code” (ghidul pilotului, §6).',
+    'setup.codeHint': 'Codul este în fișierul business/setup-code.txt din directorul de date al serverului Nerva. Pe un server instalat după ghidul pilotului îl afișează și comanda „nerva-run -m agents.core.workspace setup-code” (§6).',
     'setup.orgSection': 'Organizația',
     'setup.adminSection': 'Contul tău de administrator',
     'setup.language': 'Limba implicită',
@@ -69,7 +69,7 @@ export const auth = defineMessages({
 
     'setup.title': 'Set up Nerva Workspace',
     'setup.desc': 'One step: create the organisation and your administrator account. You can invite colleagues right after.',
-    'setup.codeHint': 'The code is in business/setup-code.txt in the Nerva server’s data directory; you can also print it on the server with “nerva-run -m agents.core.workspace setup-code” (pilot guide, §6).',
+    'setup.codeHint': 'The code is in business/setup-code.txt in the Nerva server’s data directory. On a server that was installed by the pilot guide, the command “nerva-run -m agents.core.workspace setup-code” prints it too (§6).',
     'setup.orgSection': 'Organisation',
     'setup.adminSection': 'Your administrator account',
     'setup.language': 'Default language',

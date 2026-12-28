@@ -161,6 +161,93 @@ def bank_question(text: str) -> tuple[bool, bool]:
             and not _ABOUT_PAPER.search(folded))
 
 
+#: A sentence that asks for a search: the asking verb first ("find …", "can you look up …"), or the
+#: web named as the place to look. "Search" or "find" elsewhere ("I can't find my keys") is not one.
+_LEAD = (r"(?:[a-z]+, )?(?:(?:hey|hi|ok|okay|salut|nerva|jarvis|please|kindly|te rog|and|then|apoi|(?:can|could|would|will) you|"
+         r"i (?:want|need) you to|(?:poti|ai putea|vreau) sa|sa|help me|ajuta-ma sa),? ){0,6}")
+_WHERE = (r"(?:(?:on|in|through|pe|prin|the|for|dupa) )*(?:web|internet|online|google|net|duckduckgo)(?:-?ul)?")
+_SEARCH_VERB = (r"(?:do (?:a |some )?(?:web |online |quick )?(?:search|research)|(?:web )?search|research|investigate|google|"
+                r"find(?: out)?|look up|look for|caut[ai]|sa cauti|cerceteaza|gaseste|investigheaza)"
+                # "Research shows that …", "find a way to tell her": the same words, and nothing to look up
+                r"(?! (?:is|are|was|were|has|have|shows?|says?|suggests?|papers?|engines?|results?|a way|the way|the words|"
+                r"time|the time|a reason|parties|party|warrant)\b)")
+_SEARCH_ASKED = re.compile(
+    rf"^{_LEAD}{_SEARCH_VERB}(?:-mi)?\b(?: (?:me|us|mie))?(?:,? {_WHERE}\b)?(?: (?:for|about|on|into|dupa|despre))?[ :,]+(?P<what>\S.*)$"
+    rf"|^{_LEAD}(?:look|check|see|uita-te|verifica) (?:on |pe )?{_WHERE}\b(?: (?:for|about|after|dupa|despre))?[ :,]+(?P<there>\S.*)$"
+    rf"|^(?P<whole>(?:what|who|when|where|which|how|ce|cine|cand|unde|care|cat)\b.*?),? {_WHERE}$")
+#: What is asked of the search service is a question, never a page of text.
+SEARCH_QUESTION_CHARS = 200
+_AND_THEN = re.compile(r"(?i),? (?:and|then|si|\u0219i|apoi)(?: then| apoi)? (?:please )?(?:give|tell|show|send|write|make|"
+                       r"summari[sz]e|list|explain|translate|save|put|compare|let|spune|arata|arat\u0103|scrie|trimite|"
+                       r"fa|f\u0103|d\u0103|da)\b.*$")
+#: What the owner calls their own or points at is not on the web, unless the sentence names the web.
+_OWN = re.compile(r"\b(?:my|our|this|these|those|attached|above|below|meu|mea|mei|mele|nostru|noastra|noastre|nostri|asta|"
+                  r"acest\w*|aceast\w*|atasat\w*)\b")
+_WEB_NAMED = re.compile(r"\b(?:(?:on|through|pe|prin) (?:the )?(?:web|internet|google|duckduckgo|net)"
+                        r"|search (?:(?:the )?(?:web|internet)|online))\b")
+
+
+def _fold_same_length(text: str) -> str:
+    """*text* in lower case without diacritics, one character for one."""
+    out = []
+    for char in text:
+        plain = "".join(c for c in unicodedata.normalize("NFD", char.lower()) if not unicodedata.combining(c))
+        out.append(plain if len(plain) == 1 else char)
+    return "".join(out)
+
+
+def search_question(text: str) -> str:
+    """What the owner asks to have looked up on the web, in their words and without the rest of
+    the message; empty when no sentence of it asks for that."""
+    text = unicodedata.normalize("NFC", text)
+    for sentence in re.split(r"(?<=[.!?])\s+|[\r\n]+", text):
+        sentence = " ".join(sentence.split()).strip(" .!?")
+        if not sentence or len(sentence) > 4 * SEARCH_QUESTION_CHARS:
+            continue
+        folded = _fold_same_length(sentence)
+        asked = _SEARCH_ASKED.match(folded)
+        if asked is None:
+            continue
+        part = next(name for name in ("what", "there", "whole") if asked.group(name) is not None)
+        question = sentence[asked.start(part):asked.end(part)].strip(" .!?")
+        question = re.sub(rf"(?i),? {_WHERE}$", "", question)
+        question = _AND_THEN.sub("", question)          # what to do with it is not the search's business
+        if _OWN.search(_fold_same_length(question)) and not _WEB_NAMED.search(folded):
+            continue
+        if len(question) > SEARCH_QUESTION_CHARS:
+            question = question[:SEARCH_QUESTION_CHARS + 1].rsplit(" ", 1)[0][:SEARCH_QUESTION_CHARS]
+        if question:
+            return question
+    return ""
+
+
+def _may_search(orch, intent, question: str) -> bool:
+    """The switches of the tool ``web_search``: the tool loop is on, and an agent that answers this
+    turn is offered it. Off, or not known, is no search."""
+    from .web_tools import TOOL_SEARCH, search_refused
+
+    offered = getattr(getattr(orch, "agent_tool_runtime", None), "offered_names", None)
+    if not callable(offered):
+        return False
+    context = getattr(intent, "context", None) or {}
+    agents = [context["_answered_by"]] if context.get("_answered_by") else (intent.target_agents or ["jarvis"])
+    if not any(orch.permission_gate.check_call("websearch", a) and TOOL_SEARCH in offered(a) for a in agents):
+        return False
+    return not search_refused(orch, question)
+
+
+async def _web_search(plugin, question: str):
+    from .turn_notices import record_turn_notice
+
+    rows = None
+    try:
+        rows = await plugin.search(question, max_results=5)
+        return rows
+    finally:            # also when it failed or took too long: the question may have been sent
+        record_turn_notice("web_searched", f"Searched the web for: {question}" if rows
+                           else f"A web search for this gave no result: {question}")
+
+
 async def _bank_facts(orch, plugin, balances: bool, spending: bool) -> str:
     text, figures = await plugin.chat_facts(balances=balances, spending=spending)
     get_setting = getattr(orch, "get_setting", None)
@@ -284,11 +371,9 @@ def _eligible_plugins(orch, text: str, intent) -> list[tuple[str, Callable[[], o
             if gp and gp.access_token:
                 specs.append(("email", lambda gp=gp: gp.list_messages(max_results=5)))
 
-    if "research" in keywords or "search" in keywords or any(w in text_lower for w in ["research", "caut", "search", "find", "gaseste", "investigheaza"]):
-        if any_agent_can(orch, "websearch", intent):
-            wp = orch.plugins.get("websearch")
-            if wp:
-                specs.append(("websearch", lambda wp=wp: wp.search(text, max_results=5)))
+    wp = orch.plugins.get("websearch")
+    if wp and (question := search_question(text)) and _may_search(orch, intent, question):
+        specs.append(("websearch", lambda wp=wp: _web_search(wp, question)))
 
     if any(w in text_lower for w in ["revenue", "mrr", "subscription", "subscriptions",
                                      "venituri", "abonament", "abonamente", "revenuecat"]):
@@ -320,14 +405,21 @@ def _eligible_plugins(orch, text: str, intent) -> list[tuple[str, Callable[[], o
     return specs
 
 
+_PLACE_ENDS = re.compile(
+    r"(?i)(?<=\w{4})\.\s|\s(?:and|or|but|for|so|now|right now|today|tonight|tomorrow|this|next|on|at|please|si|\u0219i|sau|dar|acum|azi|"
+    r"astazi|ast\u0103zi|diseara|disear\u0103|maine|m\u00e2ine|poimaine|poim\u00e2ine|te rog|weekend\w*)(?=\s|$)")
+
+
 def extract_location(text: str) -> str:
-    text_lower = text.lower()
-    for kw in ["in ", "la ", "pentru ", "din "]:
-        if kw in text_lower:
-            idx = text_lower.index(kw) + len(kw)
-            rest = text[idx:].strip().rstrip("?.!")
-            if rest and not rest.startswith(("the", "a", "an", "my")):
-                return rest
+    """The place a message about the weather names; empty for the owner's own. It goes to the
+    weather service, so it ends where the place does and never carries the rest of the message."""
+    for word in ("in", "la", "pentru", "din"):
+        found = re.search(rf"(?i)(?:^|\s){word}\s+(\S[^,;:?!\r\n]*)", text)
+        if found is None:
+            continue
+        rest = _PLACE_ENDS.split(found.group(1), maxsplit=1)[0].strip().rstrip(".")
+        if rest and len(rest.split()) <= 5 and not rest.lower().startswith(("the ", "a ", "an ", "my ", "our ")):
+            return rest
     return ""
 
 

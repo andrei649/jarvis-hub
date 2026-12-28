@@ -147,7 +147,7 @@ def hard_local_synthesis(method):
         except NotThisComputer:
             if local_only:
                 raise
-            return self._join_answers(responses) or "Done, sir."      # bank figures: merged without a model
+            return self._answers_as_given(responses)      # bank figures: merged without a model
     return call
 
 

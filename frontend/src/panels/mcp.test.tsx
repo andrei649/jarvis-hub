@@ -52,6 +52,16 @@ const REVIEW = { id: 'rev-1', server: 'vendor', kind: 'link', state: 'ready', fa
   ] };
 
 describe('MCP panel', () => {
+  it('does not offer to start a remote server while remote servers are off, and names the switch', async () => {
+    const remote = { ...PLAN, transport: 'streamable-http', command: null, url: 'https://mcp.linear.app/mcp', secrets: [], http_client_enabled: false };
+    hub((url, method) => url.includes('/catalog/preview') ? { status: 200, body: { ok: true, plan: remote } } : base(url, method));
+    window.history.replaceState({}, '', '/v2/console/mcp?install=linear');
+    render(<McpPanel />);
+    expect(await screen.findByText(/Remote MCP servers are switched off on this hub.*JARVIS_MCP_HTTP_CLIENT=1/)).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(/I have read what will run/));
+    expect((screen.getByRole('button', { name: 'Start it and list its tools' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it('is registered as a console panel', () => {
     expect(CONSOLE_PANELS).toContainEqual({ id: 'mcp', label: 'MCP Servers', group: 'Interop', component: 'McpPanel' });
   });

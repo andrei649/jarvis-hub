@@ -155,7 +155,7 @@ _REST: tuple[Credential, ...] = (
                ("signing in to Google, so Gmail and Google Calendar in chats and briefings, and renewing that "
                 "sign-in",), every=True, sent_by=("google-calendar",)),
     Credential("account.gmail", "account", "Gmail access", ("GMAIL_ACCESS_TOKEN",),
-               ("reading and drafting mail",), plugin="gmail", sign_in="google", lives=_HOUR),
+               ("reading mail",), plugin="gmail", sign_in="google", lives=_HOUR),
     Credential("account.google-calendar", "account", "Google Calendar access", ("GOOGLE_CALENDAR_TOKEN",),
                ("reading and planning events",), plugin="google-calendar", sign_in="google", lives=_HOUR),
     Credential("app.spotify", "account", "Spotify app (client id and secret)",

@@ -27,7 +27,7 @@ export type AccountApps = Record<string, AccountApp>;
 const missing = (app?: AccountApp) => !!app && app.values.some((v) => !v.set);
 const PART = { client_id: 'client id', client_secret: 'client secret' } as const;
 const SERVICES: Array<{ id: string; name: string; use: string; words: string; also: string }> = [
-  { id: 'gmail', name: 'Gmail', use: 'reads and drafts mail', words: 'google gmail mail account', also: 'Google Calendar' },
+  { id: 'gmail', name: 'Gmail', use: 'reads mail', words: 'google gmail mail account', also: 'Google Calendar' },
   { id: 'calendar', name: 'Google Calendar', use: 'reads and writes events', words: 'google calendar account', also: 'Gmail' },
   { id: 'spotify', name: 'Spotify', use: 'controls playback', words: 'spotify music account', also: '' },
 ];

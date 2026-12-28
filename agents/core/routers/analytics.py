@@ -335,7 +335,8 @@ async def verify_skill_capability(name: str):
     the next boot (``promotion_scope: in_process_only``): nothing is written to disk and
     the durable evidence ledger is not consulted (GAP-9's V3 constraint). One skill, one
     in-process probe, no network — bounded by construction. 404 for a name the loader
-    does not hold; the name is echoed in the body, never logged."""
+    does not hold; the name is echoed in the body, never logged. A skill that is only a page
+    for the model has nothing to run: ``verdict`` is ``nothing_to_verify``, ``passed`` null."""
     orch = get_orch()
     loader = getattr(orch, "skills", None) if orch else None
     skills = getattr(loader, "skills", None) if loader is not None else None
@@ -347,18 +348,31 @@ async def verify_skill_capability(name: str):
     from dataclasses import asdict
 
     from agents.core.observability.capability_registry import build_records
-    from agents.core.observability.reality_harness import run_reality, skill_reality_case
+    from agents.core.observability.reality_harness import (
+        HARNESS_ID,
+        run_reality,
+        skill_reality_case,
+        skill_without_a_program,
+    )
 
     case = skill_reality_case(orch, name)
-    run = await run_reality([case])
-    result = run["results"][0]
+    if skill_without_a_program(orch, name):
+        run = {"harness_id": HARNESS_ID}
+        result = {"passed": None, "detail": "its page is loaded; it has no commands of its own, so nothing was run"}
+        verdict = "nothing_to_verify"
+    else:
+        run = await run_reality([case])
+        result = run["results"][0]
+        result["passed"] = bool(result["passed"])
+        verdict = "passed" if result["passed"] else "failed"
     record = next((r for r in build_records(orch) if r.id == case.capability_id), None)
     return nocache_json({
         "ok": True,
         "skill": name,
         "capability_id": case.capability_id,
         "ref": case.ref,
-        "passed": bool(result["passed"]),
+        "passed": result["passed"],
+        "verdict": verdict,
         "detail": result["detail"],
         "harness_id": run["harness_id"],
         "verified_at": record.last_verified if record is not None else None,

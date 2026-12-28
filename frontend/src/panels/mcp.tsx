@@ -206,6 +206,7 @@ export function InstallCard({ request, onDone, onCancel }: { request: Request; o
       .finally(() => setBusy(false));
   };
 
+  const remoteOff = plan?.http_client_enabled === false && plan.transport === 'streamable-http';
   const titleId = `install-${request.name}`;
   return (
     <div role="dialog" aria-labelledby={titleId} style={{ margin: '8px 0', padding: 8, border: '1px solid var(--amber)', borderRadius: 4, background: 'var(--surface)' }}>
@@ -251,8 +252,8 @@ export function InstallCard({ request, onDone, onCancel }: { request: Request; o
             </div>
           )}
           {plan.post_install && <details style={{ fontSize: 'var(--n-fs-meta)', marginTop: 4 }}><summary>vendor notes</summary><pre style={{ whiteSpace: 'pre-wrap', margin: 0 }}>{plan.post_install}</pre></details>}
-          {plan.http_client_enabled === false && plan.transport === 'streamable-http' && (
-            <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>HTTP servers connect only once JARVIS_MCP_HTTP_CLIENT=1 is set on the hub.</div>
+          {remoteOff && (
+            <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>Remote MCP servers are switched off on this hub, so it cannot be started. Set JARVIS_MCP_HTTP_CLIENT=1 for the hub, restart it, then come back.</div>
           )}
           <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 'var(--n-fs-meta)', marginTop: 6 }}>
             <input type="checkbox" checked={read} onChange={(ev) => setRead(ev.target.checked)} /> I have read what will run
@@ -261,7 +262,7 @@ export function InstallCard({ request, onDone, onCancel }: { request: Request; o
       )}
       {msg && <div role="status" style={{ fontSize: 'var(--n-fs-meta)', marginTop: 4, color: 'var(--amber)' }}>{msg}</div>}
       {!review && <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-        <button className="tool-btn" disabled={busy || !plan || !read || plan.needs.length > 0 || (!!plan.name_taken && !serverName.trim())} onClick={check}>Start it and list its tools</button>
+        <button className="tool-btn" disabled={busy || !plan || remoteOff || !read || plan.needs.length > 0 || (!!plan.name_taken && !serverName.trim())} onClick={check}>Start it and list its tools</button>
         <button className="tool-btn" onClick={onCancel}>Cancel</button>
       </div>}
     </div>

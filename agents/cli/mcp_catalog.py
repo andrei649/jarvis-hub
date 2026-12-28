@@ -154,6 +154,10 @@ def _install(ns, ctx, client) -> int:
     if plan.get("name_taken"):
         ctx.err.write("a server with this name exists and is never overwritten: use --as NAME\n")
         return EXIT_FAILED
+    if plan.get("transport") == "streamable-http" and plan.get("http_client_enabled") is False:
+        ctx.err.write("not installed: remote MCP servers are switched off on this hub. Set "
+                      "JARVIS_MCP_HTTP_CLIENT=1 for the hub, restart it, then install it again\n")
+        return EXIT_FAILED
     if not ns.yes:
         ctx.out.write("Start it and list its tools? [y/N] ")
         ctx.out.flush()

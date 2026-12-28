@@ -146,6 +146,23 @@ _DAY_WORDS = {
     "tonight": 0, "diseara": 0,  # evening today; the hour regex narrows it
 }
 
+#: Words that may stand beside a day and an hour in what is asked of ``today`` and ``free``.
+_ASIDE_WORDS = (
+    "agenda all am at calendar day events evening for i if is list meetings morning afternoon my now on please pm "
+    "schedule slot slots the time times acum calendarul de dimineata dupa la liber libera mea meu ora orele pe "
+    "program programul rog seara sedinte sunt te")
+_ASIDE = frozenset(_ASIDE_WORDS.split())
+
+
+def takes(command: str, args: str) -> bool:
+    """Whether the words after a command word are for this skill (see the skill loader): "free
+    tomorrow at 3pm" is, "today I feel tired" is a sentence for an agent."""
+    if command == "add_event":
+        return True
+    return all(word in _ASIDE or word in _DAY_WORDS or re.fullmatch(r"\d{1,2}(?:am|pm)?", word)
+               for word in re.findall(r"\w+", _fold(args)))
+
+
 # Matches an hour: "3pm", "3 pm", "15", "15:30", "9:00", "la 3", "at 3pm".
 _HOUR_RE = re.compile(
     r"\b(?:la|at)?\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b",

@@ -130,12 +130,12 @@ class JarvisOSApp {
     }
   }
 
-  _renderFilterReasons(counts = {}) {
+  _renderFilterReasons(counts = {}, unread = []) {
     const list = document.getElementById("vault-filter-reasons");
     if (!list) return;
     const reasons = [
-      ["privacy", "Privacy setting", "These notes have a privacy setting other than public. Galaxy keeps them out of the graph."],
-      ["format", "Unreadable format", "Galaxy could not verify the note header or read the file as UTF-8."],
+      ["privacy", "Privacy setting", "These notes have a privacy setting other than public, or one that Galaxy could not read. Galaxy keeps them out of the graph and does not name them."],
+      ["format", "Unreadable format", "Galaxy could not read the header between the --- lines with certainty, or the file is not UTF-8. Put quotes around the value that it cannot read."],
       ["local", "Local notes", "Files ending in .local.md stay outside the graph."],
       ["size", "File size", "Galaxy reads notes smaller than 350,000 bytes."],
       ["offline", "Offline files", "Make these files available on this device. Galaxy checks again automatically."],
@@ -149,6 +149,17 @@ class JarvisOSApp {
       const detail = document.createElement("dd");
       term.textContent = `${label} · ${count}`;
       detail.textContent = help;
+      const named = (Array.isArray(unread) ? unread : []).filter((note) => note?.reason === key && typeof note.path === "string");
+      if (named.length) {
+        const files = document.createElement("ul");
+        for (const note of named) {
+          const file = document.createElement("li");
+          file.textContent = note.path;
+          files.append(file);
+        }
+        if (count > named.length) files.append(Object.assign(document.createElement("li"), { textContent: `and ${count - named.length} more` }));
+        detail.append(files);
+      }
       rows.push(term, detail);
     }
     list.replaceChildren(...rows);
@@ -417,7 +428,7 @@ class JarvisOSApp {
         const coverage = document.getElementById("vault-coverage");
         const coverageNote = document.getElementById("vault-coverage-note");
         coverage.hidden = coverageNote.hidden = !(st.vaultAvailable && st.indexReady);
-        this._renderFilterReasons(coverage.hidden ? {} : st.filterReasons);
+        this._renderFilterReasons(coverage.hidden ? {} : st.filterReasons, st.unreadNotes);
         if (st.vaultAvailable) coverage.textContent = `Markdown notes · ${st.indexedNotes} indexed · ${Number.isInteger(st.filteredNotes) ? st.filteredNotes : "—"} filtered`;
         if (st.vaultAvailable && st.indexReady) document.getElementById("mobile-galaxy-summary").textContent = `Notes indexed · ${st.indexedNotes}`;
         if (!st.vaultAvailable || st.vaultMode === "demo_550") {

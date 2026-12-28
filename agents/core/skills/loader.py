@@ -35,6 +35,7 @@ from agents.core.automation_contracts import (
 from . import frontmatter as _fm
 from . import mutation_ledger, readable, signing
 from .approval import SkillApprovalStore
+from .usage import WRITE_BACKGROUND, WRITE_LEARNING
 
 logger = logging.getLogger("jarvis.skills")
 
@@ -156,7 +157,7 @@ def _skill_category(skill: "Skill") -> str:
 _BUNDLED_SKILL_MANIFEST: dict[str, dict[str, str]] = {
     "brief": {
         "SKILL.md": "795b049006d72fdf609c940eb2460b0b644f3f7aa9497c1a4a5dde473a44e88f",
-        "main.py": "d0ff17b4bc5dbc29e97de38332400308eaffbf22440f99ee883dcefe35e27286",
+        "main.py": "ae5cf59db4865a0e85015379190a339d39d715b7d7613e86c242b9161963a869",
     },
     "pm": {
         "SKILL.md": "b67bd2a0927713436f358baa12bce75c73ec224251c28e2931a51391e2e767a8",
@@ -164,11 +165,11 @@ _BUNDLED_SKILL_MANIFEST: dict[str, dict[str, str]] = {
     },
     "security_monitor": {
         "SKILL.md": "959542c712e3ed1aa260870871156b692a3c9a4693decd5c95ba35665fc6dd5d",
-        "main.py": "d781c8305a3307fba60de7e832e20576d55ef4ee03b5a30abd7796ab9bbbfea4",
+        "main.py": "b9b81f5a915fc59db7ee741bfb15ea9662dd72440d8951ce81044c6e84759626",
     },
     "system_monitor": {
         "SKILL.md": "42b9c0a86723a8e6eb8d867951b2732d87047706ff850286216ab91ca2e70c6c",
-        "main.py": "adf5e45f82bfc8452892cd9771a4bdcb4451af8481e8c5f1e08ef0ff466cc16f",
+        "main.py": "360b04c3e7ad40732b898f57d8a84af347d444f1ae9d508190bf61b3cb2fb4a6",
     },
     "weather": {
         "SKILL.md": "b4fc491c3c113ae3652cf81e95ef87e80d12b20be98253ad5239e0705e8774ff",
@@ -731,6 +732,20 @@ def _scrubbed_error(exc: BaseException, secrets: tuple) -> str:
 
 #: A longer message is never offered to a skill as a plain request.
 PLAIN_REQUEST_CHARS = 200
+
+
+def _takes(skill: "Skill", command: str, args: str) -> bool:
+    """Whether the words after *command* are for *skill*. "Check", "status" and "ports" also begin
+    ordinary sentences, so a skill's module may tell with ``takes(command, args)``; a message it
+    does not take goes to an agent. A module without one takes them all, as before."""
+    ask = getattr(skill.module, "takes", None)
+    if not callable(ask):
+        return True
+    try:
+        return ask(command, args) is True
+    except Exception as exc:  # noqa: BLE001 - the message goes to the model, as for no skill
+        logger.warning("Skill '%s' could not read a message (type=%s)", skill.name, type(exc).__name__)
+        return False
 
 
 def _plain_request(skill: "Skill", written: str) -> Optional[tuple[str, str]]:
@@ -1702,8 +1717,9 @@ class SkillLoader:
         so one for another OS never takes a word a supported skill also declares; named
         as ``skill:<name>``, it is still found, and ``Skill.execute`` says why it refuses.
 
-        A skill whose command words are ordinary words (pause, play) decides itself what is
-        meant for it: see :func:`_plain_request`. Only a bare command word runs without asking."""
+        A skill whose command words are ordinary words (pause, play, check) decides itself what is
+        meant for it: see :func:`_plain_request` and :func:`_takes`. Only a bare command word runs
+        without asking."""
         from .visibility import host_platforms, readiness
 
         written = text.strip()
@@ -1725,7 +1741,7 @@ class SkillLoader:
                     continue
                 pattern = rf"^{re.escape(cmd_name)}\s+(.+)$"
                 match = re.match(pattern, text)
-                if match:
+                if match and _takes(skill, cmd_name, (re.match(pattern, written, re.IGNORECASE) or match).group(1)):
                     return (name, cmd_name, match.group(1))
 
         for name, skill in runnable:
@@ -1741,6 +1757,24 @@ class SkillLoader:
             if asked is not None:
                 return (name, *asked)
         return None
+
+    def may_draft(self) -> bool:
+        """Whether Nerva may write a skill nobody asked for (the learning loop, the background
+        review): ``skills.auto_generate`` is on, and it holds fewer than ``skills.max_skills`` of
+        its own (0 is no limit). What an owner or a turn's tool call asks for is not asked here."""
+        from agents.core import settings_db
+
+        try:
+            if settings_db.get_value("skills", "auto_generate", True) is not True:
+                return False
+            most = int(settings_db.get_value("skills", "max_skills", 50))
+        except Exception:
+            logger.warning("the settings of drafted skills could not be read; none is drafted", exc_info=True)
+            return False
+        rows, own = getattr(self._usage, "list", None), getattr(self._usage, "curatable", None)
+        if most <= 0 or not callable(rows) or not callable(own):
+            return True
+        return sum(1 for name in rows() if own(name)) < most
 
     def generate_skill(self, *args, procedure_agents: Sequence[str] | None = None,
                        procedure_request: tuple[str, str] | None = None, **kwargs) -> Optional[str]:
@@ -1811,6 +1845,9 @@ class SkillLoader:
         # conversation's (review-H350 F4, review-H507 F3).
         self.last_generation_problems = []
         self.last_generation_warnings = []
+        if write_origin in (WRITE_LEARNING, WRITE_BACKGROUND) and not self.may_draft():
+            logger.info("No skill is drafted: skills.auto_generate is off, or skills.max_skills is reached")
+            return None
         if procedure_agents is not None and (
             not isinstance(agent_id, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*", agent_id)
             or isinstance(procedure_agents, (str, bytes)) or not isinstance(procedure_agents, Sequence)

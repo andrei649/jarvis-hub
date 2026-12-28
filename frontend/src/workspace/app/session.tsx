@@ -12,7 +12,7 @@ import type { AuthResult, Locale, Org, SessionInfo, WorkspaceUser } from '../api
 import { useI18n } from '../i18n';
 import { toAppPath } from '../router';
 import { clearAllDrafts } from './drafts';
-import { cachedLocale, cachedTheme, readSessionFlag, writePref, writeSessionFlag } from './storage';
+import { browserLocale, cachedLocale, cachedTheme, readSessionFlag, writePref, writeSessionFlag } from './storage';
 import { applyTheme } from './theme';
 
 export type SessionStatus = 'loading' | 'ready' | 'disabled' | 'unreachable';
@@ -51,7 +51,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   const applyPreferences = useCallback((info: SessionInfo) => {
     const user = info.authenticated ? info.user : undefined;
-    const locale: Locale = user?.locale ?? cachedLocale() ?? info.org?.default_locale ?? 'ro';
+    const locale: Locale = user?.locale ?? cachedLocale() ?? info.org?.default_locale ?? browserLocale();
     setLocale(locale);
     if (user) {
       writePref('locale', user.locale);

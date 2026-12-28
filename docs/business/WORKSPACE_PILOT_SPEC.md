@@ -1379,7 +1379,9 @@ lifespan in the same process on another loop never cancels the first one's.
   - *Theme and language.* The profile controls and the account menu apply a new theme or language
     at once (optimistically, into the signed-in user, so the controls themselves update), save it
     with `PATCH /me`, apply only the latest save's answer, and on failure revert to the previous
-    value with a translated toast.
+    value with a translated toast. Before a sign-in the language is the one last used in this
+    browser, else the first of the browser's own languages that is Romanian or English (English
+    when it asks for neither). The setup page offers that one as the default language too.
 - **Behaviour added in the first assessment round (v3.2).**
   - *Document preview.* The document drawer renders its `preview` through `CitedMarkdown` too (the
     extractor writes tables, sheets and headings as Markdown).

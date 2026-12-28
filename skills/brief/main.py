@@ -10,6 +10,7 @@ Commands (see get_commands):
 """
 
 import logging
+import re
 
 logger = logging.getLogger("jarvis.skills.brief")
 
@@ -33,6 +34,25 @@ def _plugins():
 
 def get_commands() -> list[str]:
     return ["brief"]
+
+
+#: First words after "brief" that go on as a sentence and are no place name.
+_NO_PLACE_WORDS = (
+    "a about an and answer comparison definition description explanation explain for him her history intro "
+    "introduction is it list me my note notes of on our outline overview please recap reply review summary that the "
+    "them this to today tomorrow us was what with "
+    "o un una despre din eu ma mi ne pe pentru rezumat te")
+_NO_PLACE = frozenset(_NO_PLACE_WORDS.split())
+
+
+def takes(command: str, args: str) -> bool:
+    """Whether the words after "brief" are the place it asks for (see the skill loader): "brief
+    Cluj" is, "brief me on the meeting" is a sentence for an agent. The place is sent to the
+    weather service, so what does not read as one stays here."""
+    words = re.findall(r"[^\W\d_][\w.'’-]*", args)
+    if not words or len(words) > 4 or words[0].lower() in _NO_PLACE or not re.fullmatch(r"[\w .,'’-]+\??", args.strip()):
+        return False
+    return len(words) == 1 or all(word[0].isupper() for word in words if len(word) > 3)
 
 
 async def generate_brief(location: str = "") -> dict:

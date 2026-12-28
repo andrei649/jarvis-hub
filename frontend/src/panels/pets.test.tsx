@@ -148,6 +148,7 @@ describe('PetsPanel & PetCompanionOverlay (H214 + H238 + H590)', () => {
 
     render(<PetsPanel />);
     await screen.findByText(/Neon Axolotl/);
+    expect(screen.getByText(/three sets are the same built-in drawing.*No picture model is asked/)).toBeTruthy();
 
     // Generate 4 looks -> refuses remix until Confirm remix is checked -> remixes -> adopts
     fireEvent.click(screen.getByText('generate 4 looks'));

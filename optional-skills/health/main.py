@@ -12,6 +12,7 @@ Commands (see get_commands):
 
 import logging
 import os
+import re
 
 logger = logging.getLogger("jarvis.skills.health")
 
@@ -62,6 +63,15 @@ def process_metrics(payload: dict) -> dict:
 
 
 # ── Skill commands ──────────────────────────────────────────────────
+
+def takes(command: str, args: str) -> bool:
+    """Whether the words after a command word are for this skill (see the skill loader): "analyze
+    7, 8, 6" and "summary 7 days" are, "summary of this article" is for an agent."""
+    if command == "summary":
+        return bool(re.fullmatch(r"\d{1,4}(?: (?:days?|zile))?[ .?!]*", args.strip().lower()))
+    parts = [part.strip() for part in args.replace(";", ",").split(",") if part.strip()]
+    return bool(parts) and len(_parse_numbers(args)) == len(parts)
+
 
 def _parse_numbers(args: str) -> list[float]:
     out = []

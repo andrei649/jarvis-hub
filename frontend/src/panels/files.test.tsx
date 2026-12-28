@@ -57,6 +57,24 @@ describe('Files panel', () => {
     expect(calls.some((c) => c.url.includes('/api/files/list') && c.url.includes('path=docs'))).toBe(true);
   });
 
+  it('says what to do when no folder can be shown, and what is wrong with the ones that are listed', async () => {
+    const none = (more) => (url) => url.includes('/api/files/roots') ? { status: 200, body: { ...ROOTS, roots: [], supported: true, separator: ':', listed: false, ...more } } : { status: 404, body: {} };
+    hub(none({}));
+    const first = render(<FilesPanel />);
+    expect(await screen.findByText(/workspace, outputs and reports appear here once/)).toBeTruthy();
+    expect(screen.getByText(/full path in the .env file of the hub, then restart the hub/)).toBeTruthy();
+    expect(screen.getByTestId('files-example').textContent).toBe('NERVA_FILE_BROWSER_DIRS=/srv/papers:/srv/photos');
+    first.unmount();
+    hub(none({ listed: true, separator: ';' }));
+    const second = render(<FilesPanel />);
+    expect(await screen.findByText(/None of the folders you listed can be shown/)).toBeTruthy();
+    expect(screen.getByTestId('files-example').textContent).toBe('NERVA_FILE_BROWSER_DIRS=D:\\Papers;D:\\Photos');
+    second.unmount();
+    hub(none({ supported: false }));
+    render(<FilesPanel />);
+    expect(await screen.findByText('This page does not work on this system.')).toBeTruthy();
+  });
+
   it('asks the decision inbox for a delete and a rename instead of doing them', async () => {
     const calls = hub(standard);
     render(<FilesPanel />);
