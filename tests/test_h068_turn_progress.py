@@ -7,6 +7,7 @@ gateway, the turn, the channel manager, the delivery ledger and the approval que
 from __future__ import annotations
 
 import asyncio
+import time
 import contextvars
 import json
 import threading
@@ -653,6 +654,10 @@ def test_the_running_hub_shows_a_real_tool_call_and_streams_the_reply_the_owner_
             api.client.headers["X-Admin-Token"] = "h068-owner"
             thread = api.client.get("/api/channels/inbox").json()["threads"][0]
             asked = api.client.post(f"/api/channels/inbox/{thread['thread_id']}/reply", json={"text": APPROVED}).json()
+            until = time.monotonic() + 20                      # the card goes out on the hub's loop, on its own time
+            while not any("Decision needed" in str(f.get("text")) for _m, f, _ in list(api.calls)):
+                assert time.monotonic() < until, telegram_hub.words(api.calls)
+                time.sleep(0.02)
             start = len(api.calls)
             decided = api.client.post(f"/autonomy/tasks/{asked['task_id']}/decision", json={"action": "accept"})
             assert decided.status_code == 200 and api.calls[start:] == [], decided.text
