@@ -550,8 +550,14 @@ def _unused(backup: Path, session_id: str, checkpoints: Any, record: dict, exc: 
     return True
 
 
-async def _recall_back(memory: Any, session_id: str, rows: list[dict] | None) -> None:
-    """H141 — the chat stays after its recall entries went: store the missing ones again."""
+async def _recall_back(memory: Any, session_id: str, rows: list[dict] | None, elsewhere: Any = None) -> None:
+    """H141 — the chat stays after its recall entries went: store the missing ones again, *elsewhere*
+    those that another embedding model or a store not in use holds."""
+    try:
+        if elsewhere is not None:
+            await memory.keep_session_rows(elsewhere)
+    except Exception:  # noqa: BLE001 - as below
+        logger.warning("recall entries of a chat that was kept could not be stored again", exc_info=True)
     put, listed = getattr(memory, "restore_session_embeddings", None), getattr(memory, "session_embeddings", None)
     if not rows or not callable(put) or not callable(listed):
         return
@@ -639,7 +645,7 @@ async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = Non
         except (OSError, ValueError, TypeError, SecretStoreError) as exc:
             logger.warning("session delete refused: the backup did not land (%s)", type(exc).__name__)
             raise SessionDeleteError("backup_failed") from exc
-        forgetting = False
+        forgetting, elsewhere = False, None
         try:
             if expired is not None and not await asyncio.to_thread(
                     checkpoints.is_expired, session_id, expired[0], archived_before=expired[1]):
@@ -648,8 +654,10 @@ async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = Non
             if await asyncio.to_thread(lambda: record_digest(read())) != digest:
                 raise SessionDeleteError("changed")
             forget = getattr(memory, "forget_session_embeddings", None)
+            beyond = getattr(memory, "session_rows_elsewhere", None)
             forgetting = True
             try:
+                elsewhere = await beyond(session_id) if callable(beyond) else None
                 embeddings = await forget(session_id) if callable(forget) else 0
             except Exception as exc:
                 logger.warning("session delete refused: its turn embeddings could not be removed (%s)",
@@ -660,7 +668,7 @@ async def delete_session(session_id: str, *, checkpoints: Any, memory: Any = Non
         except Exception as exc:       # not a cancellation: the thread may still be deleting then
             kept = await asyncio.to_thread(_unused, backup, session_id, checkpoints, record, exc)
             if kept and forgetting:
-                await _recall_back(memory, session_id, recall)
+                await _recall_back(memory, session_id, recall, elsewhere)
             raise
         outcome_cleanup_error = None
         if outcomes_queue is not None and instance is not None:

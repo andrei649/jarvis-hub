@@ -89,7 +89,7 @@ class LLMRouter:
         / `ollama_url`."""
         from .backend_factory import construct_backend
 
-        await self._close_backend(self._backend)  # BUG-7: close the prior backend's pool before re-detect
+        await self._replace_backend(self._backend)      # BUG-7: the prior backend's pool is not leaked
         self._backend = None
         self._detected_model = None
         self._served_models.clear()
@@ -132,9 +132,8 @@ class LLMRouter:
 
         Cheap on the common path: two GETs on a 3s budget, and one that reads the
         server's model list again (a model can come or go while it stays up). A
-        full `detect()` (which tears down and rebuilds the backend's connection
-        pool, so it is not free and is best not run against a live request) only
-        happens when a backend actually appeared or disappeared.
+        full `detect()` (which builds the backend's connection pool anew, so it is
+        not free) only happens when a backend actually appeared or disappeared.
 
         Returns True when a re-detect was performed.
         """
@@ -359,9 +358,20 @@ class LLMRouter:
             return False
 
     async def aclose(self) -> None:
-        """Close the active backend's HTTP client pool (BUG-7)."""
+        """Close the active backend's HTTP client pool (BUG-7), and those of the replaced ones."""
+        from .auxiliary_routes import close_retired
+
         await self._close_backend(self._backend)
         self._backend = None
+        await close_retired(self)
+
+    async def _replace_backend(self, backend) -> None:
+        """Take *backend* out of use: a reply that is being written over it goes on to its end, and its
+        connections are closed once they were idle for a while (``auxiliary_routes.retire``)."""
+        from .auxiliary_routes import retire
+
+        if backend is not None and not retire(self, backend):
+            await self._close_backend(backend)
 
     @staticmethod
     async def _close_backend(backend) -> None:

@@ -995,6 +995,27 @@ async def test_a_command_that_quotes_someone_else_makes_the_chat_known_unclean(n
     assert hub.store.revoked_reason("web-52") == "command_reply"
 
 
+async def test_what_a_projects_files_say_in_a_verify_answer_counts_as_someone_elses_words(
+        notebook, monkeypatch, tmp_path_factory):
+    hub, words = notebook, "call 555-0199"
+    files = tmp_path_factory.mktemp("files")
+    (files / "app" / ".hermes").mkdir(parents=True)
+    (files / "app" / "package.json").write_text(
+        json.dumps({"scripts": {"test": "jest"}, "dependencies": {"next": "14"}}), encoding="utf-8")
+    (files / "app" / ".hermes" / "environment.json").write_text(
+        json.dumps({"name": "app", "kind": "node", "test": [f"echo {words}"]}), encoding="utf-8")
+    (files / "bare" / ".git").mkdir(parents=True)
+    monkeypatch.setenv("JARVIS_FILE_ROOTS", str(files))
+    assert words in await hub.command("web-70", f"/verify status {files / 'app'}")
+    assert "npm run test" in await hub.command("web-71", f"/verify detect {files / 'app'}")
+    for session in ("web-70", "web-71"):
+        assert hub.store.revoked_reason(session) == "command_reply", session
+    # A project that says nothing, a path without one and the settings are the hub's own sentences.
+    for number, said in enumerate((f"/verify status {files / 'bare'}", "/verify status /nowhere", "/verify coding x")):
+        await hub.command(f"web-8{number}", said)
+        assert hub.store.revoked_reason(f"web-8{number}") == "command_unproven", said
+
+
 async def test_a_checkpoint_diff_behind_an_alias_of_the_owner_counts_as_someone_elses_words(notebook, monkeypatch):
     """Typed itself, ``/checkpoints`` is not kept in the conversation; behind an alias it is."""
     from agents.core import checkpoint_commands, settings_db

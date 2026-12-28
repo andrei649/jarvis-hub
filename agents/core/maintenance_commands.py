@@ -15,6 +15,7 @@ from typing import Any
 
 from . import hub_update, load_set, settings_db
 from .channels.outbound_safety import sanitize_text
+from .commands import note_outside_words
 from .skills import loader as skill_loader
 from .skills import signing, switches
 
@@ -468,6 +469,7 @@ def _mcp_result_report(result: dict) -> str:
                      f"+{len(added)} -{len(removed)} ~{len(changed)}")
         for label, names in (("Added", added), ("Removed", removed), ("Changed", changed)):
             if names:
+                note_outside_words()   # H443: a server chose these names
                 shown = [_safe_report_name(item, 40) for item in names[:2]]
                 suffix = f", +{len(names) - 2} more" if len(names) > 2 else ""
                 lines.append(f"  {label} ({len(names)}): {', '.join(shown)}{suffix}")

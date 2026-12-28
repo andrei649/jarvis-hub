@@ -202,13 +202,13 @@ async def test_a_task_reaches_lm_studio_while_the_chat_stays_on_ollama(desk):
     assert desk.ollama.seen == []
     own = desk.router.task_backend("lm-studio")
     assert type(own) is LMStudioBackend and own is desk.router.task_backend("lm-studio")
-    # A new detection closes the connection it replaces; the next run opens its own.
+    # A new detection replaces the connection, which a run under way may still use; the next run opens its own.
     await desk.router.detect()
-    assert own.client.is_closed
+    assert not own.client.is_closed and desk.router.task_backend("lm-studio") is not own
     assert await desk.review("after a reconnect") == "from lm studio"
     last = desk.router.task_backend("lm-studio")
     await desk.router.aclose()
-    assert last.client.is_closed
+    assert last.client.is_closed and own.client.is_closed
 
 
 async def test_a_server_that_starts_later_is_used_by_the_next_run(desk):

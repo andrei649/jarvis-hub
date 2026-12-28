@@ -1747,6 +1747,8 @@ async def _project(ctx: CommandContext) -> str:
         return "project: invalid quoted arguments"
     result = await execute_command(ctx.orch, argv, ctx.principal,
                                    session_id=getattr(ctx.orch, "session_id", None), owner_command=ctx)
+    if result["ok"] and next((word for word in argv if not word.startswith("-")), "") in {"discover", "repos"}:
+        note_outside_words()                       # H443: the names of folders it found, not the owner's own words
     return result["output"]
 
 

@@ -133,6 +133,36 @@ async def test_a_message_that_stopped_the_review_is_named(hub):
     assert _panel(hub)["last_review"]["reason"] == "superseded" and _panel(hub)["reviews_today"] == 0
 
 
+@pytest.mark.parametrize("steps", [0, 1, 2])
+async def test_a_message_that_stopped_the_review_before_the_model_was_asked_is_named_too(hub, steps):
+    await _end_turn(hub, "one", "Noted.")
+    ran = _panel(hub)["last_review"]
+    assert ran["ran"] is True and len(hub.model.prompts) == 1
+    await _end_turn(hub, "two", "Noted.", wait=False)
+    for _ in range(steps):
+        await asyncio.sleep(0)
+    assert await hub.orch.cancel_background_review("web-1") is True and len(hub.model.prompts) == 1
+    state = _panel(hub)
+    assert (state["last_review"]["ran"], state["last_review"]["reason"]) == (False, "superseded")
+    assert state["last_review_at"] == ran["ts"] and state["reviews_today"] == 1
+
+
+async def test_a_review_that_kept_its_facts_is_not_called_stopped(hub, monkeypatch):
+    """Cancelled after the pass, while its summary is saved: it did run."""
+    waits = asyncio.Event()
+
+    async def slow():
+        waits.set()
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(hub.orch, "_save_review_notices", slow)
+    hub.model.replies.append(_reply(user=["prefers green tea"]))
+    await _end_turn(hub, "I only drink green tea", "Noted.", wait=False)
+    await asyncio.wait_for(waits.wait(), 10)
+    assert await hub.orch.cancel_background_review("web-1") is True
+    assert _panel(hub)["last_review"]["ran"] is True
+
+
 @pytest.mark.parametrize("reason", ["images", "imported"])
 async def test_a_conversation_that_is_never_reviewed_is_named(hub, monkeypatch, reason):
     conversation = hub.orch.memory.conversation

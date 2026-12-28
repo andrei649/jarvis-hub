@@ -402,6 +402,11 @@ async def close_backends(router) -> None:
     router._auxiliary_backends = {}
     for _identity, backend in cache.values():
         await router._close_backend(backend)
+    await close_retired(router)
+
+
+async def close_retired(router) -> None:
+    """Close what :func:`retire` still holds open (router shutdown)."""
     retired = getattr(router, "_retired_clients", None) or {}
     while retired:
         await router._close_backend(retired.popitem()[1])
@@ -1155,7 +1160,7 @@ def provider_choices() -> list[dict]:
 __all__ = [
     "AuxRoute", "CLOUD_TASKS", "Caller", "ConversationAgents", "FEATURES", "FILE_TOOLS", "HOLDS", "LOCAL_ONLY",
     "OTHER_TEXT", "ROUTE_PREFIX", "RouteConfigError",
-    "RouteHeld", "SENDS", "SETTING", "TurnSources", "VISION", "background_prompt", "capture_caller", "close_backends", "cloud_route",
+    "RouteHeld", "SENDS", "SETTING", "TurnSources", "VISION", "background_prompt", "capture_caller", "close_backends", "close_retired", "cloud_route",
     "cloud_text_built",
     "configured_backends", "configured_route", "default_model", "features_off", "generate_auxiliary", "hold_reason",
     "fallback_routes", "hold_text", "hub_hold", "last_failures", "last_outcome", "ledger_name", "metered", "note_failed", "note_file", "note_other_source",

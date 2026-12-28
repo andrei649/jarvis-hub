@@ -647,6 +647,42 @@ async def test_a_change_made_while_the_chat_is_being_deleted_keeps_the_chat(hub,
     assert list(hub.orch.memory.vectors.get("mem-1").vector) == vector, "recall still finds the chat"
 
 
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+async def test_a_chat_that_stays_keeps_what_other_embedding_models_remember_of_it(hub, monkeypatch, backend):
+    memory = hub.orch.memory
+    await hub.chat("a", title="Trip")
+    await hub.chat("b")
+    old = SQLiteVectorStore(memory._vector_path, "old-model", 3)
+    if backend == "sqlite":
+        memory.vectors, memory.vector_backend = SQLiteVectorStore(memory._vector_path, "in use", 3), "sqlite"
+    waiting = SQLiteVectorStore(memory._waiting_path(), "old-model", 3)
+    for store in (old, waiting):
+        store.add("mem-1", [0.1, 0.2, 0.3], {"session": "a", "text": "x"})
+        store.add("mem-2", [0.1, 0.2, 0.3], {"session": "b", "text": "y"})
+    vector = _remember(hub, "a")
+
+    def rows():
+        found = {}
+        for store in (old, waiting):
+            with _connection(store.path, create=False) as conn:
+                found[store.path.name] = sorted(tuple(row) for row in conn.execute("SELECT * FROM vectors"))
+        return found
+
+    before, chats = rows(), hub.review(session_ids=["a"])["chats"]
+    with monkeypatch.context() as patch:
+        _last_moment(hub, patch, _pin)
+        assert [c["reason"] for c in hub.prune(chats).json()["failed"]] == ["changed"]
+    after = rows()
+    if backend == "sqlite":              # the store in use is told the time of the write again
+        assert list(memory.vectors.get("mem-1").vector) == vector
+        before, after = ({name: [row for row in found if row[0] != "in use"] for name, found in state.items()}
+                         for state in (before, after))
+    assert after == before
+    # A chat that does go is gone from each of them, and nothing of another chat is.
+    assert hub.prune(hub.review(session_ids=["a"])["chats"]).json()["ok"]
+    assert all(store.get("mem-1") is None and store.get("mem-2") is not None for store in (old, waiting))
+
+
 @pytest.mark.parametrize("when", [_during_the_backup, _last_moment])
 async def test_a_single_delete_never_loses_a_pin_that_its_undo_could_not_bring_back(hub, monkeypatch, when):
     await hub.chat("a", title="Trip")

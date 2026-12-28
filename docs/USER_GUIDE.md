@@ -219,8 +219,9 @@ own, see [Write a skill](SKILL_AUTHORING.md).
   import, a reset or its undo is in use as soon as it is saved. One written another way (the
   terminal, a restored backup) is in use within half a minute; until then the line says what the
   settings choose and what still runs, and a test message is not called "proven". Nerva connects
-  to its model servers anew at that moment, so a reply being written just then can stop with an
-  error; send that message again. The local line also says when your server
+  to its model servers anew for what comes next. A reply that your local model is writing just then
+  goes on to its end. One from an endpoint you added yourself can stop with an error when it still has
+  to use a tool; send that message again. The local line also says when your server
   does not list the model you chose (load it there, then save it again), or when another one was
   loaded since; "use … now" goes back to yours.
 - **Accounts.** "connect" opens the provider's own page in your browser, and the line changes by

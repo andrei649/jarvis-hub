@@ -477,6 +477,38 @@ async def test_work_that_a_turn_started_does_not_count_the_turns_cost_a_second_t
         assert cloud_ledger.standing()["counted_usd"] == pytest.approx(0.0135)
 
 
+@pytest.mark.parametrize("opened_by", ["the web chat", "the turn"])
+async def test_work_of_a_turn_that_was_cut_off_does_not_count_its_cost_a_second_time(hub, ledger, opened_by):
+    """The turn wrote its bill on the way out; what it started keeps the collector it began with."""
+    from contextlib import nullcontext
+
+    from agents.core.llm import cloud_ledger
+    from agents.core.turn_usage import _Pair, current_turn_usage, turn_usage_scope
+
+    ask, go, counted = hub.orch._call_agents_parallel, asyncio.Event(), []
+
+    async def goes_on():
+        await go.wait()
+        counted.append(cloud_ledger.standing()["counted_usd"])
+
+    async def cut(*args, **kwargs):
+        await ask(*args, **kwargs)
+        current_turn_usage()._pairs["asked"] = _Pair(
+            "openai", "gpt-4o", 1, 1000, 1000, 0.0125, local_only=False, priced=True)
+        cut.started = asyncio.create_task(goes_on())
+        raise asyncio.CancelledError
+
+    hub.patch.setattr(hub.orch, "_call_agents_parallel", cut)
+    sid = await hub.orch.memory.new_session(f"h426_cut_{len(opened_by)}")
+    with turn_usage_scope() if opened_by == "the web chat" else nullcontext(), pytest.raises(asyncio.CancelledError):
+        await _say(hub, "never answered", sid)
+    assert await after_turn.settled(hub.orch, timeout=20)
+    assert ledger.limit_report()["today_usd"] == pytest.approx(0.0125)
+    go.set()
+    await cut.started
+    assert counted == [pytest.approx(0.0125)]
+
+
 async def test_a_bill_on_its_way_is_not_counted_again_beside_the_request_it_is_for(hub, ledger):
     """H370 counts each request when it is sent; the turn's row about that request adds nothing to it."""
     from agents.core.llm import cloud_ledger

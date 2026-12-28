@@ -4894,6 +4894,7 @@ class Orchestrator:
         project_skills_token = project_skills.bind_turn()   # H343: with it
         awake = power.hold_for_turn(self)        # H182: off unless JARVIS_KEEP_AWAKE=1
         hook_turn = _owner_hook_turn_started(text, channel, session_id)
+        usage = None
         try:
             from .turn_compaction import TurnCompaction, compaction_scope
             from .turn_usage import receipt_scope
@@ -4927,7 +4928,7 @@ class Orchestrator:
                 )
             )
             # H676: a webhook, a visitor or an API client is a door nobody answers at.
-            with (compaction_scope(state), steer_scope, receipt_scope(), through_channel(channel),
+            with (compaction_scope(state), steer_scope, receipt_scope() as usage, through_channel(channel),
                   judged_by(own_words(text) if isinstance(text, str) else None),
                   session_runtime.turn_scope(channel) as choices):
                 async with subagent_delivery.turn_scope():       # H401: what this turn received of its sub-agents
@@ -4980,6 +4981,8 @@ class Orchestrator:
             reset_action_origin(origin_token)
             # H374: paid calls of a turn that ended early
             bill = Orchestrator._queue_bill(self, Orchestrator._unbilled_rows(self, text))
+            if bill is not None and usage is not None:
+                usage.billed()                       # work it started asks this collector too
             _TURN_METER_MAPS.reset(meter_token)
             project_context.reset(project_token)
             project_skills.reset_turn(project_skills_token)
@@ -5197,6 +5200,10 @@ class Orchestrator:
                 for k, v in (responses or {}).items()
             }
             synthesized = list(responses.values())[0] if responses else ""
+            if isinstance(synthesized, str):
+                from .plan_commands import without_end_notes
+
+                synthesized = without_end_notes(synthesized) or synthesized
             if not (synthesized or "").strip():
                 synthesized = _unanswered(agent_override)
             t_synthesize = int((time.perf_counter() - t_s0) * 1000)
@@ -7099,9 +7106,11 @@ class Orchestrator:
             if previous is not None and not previous.done():
                 previous.cancel()
             from .turn_usage import detached_turn_usage
+            asked: list[bool] = []
             with detached_turn_usage():
-                task = asyncio.create_task(self._background_review_task(text, synthesized, scope))
+                task = asyncio.create_task(self._background_review_task(text, synthesized, scope, asked))
             tasks[key] = task
+            task.add_done_callback(functools.partial(self._name_unasked_review, reviewer, asked))
             task.add_done_callback(_log_task_result)
             task.add_done_callback(functools.partial(self._forget_review_task, key))
         except Exception:
@@ -7112,6 +7121,13 @@ class Orchestrator:
         """The session's key in the review registry and the cost ledger: the shared
         default session (no id bound) is "default" for its turns and its reviews alike."""
         return str(session_id or "default")
+
+    @staticmethod
+    def _name_unasked_review(reviewer, asked: list, task: "asyncio.Task") -> None:
+        """Done-callback: a review cancelled before its pass began, its first step included, is
+        named as one that a newer message replaced. From there on the reviewer names it itself."""
+        if task.cancelled() and not asked:
+            reviewer.note_skip("superseded")
 
     def _forget_review_task(self, key: str, task: "asyncio.Task") -> None:
         """Done-callback: the registry holds a task only while it runs."""
@@ -7345,8 +7361,10 @@ class Orchestrator:
             router, "review", system="You are a precise background reviewer. Output only JSON.",
             prompt=prompt, max_tokens=max_tokens, temperature=0.2)
 
-    async def _background_review_task(self, text: str, synthesized: str, scope=None) -> None:
-        """Run one review pass in the background and surface its actions."""
+    async def _background_review_task(self, text: str, synthesized: str, scope=None,
+                                      asked: Optional[list] = None) -> None:
+        """Run one review pass in the background and surface its actions. *asked* gets an entry
+        where the pass itself begins."""
         import dataclasses
 
         from . import estop
@@ -7404,6 +7422,8 @@ class Orchestrator:
         # then attributed to the session the review was for. H443: a pass cancelled or
         # failed mid-call is accounted too, for what the provider certified of it.
         with turn_usage_scope() as collector:
+            if asked is not None:
+                asked.append(True)
             try:
                 result = await self.reviewer.run(
                     text[:REPLAY_TURN_CHARS], synthesized[:REPLAY_TURN_CHARS], history=replay["text"],

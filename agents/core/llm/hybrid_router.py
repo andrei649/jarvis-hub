@@ -575,16 +575,18 @@ class HybridRouter(LLMRouter):
         self._selected_provider_runtime = None
         self._selected_provider_required = False
         # Re-detection (admin "reconnect") rebuilds the cloud/Ollama backends;
-        # close the prior instances first so their pooled httpx.AsyncClient
-        # sockets are not leaked until process exit (mirrors aclose()).
-        # An adapter on a key pool closes when it has been idle for a while (H372): the owner
-        # adds a key while a reply is being written, and that reply must not be lost.
-        from .auxiliary_routes import replace_backends, retire
+        # the prior instances close when they have been idle for a while (H372), so
+        # their sockets are not leaked: the owner adds a key or saves a setting while a
+        # reply is being written, and that reply must not be lost. A chosen provider
+        # without a key pool holds leases that its own close gives back.
+        from .auxiliary_routes import replace_backends
         for _attr in ("_gemini_backend", "_claude_backend", "_ollama_backend", "_task_lm_studio", "_compatible_backend"):
             _prev = getattr(self, _attr, None)
             if _prev is not None:
-                if getattr(_prev, "auth_pool", None) is None or not retire(self, _prev):
+                if _attr == "_compatible_backend" and getattr(_prev, "auth_pool", None) is None:
                     await self._close_backend(_prev)
+                else:
+                    await self._replace_backend(_prev)
                 setattr(self, _attr, None)
         await replace_backends(self)        # H379: rebuilt from the current keys on next use
         from .model_rests import end_refused

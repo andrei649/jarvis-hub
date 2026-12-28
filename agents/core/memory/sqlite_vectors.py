@@ -166,6 +166,28 @@ def marked(path: Path, marks: Collection[str], *, remove: bool = False) -> list[
     return [(record_id, kept) for _rowid, record_id, kept in found]
 
 
+def rows_of(path: Path, key: str, value: Any, *, but: str | None = None) -> list[tuple]:
+    """The rows of *path* with that value as they are stored, whichever model indexed them, without
+    those of the namespace *but*. Creates no database."""
+    with _connection(Path(path), create=False) as conn:
+        if conn is None or conn.execute("SELECT 1 FROM sqlite_master WHERE name='vectors'").fetchone() is None:
+            return []
+        conn.execute("BEGIN")                                    # every read sees the same rows
+        rows = [conn.execute("SELECT namespace, id, vector, metadata, timestamp FROM vectors WHERE rowid=?",
+                             (rowid,)).fetchone() for rowid in _rowids_where(conn, key, value)]
+    return [tuple(row) for row in rows if row["namespace"] != but]
+
+
+def put_rows_back(path: Path, rows: Collection[tuple]) -> int:
+    """Store what :func:`rows_of` read again; a row that is there now stays. How many were missing."""
+    with _connection(Path(path), create=False) as conn:
+        if conn is None:
+            return 0
+        with conn:
+            return conn.executemany("INSERT OR IGNORE INTO vectors (namespace, id, vector, metadata, timestamp) "
+                                    "VALUES (?, ?, ?, ?, ?)", rows).rowcount
+
+
 class SQLiteVectorStore(VectorStore):
     """Store vectors at *path*; on Windows, its parent must be dedicated and private."""
 

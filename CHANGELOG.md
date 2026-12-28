@@ -9,6 +9,12 @@
 - On the night after the clock goes forward, the daily spending limit starts again and a heartbeat set for just after midnight runs. When the clock goes back, the nightly backup runs once, not twice.
 - A job whose messages you have all sent again or closed is no longer reported as a failed delivery.
 - A command that downloads something and runs it is named as such in more spellings (`curl … |& sh`, `… | env A=1 bash`, `source <(curl …)`, `eval "$(curl …)"`), and also when the download, `chmod +x` and the run stand on lines of their own.
+- Saving a model setting no longer cuts off the reply that your local model is writing.
+- `/plan` and other replies of an agent you chose by name no longer end with the agent's `[learn: …]` note.
+- After `/verify`, `/processes`, `/project discover` or a `/reload_mcp` that lists tools, the conversation counts as holding text from outside, because a project, a program or a server wrote it.
+- A chat that is kept because it changed while you deleted it keeps its recall entries from an earlier embedding model or search store too.
+- When a new message stops the background review before the model was asked, the learning screens say so.
+- What a message cost before it was cut off no longer counts twice toward the daily cloud limit for work it had started.
 - A command written under a photo, a video or a voice note on Telegram, such as `/status`, runs at once. Before, the file was downloaded and described first, and the description went into the command.
 - When a file named in a reply is not sent on Telegram, the thread on the Comms page says why, as the chat does. Before, it named every file as one to attach, sent or not.
 - You can delete a room, or the copy this hub keeps of another hub's room, on the Rooms page and with `nerva rooms delete`. A copy that no longer matches its room has the button beside it.

@@ -124,6 +124,9 @@ def register_process_tool(server: Any, *, processes: Callable[[], Processes | No
 # ── the owner's command ──────────────────────────────────────────────────────
 
 def line(record: Mapping) -> str:
+    from .commands import note_outside_words
+
+    note_outside_words()               # H443: a command that a model or a project's file wrote
     shown = brief(record)
     return f"{shown['id']} · {' '.join(shown['command'].split())[:120]} · {shown['said']}"
 

@@ -1033,6 +1033,35 @@ class MemoryManager:
             restored += bool(await self.store_embedding(record["id"], vector, record["metadata"]))
         return restored
 
+    async def session_rows_elsewhere(self, session_id: str) -> tuple[int, list[tuple[Path, list[tuple]]]]:
+        """H141 — what :meth:`forget_session_embeddings` takes out of the files on this computer beyond
+        :meth:`session_embeddings`: the index of an earlier model, or of a store not in use now. For
+        :meth:`keep_session_rows`, when the chat stays after all."""
+        from .sqlite_vectors import SQLiteVectorStore, rows_of
+
+        used = self.vectors if isinstance(self.vectors, SQLiteVectorStore) else getattr(self.vectors, "local", None)
+
+        def read():
+            return [(path, rows) for path in (self._vector_path, self._waiting_path())
+                    if (rows := rows_of(path, "session", session_id,
+                                        but=used.namespace if getattr(used, "path", None) == path else None))]
+
+        async with self._store_lock:
+            return self._embed_generation, await asyncio.to_thread(read)
+
+    async def keep_session_rows(self, taken: tuple[int, list[tuple[Path, list[tuple]]]]) -> int:
+        """Put back what :meth:`session_rows_elsewhere` read, without what was deleted meanwhile."""
+        from .sqlite_vectors import put_rows_back
+
+        generation, files = taken
+
+        def put():
+            return sum(put_rows_back(path, [row for row in rows if not self._embedding_stale(
+                generation, json.loads(row[3]), None)]) for path, rows in files)
+
+        async with self._store_lock:
+            return await asyncio.to_thread(put)
+
     async def get_context(self, session_id: str, last_n: int = 10) -> str:
         async with self._lock:
             self._ensure_rewind_ready(session_id)

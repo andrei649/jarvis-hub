@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from agents.core import owner_clock
+from agents.core.commands import note_outside_words
 
 logger = logging.getLogger("jarvis.verify.command")
 
@@ -62,6 +63,7 @@ def _shown(text: object, cap: int = 120) -> str:
     """A project string (a committed manifest is the project's text) as one plain line."""
     from .workspace import safe_text
 
+    note_outside_words()               # H443: someone else may have written it
     return safe_text(text, cap) or "(withheld: not a plain one-line string)"
 
 
@@ -86,6 +88,8 @@ def _status_text(root: Path, facts, recipe, source: str) -> str:
     lines = [f"Project: {root}" + (" (git)" if facts.git else "")]
     if facts.manifests:
         lines.append("Manifests: " + ", ".join(facts.manifests))
+    if facts.verify_commands:
+        note_outside_words()           # H443: named by the project's files
     lines.append("Verify commands: " + ("; ".join(f"`{c}`" for c in facts.verify_commands) or "none detected"))
     lines.extend(_recipe_lines(recipe, source))
     state = evidence.status(str(root))
@@ -107,6 +111,8 @@ def _ledger_text(ctx: Any) -> str:
     rows = evidence.recent(limit=10)
     check = evidence.verify_chain(audit)
     lines = [f"Evidence ledger: {check['n']} row(s); chain {'intact' if check['ok'] else 'BROKEN at row ' + str(check['bad_id']) + ' (' + check['reason'] + ')'}"]
+    if rows:
+        note_outside_words()           # H443: commands and folders of the projects
     for row in rows:
         when = owner_clock.shown(row["created_at"])
         anchored = "anchored" if row["audit_hash"] else "not anchored"
@@ -202,6 +208,8 @@ async def _start(ctx: Any, root: Path, recipe, session: str | None, place: Path 
             changed = _changed(args, recipe) if how.startswith("waits") else ""
             return said + (f"\n{changed}: to ask for that, reject task {task} and use /verify start again." if changed else "")
         answer = await boot(getattr(ctx.orch, "tool_rpc", None), root=root, recipe=recipe, session=session)
+    if recipe is not None and recipe.start:
+        note_outside_words()                     # H443: the reason quotes the project's command
     said = f"/verify start in {root}: {answer['status']}. {answer['reason'][:1].upper()}{answer['reason'][1:]}."
     if answer["status"] == "waiting":
         said += (f" The ledger gets a row when port {recipe.port} answers, or when the app ends before it does."
@@ -296,6 +304,7 @@ async def verify_command(ctx: Any) -> str:
         return await _stop(ctx, root, place)
     if action == "detect":
         recipe = await asyncio.to_thread(detect_recipe, root)
+        note_outside_words()           # H443: what the project's files say of themselves
         payload = {"root": str(root), "facts": facts.to_dict(), "recipe": recipe.to_dict() if recipe else None}
         return "\n".join([*_recipe_lines(recipe, "detected"), "", json.dumps(payload, indent=2)])
     if action == "save":
@@ -324,6 +333,8 @@ async def verify_command(ctx: Any) -> str:
     report = await run(getattr(ctx.orch, "tool_rpc", None), root=root, recipe=recipe, session=session,
                        phases=phases or DEFAULT_PHASES)
     lines = [f"/verify run in {root} ({source} recipe): {report.status}"]
+    if report.steps:
+        note_outside_words()           # H443: the project's commands, and how they ended
     for step in report.steps:
         extra = f" exit {step['exit_code']}" if "exit_code" in step else ""
         task = f" (task {step['task_id']})" if step.get("task_id") else ""

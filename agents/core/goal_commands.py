@@ -48,6 +48,8 @@ import logging
 import re
 from typing import Any
 
+from .commands import note_outside_words
+
 logger = logging.getLogger("jarvis.goal_commands")
 
 GOAL_USAGE = (
@@ -126,12 +128,19 @@ def _paused(run: Any) -> bool:
     return bool(run.barrier) and (run.barrier or {}).get("source") == "owner"
 
 
-def _status_line(ledger: Any, run: Any) -> str:
+def _waits_on(barrier: dict) -> str:
+    """What a goal waits on, in words; a program is named by its command, which a model wrote."""
     from agents.core.autonomy.run_barriers import describe
 
+    if barrier.get("kind") == "pid":
+        note_outside_words()           # H443
+    return describe(barrier)
+
+
+def _status_line(ledger: Any, run: Any) -> str:
     facts = [f"{run.steps_used}/{run.budget.max_steps} steps"]
     if run.barrier and run.status in {"planning", "working"}:
-        facts.append(f"waiting on {describe(run.barrier)}")
+        facts.append(f"waiting on {_waits_on(run.barrier)}")
     elif run.status == "blocked":
         facts.append("waiting on your decision in the inbox")
     unmet = ledger.unmet_attempts(run.id)
@@ -212,7 +221,6 @@ async def _goal_control(orch: Any, ledger: Any, verb: str, run_id: str) -> str:
     from agents.core.autonomy.run_barriers import (
         MAX_BARRIER_SECONDS,
         RunBarriers,
-        describe,
         until,
     )
     from agents.core.autonomy.work_runs import WorkRunError
@@ -250,7 +258,7 @@ async def _goal_control(orch: Any, ledger: Any, verb: str, run_id: str) -> str:
                         "decision inbox, so it takes no step until you answer; /goal stop ends it.")
             if run.barrier:
                 return (f"Nothing changed: “{run.title}” is already waiting on "
-                        f"{describe(run.barrier)}, so it takes no step; /goal stop ends it.")
+                        f"{_waits_on(run.barrier)}, so it takes no step; /goal stop ends it.")
             state = await asyncio.to_thread(barriers.request, run.id, {
                 "kind": "deadline", "target": {"in_seconds": MAX_BARRIER_SECONDS},
                 "reason": _PAUSE_REASON,
@@ -265,7 +273,7 @@ async def _goal_control(orch: Any, ledger: Any, verb: str, run_id: str) -> str:
         if cleared:
             return f"Resumed “{run.title}” ({run.id}): it goes on from where it was."
         if after.barrier and after.status in {"planning", "working"}:
-            return f"Nothing changed: “{run.title}” now waits on {describe(after.barrier)}."
+            return f"Nothing changed: “{run.title}” now waits on {_waits_on(after.barrier)}."
         if after.status == "blocked":
             return (f"Nothing changed: “{run.title}” is waiting on your decision in the decision "
                     "inbox, not on a pause.")
