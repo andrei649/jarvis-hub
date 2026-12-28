@@ -633,6 +633,7 @@ ITS_OWN = {
     "agents/core/autonomy/worker.py": "the older in-memory budget; the ledger in use has the owner's zone",
     "agents/core/learning/background_review.py": "how many reviews a day, nothing a person reads",
     "agents/core/skills/tools.py": "how many proposals a day, nothing a person reads",
+    "agents/core/os_trash.py": "a trash-can note holds this computer's time, as its file manager reads it",
 }
 #: Hours, days and local text, and an hour told in UTC; a stamp such as 20261025T013000 only names a file.
 ASKS = re.compile(r"date\.today\(\)|datetime\.now\(\)(?!\.strftime\(\"%Y%m%d)|datetime\.today\(\)|time\.localtime\(|\.astimezone\(\)"

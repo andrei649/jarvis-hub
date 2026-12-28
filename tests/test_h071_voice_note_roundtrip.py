@@ -263,13 +263,13 @@ def test_the_note_is_heard_in_the_language_the_owner_set(hub, monkeypatch):
     from agents.core.voice import local_providers
 
     heard = []
-    real = local_providers.transcribe_command
+    real = local_providers.hear_command
 
     async def spy(audio, language, **more):
         heard.append(language)
         return await real(audio, language, **more)
 
-    monkeypatch.setattr(local_providers, "transcribe_command", spy)
+    monkeypatch.setattr(local_providers, "hear_command", spy)
     hub.api.note(recording(QUESTION))
     hub.api.until(lambda sent: any(method in CLIPS for method, _b, _f in sent))
     assert heard == ["en"]

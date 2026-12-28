@@ -165,7 +165,8 @@ async def test_persistent_store_rejects_hash_fallback_and_changed_endpoint(profi
         assert rid
         client.base_url = "http://127.0.0.1:5678"
         assert await m.remember("changed")          # kept here; the other address gets nothing
-        assert len(sent) == 2
+        # A third request may be the waiting first fact, read again; none goes to the other address.
+        assert len(sent) in (2, 3) and {request.url.port for request in sent} == {1234}
         moved = manager().vectors                   # and no vector is compared across addresses
         assert len(moved) == 3 and not moved.search([0.25] * EMBEDDING_DIM)
         client.base_url = "http://127.0.0.1:1234"
@@ -178,7 +179,8 @@ async def test_persistent_store_rejects_hash_fallback_and_changed_endpoint(profi
 
         monkeypatch.setattr(emb, "_cache_identity", move_after_lookup)
         assert (await m._store_remembered("moved during lookup", await m.embed("moved during lookup")))
-        assert len(sent) == 2
+        # A third request may be the waiting first fact, read again; none goes to the other address.
+        assert len(sent) in (2, 3) and {request.url.port for request in sent} == {1234}
 
 
 @pytest.mark.asyncio

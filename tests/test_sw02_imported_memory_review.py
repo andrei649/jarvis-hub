@@ -200,7 +200,7 @@ def test_the_line_is_shown_as_it_was_written_and_separators_are_no_facts(hub):  
 
 def test_what_the_import_leaves_out_is_said(hub):  # noqa: F811
     _source, said = _import(hub, *(f"- item {n}" for n in range(203)), "x" * 3000)
-    assert "4 lines of" in said and "left out" in said
+    assert "memory lines 203 to 206 of " in said and "not imported (at most 200 facts are read" in said
 
 
 def test_the_same_line_from_two_installs_is_one_question_with_both_files(hub):  # noqa: F811
