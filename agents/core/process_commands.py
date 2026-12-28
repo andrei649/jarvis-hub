@@ -89,7 +89,7 @@ def register_process_tool(server: Any, *, processes: Callable[[], Processes | No
             if action == "list":
                 rows = await asyncio.to_thread(held.list, limit=_ROWS)
                 foreign = await asyncio.to_thread(lambda: [elsewhere(row) for row in rows])
-                return {"ok": True, "processes": [{**brief(row), "this_conversation": not other}
+                return {"ok": True, "processes": [{**brief(row), "this_conversation": bool(session_processes.session_of(row)) and not other}
                                                   for row, other in zip(rows, foreign, strict=True)]}
             if not args.get("id"):
                 return {"ok": False, "reason": "process_id_missing", "detail": "Give the id terminal_run answered with, or list them."}
@@ -113,7 +113,7 @@ def register_process_tool(server: Any, *, processes: Callable[[], Processes | No
         TOOL_NAME, _handle, gated=False,
         description=("Look after a program that terminal_run left running in the background (background_minutes): list them, "
                      "read what one printed, wait until it ends or answers on its port, or stop it with all it started. "
-                     "Only programs of this conversation can be stopped. "
+                     "A program that another conversation started cannot be stopped from here. "
                      "Read with after=next from the last answer to get only what is new. One on an SSH target goes on while "
                      "this hub is off or its machine does not answer; unreachable says so, and then nothing is known of it. "
                      "To start one again, ask terminal_run for the same command."),

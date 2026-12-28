@@ -909,8 +909,8 @@ approval. Then:
 - its output is kept with credentials masked, the newest two megabytes of it. The records of the last 200
   programs stay.
 
-A program belongs to the conversation it was asked for in. An agent stops only programs of its own
-conversation; you can stop any by its id. In the app, **Background work** beside the message box lists the
+A program belongs to the conversation it was asked for in. An agent does not stop one that
+another conversation started; you can stop any by its id. In the app, **Background work** beside the message box lists the
 programs of the open conversation, each with **Stop**. After `/undo`, `/retry`, `/new` or `/compress` the programs go on with
 the new conversation, and a copy made with `/branch` has none of them. For a client, `GET /api/processes` and
 `POST /api/processes/{id}/stop` take a `session_id`: another conversation's program is then answered as not found.

@@ -223,3 +223,16 @@ def test_an_agent_cannot_end_the_work_of_another_conversation(hub, chats):
     assert hub.record(right["id"])["status"] == "running"
     ended = hub.tool(session=a, action="stop", id=left["id"])
     assert ended["ok"] is True and ended["why"] == "agent"
+
+
+def test_a_program_of_no_conversation_is_not_called_this_conversations_and_any_agent_may_end_it(hub, chats, monkeypatch):
+    """One that a scheduled job asked for, for example."""
+    from agents.core import subagents
+
+    (a, _left), _ = chats
+    with monkeypatch.context() as patch:
+        patch.setattr(subagents, "conversation_origin", lambda: None)
+        loose = hub.start("loose", chat=a)["id"]
+    listed = {row["id"]: row["this_conversation"] for row in hub.tool(session=a, action="list")["processes"]}
+    assert listed[loose] is False and loose not in hub.here(a)
+    assert hub.tool(session=a, action="stop", id=loose)["why"] == "agent"
