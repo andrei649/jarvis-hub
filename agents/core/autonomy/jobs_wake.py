@@ -125,6 +125,7 @@ class _Files:
 
     def __init__(self, root: Path) -> None:
         self.name = "nerva-wake-" + hashlib.sha256(os.path.normcase(str(root)).encode()).hexdigest()[:8]
+        self.root = Path(root)
 
     @staticmethod
     def write(path: Path, data: bytes) -> None:
@@ -248,7 +249,12 @@ class LaunchdTimer(_Files):
         local = at.astimezone()                                  # launchd counts in the computer's own time
         if local.replace(second=0, microsecond=0) <= self._now().astimezone():
             local += timedelta(minutes=1)                        # and in full minutes: one that has begun comes back next year
+        # launchd keeps no output of an agent by itself: without this a wake that failed leaves nothing to read.
+        # The folder is the record's own, so it is there; launchd does not make one.
+        said = str(record_path(self.root).with_suffix(".log"))
+        record_path(self.root).parent.mkdir(parents=True, exist_ok=True)
         self.write(path, plistlib.dumps({
+            "StandardOutPath": said, "StandardErrorPath": said,
             "Label": path.stem, "Comment": _MARKER, "ProgramArguments": list(command), "WorkingDirectory": str(_repo()),
             "RunAtLoad": True,          # no ProcessType: a "Background" one is slowed down, and the job has a time
             "StartCalendarInterval": {"Month": local.month, "Day": local.day, "Hour": local.hour, "Minute": local.minute},

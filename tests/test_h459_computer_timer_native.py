@@ -39,6 +39,9 @@ def test_the_operating_systems_timer_starts_the_hub_for_its_job(tmp_path):
             assert (told["trigger"], told["problem"]) == ("computer", ""), told
             hub.kill()
             assert not hub_lock_taken(hub.data) and runs(hub) == []
+            listed(timer, "after the hub was killed")
+            time.sleep(20)
+            listed(timer, "20 s later")
 
             until(lambda: runs(hub), 240)                                   # nobody here started the hub that ran it
             assert hub_lock_taken(hub.data)
@@ -59,6 +62,18 @@ def test_the_operating_systems_timer_starts_the_hub_for_its_job(tmp_path):
             timer.disarm()
 
 
+def listed(timer, when: str) -> None:
+    """launchd's own account of the agents, for whoever reads a failure (macOS only)."""
+    if type(timer).__name__ != "LaunchdTimer":
+        return
+    for path in timer._paths():
+        done = subprocess.run(["launchctl", "print", f"{timer._domain()}/{path.stem}"], capture_output=True, text=True,
+                              errors="replace", timeout=60, check=False)
+        kept = [line.strip() for line in done.stdout.splitlines()
+                if line.strip().startswith(("state =", "runs =", "last exit", "pid =", "path ="))]
+        print(f"── {when}: {path.stem} exit {done.returncode} {kept} {done.stderr.strip()[-200:]}")
+
+
 def said(timer, hub) -> None:
     """What the timer service and the hub it started say, for whoever reads the failure."""
     ask = {"SystemdTimer": lambda: ["systemctl", "--user", "status", "--no-pager", "-n", "60", f"{timer.name}.service", f"{timer.name}.timer"],
@@ -66,11 +81,14 @@ def said(timer, hub) -> None:
            "WindowsTask": lambda: ["schtasks", "/Query", "/V", "/FO", "LIST", "/TN", timer.name]}[type(timer).__name__]()
     print(subprocess.run(ask, capture_output=True, text=True, errors="replace", timeout=60, check=False))
     if type(timer).__name__ == "LaunchdTimer":        # why launchd no longer has the agent: only it knows
-        for more in (["launchctl", "list"], ["log", "show", "--last", "8m", "--style", "compact", "--predicate",
+        for more in (["launchctl", "list"], ["log", "show", "--last", "8m", "--info", "--debug", "--style", "compact", "--predicate",
                      f'eventMessage CONTAINS "{timer.name}"']):
             done = subprocess.run(more, capture_output=True, text=True, errors="replace", timeout=90, check=False)
-            text = done.stdout if more[0] == "log" else "\n".join(line for line in done.stdout.splitlines() if "nerva" in line)
-            print(f"── {' '.join(more[:2])} (exit {done.returncode})\n{text[-8000:]}{done.stderr[-500:]}")
+            kept = [line for line in done.stdout.splitlines()     # the background-item records are long and say nothing here
+                    if (more[0] != "log" and "nerva" in line) or (more[0] == "log" and "backgroundtaskmanagement" not in line
+                                                                  and not line.startswith((" ", "\t", "}", ")")))]
+            text = "\n".join(kept)
+            print(f"── {' '.join(more[:2])} (exit {done.returncode})\n{text[-12000:]}{done.stderr[-500:]}")
     record_file = hub.data / "jobs" / "wake.json"
     print("── wake.json\n" + (record_file.read_text(encoding="utf-8") if record_file.exists() else "(not there)"))
     for log in sorted(hub.data.rglob("*.log")):
