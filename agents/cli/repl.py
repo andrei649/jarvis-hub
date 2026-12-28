@@ -200,7 +200,7 @@ OWN_KEYS: tuple[str, ...] = (
     "Ctrl+V           attach the picture on the clipboard (text: your terminal's own paste key)",
     "Tab / Shift+Tab  complete /commands and their arguments, @file: paths, @diff and @url:; Up, Down, Enter and Esc in the menu",
     "Up / Down        rows of the draft, then the messages that wait here, then the history",
-    "Ctrl+R           find in the history; Enter takes what is found into the draft",
+    "Ctrl+R           find in the history; Enter takes what is found into the draft (Ctrl+Y: what was there)",
     "Ctrl+O           choose the hub's local model",
     "Ctrl+X Ctrl+S    choose a session",
     "Ctrl+X Ctrl+N    send the first message that waits, and only that one",
@@ -874,7 +874,7 @@ class Repl:
     def _read_own(self, editor: LineEditor) -> str | None:
         prefill, self._prefill = self._prefill, ""
         if prefill:
-            editor.prefill(prefill)
+            editor.prefill(prefill, waiting=self.editing is not None)
         try:
             return editor.read(self.prompt)
         except EOFError:

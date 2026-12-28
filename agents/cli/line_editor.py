@@ -7,7 +7,8 @@ console functions of Windows), so it is the same on all three.
 Three parts, from the terminal inwards:
 
 * :class:`Decoder` turns bytes into events, whatever pieces they come in. What is no key, no paste
-  and no mouse report is dropped whole: no part of a terminal sequence ever becomes text.
+  and no mouse report is dropped whole, also when a slow line tore it in two: its late rest is known
+  by its shape (:data:`_LATE`, :data:`_LATE_ANSWER`) and never becomes text.
 * :class:`Draft` is the text, its cursor, a selection, undo and what was cut.
 * :class:`LineEditor` reads events, changes the draft and draws it. Output that comes while a
   person types goes above the draft (:meth:`LineEditor.above`).
@@ -102,15 +103,24 @@ class Decoder:
         self._buffer = b""
         self._paste: bytearray | None = None
         self._scanned = 0
+        self._cut = b""                                # a sequence that time has ended; its rest may be late
+        self._answer = False                           # inside an answer of the terminal, dropped to its end
 
     @property
     def waiting(self) -> bool:
         """Whether a sequence has begun that only time can end."""
-        return bool(self._buffer) and self._paste is None
+        return (bool(self._buffer) or self._answer) and self._paste is None
 
     def feed(self, data: bytes) -> list[Event]:
         if self._paste is not None and data == b"\x03" and not self._buffer:
             return self._end_paste()            # a paste that never ends: Ctrl+C keeps what came
+        cut, self._cut = self._cut, b""
+        whole = cut + data
+        if cut and (_LATE.match(whole) if len(cut) > 1 or data[:2] == b"[<" or data[:5] == b"[200~"
+                    else _LATE.fullmatch(whole)):
+            data = whole                               # what comes next is typed, unless it fits what was torn
+        elif cut[1:2] in (b"]", b"P", b"_") and _LATE_ANSWER.match(data):
+            self._answer = True
         self._buffer += data
         return list(self._events())
 
@@ -118,6 +128,10 @@ class Decoder:
         if not self.waiting:
             return []
         left, self._buffer = self._buffer, b""
+        if self._answer:
+            self._answer, self._cut = False, b"\x1b]"
+            return []
+        self._cut = left if left[:1] == b"\x1b" else b""
         if left == b"\x1b":
             return [Key("esc")]
         if left == b"\x1b\x1b":
@@ -143,6 +157,14 @@ class Decoder:
                 self._buffer = bytes(self._paste[end + len(_PASTE_END):])
                 del self._paste[end:]
                 yield from self._end_paste()
+                continue
+            if self._answer:
+                rest = self._buffer[re.match(rb"[^\x00-\x1f\x7f]*", self._buffer).end():]     # type: ignore[union-attr]
+                self._buffer = rest
+                if rest in (b"", b"\x1b"):
+                    return
+                self._answer = False                   # any other control key ends it too, and keeps its meaning
+                self._buffer = rest[1:] if rest[:1] == b"\x07" else rest[2:] if rest[:2] == b"\x1b\\" else rest
                 continue
             first = self._buffer[0]
             if first == 0x1B:
@@ -201,13 +223,12 @@ class Decoder:
             name = _FINALS.get(match[2].decode())
             return [Key(key_name(name, max(int(match[1] or 1) - 1, 0) & 15))] if name else (
                 [Key("enter")] if match[2] == b"M" else [])
-        if buffer == b"\x1b]":
-            return None
-        if second == b"]" and re.fullmatch(rb"\x1b\][0-9]+(?:;[^\x07\x1b]*)?\x1b?", buffer):
-            return self._drop_if_long()                # an answer about colours, that nobody here asked for
-        if second == b"]" and (match := re.match(rb"\x1b\][0-9]+(?:;[^\x07\x1b]*)?(?:\x07|\x1b\\)", buffer)):
-            self._take(match.end())
+        if begun := _ANSWER.match(buffer):             # an answer about colours or the like, that nobody here asked for
+            self._take(begun.end())
+            self._answer = True
             return []
+        if re.fullmatch(rb"\x1b(?:\][0-9]*|P[0-9;]*|_)", buffer):
+            return self._drop_if_long()
         code = buffer[1]
         if code in (0x0D, 0x0A, 0x7F, 0x08, 0x09):
             self._take(2)
@@ -311,6 +332,10 @@ class Decoder:
         return [Mouse("drag" if moved else "press", row, col, modified)] if button == 0 else []
 
 
+#: A key or a mouse report, whole: what the two halves of a torn one must make.
+_LATE = re.compile(rb"\x1b\[(?:<\d+;\d+;\d+[Mm]|M[ -\xff]{3}|[0-9;:]+M|[0-9;:]*[A-DFHPQRSZu~])")
+_ANSWER = re.compile(rb"\x1b(?:\][0-9]+(?=[;\x07\x1b])|P[0-9;]*[+$!>|]|_G)")
+_LATE_ANSWER = re.compile(rb"[^\x00-\x1f\x7f]+\x07|[^\x00-\x1f\x7f]*\x1b\\")
 _SEQUENCES = re.compile(r"\x1b[\]P_^X][^\x07\x1b\n]{0,4096}(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
@@ -589,6 +614,7 @@ class LineEditor:
         self._at = 0                                   # the history entry shown; len(history) is the draft
         self._edited: dict[int, str] = {}
         self._in_queue = False                         # the text is a message that waits, not the draft
+        self._put_waiting = False                      # and so is the one put in for the next prompt
         self._drawn: list[int] = []                    # the width of each row on the screen
         self._row = 0                                  # the row of it the cursor is in
         self._top = 0                                  # the first row of the draft that is shown
@@ -600,13 +626,15 @@ class LineEditor:
         self._goal: int | None = None                  # the column Up and Down keep to
 
     # what the chat asks for ----------------------------------------------------
-    def prefill(self, text: str) -> None:
-        """*text* becomes the draft of the next prompt; a draft that is there comes back after it."""
+    def prefill(self, text: str, *, waiting: bool = False) -> None:
+        """*text* becomes the draft of the next prompt; a draft that is there comes back after it.
+        *waiting* says that it is a message of the queue, which is never left behind as a draft."""
         with self._lock:
             if self.draft.text:
                 self._waiting.append(self.draft.text)
             self.draft.clear()
             self.draft.insert(text, "put")
+            self._put_waiting = waiting
 
     def later(self, text: str) -> None:
         """Put *text* at the cursor, from another thread."""
@@ -650,7 +678,10 @@ class LineEditor:
         """The next message. ``EOFError`` at its end, ``KeyboardInterrupt`` for Ctrl+C."""
         self._prompt, self.dropped = prompt, ""
         self._menu, self._search, self._prefix, self._note, self._escaped = None, None, False, "", False
-        self._at, self._edited, self._in_queue = len(self.history), {}, False
+        self._at, self._edited = len(self.history), {}
+        self._in_queue, self._put_waiting = self._put_waiting, False
+        if self._in_queue:                             # what comes back when the message is left
+            self._edited[self._at] = self._waiting.pop() if self._waiting else ""
         if not self.draft.text and self._waiting:
             self.draft.insert(self._waiting.pop(), "put")
         try:
@@ -668,6 +699,10 @@ class LineEditor:
                 if data == b"":
                     raise EOFError
                 self._events.extend(self._decoder.feed(data) if data else self._decoder.flush())
+        except EOFError:
+            with self._lock:
+                self._leave_on_screen()
+            raise
         except KeyboardInterrupt:
             with self._lock:
                 self.dropped = self.draft.text
@@ -759,7 +794,7 @@ class LineEditor:
     def _insert(self, text: str, kind: str = "put") -> None:
         self._menu, self._note = None, ""
         if self._search is not None:
-            self._search = None
+            self._found(self._search)
         self.draft.insert(text, kind)
 
     def _enter(self) -> str | None:
@@ -865,8 +900,13 @@ class LineEditor:
         if text:
             self.draft.kill(0, len(text))
             if self._keep(text):
+                aside = self._edited.pop(len(self.history), "")      # the draft that this text stood in for
                 self.note_sent(text)
                 self._at = len(self.history)
+                if self._in_queue:
+                    self._edited[self._at] = aside
+                elif aside:
+                    self._waiting.append(aside)
             self._note = "(discarded; Ctrl+Y or Up brings it back)"
 
     def _vertical(self, step: int, *, queue: bool = True) -> None:
@@ -996,9 +1036,15 @@ class LineEditor:
             self._search = None
             self.draft.text, self.draft.at = search["before"]
         else:
-            self._search = None
+            self._found(search)
             return name == "enter"                     # it comes into the draft; the next Enter sends it
         return True
+
+    def _found(self, search: dict[str, Any]) -> None:
+        """End the search with what it found; the draft that was there is one Ctrl+Y away."""
+        self._search, before = None, search["before"][0]
+        if before and before != self.draft.text:
+            self.draft.cut.append(before)
 
     def _find(self, search: dict[str, Any], *, older: bool = False) -> None:
         query = search["query"].lower()

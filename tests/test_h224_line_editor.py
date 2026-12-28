@@ -155,6 +155,30 @@ def test_a_lone_escape_waits_a_moment_and_eats_nothing():
     assert line_of(b"a\x1b[<0;1", PAUSE, b"b") == "ab"                                         # a report that never ended
 
 
+@pytest.mark.parametrize(("keys", "sent"), [
+    ((b"ab\x1b[<0;1", PAUSE, b"2;4Mc", b"d"), "abcd"),                    # a mouse report whose rest came late
+    ((b"ab\x1b", PAUSE, b"[<0;12;4M\x1b[<0;12;4mc"), "abc"),
+    ((b"ab\x1b[M ", PAUSE, b"!!c"), "abc"),
+    ((b"ab\x1b[1;", PAUSE, b"5DX"), "Xab"), ((b"ab\x1b", PAUSE, b"[D", b"X"), "aXb"),        # a key: it still counts
+    ((b"ab\x1b[20", PAUSE, b"0~c\rd\x1b[201~"), "abc\nd"),               # and a paste
+    ((b"ab\x1b[1;5", PAUSE, b"yes"), "abyes"), ((b"ab\x1b", PAUSE, b"[", b"D"), "ab[D"),     # what is typed stays
+])
+def test_a_sequence_that_a_slow_line_tore_apart_is_not_text(keys, sent):
+    assert line_of(*keys) == sent
+
+
+@pytest.mark.parametrize("answer", [
+    b"\x1bP>|xterm(388)\x1b\\", b"\x1bP1+r5463=31\x1b\\", b"\x1bP1$r0m\x1b\\", b"\x1b_Gi=31;OK\x1b\\",
+    b"\x1b]52;c;" + b"QUJD" * 40 + b"\x07", b"\x1b]11;rgb:0000/0000/0000\x07",
+])
+def test_an_answer_that_an_editor_asked_the_terminal_for_never_comes_into_the_draft(answer):
+    for typed in pieces(answer):
+        assert line_of(b"a", *typed, b"b") == "ab", typed
+    assert line_of(b"a" + answer[:7], PAUSE, answer[7:] + b"b") == "ab", "torn by a slow line"
+    assert line_of(b"a" + answer[:-2], PAUSE, b"b") == "ab"
+    assert line_of(b"a" + answer[:-2] + b"\r") == "a", "a control key ends an answer that never does"
+
+
 def test_a_paste_is_one_draft_with_nothing_a_terminal_would_obey():
     paste = "\x1b[200~first\r\n\x1b[31mred\x1b[0m\x1b]52;c;AAAA\x07 \x08\x9b2J👨\u200d👩\x1b[201~".encode()
     for typed in pieces(paste):
@@ -282,6 +306,16 @@ def test_up_and_down_walk_the_history_and_come_back_to_the_draft():
     made = editor(b"dra" + UP + b"\r", b"ft\r", history=past)
     assert made.read("> ") == "second\nline"
     assert made.read("> ") == "draft", "the draft a message from the history was sent over is there again"
+
+
+@pytest.mark.parametrize("keys", [
+    (UP * 2 + b"\x1b\x1b", b"other\r"),                                  # the history, and Esc Esc there
+    (b"\x12buy\r\r",),                                                   # found with Ctrl+R, and sent
+])
+def test_the_draft_comes_back_after_another_text_was_shown_in_its_place(keys):
+    sent = editor(b"half a thought", *keys, b"\x19\r", history=["buy bread", "call home"])
+    sent.read("> ")
+    assert "half a thought" in sent.read("> ")
 
 
 def test_control_r_finds_a_message_and_does_not_send_it():
@@ -450,7 +484,7 @@ def busy(tmp_path):
         chat.type(b"zero\r")
         until(lambda: chat.sent() == ["zero"], 10)
         chat.type(b"one\rtwo\rthree\r")
-        until(lambda: len(chat.repl.queue) == 3, 10)
+        chat.ends("(queued: 3 waiting for the running turn)\nnerva (running)> ")      # and the prompt is open again
         yield chat
         go.set()
 
@@ -477,6 +511,27 @@ def test_up_takes_a_waiting_message_and_the_draft_that_was_open_comes_back(busy)
     busy.go.set()
     until(lambda: busy.sent() == ["zero", "one", "two, better", "three"], 10, said=busy.sent)
     busy.ends("ok\nok\nok\nok\nnerva> a new idea")                        # the answers above it; nothing runs any more, and it says so
+
+
+@pytest.mark.parametrize("walk", [UP, DOWN, UP * 2, UP * 4 + DOWN * 9])
+def test_a_waiting_message_put_in_the_draft_by_its_number_is_never_left_there_as_a_new_one(busy, walk):
+    busy.type(b"mine", UP + b"\x15/queue edit 2\r")
+    busy.ends("two\nmessage 2 waits · Enter saves · Ctrl+C leaves it · Ctrl+X Ctrl+D removes it")
+    busy.type(walk)
+    busy.type(b"\x03" if walk == UP else DOWN * 9)
+    busy.ends("nerva (running)> mine")
+    busy.type(b"\r")
+    until(lambda: len(busy.repl.queue) == 4, 10)
+    assert [item.message for item in busy.repl.queue] == ["one", "two", "three", "mine"]
+
+
+def test_a_waiting_message_discarded_in_the_draft_gives_the_open_draft_back(busy):
+    busy.type(b"mine", UP * 3)
+    busy.ends("one\nmessage 1 waits · Enter saves · Ctrl+C leaves it · Ctrl+X Ctrl+D removes it")
+    busy.type(b"\x1b\x1b\r")
+    busy.shows("(an empty message is not saved")
+    busy.ends("nerva (running)> mine")
+    assert [item.message for item in busy.repl.queue] == ["one", "two", "three"]
 
 
 def test_a_waiting_message_is_removed_from_the_draft_by_its_key(busy):
@@ -552,6 +607,13 @@ def test_tab_asks_the_hub_for_a_commands_arguments_and_shows_them_in_the_menu(tm
         chat.type(b"\r")
         until(lambda: chat.sent() == ["/fast off"], 10, said=chat.sent)
         assert asked == ["/fast o"]
+
+
+def test_leaving_clears_the_line_under_the_prompt_and_writes_below_it(busy):
+    busy.type(UP, b"\x15\x04")
+    busy.thread.join(5)
+    last = max(at for at, row in enumerate(busy.rows) if row.startswith("nerva (running)>"))
+    assert busy.rows[last].rstrip() == "nerva (running)>" and not [row for row in busy.rows if row.endswith("ves it")], busy.rows
 
 
 def test_a_key_that_fails_keeps_the_draft(tmp_path):
