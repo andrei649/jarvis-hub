@@ -775,7 +775,9 @@ def _import(ns: argparse.Namespace, ctx) -> int:
     if any(skill["kind"] == "optional" for skill in snapshot["skills"]):
         try:
             optional_reply = client.get(OPTIONAL_CATALOG)
-        except HubError:
+        except HubError as exc:
+            if exc.status in (401, 403):
+                raise                      # `main` names the token this needs
             optional_reply = None          # an older hub: the check after the install still runs
     plan = plan_import(snapshot, client.get(TAPS), client.get(IMPORTED), optional_reply)
     if not ns.json:
@@ -1579,6 +1581,8 @@ def _opt(ns: argparse.Namespace, ctx) -> int:
                 raise HubError(0, "the hub did not confirm the choice")
             results.append({"skill": name, "opted_out": out, "changed": reply.get("changed") is True})
         except HubError as exc:
+            if exc.status in (401, 403) and not results:
+                raise                          # `main` names the token this needs
             failed += 1
             results.append({"skill": name, "reason": _plain(exc.reason, 200)})
     if ns.json:

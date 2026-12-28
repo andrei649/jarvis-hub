@@ -88,7 +88,7 @@ def collect(client, query: str, *, limit: int, cursor: str | None, all_pages: bo
 
 
 def run(ns, ctx) -> int:
-    from .nerva import EXIT_AUTH, EXIT_FAILED, EXIT_NO_HUB, EXIT_OK, EXIT_USAGE
+    from .nerva import EXIT_FAILED, EXIT_NO_HUB, EXIT_OK, EXIT_USAGE, not_let_in
 
     if (not ns.query.strip() or len(ns.query) > 256 or not 1 <= ns.limit <= MAX_LIMIT
             or (ns.cursor is not None and not _CURSOR.fullmatch(ns.cursor))):
@@ -103,13 +103,15 @@ def run(ns, ctx) -> int:
         ctx.err.write("Conversation search hub unavailable.\n")
         return EXIT_NO_HUB
     except HubError as exc:
+        if exc.status in (401, 403):
+            return not_let_in(ctx, exc, "Conversation search refused.")
         if exc.status == 409:
             ctx.err.write("The order of matches changed. Run the search again without --cursor.\n")
         elif exc.status == 400:
             ctx.err.write("The hub refused these words. Use up to 8 words in one search.\n")
         else:
             ctx.err.write("Conversation search refused.\n")
-        return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+        return EXIT_FAILED
     except (ValueError, TypeError, RecursionError, UnicodeError):
         ctx.err.write("Could not read the search results.\n")
         return EXIT_FAILED

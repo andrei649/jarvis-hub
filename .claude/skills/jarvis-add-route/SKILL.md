@@ -13,6 +13,7 @@ description: Use when adding, moving, or removing an HTTP endpoint in the jarvis
 4. **Mount** it in `web.py` with `app.include_router(...)`.
 5. **Re-seed the parity snapshot** in the SAME change: `python tests/test_route_parity_guard.py --update`. Any route surface change flags `tests/test_route_parity_guard.py` until re-seeded.
 6. Polling/live-data routes: add the path to `_NO_STORE_PATHS`.
+7. **An admin route that changes something** gets a line in `docs/admin-parity.json`: which `nerva` command does the same, or why none does. Then `python scripts/admin_parity.py` (`tests/test_h621_admin_parity.py` names what is missing).
 
 ## Common mistakes
 - New `@app.get` inline in `web.py` → review reject; use a router.

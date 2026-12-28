@@ -128,7 +128,7 @@ def _valid_uuid(value: str) -> bool:
 
 def run(ns: argparse.Namespace, ctx: Any) -> int:
     # Import here to avoid a circular import at parser construction time.
-    from .nerva import EXIT_AUTH, EXIT_FAILED, EXIT_NO_HUB, EXIT_OK, EXIT_USAGE
+    from .nerva import EXIT_FAILED, EXIT_NO_HUB, EXIT_OK, EXIT_USAGE, not_let_in
     from .session_history import display_text
 
     if not is_valid_session_id(ns.session_id):
@@ -168,8 +168,10 @@ def run(ns: argparse.Namespace, ctx: Any) -> int:
         ctx.err.write("Session branch hub unavailable; a requested change may have applied; review before retry.\n")
         return EXIT_NO_HUB
     except HubError as exc:
+        if exc.status in (401, 403):
+            return not_let_in(ctx, exc, "Session branch request refused.")
         ctx.err.write("Session branch request refused; review current placement and revision.\n")
-        return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+        return EXIT_FAILED
     except (ValueError, TypeError, RecursionError):
         ctx.err.write("Could not confirm session branch response; a requested change may have applied; review before retry.\n")
         return EXIT_FAILED

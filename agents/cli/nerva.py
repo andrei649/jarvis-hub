@@ -2345,6 +2345,12 @@ def _auth_hint(client: Any, reason: str = "") -> str:
             "or JARVIS_USER_TOKEN.")
 
 
+def not_let_in(ctx: Context, exc: HubError, words: str) -> int:
+    """The end of a verb that keeps the hub's own words to itself: *words*, then the token it needs."""
+    ctx.err.write(f"{words} {_auth_hint(ctx.client(), exc.reason)}\n")
+    return EXIT_AUTH
+
+
 def _read_hint(client: Any, reason: str = "") -> str:
     """The status lines' version of the hint, for a read the hub refused (a user-tier
     read). The hub's reason rules causes out: a hub with no user token configured
@@ -9219,8 +9225,10 @@ def _session_history(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.err.write("Session history hub unavailable.\n")
         return EXIT_NO_HUB
     except HubError as exc:
+        if exc.status in (401, 403):
+            return not_let_in(ctx, exc, "Session history request refused.")
         ctx.err.write("Session history request refused.\n")
-        return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+        return EXIT_FAILED
     except FilterUnsupported:
         ctx.err.write(_NO_TELEGRAM_FILTER)
         return EXIT_FAILED
@@ -9269,8 +9277,10 @@ def _browse_session_history(ctx: Context, options: dict) -> int:
             ctx.err.write("Session history hub unavailable.\n")
             return EXIT_NO_HUB
         except HubError as exc:
+            if exc.status in (401, 403):
+                return not_let_in(ctx, exc, "Session history request refused.")
             ctx.err.write("Session history request refused.\n")
-            return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+            return EXIT_FAILED
         except FilterUnsupported:
             ctx.err.write(_NO_TELEGRAM_FILTER)
             return EXIT_FAILED
@@ -9318,8 +9328,10 @@ def _browse_session_history(ctx: Context, options: dict) -> int:
                 ctx.err.write("Session recap hub unavailable.\n")
                 return EXIT_NO_HUB
             except HubError as exc:
+                if exc.status in (401, 403):
+                    return not_let_in(ctx, exc, "Session recap request refused.")
                 ctx.err.write("Session recap request refused.\n")
-                return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+                return EXIT_FAILED
             recap = resolved.get("recap") if isinstance(resolved, dict) else None
             if (not isinstance(resolved, dict) or resolved.get("session_id") != sid
                     or not isinstance(recap, dict) or not isinstance(recap.get("text"), str)):
@@ -9354,9 +9366,11 @@ def _organize_session(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.err.write("Session organization hub unavailable; the change may have applied; inspect before retry.\n")
         return EXIT_NO_HUB
     except HubError as exc:
+        if exc.status in (401, 403):
+            return not_let_in(ctx, exc, "Session organization request refused.")
         reason = f" ({exc.reason})" if exc.reason in ("title_taken", "title_reserved") else ""
         ctx.err.write(f"Session organization request refused{reason}.\n")
-        return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+        return EXIT_FAILED
     except (ValueError, TypeError, RecursionError):
         ctx.err.write("Could not confirm session organization; the change may have applied; inspect before retry.\n")
         return EXIT_FAILED
@@ -9405,8 +9419,10 @@ def _export_session_transcript(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.err.write("Retained session transcript hub unavailable.\n")
         return EXIT_NO_HUB
     except HubError as exc:
+        if exc.status in (401, 403):
+            return not_let_in(ctx, exc, "Retained session transcript request refused.")
         ctx.err.write("Retained session transcript request refused.\n")
-        return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+        return EXIT_FAILED
     except (ValueError, TypeError, RecursionError, OSError):
         ctx.err.write("Could not export retained session transcript.\n")
         return EXIT_FAILED
@@ -9485,8 +9501,10 @@ def _restore_session_transcript(ns: argparse.Namespace, ctx: Context) -> int:
         ctx.err.write("Session restore hub unavailable. Check the destination before retrying.\n")
         return EXIT_NO_HUB
     except HubError as exc:
+        if exc.status in (401, 403):
+            return not_let_in(ctx, exc, "Session restore request refused.")
         ctx.err.write("Session restore request refused.\n")
-        return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
+        return EXIT_FAILED
     except (ValueError, TypeError, UnicodeError, OSError):
         ctx.err.write("Could not read or restore session transcript.\n")
         return EXIT_FAILED
@@ -11562,6 +11580,8 @@ def cmd_security(ns: argparse.Namespace, ctx: Context) -> int:
         return {"clean": EXIT_OK, "findings": EXIT_FAILED, "unavailable": EXIT_UNAVAILABLE}[status]
     except HubError as exc:
         ctx.err.write(f"governed security audit unavailable (HTTP {exc.status}): nothing is claimed\n")
+        if exc.status in (401, 403):
+            ctx.err.write(_auth_hint(ctx.client(), exc.reason) + "\n")
         return EXIT_UNAVAILABLE
     except Exception as exc:  # not an answer: neither "clean" nor "findings"
         ctx.err.write(f"security audit did not complete ({type(exc).__name__}): nothing is claimed\n")

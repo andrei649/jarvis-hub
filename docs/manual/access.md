@@ -3,7 +3,7 @@ summary: Where your keys are kept, who counts as you and who as a guest, separat
 pages: /v2/console/integrations, /v2/console/settings, /v2/console/secrets, /v2/console/posture, /v2/console/profiles, /v2/console/profile-files
 commands: nerva secrets list, nerva secrets command set, nerva secrets keychain on, nerva auth add, nerva config set, nerva config env, nerva profile create, nerva profile start, nerva profile export
 variables: NERVA_HOST, NERVA_ALLOWED_HOSTS, NERVA_TRUSTED_PROXIES, NERVA_ALLOW_INSECURE_SIGNIN, NERVA_PROFILE
-tests: tests/test_h187_os_keychain.py, tests/test_h290_tool_credentials.py, tests/test_h271_secret_source_adapters.py, tests/test_h159_sign_in_from_another_device.py, tests/test_h435_transcript_surfaces.py, tests/test_g12_guest_context.py, tests/test_h496_guest_owned_keys.py, tests/test_h155_profile_screen.py, tests/test_profile_lifecycle_cli.py
+tests: tests/test_h187_os_keychain.py, tests/test_h290_tool_credentials.py, tests/test_h271_secret_source_adapters.py, tests/test_h159_sign_in_from_another_device.py, tests/test_h435_transcript_surfaces.py, tests/test_h621_admin_parity.py, tests/test_g12_guest_context.py, tests/test_h496_guest_owned_keys.py, tests/test_h155_profile_screen.py, tests/test_profile_lifecycle_cli.py
 ---
 # Keys, and who may use it
 
@@ -70,4 +70,5 @@ On this computer the page now asks you to sign in with the owner text. On the ot
 - [Where every setting and secret lives](../CONFIGURATION.md)
 - [Nerva from your phone or another device](../PHONE_ACCESS.md): `https`, names, one-time codes, lost tokens
 - [Several profiles](../profile-lifecycle.md)
+- [The web pages and the terminal, compared](../ADMIN_PARITY.md): what only you may do, where, and why you need no account at an outside service
 - [Telegram](telegram.md): how a person there becomes a guest

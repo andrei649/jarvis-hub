@@ -108,7 +108,7 @@ def _archive(ns: argparse.Namespace, ctx: Any) -> bool:
 
 
 def run(ns: argparse.Namespace, ctx: Any) -> int:
-    from .nerva import EXIT_AUTH, EXIT_FAILED, EXIT_NO_HUB, EXIT_OK, EXIT_USAGE
+    from .nerva import EXIT_FAILED, EXIT_NO_HUB, EXIT_OK, EXIT_USAGE, not_let_in
 
     work = {"stats": _stats, "archive": _archive}.get(ns.session_action, _list)
     try:
@@ -118,8 +118,7 @@ def run(ns: argparse.Namespace, ctx: Any) -> int:
         return EXIT_NO_HUB
     except HubError as exc:
         if exc.status in (401, 403):
-            ctx.err.write("Only the owner can do this.\n")
-            return EXIT_AUTH
+            return not_let_in(ctx, exc, "Only the owner can do this.")
         ctx.err.write({404: "This hub is older than this command; update it.\n",
                        405: "This hub is older than this command; update it.\n",
                        422: "The hub did not accept that filter; check its numbers, or update the hub.\n"}.get(

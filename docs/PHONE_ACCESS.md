@@ -164,7 +164,8 @@ was not used yet ends when the browser that asked for it signs out, or the hub r
 ### Sign in with an identity provider
 
 You can also sign in with your own account at an OpenID Connect provider, for example Google,
-Authelia, Authentik or Keycloak. It is off until you set it up:
+Authelia, Authentik or Keycloak. You do not need one
+([why](ADMIN_PARITY.md#is-a-hosted-identity-needed)), and it is off until you set it up:
 
 1. At the provider, register a web client for Nerva with the redirect address
    `https://<the name the phone opens>/api/auth/oidc/callback`.

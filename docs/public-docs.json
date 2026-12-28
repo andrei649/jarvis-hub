@@ -81,6 +81,7 @@
     {"slug": "command-line", "title": "The nerva command", "path": "docs/cli-command-families.md", "group": "Settings and commands"},
     {"slug": "shell-completion", "title": "Completion in the shell", "path": "docs/cli-completion.md", "group": "Settings and commands"},
     {"slug": "secret-sources", "title": "Keys from a password manager", "path": "docs/SECRET_SOURCES.md", "group": "Settings and commands"},
+    {"slug": "admin-parity", "title": "The web pages and the terminal, compared", "path": "docs/ADMIN_PARITY.md", "group": "Settings and commands"},
     {"slug": "proxy", "title": "Behind a proxy", "path": "docs/PROXY.md", "group": "Settings and commands"},
     {"slug": "openai-api", "title": "Nerva for other programs", "path": "docs/OPENAI_COMPATIBLE_API.md", "group": "Settings and commands"},
     {"slug": "troubleshooting", "title": "Troubleshooting", "path": "docs/TROUBLESHOOTING.md", "group": "When something goes wrong"},

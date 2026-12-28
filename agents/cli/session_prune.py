@@ -216,7 +216,7 @@ def _undelete(ns: argparse.Namespace, ctx: Any) -> bool:
 
 
 def run(ns: argparse.Namespace, ctx: Any) -> int:
-    from .nerva import EXIT_AUTH, EXIT_FAILED, EXIT_NO_HUB, EXIT_OK, EXIT_USAGE
+    from .nerva import EXIT_FAILED, EXIT_NO_HUB, EXIT_OK, EXIT_USAGE, not_let_in
 
     applying = (ns.session_action == "undelete" and ns.set_id or getattr(ns, "prune_apply", None)
                 or getattr(ns, "yes", False))
@@ -229,8 +229,7 @@ def run(ns: argparse.Namespace, ctx: Any) -> int:
         return EXIT_NO_HUB
     except HubError as exc:
         if exc.status in (401, 403):
-            ctx.err.write("Only the owner can do this.\n")
-            return EXIT_AUTH
+            return not_let_in(ctx, exc, "Only the owner can do this.")
         ctx.err.write({409: "A conversation changed after the review. Nothing was deleted; review again.\n",
                        404: "That delete is not kept any more.\n",
                        422: "The hub did not accept that filter; check its numbers, or update the hub.\n",
