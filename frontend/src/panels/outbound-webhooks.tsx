@@ -55,7 +55,7 @@ export function OutboundWebhooks() {
       .catch((err: any): false => { setNote(`refused · ${refusalReason(err)}`); return false; })
       .finally(() => { setHeld(''); list.reload(); });
   };
-    const add = () => {
+  const add = () => {
     if (!url.trim() || !chosen.length) {
       setNote('enter an address and choose at least one event');
       return;

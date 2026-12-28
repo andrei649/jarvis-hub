@@ -500,3 +500,24 @@ async def test_real_bound_bus_delivers_scanned_pair_without_grant_authority(queu
     assert queue.approval_judgement(
         task_id, queue.approval_snapshot_digest(queue.get(task_id))
     )["decision"] == "deny"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wanted, heard", [({"approval.smart.decided"}, ["approval.smart.decided"]), (set(), [])])
+async def test_a_webhook_hears_the_decision_when_no_extension_is_there(queue, monkeypatch, wanted, heard):
+    """H409: the hub as it is delivered has no extension bus and no owner hook that watches."""
+    from collections import deque
+
+    from agents.core.outbound_webhooks import OUTBOUND
+
+    monkeypatch.setattr(EXTENSION_EVENTS, "bus", None)
+    monkeypatch.setattr(OUTBOUND, "_wanted", frozenset(wanted))
+    monkeypatch.setattr(OUTBOUND, "_new", deque())
+
+    async def handler(_request):
+        return httpx.Response(200, json={"choices": [{"message": {"content": "APPROVE"}}]})
+
+    _judge, adapter = _wire(queue, handler)
+    adapter.schedule(_blocked(queue))
+    await _drain(adapter)
+    assert [event for event, _fields, _at in OUTBOUND._new] == heard

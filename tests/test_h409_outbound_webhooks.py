@@ -573,6 +573,90 @@ def test_safe_mode_starts_no_feed(monkeypatch, tmp_path):
     feed.close()
 
 
+# ── when something is broken or happens at once ────────────────────────────────
+
+def test_a_disk_that_takes_no_write_does_not_spin_the_worker(hub, feed, monkeypatch):
+    begun = []
+
+    def full(*_args):
+        begun.append(1)
+        raise sqlite3.OperationalError("database or disk is full")
+
+    made = feed.add("tool.completed")
+    with monkeypatch.context() as broken:
+        broken.setattr(outbound_webhooks.SubscriberStore, "begin", full)
+        broken.setattr(outbound_webhooks, "FAULT_SECONDS", 0.4)
+        _tool()
+        _until(lambda: begun)
+        time.sleep(0.2)
+        assert len(begun) == 1, "a fault is not tried again at once"
+    _until(lambda: feed.row(made)["delivered"] == 1)
+
+
+def test_a_damaged_file_does_not_keep_the_hub_from_starting(tmp_path, monkeypatch):
+    import asyncio
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    (tmp_path / "x.db").write_bytes(b"this is no database" * 100)
+
+    async def run():
+        feed = outbound_webhooks.OutboundWebhooks(lambda: tmp_path / "x.db")
+        await feed.start(SimpleNamespace())
+        await asyncio.sleep(0.05)
+        assert feed.running
+        await feed.stop()
+        feed.close()
+
+    asyncio.run(run())
+
+
+def test_two_changes_at_once_both_count(hub, feed, monkeypatch):
+    real, read, go_on = outbound_webhooks.SubscriberStore.reach, threading.Event(), threading.Event()
+
+    def reach(store):
+        found = real(store)
+        if not read.is_set():               # the first one has read, and is slow to say so
+            read.set()
+            go_on.wait(5)
+        return found
+
+    monkeypatch.setattr(outbound_webhooks.SubscriberStore, "reach", reach)
+    first = threading.Thread(target=feed.add, args=("session.ended",))
+    second = threading.Thread(target=feed.add, args=("tool.completed",))
+    first.start()
+    assert read.wait(5)
+    second.start()
+    second.join(0.5)
+    go_on.set()
+    first.join(5)
+    second.join(5)
+    _tool()
+    _until(lambda: len(feed.got) == 1)
+
+
+def test_an_address_taken_away_while_its_request_begins_costs_no_try(hub, feed, monkeypatch):
+    """Switched off or changed between the look and the request: the delivery waits, it is not lost."""
+    from agents.core.plugin_gate import set_dynamic_domains
+
+    made, real = feed.add("tool.completed"), outbound_webhooks.SubscriberStore.target
+
+    def target(store, ident):
+        found = real(store, ident)
+        set_dynamic_domains(outbound_webhooks.PLUGIN, [])
+        return found
+
+    with monkeypatch.context() as moving:
+        moving.setenv("JARVIS_STRICT_EGRESS", "1")          # as delivered; the suite runs with 0
+        moving.setattr(outbound_webhooks.SubscriberStore, "target", target)
+        _tool()
+        _until(lambda: feed.sent(made) and feed.sent(made)[0]["next_at"] and not OUTBOUND._lanes
+               and feed.sent(made)[0]["next_at"] > feed.sent(made)[0]["created_at"])
+    assert feed.sent(made)[0]["state"] == "waiting" and feed.sent(made)[0]["attempts"] == 0
+    OUTBOUND.refresh()
+    feed.later(10)
+    _until(lambda: feed.row(made)["delivered"] == 1)
+
+
 # ── the terminal ───────────────────────────────────────────────────────────────
 
 def test_the_terminal_adds_tests_lists_and_takes_away_a_webhook(hub, feed):

@@ -77,18 +77,19 @@ RETRY_STATUSES = frozenset({408, 425, 429})
 REQUEST_TIMEOUT = 10.0
 HOLD_SECONDS = 5.0              # how often a stopped feed looks whether it may go on
 TIDY_SECONDS = 3600.0
+FAULT_SECONDS = 30.0            # after an error of this hub itself, such as a full disk
 
 #: The plain sentence for each reason a delivery or the feed can show.
 REASONS = {
     "delivered": "delivered",
-    "redirect": "the address answered with a redirect, which is never followed; enter the new address",
+    "redirect": "the address answered with a redirect, which is never followed; add a webhook with the new address",
     "rejected": "the receiver refused it",
     "server_error": "the receiver had a fault",
     "timeout": "no answer in time",
     "unreachable": "the address could not be reached",
     "not_allowed": "a rule of this hub does not allow the address",
-    "unreadable": "the stored address or signing secret cannot be read with this hub's key; enter the "
-                  "address again and make a new secret",
+    "unreadable": "the stored address or signing secret cannot be read with this hub's key; delete "
+                  "the webhook and add it again",
     "expired": "it waited for a week and was given up",
     "interrupted": "the hub stopped during the last try, so the answer is not known",
     "not_running": "the hub is starting or stopping, so nothing is sent now",
@@ -596,6 +597,7 @@ class OutboundWebhooks:
         self.clock = clock
         self._store: SubscriberStore | None = None
         self._making = threading.Lock()
+        self._refreshing = threading.Lock()
         self._orch: Any = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._wake: asyncio.Event | None = None
@@ -631,7 +633,10 @@ class OutboundWebhooks:
             safe_mode.note("outbound_webhooks")
             return
         self._orch, self._loop, self._wake = orch, asyncio.get_running_loop(), asyncio.Event()
-        await asyncio.to_thread(self.refresh)
+        try:
+            await asyncio.to_thread(self.refresh)
+        except Exception:  # noqa: BLE001, a damaged file must not keep the hub from starting; the worker looks again
+            logger.warning("the registered webhooks could not be read", exc_info=True)
         self._task = asyncio.create_task(self._run(), name="outbound-webhooks")
 
     async def stop(self) -> None:
@@ -660,9 +665,10 @@ class OutboundWebhooks:
         """Take over what the store holds now: which events are wanted, which hosts may be reached."""
         from .plugin_gate import set_dynamic_domains
 
-        wanted, urls = self.store.reach()
-        set_dynamic_domains(PLUGIN, urls)
-        self._wanted = wanted if self._loop is not None else frozenset()
+        with self._refreshing:          # of two changes at once, the later reading is the one that stays
+            wanted, urls = self.store.reach()
+            set_dynamic_domains(PLUGIN, urls)
+            self._wanted = wanted if self._loop is not None else frozenset()
 
     def poke(self) -> None:
         loop, wake = self._loop, self._wake
@@ -670,9 +676,12 @@ class OutboundWebhooks:
             with contextlib.suppress(RuntimeError):       # the loop closed a moment ago
                 loop.call_soon_threadsafe(wake.set)
 
+    def hears(self, event: str) -> bool:
+        return event in self._wanted
+
     def publish(self, event: str, fields: dict) -> None:
         """Hand one event over. From any thread, at once, and never an error for the caller."""
-        if event not in self._wanted:
+        if not self.hears(event):
             return
         at = self.clock()
         with self._new_lock:
@@ -684,14 +693,14 @@ class OutboundWebhooks:
 
     # ── the loop ─────────────────────────────────────────────────────────────
     async def _run(self) -> None:
-        wake = self._wake
+        wake, faults = self._wake, 0
         while True:
             wake.clear()
             try:
-                wait = await self._pass()
+                wait, faults = await self._pass(), 0
             except Exception:  # noqa: BLE001, a full disk or a locked file: the feed goes on when it can
                 logger.warning("the webhook deliveries could not be worked on", exc_info=True)
-                wait = 30.0
+                wait, faults = FAULT_SECONDS * 2 ** min(faults, 5), faults + 1
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(wake.wait(), wait)
 
@@ -707,13 +716,11 @@ class OutboundWebhooks:
             for ident in due:
                 lane = asyncio.create_task(self._lane(ident), name=f"outbound-webhook-{ident}")
                 self._lanes[ident] = lane
-                lane.add_done_callback(lambda task, ident=ident: self._lane_ended(ident, task))
+                lane.add_done_callback(lambda _task, ident=ident: self._lane_ended(ident))
         return min(TIDY_SECONDS, max(0.01, later - now)) if later is not None else TIDY_SECONDS
 
-    def _lane_ended(self, ident: str, task: asyncio.Task) -> None:
+    def _lane_ended(self, ident: str) -> None:
         self._lanes.pop(ident, None)
-        if not task.cancelled() and task.exception() is not None:
-            logger.warning("the deliveries of webhook %s stopped (%s)", ident, type(task.exception()).__name__)
         self.poke()
 
     def _take_in(self) -> None:
@@ -734,11 +741,18 @@ class OutboundWebhooks:
                     self._new.extendleft(reversed(events[:room]))
                 raise
         if now - self._tidied >= TIDY_SECONDS:
-            self._tidied = now
             self.store.tidy(now)
             self.refresh()
+            self._tidied = now
 
     async def _lane(self, ident: str) -> None:
+        try:
+            await self._deliver(ident)
+        except Exception:  # noqa: BLE001, a full disk: the lane rests while it still holds its place
+            logger.warning("the deliveries of webhook %s could not be worked on", ident, exc_info=True)
+            await asyncio.sleep(FAULT_SECONDS)
+
+    async def _deliver(self, ident: str) -> None:
         """The due deliveries of one subscriber, one after another."""
         while (item := await asyncio.to_thread(self.store.begin, ident, self.clock())) is not None:
             outcome = await self._send(item)
@@ -806,6 +820,7 @@ class OutboundWebhooks:
             RequiredEgressHTTPClient,
             name_lookup_failed,
         )
+        from .plugin_gate import dynamic_domains
         from .resilience import CircuitBreaker
         from .webhooks import compute_signature
 
@@ -818,11 +833,12 @@ class OutboundWebhooks:
                    "X-Nerva-Event": item["event"], "X-Nerva-Delivery": item["id"],
                    "X-Signature-256": compute_signature(key, body)}
         refused: list[str] = []
+        host = (urlsplit(url).hostname or "").lower().rstrip(".")
         # A client and a breaker of its own: the retries here are the ones that count.
         client = RequiredEgressHTTPClient(
             PLUGIN, PluginTimeouts(connect=REQUEST_TIMEOUT, read=REQUEST_TIMEOUT, total=REQUEST_TIMEOUT),
             CircuitBreaker(failure_threshold=MAX_ATTEMPTS * 10, key=PLUGIN),
-            authorize_egress=self._authorize((urlsplit(url).hostname or "").lower().rstrip("."), refused))
+            authorize_egress=self._authorize(host, refused))
         try:
             with connector_io():            # the HTTP library would log the address with its path
                 async with asyncio.timeout(REQUEST_TIMEOUT), client, client.stream(
@@ -834,6 +850,8 @@ class OutboundWebhooks:
         except PluginEgressError as exc:
             if refused:
                 return Outcome(refused[-1], held=True)
+            if host not in dynamic_domains(PLUGIN):      # the owner changes the webhook at this moment
+                return Outcome("not_allowed", held=True)
             if name_lookup_failed(exc):
                 return Outcome("unreachable", again=True)
             return Outcome("not_allowed", again="policy_unavailable" in str(exc))

@@ -74,7 +74,7 @@ delivery can arrive twice when the first answer got lost. Events can arrive out 
 - No answer, 408, 425, 429 and 500 or higher are tried again: after 5 seconds, 30 seconds, 2 minutes and 10
   minutes, or after the receiver's `Retry-After` when that is longer (at most 10 minutes). After five tries the
   delivery has failed.
-- Any other answer is final. A redirect is never followed: enter the new address yourself.
+- Any other answer is final. A redirect is never followed: add a webhook with the new address yourself.
 - What waits is on disk, so a restart goes on with it. An address can have 250 waiting deliveries, all together
   1000; what comes beyond that is left out and counted. A delivery that waited for 7 days is given up.
 - The emergency stop, a spent budget, the approval mode **Ask** or **Off**, and switching off the plugin
@@ -87,4 +87,4 @@ Registering, changing, rotating and deleting write an audit row. The list, the l
 address without its path, because many services put a key there.
 
 After a restore on another computer the stored address and secret cannot be read, since backups do not hold
-the key they were encrypted with. The row says so: enter the address again and press **new secret**.
+the key they were encrypted with. The row says so: delete the webhook and add it again.

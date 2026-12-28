@@ -89,6 +89,13 @@ def score_scope(snapshot: Mapping):
             yield observation
 
 
+def _webhooks_hear(event: str) -> bool:
+    """H409: whether a webhook the owner registered hears *event*."""
+    from ..outbound_webhooks import OUTBOUND
+
+    return OUTBOUND.hears(event)
+
+
 def _hooks_watch(event: str) -> bool:
     try:
         from ..hooks.store import active_for
@@ -116,8 +123,10 @@ def requested(snapshot: Mapping) -> None:
         # Reuse only an already-redacted bounded excerpt for the decided event.
         observation.excerpts = {key: clean[key][:200] for key in ("command", "description")}
         report = EXTENSION_EVENTS.emit("approval.smart.requested", **clean)
-        # G17: an owner hook that watches the decision pairs with this request too.
-        observation.dispatched = report is not None or _hooks_watch("approval.decided")
+        # G17: an owner hook that watches the decision pairs with this request too, and so
+        # does a registered webhook (H409).
+        observation.dispatched = (report is not None or _hooks_watch("approval.decided")
+                                  or _webhooks_hear("approval.smart.decided"))
     except Exception:  # noqa: BLE001 — observers never decide whether a request proceeds
         logger.debug("smart request observation skipped")
 
