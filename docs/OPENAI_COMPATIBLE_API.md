@@ -92,6 +92,21 @@ If Nerva is reachable from other machines, put it behind HTTPS (a reverse proxy 
 | `POST /v1/responses` | The Responses API: answers are stored, `previous_response_id` continues the same conversation, `conversation` names one, `"stream": true` sends the typed events (`response.created` … `response.completed`). `"store": false` stores no response object (so it cannot be continued by id); the turn itself is still part of Nerva's conversation for that key. |
 | `GET /v1/responses/{id}`, `DELETE /v1/responses/{id}` | Read or delete a stored response. Only the key that made it can see it. |
 | `GET /v1/models` | `nerva` and `nerva/<agent>` for each Nerva agent. |
+| `GET /v1/toolsets` | The groups of tools and the tools in each, as a turn of this key gets them (`?agent=` for another agent than `jarvis`). |
+| `GET /v1/skills` | The skills that a turn of this key is told of, each with its commands. |
+
+**What can it do?** `/v1/toolsets` and `/v1/skills` are read from what Nerva has at that moment: a
+tool of a server that you connect is there at the next request, and it is gone when the server
+goes. With an owner key you see every tool that is set up. `offered` says whether a turn gets it,
+and `why` gives the reason when it does not; `missing` names what a group lacks on this hub. A guest
+key sees only the tools that its own turns get, and nothing says that there are more. `gated` marks
+a tool that waits for an approval. With `"tools_enabled": false` agents use no tools at all
+(`llm.tool_loop_enabled` is off). Your own programs can ask the same with the owner token or a guest
+token of the hub (`X-Admin-Token`, `X-User-Token`), also while this API is off.
+
+`GET /v1/capabilities`, with a hub token, lists the addresses that programs can count on, what each takes
+and who may use it. Its `protocol_version` stays the same while things are only added. For long tasks see
+[Long runs for your own programs](RUNS_API.md).
 
 **Conversations.** Chat apps resend the whole conversation on every message. Nerva already
 remembers it, so it reads only the newest message. It uses the earlier messages only when a

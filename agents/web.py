@@ -3719,6 +3719,10 @@ app.include_router(_report_router)
 # G12 (H560/H614): OpenAI-compatible API. Off unless openai_api.enabled; each route checks
 # its own bearer key in the handler (never the hub tokens), see routers/openai_compat.py.
 app.include_router(_openai_compat_router)
+# H477 — which tools and skills there are for whoever asks, from what is registered now.
+from agents.core.routers.client_discovery import router as _client_discovery_router  # noqa: E402
+
+app.include_router(_client_discovery_router)
 app.include_router(_nous_proxy_router)     # H041: /v1/nous, with an owner key of the same API
 # G21 (H142): the owner's HUD file browser over approved folders. Admin-only; rename and
 # delete are approval cards at the irreversible tier, never applied by the request.

@@ -1034,6 +1034,10 @@ class ToolRPCServer:
             tools.append(row)
         return tools
 
+    def mcp_target(self, name: str) -> tuple[str, str] | None:
+        """``(server, tool)`` of a tool that runs on a connected MCP server, else None."""
+        return self._mcp_targets.get(str(name or ""))
+
     def declared_result_bytes(self, name: str) -> int | None:
         """What this tool said about its own output size, if it said anything.
 

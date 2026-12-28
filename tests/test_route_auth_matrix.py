@@ -241,6 +241,9 @@ IN_HANDLER_GUARDED = {
     "GET /v1/responses/{response_id}": "OpenAI-compatible API key (bearer), the key that stored it",
     "DELETE /v1/responses/{response_id}": "OpenAI-compatible API key (bearer), the key that stored it",
     "GET /v1/models": "OpenAI-compatible API key (bearer), API switched on",
+    # H477: a bearer key is judged alone; without one the hub's user guard decides.
+    "GET /v1/toolsets": "OpenAI-compatible API key (bearer), API switched on; else the hub's user guard",
+    "GET /v1/skills": "OpenAI-compatible API key (bearer), API switched on; else the hub's user guard",
     "GET /v1/nous/models": "an owner's OpenAI-compatible API key (bearer), from this computer, proxy turned on",
     "POST /v1/nous/chat/completions": "an owner's OpenAI-compatible API key (bearer), from this computer, proxy turned on",
     # H658: remote room members (a pinned Ed25519 key signs every request).
@@ -340,6 +343,10 @@ IN_HANDLER_GUARD_SITES = {
     # The per-event re-check on the push path (not the receive loop's).
     "agents/core/routers/hermes_runtime.py:_send_events": (
         _INH + "test_hermes_event_push_stops_when_credential_is_revoked",),
+    "agents/core/routers/client_discovery.py:_caller": (
+        _INH + "test_in_handler_guard_refuses_without_credential[GET /v1/toolsets]",
+        _INH + "test_in_handler_guard_refuses_without_credential[GET /v1/toolsets [hub sign-in]]",
+        "tests/test_h477_toolset_discovery.py::test_each_door_judges_its_own_credential"),
     "agents/core/routers/composer_vision.py:_selected_owner_scope": tuple(
         _INH + f"test_step_up_refuses_a_user_tier_caller[{route}]" for route in sorted(IN_HANDLER_STEP_UP)
         if route.startswith("POST /api/vlm/composer/")),

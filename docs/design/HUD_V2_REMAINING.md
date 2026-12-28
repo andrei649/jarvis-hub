@@ -1065,7 +1065,7 @@ Media catalog integrity (local backend candidate, 2026-10-09): new cloud-complet
 
 Runs by id (H476): `/v1/runs` and its `/events`, `/stop`, `/steer`, `/answer` and `/approval` are for the owner's own programs (docs/RUNS_API.md). No page of their own: the run's conversation is in History and its approvals are on Decisions.
 
-Client protocol discovery (local candidate, 2026-10-09): `GET /v1/capabilities` now exposes the mounted chat/session wire contracts for external clients. This is a machine-readable API, with no new HUD control; existing browser and native transports keep their tested contracts. Live readiness remains `/api/capabilities`, and `/v1` remains the legacy HUD. Wider API discovery and compatibility negotiation remain open under H477.
+Client protocol discovery (local candidate, 2026-10-09): `GET /v1/capabilities` now exposes the mounted chat/session wire contracts for external clients. This is a machine-readable API, with no new HUD control; existing browser and native transports keep their tested contracts. Live readiness remains `/api/capabilities`, and `/v1` remains the legacy HUD. Since H477 it also names the runs, the OpenAI-compatible routes, `/v1/toolsets` and `/v1/skills`, with a `protocol_version`; the two lists are for client programs, and the owner's page for tool groups stays Console → Skills → Tools.
 
 Native local integration (2026-10-09): completed command, memory-neighbor, advisory,
 generated-image and selected-image candidates are combined with voice orb, dictation and

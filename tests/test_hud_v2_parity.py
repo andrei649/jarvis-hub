@@ -35,6 +35,8 @@ RULES = [
     # served shells / infra
     ("/v2", "shell"),
     ("/v1/capabilities", "NOT_IN_HUD"),  # external-client chat/session protocol discovery
+    ("/v1/toolsets", "NOT_IN_HUD"),  # H477: what a client program may use; the owner's page is Console → Skills → Tools
+    ("/v1/skills", "NOT_IN_HUD"),
     ("/v1/runs", "NOT_IN_HUD"),  # H476: the owner's own programs; the conversation and the approvals show in the HUD
     ("/v1/nous", "NOT_IN_HUD"),  # H041: programs on this computer; Integrations opens and closes it
     ("/v1", "shell"),
@@ -682,6 +684,8 @@ MACHINE_FACING: dict[str, str] = {
     # on the box (python -m agents.core.openai_api keys issue). POST /v1/chat/completions is not
     # listed only because a client file already spells that path for an outbound provider.
     "/v1/models": "OpenAI-compatible API: model list for external chat apps (bearer API key)",
+    "/v1/toolsets": "H477: a client program asks which tools a turn of its own gets (docs/OPENAI_COMPATIBLE_API.md)",
+    "/v1/skills": "H477: a client program asks which skills a turn of its own is told of",
     # H476: a run is started and followed by the owner's own program. The HUD talks through
     # /chat/stream; the run's conversation is in History and its approvals are in the inbox.
     "/v1/runs": "H476: the owner's programs start and list long agent runs (docs/RUNS_API.md)",

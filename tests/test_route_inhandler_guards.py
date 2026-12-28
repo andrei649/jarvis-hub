@@ -455,6 +455,22 @@ def _api_probe(method, path, body=None):
     return probe
 
 
+def _discovery_probe(path, *, hub):
+    """H477: the key a client shows, or the hub's own sign-in (*hub*), read by one handler."""
+    def probe(client, monkeypatch, tmp_path):
+        from agents import web
+
+        key, revoked = _openai_api(monkeypatch, tmp_path)
+        web.orch.get_setting = lambda name, default=None: default
+        monkeypatch.setattr(web, "_user_credential_required", lambda: True)
+        good = {"x-admin-token": ADMIN} if hub else {"Authorization": f"Bearer {key}"}
+        bad = ({"x-admin-token": "guess"} if hub
+               else {"Authorization": f"Bearer {revoked}", "x-admin-token": ADMIN})     # a key is judged alone
+        assert client.get(path).status_code == 401
+        return client.get(path, headers=bad), client.get(path, headers=good)
+    return probe
+
+
 _CHAT = {"model": "nerva", "messages": [{"role": "user", "content": "h511"}]}
 
 
@@ -541,6 +557,8 @@ HTTP_PROBES = {
     "GET /v1/responses/{response_id}": (_api_probe("get", "/v1/responses/resp_probe"), {401}),
     "DELETE /v1/responses/{response_id}": (_api_probe("delete", "/v1/responses/resp_probe"), {401}),
     "GET /v1/models": (_api_probe("get", "/v1/models"), {401}),
+    "GET /v1/toolsets": (_discovery_probe("/v1/toolsets", hub=False), {401}),
+    "GET /v1/skills": (_discovery_probe("/v1/skills", hub=False), {401}),
     "GET /v1/nous/models": (_api_probe("get", "/v1/nous/models"), {401}),
     "POST /v1/nous/chat/completions": (_api_probe("post", "/v1/nous/chat/completions", _CHAT), {401}),
     "POST /api/room-peers/peer/accept": (_probe_room_peer_accept, {401}),
@@ -554,6 +572,8 @@ HTTP_PROBES = {
 # named in IN_HANDLER_GUARDED gets its own probe.
 EXTRA_POSTURE_PROBES = {
     "POST /api/mcp/server/rpc [oauth]": (_probe_mcp_rpc_oauth, {401}),
+    "GET /v1/toolsets [hub sign-in]": (_discovery_probe("/v1/toolsets", hub=True), {401}),
+    "GET /v1/skills [hub sign-in]": (_discovery_probe("/v1/skills", hub=True), {401}),
 }
 
 
