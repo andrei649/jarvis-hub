@@ -379,7 +379,8 @@ def _esc(value: object) -> str:
 WORDS: dict[str, dict[str, Any]] = {
     "en": {"today": "NERVA · TODAY", "accepted": "ACCEPTED", "rejected": "REJECTED", "guardian": "DENIED BY GUARDIAN",
            "asleep": "WHILE YOU SLEPT", "night": "night", "local": "local", "model": "model", "fingerprint": "fingerprint",
-           "unmeasured": "not measured", "unreported": "not reported", "status": {NOT_COUNTED: "not counted"}, "reason": {},
+           "unmeasured": "not measured", "unreported": "not reported",
+           "status": {"done": "done", "rejected": "rejected", "failed": "failed", NOT_COUNTED: "not counted"}, "reason": {},
            "days": ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
            "months": ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
                       "November", "December")},

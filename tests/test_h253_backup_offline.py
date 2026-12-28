@@ -153,6 +153,8 @@ def test_an_offline_update_rollback_stages_the_encrypted_backup_or_says_it_did_n
     name = Path(box.hub_backup()["archive"]).name
     if not key_kept:
         box.env("")
+    lock = box.root / "nerva-update.lock"            # not the checkout's own, which the next test would read
+    monkeypatch.setattr(apply, "lock_path", lambda: lock)
     finished: list[dict] = []
     last = {"id": "u1", "kind": "update", "from": "a" * 40, "to": "b" * 40, "backup": name, "migrations": True}
     for attribute, value in (("current", None), ("last_update", last), ("head", "b" * 40), ("_dirty", False)):

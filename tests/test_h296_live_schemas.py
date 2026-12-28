@@ -382,7 +382,8 @@ async def test_the_browser_names_the_sites_it_may_open_and_films_only_when_it_ca
 
     monkeypatch.setattr(browser_recording, "unavailable_reason", lambda: "browser_recordings_full")
     assert "record" not in hub.takes("browser_run")
-    assert await hub.call("browser_run", {"steps": steps, "record": True}) == "browser_recordings_full"
+    listed = [{"action": "navigate", "url": "https://s0.example.net/"}]     # a site that is not listed is refused first
+    assert await hub.call("browser_run", {"steps": listed, "record": True}) == "browser_recordings_full"
 
     monkeypatch.setattr(browser_runtime, "local_browser_ready", lambda **_kw: False)
     assert hub.takes("browser_run") == set() and "cannot run" in hub.offer("browser_run")["description"]
