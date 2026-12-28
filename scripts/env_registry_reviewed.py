@@ -118,6 +118,7 @@ DECLARED: dict[str, Default] = {
     "NERVA_CALL_CONFIG": _rule("json", "none: no call provider is configured"),
     "NERVA_CA_BUNDLE": _rule("path", "computed: SSL_CERT_FILE when set, else the system's certificates"),
     "NERVA_CHANNEL_SEND_RATES": _rule("int_map", "none: NERVA_CHANNEL_SEND_RATE holds for every channel"),
+    "NERVA_CHAT_EDITOR": _rule("text", "none: `nerva chat -i` runs its own line editor"),
     "NERVA_CHAT_HISTORY": Default("flag", True),
     "NERVA_COMFYUI_CHECKPOINT": _rule("text", "none: ComfyUI images are refused until one is named"),
     "NERVA_COMFYUI_CHECKPOINTS": _rule("list", "computed: NERVA_COMFYUI_CHECKPOINT alone"),
@@ -677,7 +678,7 @@ AREAS: tuple[Area, ...] = (
     Area("Background service", "a service or package starts the hub", "NERVA_SERVICE_WRAPPER", effect="internal",
          set_in="managed", platforms=("macos", "windows")),
     # ── the command line, the desktop app, the installers ──
-    Area("Command line", "you use nerva", "NERVA_HUB_URL NERVA_CHAT_HISTORY NERVA_SKIN HERMES_SKIN", effect="command", set_in="process"),
+    Area("Command line", "you use nerva", "NERVA_HUB_URL NERVA_CHAT_EDITOR NERVA_CHAT_HISTORY NERVA_SKIN HERMES_SKIN", effect="command", set_in="process"),
     Area("Desktop app", "you use the desktop app",
          "NERVA_DESKTOP_HUB NERVA_DESKTOP_HUB_DIR NERVA_LANG NERVA_DESKTOP_NOTIFICATIONS NERVA_DESKTOP_QUICK_ENTRY",
          effect="desktop", set_in="process"),

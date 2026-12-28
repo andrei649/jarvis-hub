@@ -31,7 +31,8 @@ PROFILE_HEADER = "X-Nerva-Profile"
 #: Requests that send a body but change no setting of a profile: talk, work, and the two
 #: things one installation shares. Everything else that is not a GET is announced with its
 #: profile first (H203), so a new command is announced until it is listed here.
-NOT_SETTINGS = ("/chat/", "/sessions/", "/api/vlm/composer/describe", "/api/channels/send", "/api/kanban/", "/api/browser/broker/",
+NOT_SETTINGS = ("/chat/", "/sessions/", "/api/vlm/composer/describe", "/api/voice/stt", "/api/voice/mic/",
+                "/api/channels/send", "/api/kanban/", "/api/browser/broker/",
                 "/api/security/dependencies/audit", "/api/ops/estop/", "/api/admin/ops/update/")
 #: The emergency stop typed as a turn: it stops every profile, so it is tied to none.
 _STOP_TURN = re.compile(r"/(?:nerva\s+)?(?:pause|stop|estop)(?!\S)", re.IGNORECASE)
@@ -332,11 +333,15 @@ class HubClient:
             raise ValueError(f"the file is larger than {limit:,} bytes")
         return raw
 
+    def send(self, path: str, data: bytes, *, kind: str, timeout: float | None = None) -> Any:
+        """POST *data* as it is, such as a recording (*kind* is its media type); the hub's JSON answer."""
+        return json.loads(self._bytes("POST", path, data, timeout=timeout, headers=None, kind=kind) or b"null")
+
     def _bytes(self, method: str, path: str, body: Any, *, timeout: float | None,
-               headers: Mapping[str, str] | None, limit: int | None = None) -> bytes:
-        data = None if body is None else json.dumps(body).encode("utf-8")
+               headers: Mapping[str, str] | None, limit: int | None = None, kind: str = "") -> bytes:
+        data = None if body is None else body if kind else json.dumps(body).encode("utf-8")
         sent = {**{k: v for k, v in (headers or {}).items() if k.lower() not in _OWN_HEADERS},
-                **self._announce(method, path, body), **self._headers()}
+                **self._announce(method, path, body), **self._headers(), **({"Content-Type": kind} if kind else {})}
         request = urllib.request.Request(
             f"{self.base_url}{path}", data=data, method=method, headers=sent
         )

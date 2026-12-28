@@ -133,7 +133,7 @@ def test_lines_continue_keys_edit_and_two_ctrl_c_leave_on_this_host(hub, tmp_pat
         chat.type("never sent")
         chat.shows("never sent")
         chat.type("\x03")
-        chat.shows("(draft cleared)" if os.name != "nt" else "press Ctrl+C again")
+        chat.shows("(draft cleared)")
         assert chat.screen.count("never sent") == 1                       # and it is not drawn again
         chat.send("first\\")
         chat.send("second")

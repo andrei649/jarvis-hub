@@ -10282,13 +10282,14 @@ def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
         except HubError as exc:
             _before_the_chat(ctx, exc, f"no chat was started: {_plain(exc, 700)}")
             return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
-    from .repl import Repl, load_readline
+    from .repl import Repl, load_readline, load_terminal
 
+    terminal = load_terminal(ctx)
     repl = Repl(ctx, session_id=session if isinstance(session, str) and session else None,
                 agent=ns.agent or None, reasoning=getattr(ns, "reasoning", None),
                 model=getattr(ns, "model", None), provider=getattr(ns, "provider", None),
-                history=not getattr(ns, "no_history", False), readline_module=load_readline(),
-                skills=skills)
+                history=not getattr(ns, "no_history", False), skills=skills, terminal=terminal,
+                readline_module=load_readline() if terminal is None else None)
     if not repl.start_with(first, getattr(ns, "image", None) or (),
                            bool(getattr(ns, "clipboard_image", False))):
         return EXIT_USAGE

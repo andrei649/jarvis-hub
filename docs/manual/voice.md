@@ -21,6 +21,7 @@ The **Voice** button under a chat turns what you say into a message and reads th
   - **QUIET**: the answer is written to its end in the chat; what you say is sent after it.
   - **OFF**: nothing stops it but the **Voice** button.
 - **Has one key for every page.** Hold **Ctrl+Shift+M** (**⌘⇧M** on a Mac), speak and let go: what you said is sent once and answered, on the wall screen and in the desktop app too. A line at the bottom says what the key does, also when Nerva is muted and the microphone stays closed. A short press starts listening, another ends it. **Esc**, or another window in front, throws away what you are saying.
+- **Listens in the terminal chat too.** In `nerva chat -i`, press Ctrl+X Ctrl+B, speak, and press it again: the words come into your message, and you send it. It needs a program that records, such as `arecord` or SoX.
 - **Ends when you say so.** Say only "stop", "gata", "oprește-te" or "stop listening". The conversation is over, with the answer that is being written, and nothing is sent. "Stop the backup" is still a question.
 - **Tells you by tones where you are**: two rising notes, speak now; one note, you were heard; a soft one now and then, Nerva is still working; two falling notes, it is over. Who speaks at once is not talked into.
 - **Wakes when it is called.** "Hey Jarvis" works at once. For any other word, such as "Nerva", you set up one model with a button, and your wake words are the ones you type. A name of an agent calls that agent.

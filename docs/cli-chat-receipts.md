@@ -178,8 +178,7 @@ briefly: 30 seconds for it to be read (`POST /chat`), or a minute for the answer
 and stdout, writes no receipt, and refuses the scripted-turn flags (`-f`, `-z`, `--json`,
 `--usage-file`, `--no-prompts`, `--save-files`). `MESSAGE` (with `--image PATH` or `--clipboard-image`)
 is sent as the chat's first message (H223). `--session`, `-r`/`-c` (the hub's own
-sessions), `--agent`, `--reasoning`, `--model` and `--provider` apply to every turn. It is built on GNU readline
-from the standard library.
+sessions), `--agent`, `--reasoning`, `--model` and `--provider` apply to every turn.
 
 **Streaming (H223).** Each turn goes over `POST /chat/stream`: the answer is drawn a whole
 line at a time as it arrives (at a newline, or at the last space once it is as wide as
@@ -205,18 +204,50 @@ sends the tool's name and how the call stands, never what it was given or what i
 
 A turn has no such lines while agents may not use tools (`llm.tool_loop_enabled`).
 
+### Keys and mouse
+
+The chat has its own line editor (`agents/cli/line_editor.py`, standard library only), so the keys are
+the same on Linux, macOS and Windows. `/keys` lists them.
+
 | Key | What it does |
 |---|---|
 | Enter | send |
-| Alt+Enter, Shift+Enter | new line in the message. Shift+Enter works only where the terminal sends it as its own sequence (kitty and other CSI-u terminals, xterm with modifyOtherKeys). A trailing `\` also continues the message. |
-| Ctrl+C | 1) clear the draft; 2) on an empty draft while a turn runs, stop it; 3) when idle, arm exit, and a second press within 3 s leaves |
-| Ctrl+D | leave (on an empty line) |
-| Ctrl+X Ctrl+E, `/edit [text]` | compose in `$VISUAL`/`$EDITOR`. The editor is run without a shell on an owner-only (0600) temporary file, which is removed afterwards; the saved text becomes the draft, and Enter sends it. When the editor fails, the draft is as it was |
+| Alt+Enter, Shift+Enter, `\` and Enter | new line in the message. Shift+Enter works only where the terminal sends it as its own sequence (kitty and other CSI-u terminals, xterm with modifyOtherKeys) |
+| Ctrl+C | 1) clear the draft (Ctrl+Y brings it back); 2) on an empty draft while a turn runs, stop it; 3) when idle, arm exit, and a second press within 3 s leaves. Before that it closes a menu, or throws a recording away |
+| Ctrl+D | leave (on an empty draft; in a draft it deletes the letter) |
+| Ctrl+G, Ctrl+X Ctrl+E, `/edit [text]` | compose in `$VISUAL`/`$EDITOR`. The editor is run without a shell on an owner-only (0600) temporary file, which is removed afterwards; the saved text becomes the draft, and Enter sends it. When the editor fails, the draft is as it was. What a running turn writes meanwhile is drawn after the editor closed |
+| Ctrl+V | attach the picture that is on the clipboard now to the next message. A terminal that pastes nothing when the clipboard holds a picture does the same with its own paste key. Text comes with that key (Ctrl+Shift+V, on a Mac Cmd+V) |
+| Tab, Shift+Tab | complete: the slash commands this credential may run and their arguments (`POST /api/commands/complete`, so also a skill, a quick command and one the hub learned since; with no answer, the names read at the start), the client commands below, the kinds of reference after an `@` (`@file:`, `@diff`, `@url:`), and `@file:` references as the hub writes them (`GET /api/context-refs`; a path with a space comes quoted). More than one opens a menu: Up, Down, Tab, PageUp and PageDown move in it, Enter or going on typing takes the choice, Esc puts back what you had typed. When no command starts with what you typed (three characters or more), the closest commands by name or description are offered (`/sesion` → `/sessions`, `/quota` → `/usage`; H231). The hub gets 1 s to answer; an unreachable hub is not asked again for 30 s, so Tab never hangs. A name holding a control, bidi or zero-width character is not offered. Shift+Tab outside a menu does nothing: no key approves anything |
+| Up, Down | the rows of the draft; past its edge the messages that wait here ([below](#changing-a-message-that-waits-h225)), then the history. The draft you were writing comes back when you go down again, and also after you sent something else in its place |
+| Ctrl+R | find in the history as you type; Ctrl+R again goes further back. Enter takes what is found into the draft and does not send it |
+| Ctrl+O | a menu of the hub's local models (the owner's; it changes the model for every chat, as `/model N` does) |
+| Ctrl+X Ctrl+S | a menu of your sessions, as `/switch` |
+| Ctrl+X Ctrl+N | send the first message that waits, and only that one: one held here after a Stop, else the first that waits unsent on the hub. A message behind a running turn goes when that ends, and the key says so |
+| Ctrl+X Ctrl+D | remove the waiting message that is in the draft |
+| Ctrl+X Ctrl+A | answer what the turn asks, or decide on the cards it queued, with a draft you have not finished. Without one, Enter does it |
+| Ctrl+X Ctrl+B | speak, see below |
+| Esc Esc | discard the draft (Up or Ctrl+Y brings it back) |
+| Ctrl+_, Ctrl+X Ctrl+U | undo |
 | Ctrl+L | redraw |
-| Esc Esc | discard the draft (Ctrl+Y brings it back) |
-| Tab, Shift+Tab | cycle completions: the slash commands this credential may run and their arguments (`POST /api/commands/complete`, so also a skill, a quick command and one the hub learned since; with no answer, the names read at the start), the client commands below, the kinds of reference after an `@` (`@file:`, `@diff`, `@url:`), and `@file:` references as the hub writes them (`GET /api/context-refs`; a path with a space comes quoted). When no command starts with what you typed (three characters or more), the closest commands by name or description are offered (`/sesion` → `/sessions`, `/quota` → `/usage`; H231). The hub gets 1 s to answer; an unreachable hub is not asked again for 30 s, so Tab never hangs. A name holding a control, bidi or zero-width character is not offered |
-| Up, Down | history |
-| paste | bracketed paste: a multi-line paste is one message |
+| Ctrl+Z | suspend the chat; `fg` brings it back with its draft (Linux, macOS) |
+| Ctrl+A E B F P N W U K Y T, Alt+B F D Y U L C, Ctrl+Left and Right | as in a shell |
+| paste | a multi-line paste is one message. Terminal sequences in it are left out |
+
+**The mouse** belongs to your terminal, which selects and scrolls with it, until you type `/mouse on`.
+Then a click places the cursor or takes a line of a menu, dragging selects in the draft (Alt+W copies
+it with OSC 52, Ctrl+X cuts it, typing replaces it; Ctrl+Y brings back what was cut), and the wheel
+moves in a menu, in a draft of several rows and in the history. A fast wheel goes three rows at a
+time in a menu or a long draft, and one row while Shift, Alt or Ctrl is held. Hold Shift to select text of the
+conversation. `/mouse off` ends it, and so does the end of the chat; a chat that was killed cannot,
+so then type `reset`. That is why it is off at the start. When another program left the mouse on,
+its reports never get into your message.
+
+**Speaking.** A terminal does not say when a key is let go, so Ctrl+X Ctrl+B begins and the same keys
+end it, after 60 seconds at most. The hub turns the recording into words, which come into the draft; you send them. It needs a program that
+records on the computer you type on (`arecord`, `parec` or SoX; on a Mac SoX or `ffmpeg`; on Windows SoX) and a
+hub that understands speech (`nerva channels test voice`). The recording stays in memory. The chat
+asks the hub for the microphone like a page of the app, so `voice.mic_surfaces` must hold `hud` and
+no page may have it. No key opens the microphone by a slip: Ctrl+B alone moves back a letter.
 
 Client commands, never sent to the hub: `/edit`, `/image PATH` and `/paste-image` (the
 next message goes to the vision model with the image, as `--image` does), `/switch`
@@ -230,7 +261,7 @@ answer to the clipboard through the terminal, OSC 52: base64, so the answer cann
 a terminal sequence; a terminal that does not allow OSC 52 ignores it), `/where` (the
 working directory, its git branch read from `.git/HEAD`, and the battery; also shown at
 start, and the chat warns once per 5 points when the battery is discharging at 15 % or
-less), `/keys`, `/exit`. Any other line, hub slash commands included, is sent
+less), `/mouse on|off`, `/keys`, `/exit`. Any other line, hub slash commands included, is sent
 to the hub. During a message continued with a trailing `\`, Ctrl+X Ctrl+E and `/edit`
 open the whole draft in the editor and `/exit` discards it: none of them sends the
 half-written message.
@@ -247,16 +278,21 @@ that turn had asked are dropped. Messages you queued during it are held: Enter s
 them, `/queue clear` drops them. An image turn cannot be stopped this way. An older hub
 without the route says so, and the turn runs to its end.
 
-**Changing a message that waits (H225).** `/queue` numbers the messages that wait behind the running
+#### Changing a message that waits (H225)
+
+`/queue` numbers the messages that wait behind the running
 turn. `/queue edit N` puts message N in your draft. Enter saves it in the place it had, with its
-images and skills; Ctrl+C, an empty message or another client command leaves it as it was. Until
-then it is not sent, and neither is what stands behind it. Ctrl+X Ctrl+E opens it in `$EDITOR`,
+images and skills; Ctrl+C, an empty message or another client command leaves it as it was. Up does
+the same without a command: the last message that waits first, then the ones before it. Until
+then it is not sent, and neither is what stands behind it. Ctrl+G opens it in `$EDITOR`,
 and Enter then saves what the editor wrote. `/queue edit N <new words>` changes it in one line.
 Where the terminal has no line editor, `/queue edit N` opens `$EDITOR` at once. A message that you
 turn into `/steer …` goes to the running turn. `/queue edit #N <new words>` changes one that waits
 on the hub.
 
-**Switching during a turn.** `/switch` while a turn runs takes effect at once for the
+#### Switching during a turn
+
+`/switch` while a turn runs takes effect at once for the
 next message; the running turn finishes (or is stopped) in its own conversation, and its
 reply does not switch you back.
 
@@ -292,11 +328,15 @@ in it. It is owner-only (0600) and removed when the chat closes. `--no-history` 
 The same tests drive the chat in the terminal of each system
 (`.github/workflows/h223-terminal-native.yml`).
 
-| System | Line editor | What differs |
-|---|---|---|
-| Linux | GNU readline | nothing: every key of the table above |
-| macOS | GNU readline, or the libedit that Python comes with there | with libedit: no Alt+Enter and no Ctrl+X Ctrl+E (end a line with `\` or type `/edit`), and a paste of several lines is several messages |
-| Windows 10 1809 and later | the console's own | as with libedit, and no Tab completion. Ctrl+Z and Enter leaves; Esc clears the line. Ctrl+C drops the draft and at once does what it does on an empty line. A draft typed while a reply is drawn is kept, but not drawn again |
+| System | What differs |
+|---|---|
+| Linux, macOS | nothing |
+| Windows 10 1809 and later | Ctrl+Z leaves, like Ctrl+D. A console that knows no terminal sequences keeps its own line input: Enter, Ctrl+C, `\` and Enter, and the client commands |
+
+`NERVA_CHAT_EDITOR=readline` runs the chat on GNU readline (on macOS libedit) in the place of its own
+editor, as before; a terminal that says it is `dumb` gets that too. It completes without a menu, and has no mouse and none
+of Ctrl+G, Ctrl+V, Ctrl+O and the Ctrl+X keys other than Ctrl+X Ctrl+E. With libedit there is no
+Alt+Enter either, and a paste of several lines is several messages.
 
 `/keys` lists the keys of the terminal you are in. On a phone (Termux) it is not tested.
 
@@ -310,8 +350,9 @@ password, passcode, passphrase or PIN in plain words ("my pin is …", "password
 never written. To keep no history: `--no-history` for one chat, or
 `NERVA_CHAT_HISTORY=off` (also `JARVIS_CHAT_HISTORY`) in your environment for every chat.
 
-Questions a turn asks while it runs, and the approval cards it queued, are shown when
-they arrive; press Enter to answer them (the same prompts as above). A card can be
+Questions a turn asks while it runs, and the approval cards it queued, are announced when they
+arrive; press Enter to answer them, or Ctrl+X Ctrl+A when you are in the middle of a message (the same
+prompts as above). They open with those keys only, never by themselves in the middle of a word. A card can be
 decided while the next reply is being written.
 
 - **The hub is out of reach when you answer.** The chat says that your answer or decision
@@ -320,7 +361,3 @@ decided while the next reply is being written.
 - **The chat was closed or killed before you decided.** Open the conversation again
   (`nerva chat -i -r <id>` or `/switch`): the owner's terminal says how many approvals
   asked for in it still wait, and Enter shows them. Nothing is approved by itself.
-
-Not available:
-Up/Down through a completion menu (readline has none), detecting an image pasted with
-Cmd/Ctrl+V, and the mouse.

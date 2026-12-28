@@ -1,9 +1,11 @@
 """H224 — `nerva chat -i`: the interactive terminal chat and its keyboard model.
 
-Built on the standard library's GNU readline (prompt_toolkit is not a dependency of
-this repository, and the CLI stays stdlib-only). What each key does:
+Built on this client's own line editor (``line_editor``; prompt_toolkit is not a dependency of this
+repository, and the CLI stays stdlib-only). :data:`OWN_KEYS` is the list of keys, printed by
+``/keys``; ``docs/cli-chat-receipts.md`` says what each does. GNU readline (:data:`READLINE_BINDINGS`)
+and plain input remain for a terminal that editor cannot draw in, and for
+``NERVA_CHAT_EDITOR=readline``. The rules that hold for every key:
 
-=====================  ==========================================================
 Ctrl+C                 clear the draft; on an empty draft while a turn runs, stop
                        that turn (``POST /chat/interrupt``, the caller's own turn
                        only); idle and empty, arm exit — a second Ctrl+C exits
@@ -25,6 +27,14 @@ Up / Down              history (persistent, owner-only file in the user's config
                        dir; ``--no-history`` or ``NERVA_CHAT_HISTORY=off`` keeps none)
 paste                  bracketed paste: a multi-line paste is one draft, not N turns
 =====================  ==========================================================
+=======
+* Ctrl+C clears the draft; on an empty draft while a turn runs it stops that turn
+  (``POST /chat/interrupt``, the caller's own turn only); idle and empty it arms the exit, and a
+  second one leaves.
+* No key approves anything, and none starts a shell command.
+* A key that does something beside the draft (the editor, a menu, a picture, the microphone, a
+  question of the turn) gives the draft back as it was.
+* What was typed but not sent is there again: with Ctrl+Y, with Up, or by itself.
 
 Client commands (never sent to the hub): ``/edit``, ``/image PATH``, ``/paste-image``,
 ``/switch [N|id|new]`` (your sessions, ``GET /sessions``), ``/model [N|id]`` (the hub's
@@ -68,13 +78,14 @@ import shutil
 import signal
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
 
 if TYPE_CHECKING:
+    from .line_editor import LineEditor
     from .open_chats import OpenChat
 
 #: Client-side commands. A hub command of the same name is shadowed in this client
@@ -94,6 +105,7 @@ LOCAL_COMMANDS: dict[str, str] = {
     "/attached": "files the replies here handed over; /attached N saves one in this folder, /attached N PATH elsewhere",
     "/copy": "copy the last answer to the clipboard (OSC 52; the terminal must allow it)",
     "/where": "this terminal: working directory, git branch and battery",
+    "/mouse": "the mouse in the draft and its menus: /mouse on, /mouse off (as shipped: the terminal selects and scrolls)",
     "/keys": "the keyboard reference",
     "/exit": "leave (also /quit, Ctrl+D, or Ctrl+C twice)",
     "/quit": "leave",
@@ -143,6 +155,8 @@ COMPLETION_TIMEOUT = 1.0
 COMPLETION_BACKOFF = 30.0
 #: The variable that turns the history file off (``NERVA_`` or ``JARVIS_`` spelling).
 HISTORY_ENV = "JARVIS_CHAT_HISTORY"
+#: ``readline``: GNU readline, or what the system has, in the place of this client's own editor.
+EDITOR_ENV = "JARVIS_CHAT_EDITOR"
 _SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 
 #: readline bindings (GNU syntax). Each is data, so a test can read the table.
@@ -168,7 +182,7 @@ READLINE_BINDINGS: tuple[str, ...] = (
 #: What macOS's libedit can do of these. It has no bracketed paste and no newline in a draft.
 LIBEDIT_BINDINGS: tuple[str, ...] = ("bind ^I rl_complete", r'bind "\e\e" em-kill-line')
 #: What /keys says instead of the table's own lines where the editor is not GNU readline.
-_PLAIN_KEYS = {
+_PLAIN_KEYS: dict[str, str | None] = {
     "Alt+Enter": "\\ and Enter      the message goes on in the next line (or /edit; a paste of several lines is several messages)",
     "Ctrl+X Ctrl+E": None,
 }
@@ -176,14 +190,43 @@ _NO_EDITOR_KEYS = {**_PLAIN_KEYS, "Ctrl+L": None, "Esc Esc": None, "Tab / Shift+
                    "Up / Down": "Up / Down        what you typed in this window", "Ctrl+A/E": None}
 
 
+#: What /keys says in this client's own editor (``line_editor``).
+OWN_KEYS: tuple[str, ...] = (
+    "Enter            send",
+    "Alt+Enter        newline (Shift+Enter too, where the terminal sends it apart; or \\ and Enter)",
+    "Ctrl+C           clear the draft (Ctrl+Y brings it back) · stop the running turn · press twice to exit",
+    "Ctrl+D           exit, on an empty draft",
+    "Ctrl+G           compose in $VISUAL/$EDITOR (also Ctrl+X Ctrl+E and /edit); Enter then sends",
+    "Ctrl+V           attach the picture on the clipboard (text: your terminal's own paste key)",
+    "Tab / Shift+Tab  complete /commands and their arguments, @file: paths, @diff and @url:; Up, Down, Enter and Esc in the menu",
+    "Up / Down        rows of the draft, then the messages that wait here, then the history",
+    "Ctrl+R           find in the history; Enter takes what is found into the draft",
+    "Ctrl+O           choose the hub's local model",
+    "Ctrl+X Ctrl+S    choose a session",
+    "Ctrl+X Ctrl+N    send the first message that waits, and only that one",
+    "Ctrl+X Ctrl+D    remove the waiting message that is in the draft",
+    "Ctrl+X Ctrl+A    answer what the turn asks; your draft stays",
+    "Ctrl+X Ctrl+B    speak: once to begin, once to end; the words come into the draft",
+    "Esc Esc          discard the draft (Up or Ctrl+Y brings it back)",
+    "Ctrl+X Ctrl+U    undo (also Ctrl+_)",
+    "Ctrl+L           redraw",
+    "Mouse            /mouse on: click places the cursor or takes a line of a menu, dragging selects "
+    "(Alt+W copies, Ctrl+X cuts), the wheel moves in menus, long drafts and the history",
+    "Ctrl+A/E/B/F/P/N/W/U/K/Y/T, Alt+B/F/D/Y/U/L/C and Ctrl+Z work as in a shell",
+)
+
+
 def key_help(editor: str) -> list[str]:
-    """What /keys prints for *editor*: ``readline``, ``libedit`` (macOS) or ``none`` (Windows)."""
+    """What /keys prints for *editor*: ``own``, or where that cannot draw ``readline``, ``libedit``
+    (macOS) or ``none`` (Windows)."""
+    if editor == "own":
+        return [*OWN_KEYS, *(f"{name:<16} {text}" for name, text in LOCAL_COMMANDS.items())]
     other = {"libedit": _PLAIN_KEYS, "none": _NO_EDITOR_KEYS}.get(editor, {})
     lines = []
     for line in KEY_HELP:
         name = next((key for key in other if line.startswith(key)), None)
         line = line if name is None else other[name]
-        if line is not None:
+        if line is not None and not line.startswith("/mouse"):
             lines.append(line.replace(" (also Ctrl+X Ctrl+E)", "") if other else line)
     return lines
 
@@ -481,17 +524,21 @@ class Repl:
     #: the person was told of.
     open_file: OpenChat | None = None
     _named: str | None = None
+    #: A picture that Ctrl+V took from the clipboard, until its message was sent.
+    _pictures: Path | None = None
     offered: list[dict[str, Any]] | tuple[()] = ()
     told: list[dict[str, Any]] | tuple[()] = ()
     _told_to_end = 0
     _modes_at_start: Any = None
     _leaving = False
+    #: What was written while the editor or a list had the screen, to be drawn after it; None at other times.
+    _unsaid: list[tuple[Callable[[str], None], str]] | None = None
 
     def __init__(self, ctx, *, session_id: str | None = None, agent: str | None = None,
                  reasoning: str | None = None, model: str | None = None, provider: str | None = None,
                  history: bool = True,
                  reader: Callable[[str], str] | None = None, readline_module: Any = None,
-                 skills: Iterable[str] = ()) -> None:
+                 skills: Iterable[str] = (), terminal: Any = None) -> None:
         self.ctx = ctx
         self.session_id = session_id
         self.agent = agent
@@ -508,6 +555,8 @@ class Repl:
         #: H225: the queued message whose words are in the draft. It keeps its place; it and what
         #: is behind it wait until Enter saves it or Ctrl+C leaves it as it was.
         self.editing: Outgoing | None = None
+        #: H224: the one message that may go while the others are held.
+        self._one: Outgoing | None = None
         #: (kind, payload, session) — the session is the asking turn's, not the current one
         self.asks: collections.deque[tuple[str, Any, str | None]] = collections.deque()
         self.running = False
@@ -546,18 +595,69 @@ class Repl:
         self.files: list[dict[str, Any]] = []      # H580: what the replies here handed over, in order
         self._battery_checked = 0.0
         self._battery_warned: int | None = None
-        #: H232: what the turn wants to print while a list is open, drawn when it closes.
-        self._waiting_output: list[Callable[[], None]] | None = None
+        #: H224: this client's own line editor, and the microphone; None without a terminal for them.
+        self._ed: LineEditor | None = self._own_editor(terminal) if terminal is not None else None
+
+    def _own_editor(self, terminal: Any) -> LineEditor:
+        from .line_editor import LineEditor
+        from .talk import Talk
+
+        def beside(action: Callable[[], None]) -> Callable[[], None]:
+            def run() -> None:
+                try:
+                    action()
+                except Exception as exc:  # noqa: BLE001 - a key that fails never costs the draft
+                    from .nerva import _plain
+
+                    self.say(f"that did not work: {_plain(exc, 200)}")
+            return run
+
+        editor = LineEditor(
+            terminal, self._lock,
+            complete=lambda word, line, begin: completions(
+                word, line=line, begin=begin, commands=self.commands, refs=self.file_refs, described=self.described,
+                ask=self.slash_words),
+            queued=self._pick_waiting, status=self._under_the_draft, keep=lambda text: not keep_out_of_history(text),
+            cancel=lambda: self.talk.drop(),
+            actions={name: beside(action) for name, action in {
+                "editor": lambda: self._key_editor(editor), "picture": self._key_picture,
+                "model": lambda: self._key_model(editor), "sessions": lambda: self._key_sessions(editor),
+                "send one": self.send_one, "drop": lambda: self._key_drop(editor), "answer": self._key_answer,
+                "copy": lambda: self._key_copy(editor), "talk": self._key_talk}.items()})
+        self.talk = Talk(self.ctx.client, self.say, editor.later, changed=editor.refresh)
+        return editor
+
+    @property
+    def _drafts(self) -> bool:
+        """Whether this terminal has a draft that text can be put into."""
+        return self._rl is not None or self._ed is not None
 
     # output -----------------------------------------------------------------
-    def say(self, text: str = "") -> None:
+    @contextlib.contextmanager
+    def _quiet(self) -> Iterator[None]:
+        """The editor, or a list to choose from (H232), has the screen: what a running turn writes comes after it."""
         with self._lock:
-            if self._waiting_output is not None:
-                self._waiting_output.append(lambda: self.say(text))
+            self._unsaid = []
+        try:
+            yield
+        finally:
+            with self._lock:
+                unsaid, self._unsaid = self._unsaid, None
+                for write, text in unsaid or ():
+                    write(text)
+
+    def compose(self, draft: str) -> str | None:
+        with self._quiet():
+            return compose_in_editor(self.ctx.environ, draft, err=self.ctx.err)
+
+    def say(self, text: str = "") -> None:
+        with self._above():
+            if self._unsaid is not None:
+                self._unsaid.append((self.say, text))
                 return
             stream = self.ctx.err
             try:
-                if self._reading:
+                if self._reading and self._ed is None:
                     stream.write("\r\x1b[K")
                 stream.write(text + "\n")
                 stream.flush()
@@ -568,11 +668,11 @@ class Repl:
     def answer(self, text: str) -> None:
         from .nerva import _answer_text
 
-        with self._lock:
-            if self._waiting_output is not None:
-                self._waiting_output.append(lambda: self.answer(text))
+        with self._above():
+            if self._unsaid is not None:
+                self._unsaid.append((self.answer, text))
                 return
-            if self._reading:
+            if self._reading and self._ed is None:
                 with contextlib.suppress(OSError, ValueError):
                     self.ctx.err.write("\r\x1b[K")
             try:
@@ -582,9 +682,15 @@ class Repl:
                 pass
             self._redraw()
 
+    def _above(self) -> Any:
+        """What is written under this lock stands above the open prompt and its draft."""
+        return self._ed.above() if self._ed is not None else self._lock
+
     def draft(self) -> str:
         """What is typed on the open line. macOS's libedit still names the last line sent when
         nothing is typed yet; that one ends with its newline."""
+        if self._ed is not None:
+            return self._ed.draft.text
         if self._rl is None:
             return ""
         try:
@@ -598,13 +704,13 @@ class Repl:
                 or "libedit" in (getattr(self._rl, "__doc__", "") or ""))
 
     def editor(self) -> str:
-        return "none" if self._rl is None else "libedit" if self._libedit() else "readline"
+        return "own" if self._ed is not None else "none" if self._rl is None else "libedit" if self._libedit() else "readline"
 
     def _redraw(self) -> None:
         """Put the prompt and the draft back under what was just written (the caller holds the
         lock). By hand: GNU readline's own redisplay sees nothing changed and draws nothing, and
         libedit's starts a history search at the next key."""
-        if not self._reading:
+        if not self._reading or self._ed is not None:
             return
         from .nerva import _answer_text
 
@@ -626,15 +732,8 @@ class Repl:
         listed = [picker.Row(*row) for row in rows]
         if not listed or not self._can_choose():
             return False, None
-        with self._lock:
-            self._waiting_output = []
-        try:
+        with self._quiet():
             return True, picker.choose(listed, title, inp=self.ctx.inp, out=self.ctx.err)
-        finally:
-            with self._lock:
-                waiting, self._waiting_output = self._waiting_output, None
-                for draw in waiting:
-                    draw()
 
     # setup ------------------------------------------------------------------
     def load_catalog(self) -> None:
@@ -708,6 +807,10 @@ class Repl:
         return refs[:200]
 
     def install_readline(self) -> None:
+        if self._ed is not None:
+            for entry in load_history(self.history_file) if self.history_file is not None else ():
+                self._ed.note_sent(entry)
+            return
         rl = self._rl
         if rl is None:
             return
@@ -754,6 +857,8 @@ class Repl:
         """One line; None at end of input. Ctrl+C is handled here (never raised)."""
         self._draft_at_interrupt = ""
         self._ctrl_c_read = False
+        if self._ed is not None:
+            return self._read_own(self._ed)
         self._prompt, self._reading = prompt, True
         try:
             return self._reader(prompt)
@@ -765,6 +870,167 @@ class Repl:
             return ""
         finally:
             self._reading = False
+
+    def _read_own(self, editor: LineEditor) -> str | None:
+        prefill, self._prefill = self._prefill, ""
+        if prefill:
+            editor.prefill(prefill)
+        try:
+            return editor.read(self.prompt)
+        except EOFError:
+            return None
+        except KeyboardInterrupt:
+            self._ctrl_c_read = True
+            self.on_ctrl_c(editor.dropped)
+            return ""
+
+    # keys that do something beside the draft (H224) --------------------------
+    def _under_the_draft(self) -> str:
+        """One line under the draft: what a key does now that it does not do at other times."""
+        if self.talk.status:
+            return self.talk.status
+        item = self.editing
+        if item is None:
+            return ""
+        return f"message {self._place(item)} waits · Enter saves · Ctrl+C leaves it · Ctrl+X Ctrl+D removes it"
+
+    def _pick_waiting(self, step: int, text: str) -> str | None | bool:
+        """Up and Down among the messages that wait here: the words of the next one, None past the
+        first or the last, False while the one in the draft has changes that are not saved. The
+        *step* is 0 for the first of them, coming from the history."""
+        with self._wake:
+            items = [item for item in self.queue if _editable(item)]
+            at = next((at for at, item in enumerate(items) if item is self.editing), None)
+            if at is not None and self.editing is not None and text != self.editing.message:
+                return False
+            if at is None:
+                goal = 0 if step == 0 else len(items) - 1 if step < 0 else -1
+            else:
+                goal = at + step
+            self.editing = items[goal] if 0 <= goal < len(items) else None
+            self._wake.notify_all()
+            return self.editing.message if self.editing is not None else None
+
+    def _key_editor(self, editor: LineEditor) -> None:
+        draft = editor.draft
+        text = self.compose(draft.text)
+        if text is not None:
+            draft.replace(text)
+
+    def _key_picture(self) -> None:
+        """Take the picture that is on the clipboard now: what is there when the message goes may be another."""
+        from .nerva import _clipboard_image, _plain
+
+        raw, why = _clipboard_image(self.ctx.environ)
+        if raw is None:
+            self.say(f"nothing attached: {_plain(why.removeprefix('--clipboard-image: '), 200)}. "
+                     "Text comes with your terminal's own paste key (Ctrl+Shift+V, on a Mac Cmd+V)")
+            return
+        if self._pictures is None:
+            import tempfile
+
+            self._pictures = Path(tempfile.mkdtemp(prefix="nerva-chat-"))         # 0700
+        file = self._pictures / f"clipboard-{time.time_ns()}"
+        fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+        self.stage_image(str(file))
+
+    def _key_model(self, editor: LineEditor) -> None:
+        found = self._local_models()
+        if found is None:
+            return
+        if not found:
+            self.say("no local model the hub can switch to")
+            return
+        editor.offer("The hub's local model, for every chat (Enter chooses, Esc closes)",
+                       [f"{mid}  ({provider}){' · now' if active else ''}" for mid, provider, active in found],
+                       lambda at: self.model(found[at][0]),
+                       next((at for at, row in enumerate(found) if row[2]), 0))
+
+    def _key_sessions(self, editor: LineEditor) -> None:
+        found = self._sessions()
+        if found is None:
+            return
+        rows = [("new", "the hub's current conversation"), *found]
+        editor.offer("Go on in another conversation (Enter chooses, Esc closes)",
+                       [f"{sid}  {title}{' · this one' if sid == self.session_id else ''}" for sid, title in rows],
+                       lambda at: self.switch(rows[at][0]),
+                       next((at for at, row in enumerate(rows) if row[0] == self.session_id), 0))
+
+    def _key_drop(self, editor: LineEditor) -> None:
+        with self._wake:
+            item, self.editing = self.editing, None
+            at = self._place(item) if item is not None else 0
+            if at:
+                del self.queue[at - 1]
+            self._wake.notify_all()
+        if item is None:
+            self.say("no waiting message is in your draft: Up takes one, /queue lists them")
+            return
+        editor.leave_waiting()
+        self.say(f"dropped queued message {at}" if at else "that message no longer waits")
+        self._note_open()
+
+    def _key_answer(self) -> None:
+        if not self.asks:
+            self.say("nothing asks you anything now")
+        self.answer_asks()
+
+    def _key_copy(self, editor: LineEditor) -> None:
+        self._to_clipboard(editor.copied)
+
+    def _key_talk(self) -> None:
+        import sys
+
+        self.talk.press(sys.platform, shutil.which)
+
+    def send_one(self) -> None:
+        """Send the first message that waits, and only that one: one held here after a Stop, else the
+        first that waits unsent on the hub. One behind a running turn goes when that ends."""
+        with self._wake:
+            here = next((item for item in self.queue if _editable(item)), None)
+            held = self.queue_held and not self.gone and here is not None
+            if held and self.editing is not here:
+                self._one = here
+                self._wake.notify_all()
+        if here is not None:
+            if not held:
+                self.say("(the first message waits for "
+                         + ("a conversation: /switch chooses one)" if self.gone else
+                            "the hub's answer to the Stop)" if self.stop_unanswered else
+                            "the running turn and goes when it ends; Ctrl+C on an empty draft stops that turn)"))
+            elif self.editing is here:
+                self.say("(the first message is in your draft: Enter saves and sends it)")
+            return
+        number = self._first_on_hub()
+        if number is None:
+            self.say("(no message waits)")
+        else:
+            self.submit(f"/queue send {number}", remember=False)
+
+    def _first_on_hub(self) -> int | None:
+        from .client import HubError
+
+        with self._lock:
+            session = self.session_id
+        listed: Any = None
+        if session:
+            with contextlib.suppress(HubError):
+                listed = self.ctx.client().get(f"/chat/held?session_id={quote(session, safe='')}")
+        items = listed.get("items") if isinstance(listed, dict) else None
+        return next((item["number"] for item in items or () if isinstance(item, dict) and item.get("state") == "held"
+                     and type(item.get("number")) is int), None)
+
+    def mouse(self, rest: str) -> None:
+        if self._ed is None:
+            self.say("the mouse needs this chat's own line editor, which this terminal does not run")
+        elif rest in ("on", "off"):
+            self._ed.mouse = rest == "on"
+            self.say("the mouse works in the draft and its menus; hold Shift to select text as your terminal does. "
+                     "/mouse off gives it back" if rest == "on" else "the mouse is your terminal's again")
+        else:
+            self.say(f"the mouse is {'on' if self._ed.mouse else 'off'}: /mouse on, /mouse off")
 
     def on_ctrl_c(self, draft: str) -> str:
         armed = self.exit_armed_at is not None and time.monotonic() - self.exit_armed_at < EXIT_ARM_SECONDS
@@ -931,8 +1197,8 @@ class Repl:
             for text in key_help(self.editor()):
                 self.say(text)
         elif head == "/edit":
-            text = compose_in_editor(self.ctx.environ, rest, err=self.ctx.err)
-            if self._rl is not None:
+            text = self.compose(rest)
+            if self._drafts:
                 self._prefill = rest if text is None else text      # a failed editor loses no draft
             elif text is not None and text.strip():
                 self.submit(text)
@@ -943,6 +1209,8 @@ class Repl:
             self.say("the clipboard's image goes with your next message (to the vision model)")
         elif head == "/queue":
             self.queue_command(rest)
+        elif head == "/mouse":
+            self.mouse(rest)
         elif head == "/switch":
             self.switch(rest)
         elif head == "/preload":
@@ -1013,16 +1281,20 @@ class Repl:
             self.say(f"saved {path}")
 
     def copy_answer(self) -> None:
-        from . import term_info
         from .nerva import _answer_text
 
         text = _answer_text(self.last_answer).strip("\n")
         if not text:
             self.say("no answer to copy yet")
             return
+        self._to_clipboard(text)
+
+    def _to_clipboard(self, text: str) -> None:
+        from . import term_info
+
         sequence = term_info.osc52(text, self.ctx.environ)
         if sequence is None:
-            self.say("the last answer is too long to copy through the terminal")
+            self.say("that is too long to copy through the terminal")
             return
         with self._lock:
             try:
@@ -1080,8 +1352,6 @@ class Repl:
                  "to the vision model (not to an agent or this conversation)")
 
     def queue_command(self, rest: str) -> None:
-        from .nerva import _plain
-
         verb, _, words = rest.partition(" ")
         words = words.strip()
         if verb in ("send", "hold", "resume"):      # the hub's own list (H060)
@@ -1130,12 +1400,12 @@ class Repl:
             item = self.editing = waiting[at - 1]
         if new.strip():
             self.save_edit(new)
-        elif self._rl is not None:
+        elif self._drafts:
             self._prefill = item.message
             self.say(f"message {at} is in your draft: Enter saves it in its place, Ctrl+C leaves it as it was"
                      + ("; what is behind it waits" if at < len(waiting) else ""))
         else:
-            text = compose_in_editor(self.ctx.environ, item.message, err=self.ctx.err)
+            text = self.compose(item.message)
             if text is None:
                 self.leave_edit()
             else:
@@ -1159,6 +1429,9 @@ class Repl:
         from .nerva import CHAT_MAX_CHARS
 
         item = self.editing
+        if item is not None and text == item.message:
+            self.leave_edit()
+            return
         if item is None or not text.strip():
             self.leave_edit()
             if item is not None:
@@ -1166,7 +1439,7 @@ class Repl:
             return
         if len(text) > CHAT_MAX_CHARS:
             self.say(f"not saved: {len(text):,} characters, and one turn carries up to {CHAT_MAX_CHARS:,}")
-            if self._rl is not None:
+            if self._drafts:
                 self._prefill = text                   # still that message's edit
             else:
                 self.leave_edit()
@@ -1251,10 +1524,26 @@ class Repl:
         elif not here:
             self.say("nothing queued")
 
-    def switch(self, rest: str) -> None:
+    def _sessions(self) -> list[tuple[str, str]] | None:
+        """The hub's list of this person's sessions, as (id, title); None (said why) without one."""
         from .chat_prompts import card_safe
         from .client import HubError
 
+        try:
+            listing = self.ctx.client().get("/sessions")
+        except HubError as exc:
+            self.say(f"cannot list your sessions (HTTP {exc.status})")
+            return None
+        rows = [r for r in ((listing or {}).get("sessions") or []) if isinstance(r, dict)] \
+            if isinstance(listing, dict) else []
+        ids = []
+        for row in rows:
+            sid = row.get("resume_id") or row.get("session_id") or row.get("id")
+            if isinstance(sid, str) and _SESSION_ID.match(sid):
+                ids.append((sid, card_safe(row.get("title") or "")[:60]))
+        return ids
+
+    def switch(self, rest: str) -> None:
         if rest == "new":
             with self._lock:
                 self.clear_skills(quiet_if_empty=True, keep_waiting=self.gone)
@@ -1263,18 +1552,9 @@ class Repl:
             self.say("the next message starts in the hub's current conversation "
                      "(send /new to start a fresh one)")
             return
-        try:
-            listing = self.ctx.client().get("/sessions")
-        except HubError as exc:
-            self.say(f"cannot list your sessions (HTTP {exc.status})")
+        ids = self._sessions()
+        if ids is None:
             return
-        rows = [r for r in ((listing or {}).get("sessions") or []) if isinstance(r, dict)] \
-            if isinstance(listing, dict) else []
-        ids = []
-        for row in rows:
-            sid = row.get("resume_id") or row.get("session_id") or row.get("id")
-            if isinstance(sid, str) and _SESSION_ID.match(sid):
-                ids.append((sid, card_safe(row.get("title") or "")[:60]))
         if not rest:
             asked, picked = self.choose("Go on in", [(sid, title or "Untitled", sid, sid == self.session_id)
                                                      for sid, title in ids])
@@ -1478,6 +1758,26 @@ class Repl:
         if dropped:
             self.say(f"dropped {dropped} queued message(s) with preload skills")
 
+    def _local_models(self) -> list[tuple[str, str, bool]] | None:
+        """The hub's models it can switch to, as (id, provider, active); None (said why) without a list."""
+        from .chat_prompts import card_safe
+        from .client import HubError
+
+        try:
+            listing = self.ctx.client().get("/api/models/local")
+        except HubError as exc:
+            if exc.status in (401, 403):
+                self.say("only the owner picks the model (this terminal has no admin credential)")
+            else:
+                self.say(f"cannot list the models (HTTP {exc.status})")
+            return None
+        rows = [r for r in ((listing or {}).get("models") or []) if isinstance(r, dict)] \
+            if isinstance(listing, dict) else []
+        return [(card_safe(r.get("id"))[:120], card_safe(r.get("provider"))[:20], r.get("active") is True)
+                for r in rows
+                if isinstance(r.get("id"), str) and r.get("provider") in ("lm-studio", "ollama")
+                and r.get("available") is not False]
+
     def model(self, rest: str) -> None:
         from .chat_prompts import card_safe
         from .client import HubError
@@ -1490,20 +1790,9 @@ class Repl:
                     self._model_flag_ends()
                     self.submit(f"/model {picked}")      # the hub's own command, as if it were typed
                 return
-        try:
-            listing = client.get("/api/models/local")
-        except HubError as exc:
-            if exc.status in (401, 403):
-                self.say("only the owner picks the model (this terminal has no admin credential)")
-            else:
-                self.say(f"cannot list the models (HTTP {exc.status})")
+        pickable = self._local_models()
+        if pickable is None:
             return
-        rows = [r for r in ((listing or {}).get("models") or []) if isinstance(r, dict)] \
-            if isinstance(listing, dict) else []
-        pickable = [(card_safe(r.get("id"))[:120], card_safe(r.get("provider"))[:20], r.get("active") is True)
-                    for r in rows
-                    if isinstance(r.get("id"), str) and r.get("provider") in ("lm-studio", "ollama")
-                    and r.get("available") is not False]
         if not rest:
             if not pickable:
                 self.say("no local model the hub can switch to")
@@ -1630,6 +1919,8 @@ class Repl:
         if self.history_file is None:
             return
         append_history(self.history_file, text)
+        if self._ed is not None and not keep_out_of_history(text):
+            self._ed.note_sent(text)
         if self._rl is not None and not keep_out_of_history(text):
             with contextlib.suppress(Exception):
                 self._rl.add_history(text)
@@ -1678,14 +1969,16 @@ class Repl:
     def _work(self) -> None:
         while True:
             with self._wake:
-                while (not self.queue or self.queue_held or self.stop_unanswered
+                while (not self.queue or (self.queue_held and self.queue[0] is not self._one) or self.stop_unanswered
                        or self.queue[0] is self.editing) and not self.stopped:
                     self._wake.wait(0.5)
                 if self.stopped:
                     return
-                item = self.queue.popleft()
+                item, self._one = self.queue.popleft(), None
                 self.running = True
             try:
+                if self._ed is not None:
+                    self._ed.refresh()
                 self._note_open()
                 self.run_turn(item)
             except Exception as exc:  # noqa: BLE001 — a turn failing never ends the chat
@@ -1696,7 +1989,16 @@ class Repl:
                 with self._wake:
                     self.running, self._named = False, None
                     self._wake.notify_all()
+                if self._ed is not None:
+                    self._ed.refresh()
                 self._note_open()
+                self._forget_pictures(item)
+
+    def _forget_pictures(self, item: Outgoing) -> None:
+        for path in item.images:
+            if self._pictures is not None and Path(path).parent == self._pictures and item not in self.queue:
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
 
     def run_turn(self, item: Outgoing) -> None:
         import secrets
@@ -2174,7 +2476,7 @@ class Repl:
             self._worker = threading.Thread(target=self._work, name="nerva-chat-turns", daemon=True)
             self._worker.start()
             threading.Thread(target=self._poll_battery, name="nerva-chat-battery", daemon=True).start()
-            newline = "Alt+Enter newline" if self.editor() == "readline" else "\\ and Enter newline"
+            newline = "Alt+Enter newline" if self.editor() in ("own", "readline") else "\\ and Enter newline"
             self.say(f"Nerva chat. Enter sends · {newline} · Ctrl+C clears / stops / exits · "
                      "/keys for the rest")
             if self.skills:
@@ -2223,6 +2525,10 @@ class Repl:
                 self.open_file.close()
                 self.open_file = None
                 forget(self.told)              # one that was not named waits for the next start
+            if self._ed is not None:
+                self.talk.close()
+            if self._pictures is not None:
+                shutil.rmtree(self._pictures, ignore_errors=True)
             self.say_resume_hint()
             for step in undo:
                 step()
@@ -2289,6 +2595,8 @@ class Repl:
                         if self._leaving:
                             return
                         signal.pthread_kill(keyboard, signal.SIGURG)
+                    if self._ed is not None:
+                        self._ed.rest()
                     self._terminal_modes(self._modes_at_start)
                     self.say_resume_hint()
                     os._exit(128 + self._told_to_end)
@@ -2565,6 +2873,20 @@ def _getpass(ctx) -> Callable[[str], str]:
     import getpass
 
     return lambda prompt: getpass.getpass(prompt, stream=ctx.err)
+
+
+def load_terminal(ctx: Any) -> Any:
+    """The terminal for this client's own editor; None where it cannot draw or is not wanted."""
+    from agents.core.env_config import resolve_spellings
+
+    from .line_editor import open_terminal
+
+    if (resolve_spellings(ctx.environ, EDITOR_ENV)[0] or "").strip().lower() == "readline":
+        return None
+    from .nerva import _is_tty
+
+    out = ctx.err if _is_tty(ctx.err) else ctx.out     # the notes may be kept in a file
+    return open_terminal(ctx.inp, out, term=str(ctx.environ.get("TERM") or ""))
 
 
 def load_readline() -> Any:

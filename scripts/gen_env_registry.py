@@ -116,6 +116,7 @@ PURPOSES = {
                                "command is not run.",
     "CHANNEL_SEND_RATE": "Global outbound channel message cap per minute (0 or unset disables the cap).",
     "CHANNEL_SEND_RATES": "Per-channel outbound message rate map (for example telegram:20).",
+    "CHAT_EDITOR": "`readline`: run `nerva chat -i` on GNU readline, or on what the system has, and not on its own line editor.",
     "CHAT_HISTORY": "Keep what you type in `nerva chat` in a history file for the arrow keys (off keeps no file).",
     "COMFYUI_CHECKPOINT": "File name of the ComfyUI checkpoint (.safetensors) that draws images on this machine.",
     "COMFYUI_CHECKPOINTS": "Further ComfyUI checkpoints you may pick from, comma-separated.",

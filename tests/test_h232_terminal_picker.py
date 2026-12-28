@@ -1,7 +1,7 @@
 """H232: ``nerva chat -i`` chooses a conversation, a model and a skill from a list, with the keyboard.
 
-The whole of it runs once in a real terminal (a pseudo-terminal, a real ``Repl`` with readline, a
-stand-in hub); the list itself is driven with keys on every platform.
+The whole of it runs in a real terminal (a pseudo-terminal, a real ``Repl`` with its own line editor and
+with readline, a stand-in hub); the list itself is driven with keys on every platform.
 """
 
 from __future__ import annotations
@@ -165,24 +165,28 @@ _CHILD = textwrap.dedent("""
 
     ctx = Context(environ={{"XDG_CONFIG_HOME": {home!r}, "TERM": "xterm"}}, out=sys.stdout, err=sys.stdout, inp=sys.stdin,
                   client_factory=lambda env: Hub())
-    print("EXITED", R.Repl(ctx, history=False, readline_module=R.load_readline()).run(), flush=True)
+    editor = {{"readline_module": R.load_readline()}} if sys.argv[1] == "readline" else {{"terminal": R.load_terminal(ctx)}}
+    chat = R.Repl(ctx, history=False, **editor)
+    assert chat.editor() in (sys.argv[1], "libedit")
+    print("EXITED", chat.run(), flush=True)
 """)
 
 
 @pseudo_terminal_posix
-def test_a_conversation_a_model_and_a_skill_are_chosen_in_a_real_terminal(tmp_path):
+@pytest.mark.parametrize("editor", ["own", "readline"])
+def test_a_conversation_a_model_and_a_skill_are_chosen_in_a_real_terminal(tmp_path, editor):
     import pty
     import select
     import termios
 
-    if R.load_readline() is None:
+    if editor == "readline" and R.load_readline() is None:
         pytest.skip("readline is not available")
     script = tmp_path / "child.py"
     script.write_text(_CHILD.format(root=str(Path(__file__).resolve().parents[1]), home=str(tmp_path)), encoding="utf-8")
     env = {**os.environ, "JARVIS_HOME": str(tmp_path / "home"), "TERM": "xterm", "INPUTRC": "/dev/null"}
     pid, fd = pty.fork()
     if pid == 0:  # pragma: no cover — the child
-        os.execve(sys.executable, [sys.executable, str(script)], env)
+        os.execve(sys.executable, [sys.executable, str(script), editor], env)
     seen = ""
 
     def until(text, again=b""):
@@ -202,7 +206,6 @@ def test_a_conversation_a_model_and_a_skill_are_chosen_in_a_real_terminal(tmp_pa
 
     try:
         until("/keys for the rest")
-        before = termios.tcgetattr(fd)
         press(b"/switch\r", "1 of 2")
         assert not termios.tcgetattr(fd)[3] & termios.ECHO
         press(b"\x1b[B", "2 of 2")
@@ -220,8 +223,8 @@ def test_a_conversation_a_model_and_a_skill_are_chosen_in_a_real_terminal(tmp_pa
         press(b"/switch\r", "2 of 2")
         os.write(fd, b"\x03")                                    # leaves the list, not the chat
         press(b"and here\r", 'SENT bbb "and here"')
-        assert termios.tcgetattr(fd)[3] & termios.ISIG and before[3] & termios.ISIG
         until("EXITED 0", again=b"\x04")                         # one typed before the prompt is back is lost
+        assert termios.tcgetattr(fd)[3] & termios.ISIG
     finally:
         os.close(fd)
         with contextlib.suppress(ChildProcessError):
