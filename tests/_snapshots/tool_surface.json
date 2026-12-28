@@ -227,7 +227,7 @@
         "handler_ref": null,
         "limitations": ""
       },
-      "description": "Point at part of the owner's HUD. Pass target + caption for one tip, or title + steps (each a target + caption) for a short tour the owner pages through. Captions are one line.",
+      "description": "Point at part of the owner's HUD. Pass target + caption for one tip, or title + steps (each a target + caption) for a short tour the owner pages through. Captions are one line. It shows when the owner is not busy; if the owner turned tips off, the answer says so and nothing is shown.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -802,7 +802,7 @@
         "handler_ref": null,
         "limitations": ""
       },
-      "description": "Read one UTF-8 file inside the owner's file roots (bounded bytes); a .pdf or .docx is returned as its extracted text (raw=true for the bytes). offset starts the read at that byte; a read that stops early returns next_offset — pass it back as offset to page through a large file or a spilled tool result. Or read by lines: line_offset (1-based first line) and line_limit (default 500, at most 2000) return whole lines, and next_line_offset names the next page; a byte offset other than 0 and a line window cannot be combined. line_numbers=true prefixes each line with its number (cat -n style) — the mode for reading code — and max_line_chars (8..100000; default 2000 when numbered, no cap otherwise) cuts a longer line with a ' …[+N chars]' marker while it still counts as one line, so a minified line cannot fill a page by itself. PDF/DOCX extraction accepts at most 50 MB (50,000,000 bytes); raw=true pages bytes. A .docx is read in document order: tables as | rows, text boxes, headers/footers and notes included; its images, charts and objects (no OCR) and equations are reported beside the content. PDF page gaps without extracted text, pages of garbled text and pages holding images (no OCR is done) are reported separately from content; an unchanged document is parsed once and later pages come from cache. A .png/.jpg/.gif/.webp image (up to 3,750,000 bytes) is returned as the image itself; raw=true returns its bytes.",
+      "description": "Read one UTF-8 file inside the owner's file roots (bounded bytes), or the extracted text of a document: PDF, Word (.docx), Excel (.xlsx), PowerPoint (.pptx), OpenDocument (.odt, .ods), EPUB, RTF, Jupyter notebook (.ipynb) and text files. Other document types (.doc, .xls, .ppt, Apple, macros) and archives are refused by name; raw=true returns any file's bytes. offset starts the read at that byte; a read that stops early returns next_offset — pass it back as offset to page through a large file or a spilled tool result. Or read by lines: line_offset (1-based first line) and line_limit (default 500, at most 2000) return whole lines, and next_line_offset names the next page; a byte offset other than 0 and a line window cannot be combined. line_numbers=true prefixes each line with its number (cat -n style) — the mode for reading code — and max_line_chars (8..100000; default 2000 when numbered, no cap otherwise) cuts a longer line with a ' …[+N chars]' marker while it still counts as one line, so a minified line cannot fill a page by itself. pages='3-7' (or '3', '3-') reads only those pages of a PDF, slides, sheets, notebook cells or EPUB chapters; the result's pages says what its content covers. Documents may have at most 50 MB (50,000,000 bytes). Tables come as | rows; text boxes, headers, notes and comments of a .docx are included. What the text does not hold is reported beside it, and no OCR is done: coverage_warning (PDF pages without text or with garbled text, parts left out) and visual_content (pictures and charts; mostly_image_ranges are pages that are a picture with little text). Say so instead of concluding that a document is silent. A .png/.jpg/.gif/.webp image (up to 3,750,000 bytes) is returned as the image itself; raw=true returns its bytes.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -836,6 +836,10 @@
             "type": "integer",
             "minimum": 8,
             "maximum": 100000
+          },
+          "pages": {
+            "type": "string",
+            "maxLength": 17
           },
           "raw": {
             "type": "boolean"

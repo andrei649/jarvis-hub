@@ -885,6 +885,7 @@
   "POST /api/codeintel/lsp/stop",
   "POST /api/codeintel/lsp/trust",
   "POST /api/codeintel/reindex",
+  "POST /api/commands/complete",
   "POST /api/company/goals",
   "POST /api/company/runs/{run_id}/barrier/clear",
   "POST /api/company/runs/{run_id}/stop",

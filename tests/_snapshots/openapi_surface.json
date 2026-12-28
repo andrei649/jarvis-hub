@@ -882,6 +882,7 @@
   "POST /api/codeintel/lsp/stop": "lsp_stop_api_codeintel_lsp_stop_post",
   "POST /api/codeintel/lsp/trust": "lsp_trust_api_codeintel_lsp_trust_post",
   "POST /api/codeintel/reindex": "codeintel_reindex_api_codeintel_reindex_post",
+  "POST /api/commands/complete": "command_completions_api_commands_complete_post",
   "POST /api/company/goals": "company_goal_propose_api_company_goals_post",
   "POST /api/company/runs/{run_id}/barrier/clear": "company_run_barrier_clear_api_company_runs__run_id__barrier_clear_post",
   "POST /api/company/runs/{run_id}/stop": "company_run_stop_api_company_runs__run_id__stop_post",

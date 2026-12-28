@@ -1418,5 +1418,6 @@
   "POST /api/plugins/extension-sources/{name}/refresh": "admin",
   "POST /api/room-peers/links/{link_id}/messages": "admin",
   "PUT /api/environments/chosen": "admin",
-  "PUT /api/environments/targets/{name}": "admin"
+  "PUT /api/environments/targets/{name}": "admin",
+  "POST /api/commands/complete": "user"
 }
