@@ -242,7 +242,7 @@ class Chat:
             self.modes = termios.tcgetattr(self.terminal._master)
             self.send("")
         self.shows("Nerva chat. Enter sends")
-        self.shows("nerva> ")                         # before that, the terminal itself echoes what is typed
+        self.shows("nerva>")    # before that, the terminal itself echoes; a console draws no blank at the end
         return self
 
     def __exit__(self, *_):

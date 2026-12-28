@@ -82,7 +82,9 @@ class Terminal:
                 if key is PAUSE:
                     if timeout is None:
                         continue
-                    time.sleep(timeout)
+                    # Longer than asked: on Windows the editor's clock moves in 16 ms steps, and a
+                    # pause that is a little short would hand it the next key as part of what waits.
+                    time.sleep(timeout + 0.05)
                     return None
                 if callable(key):
                     key()
