@@ -656,6 +656,8 @@ MACHINE_FACING: dict[str, str] = {
     # on the box (python -m agents.core.openai_api keys issue). POST /v1/chat/completions is not
     # listed only because a client file already spells that path for an outbound provider.
     "/v1/models": "OpenAI-compatible API: model list for external chat apps (bearer API key)",
+    "/v1/nous/chat/completions": "H041: replies from the owner's Nous Portal model, for programs on this computer "
+                                 "(owner API key)",
     "/v1/nous/models": "H041: the model of the owner's Nous Portal account, for his own programs (bearer API key)",
     "/v1/responses": "OpenAI-compatible API: Responses calls from external chat apps (bearer API key)",
     "/v1/responses/{response_id}": "OpenAI-compatible API: stored-response read/delete by the key that made it",
@@ -1011,7 +1013,17 @@ def test_provider_packages_routes_have_a_live_admin_surface():
 # the URL literally and the entry must be deleted, exactly like the punch list. These are
 # NOT unfinished work: putting them on the punch list would record a false statement and
 # send a future reader to build controls that already exist.
+_THEMES = "/api/preferences/appearance/themes"
+THEME_HTTP_CONSUMERS: dict[str, tuple[str, str]] = {
+    **{f"{_THEMES}/{action}": ("frontend/src/panels/theme-install.tsx", f"`${{THEMES}}/{action}`")
+       for action in ("fetch", "file", "search")},
+    f"{_THEMES}/use": ("frontend/src/appearance.ts", "`${THEMES_ENDPOINT}/use`"),
+}
+
+
 COMPUTED_URL_CALLERS: dict[str, str] = {
+    # The theme installer composes `${THEMES}/search|fetch|file`, and the appearance store `.../use`.
+    **{path: client for path, (client, _built) in THEME_HTTP_CONSUMERS.items()},
     **dict.fromkeys((
         "/api/workspace/workshop-publications/{publication_id}/activate",
         "/api/workspace/workshop-publications/{publication_id}/recipients/{recipient_id}/revoke",
@@ -1270,6 +1282,11 @@ def test_computed_url_callers_stay_real():
                     or "action: 'start' | 'stop'" not in source
                     or _has_caller(path, blob)):
                 problems.append(f"{path}: Hermes panel no longer builds and uses this control URL")
+            continue
+        elif path in THEME_HTTP_CONSUMERS:
+            if (f"'{_THEMES}';" not in source or THEME_HTTP_CONSUMERS[path][1] not in source
+                    or _has_caller(path, blob)):
+                problems.append(f"{path}: {client} no longer builds and uses this theme URL")
             continue
         elif stem not in source:
             problems.append(f"{path}: {client} never mentions {stem}")
