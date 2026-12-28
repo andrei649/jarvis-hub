@@ -1046,6 +1046,10 @@ async def lifespan(application: FastAPI):
             await asyncio.to_thread(orch.processes.recover)
         except Exception:  # what an earlier hub left must not keep this one from starting
             logger.exception("Background programs of an earlier hub could not be settled")
+        try:
+            await orch.processes.resume()     # H588: those on other machines went on without the hub
+        except Exception:
+            logger.exception("Background programs on other machines could not be followed again")
     # Nerva Workspace: say now, not at the first sign-in, when this hub's audit key is not
     # the trail's (it then refuses every write with 503; reads the database read-only).
     from agents.core.workspace import audit as workspace_audit

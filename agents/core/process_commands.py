@@ -29,7 +29,8 @@ def brief(record: Mapping) -> dict[str, Any]:
     from .security.store_scrub import scrub_stored_text
 
     return {**{key: record[key] for key in ("id", "status", "why", "said", "agent", "task_id", "target", "cwd", "pid", "exit_code",
-                                            "started_at", "ends_at", "ended_at", "minutes", "ready_port", "ready_path", "ready_at")},
+                                            "started_at", "ends_at", "ended_at", "minutes", "ready_port", "ready_path", "ready_at", "output_mb", "elsewhere",
+                                            "unreachable", "left")},
             "command": scrub_stored_text(record["command"])}
 
 
@@ -42,9 +43,12 @@ async def start_again(orch: Any, record: Mapping) -> dict[str, Any]:
         raise ProcessRefused("terminal_unavailable", "The terminal is not available on this hub.")
     if record["status"] == RUNNING:
         record = await orch.processes.stop(record["id"], by="owner")
+        if record["status"] == RUNNING:           # H588: two of them would run once the machine is back
+            raise ProcessRefused("process_unreachable", f"It cannot be started again before it ended. {record['said']}")
     args = {"target": record["target"], "command": record["command"], "cwd": record["cwd"],
             "background_minutes": record["minutes"],
-            **({"ready_port": record["ready_port"], "ready_path": record["ready_path"]} if record["ready_port"] else {})}
+            **({"ready_port": record["ready_port"], "ready_path": record["ready_path"]} if record["ready_port"] else {}),
+            **({"background_output_mb": record["output_mb"]} if record["output_mb"] else {})}
     with owners_own_request():
         answer = await server.handle({"tool": "terminal_run", "args": args}, actor=record["agent"] or "jarvis")
     answer = answer if isinstance(answer, dict) else {}
@@ -99,7 +103,8 @@ def register_process_tool(server: Any, *, processes: Callable[[], Processes | No
         TOOL_NAME, _handle, gated=False,
         description=("Look after a program that terminal_run left running in the background (background_minutes): list them, "
                      "read what one printed, wait until it ends or answers on its port, or stop it with all it started. "
-                     "Read with after=next from the last answer to get only what is new. "
+                     "Read with after=next from the last answer to get only what is new. One on an SSH target goes on while "
+                     "this hub is off or its machine does not answer; unreachable says so, and then nothing is known of it. "
                      "To start one again, ask terminal_run for the same command."),
         input_schema={
             "type": "object",
@@ -184,8 +189,8 @@ def note_server(orch: Any, record: Mapping) -> None:
 def note_check(orch: Any, record: Mapping) -> None:
     """A check that ran in the background ended: evidence like one that ran in the turn. One that was
     ended from outside proves nothing, and that is recorded too; a time limit is a failure of the check."""
-    if record["ready_port"] or not record["cwd"]:
-        return
+    if record["ready_port"] or not record["cwd"] or record["elsewhere"]:
+        return                                          # another machine's folder is no project of this one
 
     async def note() -> None:
         from .security.log_redaction import SecretRedactionFilter

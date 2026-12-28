@@ -316,8 +316,15 @@ def _review_tool_args(preview: dict, payload: dict) -> None:
         goes_on = ""
         if type(minutes) is int:             # H302
             fields["background_minutes"] = minutes
+            from agents.core.environments.target_config import on_this_computer
+
+            most = args.get("background_output_mb")
+            if type(most) is int:            # H588
+                fields["background_output_mb"] = most
             goes_on = (f"It keeps running in the background for up to {minutes} minutes"
-                       + (f", and the hub waits for port {port} to answer" if type(port) is int else "") + ".")
+                       + ("" if on_this_computer(args.get("target")) else " on that machine, also while this hub is off or not connected")
+                       + (f", and the hub waits for port {port} to answer" if type(port) is int else "")
+                       + (f". It is ended once it printed more than {most} MB" if type(most) is int else "") + ".")
         preview["summary"] = " ".join(filter(None, (
             goes_on, CARD if own is not None else "", risk.get("summary"), "Review the command and destination. Changes may be permanent.")))
     else:

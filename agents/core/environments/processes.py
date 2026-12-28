@@ -1,6 +1,7 @@
-"""processes.py: programs that keep running after the command that started them (H302, H464, H023).
+"""processes.py: programs that keep running after the command that started them (H302, H464, H023, H588).
 
-``terminal_run`` with ``background_minutes`` starts one on this computer. The start crosses the rail
+``terminal_run`` with ``background_minutes`` starts one on this computer, or on a declared SSH machine
+(``remote_jobs.py`` says what is different there: it goes on without the hub). The start crosses the rail
 every command crosses: the hardline floor, the target's policy, a card a person accepts, the contract
 and the kernel. A standing rule, a reviewing model or a grant never covers it, so each start is asked
 for. What is here begins once the program runs:
@@ -38,6 +39,7 @@ from typing import Any
 from agents.core.persistence.shared_file import one_writer
 from agents.core.security.store_seal import SealedConnection
 
+from . import remote_jobs
 from .target_limits import LOOK_SECONDS
 
 logger = logging.getLogger("jarvis.processes")
@@ -72,14 +74,22 @@ WHY = {
     "processes_limit": "it had more processes than its target allows",
     "storage_limit": "it wrote more to the disk than its target allows",
     "limit_unwatched": "what it used could not be measured any more",
+    "output_limit": "it printed more than its request allows",
 }
 _ID = re.compile(r"proc_[0-9a-f]{4,12}")
 _READY_PATH = re.compile(r"/[!-~]{0,200}")
 _COLUMNS = ("id", "task_id", "agent", "origin", "target", "command", "cwd", "minutes", "ready_port", "ready_path", "pid",
             "start", "ns", "boot", "started_at", "ends_at", "status", "why", "exit_code", "ended_at", "ready_at",
-            "dropped", "told", "project", "mark")
+            "dropped", "told", "project", "mark", "output_mb", "remote")
 #: Why a program is ``lost`` whose session went on without it, and what is said of that.
 REST_ENDED, REST_LEFT = "hub_lost_rest_ended", "hub_lost_rest_left"
+#: Why a program elsewhere is ``lost`` (H588).
+ELSEWHERE_LOST = {
+    "never_began": "It did not begin: the connection to {target} was lost while it was being started.",
+    "watch_gone": "It is gone from {target}, and how it ended is not known. {target} was started again, or something there "
+                  "ended what watched over it.",
+    "not_heard": "Its time limit is over and {target} has not answered for a day, so how it ended is not known.",
+}
 #: This computer under its two names: some servers listen on the second one only.
 LOOPBACK = ("127.0.0.1", "::1")
 
@@ -268,6 +278,7 @@ class _Live:
         self.task: asyncio.Task | None = None
         self.listeners: list[Callable[[dict], Any]] = []
         self.watch: Any = None                      # what holds it to the limits of its target (H280)
+        self.most: int | None = None                # bytes it may print
 
 
 class Processes:
@@ -285,7 +296,7 @@ class Processes:
         self.folder = Path(folder)
         self._estop, self._clock = estop, clock
         self._identity, self._probe = identity or default_proc_identity, probe or default_pid_probe
-        self._live: dict[str, _Live] = {}
+        self._live: dict[str, _Live | remote_jobs.Away] = {}
         self._ports: dict[str, int] = {}            # the port each of them was started for, from before it listens
         #: Held from the look for a start that waits until a new one is asked for.
         self.asking = asyncio.Lock()
@@ -313,7 +324,8 @@ class Processes:
             conn.execute(f"CREATE TABLE IF NOT EXISTS processes ({_COLUMNS[0]} TEXT PRIMARY KEY, {', '.join(_COLUMNS[1:])})")
             conn.execute("CREATE TABLE IF NOT EXISTS asked (task_id INTEGER PRIMARY KEY, origin TEXT, at REAL, project TEXT)")
             # written before a program knew its project, or had a mark
-            for table, column in (("processes", "project"), ("asked", "project"), ("processes", "mark")):
+            for table, column in (("processes", "project"), ("asked", "project"), ("processes", "mark"),
+                                  ("processes", "output_mb"), ("processes", "remote")):
                 with one_writer(conn):
                     if column not in {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}:
                         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT")
@@ -378,8 +390,11 @@ class Processes:
         return self.view(rows[0]) if rows else None
 
     def untold(self, since: float) -> list[dict]:
-        """Those that ended after *since* and whose chat has not heard of it."""
-        return [self.view(row) for row in self._rows("status!='running' AND told=0 AND origin!='' AND ended_at>=?", (since,))]
+        """Those that ended after *since* and whose chat has not heard of it. One on another machine may have ended
+        long before the hub learned of it, and then that is what counts."""
+        return [self.view(row) for row in self._rows(
+            "status!='running' AND told=0 AND origin!='' AND MAX(ended_at, COALESCE(json_extract(NULLIF(remote,''),'$.heard'),0))>=?",
+            (since,))]
 
     def told(self, ident: str) -> bool:
         """Mark it told; whether it was not before. Two hubs or two sweeps cannot both tell it."""
@@ -387,7 +402,13 @@ class Processes:
             return conn.execute("UPDATE processes SET told=1 WHERE id=? AND told=0", (ident,)).rowcount == 1
 
     def view(self, row: Mapping) -> dict:
-        shown = {key: row[key] for key in _COLUMNS if key not in ("start", "ns", "boot", "told", "dropped", "origin", "mark")}
+        shown = {key: row[key] for key in _COLUMNS if key not in ("start", "ns", "boot", "told", "dropped", "origin", "mark", "remote")}
+        away = json.loads(row["remote"]) if row["remote"] else None
+        shown["elsewhere"] = away is not None
+        # A machine that does not answer: since when, why, and whether the program is to end once it does.
+        shown["unreachable"] = ({"since": away["since"], "code": away["code"], "why": away["problem"], "stopping": WHY.get(away["asked"], "")}
+                                if away and away["since"] is not None and row["status"] == RUNNING else None)
+        shown["left"] = away["left"] if away else 0
         shown["project"] = shown["project"] or ""
         shown["origin"] = json.loads(row["origin"]) if row["origin"] else None
         shown["said"] = said(shown, self._clock())
@@ -402,7 +423,8 @@ class Processes:
 
     def holds(self, pid: object) -> bool:
         """Whether *pid* is a program of this hub that still runs."""
-        return any(live.proc.pid == pid and live.proc.returncode is None for live in tuple(self._live.values()))
+        return any(live.proc is not None and live.proc.pid == pid and live.proc.returncode is None
+                   for live in tuple(self._live.values()))
 
     # ── one starts ───────────────────────────────────────────────────────
 
@@ -419,7 +441,7 @@ class Processes:
     async def adopt(self, proc: Any, *, command: str, cwd: str, target: str, minutes: int, task_id: int | None = None,
                     agent: str = "", ready_port: int | None = None, ready_path: str | None = None,
                     network: Any = None, mark: str = "", sink: Callable[[str, bytes], None] | None = None,
-                    watch: Any = None) -> dict:
+                    watch: Any = None, output_mb: int | None = None) -> dict:
         """Keep *proc*, just started in a session of its own with one pipe for all its output and *mark* as
         its :data:`MARK`. *sink* hears its output as it comes (:attr:`_Log.sink`). *watch* holds it to the limits
         of its target (:class:`.target_limits.Watch`).
@@ -432,23 +454,13 @@ class Processes:
             await _end_group(proc, 0)
             raise
         identity = self._identity(proc.pid) or {}
-        row = {"id": ident, "task_id": task_id, "agent": agent, "origin": "",
-               "target": target, "command": command, "cwd": cwd, "minutes": minutes, "ready_port": ready_port,
-               "ready_path": ready_path or "/", "pid": proc.pid, "start": identity.get("start") or "", "ns": identity.get("ns") or "",
-               "boot": identity.get("boot") or "", "started_at": now, "ends_at": now + minutes * 60, "status": RUNNING,
-               "why": "", "exit_code": None, "ended_at": None, "ready_at": None, "dropped": 0, "told": 0,
-               "project": "", "mark": mark}
-
-        def record() -> None:
-            row["origin"], row["project"] = self._asked(task_id)      # what `asked_in` kept
-            with contextlib.closing(self._connect()) as conn:
-                conn.execute(f"INSERT INTO processes ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",  # nosec B608 - our own names
-                             tuple(row.values()))
-
+        row = self._new(ident, now, task_id=task_id, agent=agent, target=target, command=command, cwd=cwd, minutes=minutes,
+                        ready_port=ready_port, ready_path=ready_path or "/", pid=proc.pid, start=identity.get("start") or "",
+                        ns=identity.get("ns") or "", boot=identity.get("boot") or "", mark=mark, output_mb=output_mb)
         if ready_port is not None:
             self._ports[ident] = ready_port         # nothing was awaited since `room` looked
         try:
-            await asyncio.to_thread(record)
+            await asyncio.to_thread(self._record, row)
         except BaseException as exc:
             self._ports.pop(ident, None)
             await _end_group(proc, 0)
@@ -457,11 +469,96 @@ class Processes:
             logger.warning("a background program could not be recorded and was ended", exc_info=True)
             raise ProcessRefused("process_not_recorded", "The hub could not record the program, so it ended it.") from exc
         live = self._live[ident] = _Live(ident, proc, _Log(self.folder, ident), network)
-        live.log.sink, live.watch = sink, watch
+        live.log.sink, live.watch, live.most = sink, watch, output_mb and output_mb * remote_jobs.MB
         live.task = asyncio.create_task(self._follow(live, dict(row)), name=f"background program {ident}")
         shown = self.view(row)
         self._tell(self.on_start, shown)
         return shown
+
+    @staticmethod
+    def _new(ident: str, now: float, *, minutes: int, **more: Any) -> dict[str, Any]:
+        return {**dict.fromkeys(_COLUMNS), "id": ident, "origin": "", "project": "", "minutes": minutes, "started_at": now,
+                "ends_at": now + minutes * 60, "status": RUNNING, "why": "", "dropped": 0, "told": 0, **more}
+
+    def _record(self, row: dict[str, Any]) -> None:
+        row["origin"], row["project"] = self._asked(row["task_id"])      # what `asked_in` kept
+        with contextlib.closing(self._connect()) as conn:
+            conn.execute(f"INSERT INTO processes ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",  # nosec B608 - our own names
+                         tuple(row.values()))
+
+    # ── one starts on another machine (H588) ─────────────────────────────
+
+    async def start_elsewhere(self, transport: Any, argv: list[str], folder: str, *, command: str, target: str, minutes: int,
+                              task_id: int | None = None, agent: str = "", output_mb: int | None = None) -> dict:
+        """Start *argv* on the machine *target* by the *transport* that crossed the gates, and follow it from here.
+        It is recorded first, so one whose answer is lost is looked for and never started twice."""
+        self.room()
+        ident, now, name = f"proc_{secrets.token_hex(4)}", self._clock(), secrets.token_hex(16)
+        state = remote_jobs.new_state(transport.host_for(target), output_mb)
+        job = remote_jobs.Job(name, target, state["host"])
+        row = self._new(ident, now, task_id=task_id, agent=agent, target=target, command=command, cwd=folder, minutes=minutes,
+                        ready_path="/", mark=name, output_mb=output_mb or remote_jobs.OUTPUT_MB, remote=json.dumps(state))
+        live = self._live[ident] = remote_jobs.Away(ident, job, _Log(self.folder, ident), state)    # its place is taken now
+        try:
+            await asyncio.to_thread(self._record, row)
+        except BaseException as exc:
+            if not isinstance(exc, Exception):        # whoever asked is gone; the name is taken, so it cannot begin later
+                live.asked = "run"
+                self._follow_elsewhere(live, row)
+                raise
+            self._live.pop(ident, None)
+            logger.warning("a background program could not be recorded and was not started", exc_info=True)
+            raise ProcessRefused("process_not_recorded", "The hub could not record the program, so it did not start it.") from exc
+        try:
+            state["began"] = await job.start(transport, argv, folder, seconds=minutes * 60, most=state["most"])
+        except (remote_jobs.StartRefused, remote_jobs.Unreachable) as refused:
+            self._live.pop(ident, None)
+            await asyncio.to_thread(self._forget, ident)
+            said = str(refused) if isinstance(refused, remote_jobs.StartRefused) else f"{target}: {refused.said}. Nothing ran."
+            raise ProcessRefused(refused.reason, said) from refused
+        except BaseException:                          # whoever asked is gone; it may have begun
+            live.asked = "run"
+            self._follow_elsewhere(live, row)
+            raise
+        self._follow_elsewhere(live, row)
+        shown = self.view({**row, "remote": json.dumps(state)})
+        self._tell(self.on_start, shown)
+        if not state["began"]:
+            shown["said"] = (f"The connection to {target} was lost while the program was being started. The hub looks there until it "
+                             "knows whether it began, and does not start it a second time.")
+        return {**shown, "began": state["began"]}
+
+    def _forget(self, ident: str) -> None:
+        with contextlib.closing(self._connect()) as conn:
+            conn.execute("DELETE FROM processes WHERE id=?", (ident,))
+
+    def _follow_elsewhere(self, live: remote_jobs.Away, row: dict[str, Any]) -> None:
+        live.task = asyncio.create_task(remote_jobs.follow(self, live, dict(row)), name=f"background program {live.id}")
+
+    async def resume(self) -> int:
+        """Follow again what an earlier hub started on other machines; how many. Their output goes on where it stopped."""
+        rows = [row for row in await asyncio.to_thread(self._rows, "status='running' AND remote!=''") if row["id"] not in self._live]
+        for row in rows:
+            state = json.loads(row["remote"])
+            log = _Log(self.folder, row["id"], row["dropped"] or 0)
+            await asyncio.to_thread(remote_jobs.keep_from, log, state)
+            live = self._live[row["id"]] = remote_jobs.Away(
+                row["id"], remote_jobs.Job(row["mark"], row["target"], state["host"]), log, state)
+            self._follow_elsewhere(live, row)
+        return len(rows)
+
+    def _settle_away(self, live: remote_jobs.Away, row: dict, status: str, why: str, code: int | None, ended_at: float) -> None:
+        """Record how a program on another machine ended. Its listeners are told in the hub's loop, by its task."""
+        live.log.write(b"", last=True)
+        live.state["heard"] = self._clock()
+        row.update(status=status, why=why, exit_code=code, ended_at=ended_at, remote=json.dumps(live.state))
+        self._set(live.id, **{key: row[key] for key in ("status", "why", "exit_code", "ended_at", "remote")}, dropped=live.log.dropped)
+        self._prune()
+
+    def _over_elsewhere(self, live: remote_jobs.Away, row: dict) -> None:
+        self._live.pop(live.id, None)
+        live.ended.set()
+        self._tell([*live.listeners, *self.on_end], self.view(row))
 
     def when_ended(self, ident: str, listener: Callable[[dict], Any]) -> None:
         """Call *listener* with the record once this program ended; now, when it has."""
@@ -482,7 +579,12 @@ class Processes:
     # ── while it runs ────────────────────────────────────────────────────
 
     async def _pump(self, live: _Live) -> None:
+        printed = 0
         while chunk := await live.proc.stdout.read(65_536):
+            printed += len(chunk)
+            if live.most is not None and printed > live.most and not live.asked:
+                live.asked = "output_limit"
+                live.wake.set()
             if await asyncio.to_thread(live.log.write, chunk):
                 await asyncio.to_thread(self._set, live.id, dropped=live.log.dropped)
 
@@ -570,13 +672,28 @@ class Processes:
 
     async def read(self, ident: object, after: int | None = None, limit: int = READ_BYTES) -> dict:
         record = await asyncio.to_thread(self.get, ident)
+        if isinstance(live := self._live.get(record["id"]), remote_jobs.Away):
+            await self._look_now(live, 3.0)
+            record = await asyncio.to_thread(self.get, record["id"])
         return {**record, "output": await asyncio.to_thread(self.log(record).read, after, max(1, min(limit, READ_BYTES)))}
+
+    @staticmethod
+    async def _look_now(live: remote_jobs.Away, seconds: float) -> None:
+        """Have the machine asked now, and wait for its answer at most *seconds*."""
+        looked = live.looked
+        live.come_near(15)
+        waits = [asyncio.create_task(event.wait()) for event in (looked, live.ended)]
+        await asyncio.wait(waits, timeout=seconds, return_when=asyncio.FIRST_COMPLETED)
+        for wait in waits:
+            wait.cancel()
 
     async def wait(self, ident: object, seconds: float) -> dict:
         """The record once it ended, answered on its port for the first time, or after *seconds*."""
         record = await asyncio.to_thread(self.get, ident)
         until = time.monotonic() + max(0.0, min(float(seconds), WAIT_SECONDS))
         live = self._live.get(record["id"])
+        if isinstance(live, remote_jobs.Away):
+            live.come_near(float(seconds))
         while live is not None and time.monotonic() < until:
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout(min(0.5, max(0.01, until - time.monotonic()))):
@@ -587,19 +704,28 @@ class Processes:
         return await asyncio.to_thread(self.get, record["id"])
 
     async def stop(self, ident: object, *, by: str = "owner") -> dict:
-        """End it and all it started. One that ended already is answered as it is."""
+        """End it and all it started. One that ended already is answered as it is, and so is one on a machine that
+        does not answer: it is asked to end as soon as the machine does."""
         record = await asyncio.to_thread(self.get, ident)
         live = self._live.get(record["id"])
         if live is not None:
             live.asked = live.asked or by
             live.wake.set()
             with contextlib.suppress(TimeoutError):
-                async with asyncio.timeout(GRACE_SECONDS + 15):
+                async with asyncio.timeout(GRACE_SECONDS + (15 if live.proc is not None else 25)):
                     await live.ended.wait()
         return await asyncio.to_thread(self.get, record["id"])
 
     async def shutdown(self, grace: float = 1.5) -> int:
-        """End all of them with the hub; how many ran. *grace* fits what a closing hub has for one step."""
+        """End all of them with the hub; how many ran. *grace* fits what a closing hub has for one step. Those on
+        other machines go on, and the next start of the hub follows them again."""
+        away = [live for live in self._live.values() if live.proc is None]
+        for live in away:
+            self._live.pop(live.id, None)
+            if live.task is not None:
+                live.task.cancel()
+        if away:
+            await asyncio.wait({live.task for live in away if live.task is not None}, timeout=grace)
         lives = tuple(self._live.values())
         for live in lives:
             live.asked, live.grace = live.asked or "hub_stop", grace
@@ -618,7 +744,7 @@ class Processes:
 
         if (self.folder.parent / docker_session.FOLDER).is_dir():
             docker_session.of(self).recover()
-        left = self._rows("status='running' AND started_at<?", (self._born,))
+        left = self._rows("status='running' AND started_at<? AND COALESCE(remote,'')=''", (self._born,))
         for row in left:
             # Its pid with the same start time is that program; another program may have the number now.
             found = self._probe({"target": row["pid"], **{key: row[key] for key in ("start", "ns", "boot")}})
@@ -707,23 +833,31 @@ def said(record: Mapping, now: float) -> str:
     """How it is with one program, in a sentence without its command."""
     from agents.core import owner_clock
 
-    status = record["status"]
+    status, where = record["status"], f" on {record['target']}" if record.get("elsewhere") else ""
+    if status == RUNNING and (away := record.get("unreachable")):
+        ask = (f"It is ended as soon as {record['target']} answers ({away['stopping']})." if away["stopping"] else
+               "The hub goes on asking.")
+        return (f"Not known since {owner_clock.shown(away['since'])}: {away['why']}. If it still runs{where}, it ends there at "
+                f"{owner_clock.shown(record['ends_at'])} at the latest. {ask}")
     if status == RUNNING:
         port = record["ready_port"]
         ready = "" if not port else (f", answers on port {port}" if record["ready_at"] else f", does not answer on port {port} yet")
-        return f"Running for {_span(max(0, now - record['started_at']))}{ready}; ends at {owner_clock.shown(record['ends_at'])} at the latest."
+        return f"Running{where} for {_span(max(0, now - record['started_at']))}{ready}; ends at {owner_clock.shown(record['ends_at'])} at the latest."
     lasted = f" after {_span(max(0, (record['ended_at'] or now) - record['started_at']))}"
+    more = "" if not record.get("left") else f" {record['left']} of its processes could not be ended and still run{where}."
+    if status == LOST and record["why"] in ELSEWHERE_LOST:
+        return ELSEWHERE_LOST[record["why"]].format(target=record["target"]) + more
     if status == LOST:
         rest = {REST_ENDED: " What it had started still ran and was ended when the hub came back.",
                 REST_LEFT: f" Programs in its session {record['pid']} still run. The hub cannot tell whether it started them, "
                            "so it left them alone."}
         return "It ended while the hub was not running, so its exit code is not known." + rest.get(record["why"], "")
     if status == STOPPED:
-        return f"Ended{lasted}: {WHY.get(record['why'], record['why'])}."
+        return f"Ended{lasted}: {WHY.get(record['why'], record['why'])}.{more}"
     code = record["exit_code"]
     if isinstance(code, int) and code < 0:
         return f"Ended{lasted} by signal {-code}."
-    return f"Ended{lasted} with exit code {code}." if code is not None else f"Ended{lasted}."
+    return (f"Ended{lasted} with exit code {code}." if code is not None else f"Ended{lasted}.") + more
 
 
 __all__ = ["EXITED", "LOST", "MAX_MINUTES", "MAX_RUNNING", "READ_BYTES", "RUNNING", "STOPPED", "WAIT_SECONDS", "ProcessRefused",

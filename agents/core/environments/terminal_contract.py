@@ -1740,13 +1740,15 @@ def _valid_timeout(view: Mapping[str, Any]) -> bool:
 
 
 def _valid_background(view: Mapping[str, Any]) -> bool:
-    """H302: a program that keeps running is of this computer, and has a limit too."""
+    """H302, H588: a program that keeps running is of this computer or of a declared machine, and has limits too."""
     if "background_minutes" not in view:
-        return True
+        return "background_output_mb" not in view
     from .processes import MAX_MINUTES
+    from .remote_jobs import MAX_OUTPUT_MB
 
-    minutes = view["background_minutes"]
-    return type(minutes) is int and 1 <= minutes <= MAX_MINUTES and view.get("backend") == "local"
+    minutes, output = view["background_minutes"], view.get("background_output_mb", 1)
+    return (type(minutes) is int and 1 <= minutes <= MAX_MINUTES and type(output) is int and 1 <= output <= MAX_OUTPUT_MB
+            and view.get("backend") in ("local", "ssh"))
 
 
 def _valid_limits(view: Mapping[str, Any]) -> bool:
@@ -1839,6 +1841,7 @@ def terminal_exec_payload(
     approved_task_id: int | None,
     max_timeout: int = MAX_TIMEOUT_S,
     background_minutes: int | None = None,
+    background_output_mb: int | None = None,
     limits: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the canonical ``terminal.exec`` view the contract and kernel see."""
@@ -1855,6 +1858,7 @@ def terminal_exec_payload(
         "max_timeout": max_timeout,
         "approved_task_id": approved_task_id,
         **({} if background_minutes is None else {"background_minutes": background_minutes}),
+        **({} if background_output_mb is None else {"background_output_mb": background_output_mb}),
         **({"limits": dict(limits)} if limits else {}),
     }
 

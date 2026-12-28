@@ -567,7 +567,7 @@ without a recorded price is counted after the turn, not before it.
   when the clock changes, see
   [Choose a time when clocks change](automations-operations.md#choose-a-time-when-clocks-change).
 - **Programs that take long:** an approved command can keep running in the background while you go on (a
-  build, a server). `/processes` or **Background programs** reads and stops them, and `/verify start`
+  build, a server), also on a machine you reach over SSH, where it goes on when Nerva is off. `/processes` or **Background programs** reads and stops them, and `/verify start`
   starts a project's own server; see
   [/processes](SESSION_COMMANDS.md#processes--programs-that-run-in-the-background-h302).
 - **Voice** (optional): push-to-talk dictation + spoken replies. Ask for a voice note or a sound file and it stands in

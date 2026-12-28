@@ -32,6 +32,7 @@ from .autonomy.queue import LEARNING_PROPOSAL_KINDS
 from .autonomy.worker import is_night_window, night_tier_cap
 from .environments import terminal_sessions
 from .environments.processes import MAX_MINUTES
+from .environments.remote_jobs import MAX_OUTPUT_MB, OUTPUT_MB
 from .orchestrator_bindings import bind_external_orchestrator_attribute
 from .system_profiles import active_posture
 from .workflows.pending_queue import WorkflowPendingQueue
@@ -1556,7 +1557,7 @@ class AutonomyCoordinator:
                         command=args["command"], approved_task_id=approved_task_id,
                         cwd=args.get("cwd"), timeout=args.get("timeout"),
                         background_minutes=args.get("background_minutes"), ready_port=args.get("ready_port"),
-                        ready_path=args.get("ready_path"),
+                        ready_path=args.get("ready_path"), background_output_mb=args.get("background_output_mb"),
                     )
                 if child_tree is not None and "exit_code" in result:
                     result = {**result, "branch": child_tree["branch"], "confined": child_terminal.RAN}
@@ -1681,8 +1682,10 @@ class AutonomyCoordinator:
                 from .environments.local_transport import default_roots
                 from .verify.project import app_root
 
-                self._orch.processes.asked_in(task_id, conversation_origin(),
-                                              app_root(args["command"], args.get("cwd") or default_roots()[0]))
+                # H588: a folder of another machine is no project of this one.
+                here = getattr(self._target_registry().snapshot(args.get("target")), "backend", "") == "local"
+                self._orch.processes.asked_in(task_id, conversation_origin(), app_root(
+                    args["command"], args.get("cwd") or default_roots()[0]) if here else "")
             return task_id
 
         async def _terminal_review(actor, args, task_id):
@@ -1744,15 +1747,21 @@ class AutonomyCoordinator:
             if boundary is not None and boundary.holds_known_value(
                     f"{args.get('command') or ''}\n{args.get('cwd') or ''}"):
                 raise ToolRPCValidationError("raw_credential_refused")
-            if any(args.get(key) is not None for key in ("background_minutes", "ready_port", "ready_path")):
-                wrong = ("Only a command on this computer can stay in the background."
-                         if getattr(self._target_registry().snapshot(args.get("target")), "backend", "") != "local" else
-                         "ready_port goes with background_minutes." if args.get("background_minutes") is None else
+            if any(args.get(key) is not None for key in ("background_minutes", "ready_port", "ready_path", "background_output_mb")):
+                backend = getattr(self._target_registry().snapshot(args.get("target")), "backend", "")
+                wrong = ("Only a command on this computer or on a machine declared for SSH can stay in the background."
+                         if backend not in ("local", "ssh", "") else         # "": gone since the card; the runner says so
+                         f"{'background_output_mb' if args.get('ready_port') is None else 'ready_port'} goes with background_minutes."
+                         if args.get("background_minutes") is None else
+                         "ready_port is a port of this computer, and the program would be on another one. Leave it out."
+                         if backend == "ssh" and args.get("ready_port") is not None else
                          "ready_path goes with ready_port." if args.get("ready_path") and not args.get("ready_port") else
                          "A program in the background ends after background_minutes. Leave timeout out."
                          if args.get("timeout") is not None else "")
                 if wrong:
                     raise ToolRPCValidationError("background_unsupported", detail=f"{wrong} Nothing ran.")
+                if backend == "ssh" and args.get("background_output_mb") is None and not checking_a_card():
+                    args = {**args, "background_output_mb": OUTPUT_MB}         # H588: the card names it
             return args
 
         server.register_tool(
@@ -1767,7 +1776,8 @@ class AutonomyCoordinator:
             parallel_safe=False,
             description="Run one bounded shell command on a named governed target. For a build, a server or "
                         "another program that takes longer than ten minutes, give background_minutes: it goes on "
-                        "while you do other work, and the process tool reads, waits for and stops it.",
+                        "while you do other work, and the process tool reads, waits for and stops it. On an SSH target "
+                        "it goes on also when this hub is off or the connection is lost.",
             input_schema={
                 "type": "object",
                 "properties": {
@@ -1778,7 +1788,12 @@ class AutonomyCoordinator:
                     "timeout": {"type": "integer", "minimum": 1, "maximum": 600},
                     "background_minutes": {
                         "type": "integer", "minimum": 1, "maximum": MAX_MINUTES,
-                        "description": "Keep it running in the background, on this computer only, for at most this long."},
+                        "description": "Keep it running in the background for at most this long, on this computer or an SSH "
+                                       "target."},
+                    "background_output_mb": {
+                        "type": "integer", "minimum": 1, "maximum": MAX_OUTPUT_MB,
+                        "description": "With background_minutes: end it once it printed more than this "
+                                       f"({OUTPUT_MB} on an SSH target when absent)."},
                     "ready_port": {
                         "type": "integer", "minimum": 1, "maximum": 65535,
                         "description": "With background_minutes: the local port the program serves HTTP on. "
@@ -2196,7 +2211,7 @@ class AutonomyCoordinator:
         processes.on_end.append(partial(note_server, self._orch))
         processes.on_end.append(partial(note_check, self._orch))
         register_process_tool(server, processes=lambda: getattr(self._orch, "processes", None),
-                              usable=lambda: bool(self._background_target()))
+                              usable=lambda: bool(self._background_target() or self._background_elsewhere()))
 
         kernels = self._session_kernels(_get_setting)
         register_code_tools(
@@ -2566,6 +2581,17 @@ class AutonomyCoordinator:
         return next((name for name in registry.usable_names("jarvis", "terminal.exec")
                      if getattr(registry.snapshot(name), "backend", "") == "local"), "")
 
+    def _background_elsewhere(self) -> bool:
+        """Whether a declared machine takes one (H588)."""
+        from .env_config import env_flag
+        from .environments.execution import SSH_HOST_FLAG
+
+        if not env_flag("JARVIS_TERMINAL_TARGETS") or not env_flag(SSH_HOST_FLAG):
+            return False
+        registry = self._target_registry()
+        return any(getattr(registry.snapshot(name), "backend", "") == "ssh"
+                   for name in registry.usable_names("jarvis", "terminal.exec"))
+
     def _with_target(self, args: dict) -> dict:
         """*args* of a ``terminal_run`` that is asked for, with the owner's target where it names none (H219).
         Raises for one that no command can run on: the owner is not asked for a yes that would do nothing."""
@@ -2628,10 +2654,12 @@ class AutonomyCoordinator:
                     "properties": {"target": {"enum": [own]},
                                    "cwd": {"description": f"A folder inside {child['path']}, which is the default."},
                                    **{key: {"description": "Not available to a sub-agent."}
-                                      for key in ("background_minutes", "ready_port", "ready_path")}}}
+                                      for key in ("background_minutes", "ready_port", "ready_path", "background_output_mb")}}}
         if not self._background_target():          # H302
-            offered["description"] = "Run one bounded shell command on a named governed target."
-            for key in ("background_minutes", "ready_port", "ready_path"):
+            elsewhere = self._background_elsewhere()                    # H588
+            if not elsewhere:
+                offered["description"] = "Run one bounded shell command on a named governed target."
+            for key in ("ready_port", "ready_path", *(() if elsewhere else ("background_minutes", "background_output_mb"))):
                 offered["properties"][key] = {"description": "Not available: no target on this computer is on."}
         return offered
 

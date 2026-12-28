@@ -181,6 +181,7 @@ class GovernedTargetRunner:
         background_minutes: int | None = None,
         ready_port: int | None = None,
         ready_path: str | None = None,
+        background_output_mb: int | None = None,
     ) -> dict:
         target_label = str(target)[:64]
         if not isinstance(command, str) or not command.strip():
@@ -210,7 +211,8 @@ class GovernedTargetRunner:
         if timeout is not None:
             request["timeout"] = timeout
         in_background = {key: value for key, value in (("background_minutes", background_minutes), ("ready_port", ready_port),
-                                                       ("ready_path", ready_path)) if value is not None}
+                                                       ("ready_path", ready_path), ("background_output_mb", background_output_mb))
+                         if value is not None}
         request.update(in_background)
         if not self._request_current(approved_task_id, request):
             return {"ok": False, "reason": "terminal_request_changed", "target": target_label}
@@ -228,7 +230,9 @@ class GovernedTargetRunner:
             "backend": decision.backend,
             "outcome": decision.outcome,
         }
-        if in_background and (decision.backend != "local" or background_minutes is None or timeout is not None
+        permitted = decision.outcome in {APPROVAL_REQUIRED, ALLOW}
+        if in_background and permitted and (decision.backend not in ("local", "ssh") or background_minutes is None or timeout is not None
+                              or (decision.backend == "ssh" and ready_port is not None)
                               or (ready_path is not None and ready_port is None) or self._processes is None):
             return {"ok": False, "reason": "background_unsupported", **base}
         owner_marked = self._is_owner_approval(approved_task_id)
@@ -240,7 +244,7 @@ class GovernedTargetRunner:
                               or (decision.backend in {"local", "ssh"}
                                   and self._request_check is not None
                                   and self._legacy_kernel_check is not None)))
-        if decision.outcome not in {APPROVAL_REQUIRED, ALLOW}:
+        if not permitted:
             return {"ok": False, "reason": decision.reason, **base}
         # H280: the limits in force now hold for all of this command. A change while it is on its way ends it
         # (:meth:`_policy_current`); one that this target cannot hold is no reason to run without it.
@@ -426,6 +430,8 @@ class GovernedTargetRunner:
                 consent_marked=consent_marked,
                 legacy_manual=legacy_manual,
                 expected_decision=decision,
+                background_minutes=background_minutes,
+                background_output_mb=background_output_mb,
             )
         return {"ok": False, "reason": "backend_unknown", **base}
 
@@ -575,6 +581,7 @@ class GovernedTargetRunner:
         background_minutes: int | None = None,
         ready_port: int | None = None,
         ready_path: str | None = None,
+        background_output_mb: int | None = None,
     ) -> dict:
         argv, refusal = parse_argv(command)
         if refusal is not None:
@@ -623,6 +630,7 @@ class GovernedTargetRunner:
             approved_task_id=approved_task_id,
             max_timeout=transport.max_timeout,
             background_minutes=background_minutes,
+            background_output_mb=background_output_mb,
             limits=limits.shown(),
         )
         verdict = TERMINAL_EXEC_CONTRACT.evaluate(payload)
@@ -652,7 +660,8 @@ class GovernedTargetRunner:
                 return {"ok": False, "reason": "port_in_use",
                         "detail": f"Something answers on port {ready_port} already, so this program could not. Nothing ran.", **base}
             keep = partial(self._processes.adopt, command=command, target=base["target"], minutes=background_minutes,
-                           task_id=approved_task_id, agent=agent, ready_port=ready_port, ready_path=ready_path)
+                           task_id=approved_task_id, agent=agent, ready_port=ready_port, ready_path=ready_path,
+                           output_mb=background_output_mb)
 
             async def background(proc, **more):
                 record = await keep(proc, **more)
@@ -845,6 +854,8 @@ class GovernedTargetRunner:
         consent_marked: bool = False,
         legacy_manual: bool = False,
         expected_decision: TargetDecision | None = None,
+        background_minutes: int | None = None,
+        background_output_mb: int | None = None,
     ) -> dict:
         """Same gate order as the local host; only the wire at the end differs."""
         argv, refusal = parse_argv(command)
@@ -876,6 +887,7 @@ class GovernedTargetRunner:
         if bounded is None:
             return {"ok": False, "reason": "invalid_timeout", **base}
         bounded = limits.seconds(bounded)
+        background_minutes = limits.minutes(background_minutes)
         workdir = transport.resolve_cwd(host.target, cwd)
         if workdir is None:
             return {"ok": False, "reason": "cwd_outside_roots", **base}
@@ -889,6 +901,8 @@ class GovernedTargetRunner:
             timeout=bounded,
             approved_task_id=approved_task_id,
             max_timeout=transport.max_timeout,
+            background_minutes=background_minutes,
+            background_output_mb=background_output_mb,
             limits=limits.shown(),
         )
         verdict = TERMINAL_EXEC_CONTRACT.evaluate(payload)
@@ -1022,8 +1036,22 @@ class GovernedTargetRunner:
                         and transport.host_for(host.target) == host
                         and transport.resolve_cwd(host.target, cwd) == workdir)
 
+        async def start(words: list[str], folder: str) -> dict:
+            """H588: it stays there; the hub follows it and may go."""
+            from .processes import ProcessRefused
+
+            try:
+                record = await self._processes.start_elsewhere(
+                    transport, words, folder, command=command, target=base["target"], minutes=background_minutes,
+                    task_id=approved_task_id, agent=agent, output_mb=background_output_mb)
+            except ProcessRefused as refused:
+                return {"ok": False, "reason": refused.reason, "detail": str(refused)}
+            return {"ok": record["began"], "process_id": record["id"], **{key: record[key] for key in ("status", "ends_at", "said")},
+                    **({} if record["began"] else {"reason": "start_unconfirmed", "detail": record["said"]})}
+
         def run():
-            return transport.run(argv, target=host.target, cwd=workdir, timeout=bounded)
+            return transport.run(argv, target=host.target, cwd=workdir, timeout=bounded,
+                                 **({} if background_minutes is None else {"background": start}))
 
         dispatch = run
         if env_flag("JARVIS_TERMINAL_CHECKPOINTS"):
@@ -1031,6 +1059,10 @@ class GovernedTargetRunner:
             from agents.core.remote_checkpoint import replaces_files, run_kept
 
             if replaces_files(argv):        # H442: no copy of its files, no command
+                if background_minutes is not None:       # what it changed could only be compared once it ended
+                    return {"ok": False, "reason": "background_unsupported", "detail": (
+                        "Its files are kept before a command that can replace them, and that does not go together with one "
+                        "that stays in the background. Nothing ran."), **base}
                 from .ssh_transport import SshTransport
 
                 if not HISTORY_SUPPORTED or type(transport) is not SshTransport:

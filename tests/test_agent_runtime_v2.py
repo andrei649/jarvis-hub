@@ -2140,7 +2140,10 @@ async def test_autonomy_coordinator_wires_one_live_governed_agent_tool_runtime()
                     # H302: a program that goes on once the owner approved it.
                     "background_minutes": {
                         "type": "integer", "minimum": 1, "maximum": 1440,
-                        "description": "Keep it running in the background, on this computer only, for at most this long."},
+                        "description": "Keep it running in the background for at most this long, on this computer or an SSH target."},
+                    "background_output_mb": {
+                        "type": "integer", "minimum": 1, "maximum": 1024,
+                        "description": "With background_minutes: end it once it printed more than this (64 on an SSH target when absent)."},
                     "ready_port": {
                         "type": "integer", "minimum": 1, "maximum": 65535,
                         "description": "With background_minutes: the local port the program serves HTTP on. "

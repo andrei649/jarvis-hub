@@ -75,6 +75,23 @@ describe('Background programs', () => {
     expect(screen.getByText('(it printed nothing yet)')).toBeTruthy();
   });
 
+  it('says that nothing is known of a program while its machine does not answer, also after a stop', async () => {
+    const away = { target: 'pi', elsewhere: true, ready_port: null };
+    programs = [{ ...BASE, ...away, unreachable: { since: BASE.started_at + 60, code: 'ssh_error', why: 'x', stopping: '' } }];
+    const answered = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => (String(input).endsWith('/stop')
+      ? new Response(JSON.stringify({ ok: true, ...programs[0], unreachable: { ...programs[0].unreachable, stopping: 'you stopped it' } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      : answered(input, init))));
+    render(<ProcessesPanel />);
+    const row = await screen.findByTestId('program-proc_ab12cd34');
+    expect(within(row).getByText('not known')).toBeTruthy();
+    expect(within(row).getByText('pi:/srv/shop')).toBeTruthy();
+    expect(within(row).getByText(/the machine does not answer\. If it still runs on pi, it ends there at .* at the latest\. The hub goes on asking\./)).toBeTruthy();
+    fireEvent.click(within(row).getByRole('button', { name: 'stop proc_ab12cd34' }));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/It is ended as soon as pi answers\./);
+    expect(screen.queryByText(/is stopped, with everything it started/)).toBeNull();
+  });
+
   it('is in Romanian with the page, and says how a first one comes about', async () => {
     document.documentElement.lang = 'ro';
     programs = [];
@@ -98,6 +115,16 @@ it('puts each end in words, in both languages, on the owner\'s clock', () => {
   expect(programWords({ ...ended, status: 'exited', exit_code: -9 }, now, false)).toBe('Ended after 65 s by signal 9.');
   for (const why of ['owner', 'agent', 'run', 'time_limit', 'estop', 'hub_stop', 'hub_lost']) {
     for (const ro of [true, false]) expect(programWords({ ...ended, status: 'stopped', why }, now, ro)).not.toContain(why.includes('_') ? why : 'undefined');
+  }
+  const there = { ...ended, elsewhere: true, target: 'pi', ready_port: null };
+  expect(programWords({ ...there, status: 'running', ended_at: null }, now, true)).toMatch(/^Rulează pe pi de 2 h 1 min; se oprește cel târziu la /);
+  expect(programWords({ ...there, status: 'stopped', why: 'output_limit', left: 2 }, now, false)).toBe(
+    'Ended after 65 s: it printed more than its request allows. 2 of its processes could not be ended and still run on pi.');
+  for (const why of ['never_began', 'watch_gone', 'not_heard']) {
+    for (const ro of [true, false]) expect(programWords({ ...there, status: 'lost', why }, now, ro)).toMatch(/\bpi\b/);
+  }
+  for (const code of ['ssh_error', 'timeout', 'ssh_target_not_declared', 'other_machine', 'switched_off', 'answer_invalid']) {
+    expect(programWords({ ...there, status: 'running', unreachable: { since: 1, code, why: 'in English', stopping: '' } }, now, true)).not.toContain('in English');
   }
   expect(programWords({ ...ended, status: 'lost' }, now, true)).toContain('nu i se știe codul de ieșire');
   const lost = { ...ended, status: 'lost' as const, pid: 4711 };

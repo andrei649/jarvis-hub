@@ -39,7 +39,8 @@ def _listed(ctx, rows: list) -> None:
         ctx.say("no program runs in the background")
     for row in rows:
         ctx.say(f"{_line(row.get('id'))}  {_line(row.get('status'))}  {_line(row.get('command'))}")
-        ctx.say(f"    {_line(row.get('said'))}  {_line(row.get('cwd'))}")
+        there = f"{_line(row.get('target'))}:" if row.get("elsewhere") else ""
+        ctx.say(f"    {_line(row.get('said'))}  {there}{_line(row.get('cwd'))}")
 
 
 def _output(ctx, client, ident: str, *, follow: bool) -> int:

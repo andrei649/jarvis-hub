@@ -861,14 +861,39 @@ approval. Then:
 - the agent goes on with other work, reads new output, waits for the end or stops the program
   (`process` tool). Starting one again is a new command and asks again;
 - the chat that asked hears once that it ended and how;
-- it ends at its time limit (at most a day), on a stop, on `/pause`, and when the hub stops, with all it
+- it ends at its time limit (at most a day), once it printed more than its request allows when that names an
+  amount (`background_output_mb`), on a stop, on `/pause`, and when the hub stops, with all it
   started. If the hub ends uncleanly, the next start of the hub ends what was left, also what a program
   started that has ended itself by then; on Windows the system does it at once. When the hub cannot tell
   whether something was started by the program, it leaves it alone and the program's record says so;
 - its output is kept with credentials masked, the newest two megabytes of it. The records of the last 200
   programs stay.
 
-Eight run at once at most, on this computer only, and no two for the same port when their requests name
+**On another machine (H588).** The same works on a machine declared for SSH (`target`). There the program does not
+end with the hub and does not need the connection:
+
+- the request says so, and names the machine and both limits; without an amount it may print 64 MB. A small
+  shell on that machine looks once a second and ends the program with all it started at either limit, so what
+  a program prints in its last second can pass the limit on that disk for a moment. No more than the limit is
+  brought here;
+- its output is read on from where the hub stopped, also after a restart, and nothing comes twice;
+- while the machine does not answer, the list says "not known" with the reason, never that the program ended. A
+  stop asked for then is carried out once it answers, also by a hub that was started again. Once the time
+  limit is over and the machine has not answered for a day, the hub stops asking and says that the end is not known;
+- a start whose answer was lost is looked for, not repeated;
+- on Linux it is ended with everything it started, also what moved itself into a session of its own. On another system such
+  a part is not found once the program that started it has ended, and nothing ends what runs as another user (`sudo`);
+  the list says when something could not be ended;
+- the machine needs a POSIX shell, `setsid` or `perl`, and an account with a home folder. The output waits there in
+  `~/.nerva-jobs` until the hub has it. A server that ends all programs of an account when it signs out
+  (`KillUserProcesses=yes` of systemd) ends these too; the list then says that the program is gone;
+- the hub asks a machine only while `JARVIS_TERMINAL_TARGETS` and `JARVIS_TERMINAL_SSH_HOST` are on and the machine is
+  declared with the same address and account. A program that runs when you take it back ends at its limits. Switching the target off under
+  **Execution targets** stops new commands, not the ones that run;
+- `ready_port` is for this computer. With `JARVIS_TERMINAL_CHECKPOINTS` on, a command that replaces files does not
+  stay in the background.
+
+Eight run at once at most, here and elsewhere together, and no two for the same port when their requests name
 one (`ready_port`). The same is in **Build → Automate → Background
 programs**, with `nerva processes` (`show <id> --follow` prints as it comes), and `/agents` lists the
 running ones. On Linux and macOS the hub does not follow a program that moves itself into a session of its

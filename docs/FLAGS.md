@@ -523,7 +523,7 @@ stops its commands with `limit_unsupported`. What is not set is as before.
 | `processes` | measured five times a second | Docker | no |
 | `cpus` | Linux: bound to that many processors | Docker | no |
 | `storage_mb` | what the command writes to the disk (Linux) or its folder grows by; the kernel stops one file at once | with a session: the size of its folder | no |
-| `lifetime_minutes` | a program in the background | with a session: the container | no |
+| `lifetime_minutes` | a program in the background | with a session: the container | a program in the background, ended there also while the hub is off |
 
 A command that asks for more time gets the limit, and its request shows that. One that names no time keeps the usual one
 on this computer and over SSH, at most the limit; in a container the limit takes its place. On this computer a command
@@ -579,9 +579,10 @@ refused as `unparseable`. It does not read code for another language (`python -c
 a script file, `powershell -EncodedCommand`, text another program transforms (`rev`, `tr`,
 `openssl`), or a value only known once the command runs.
 
-**A program that keeps running** (`background_minutes`, 1 to 1440, H302) is of this target only. It crosses
-the same floor, target policy, approval, contract and kernel, and no command rule, reviewing model or
-session grant covers it. It then ends with everything it started, at the latest with the hub; see
+**A program that keeps running** (`background_minutes`, 1 to 1440, H302) is of this target or of a machine declared
+for SSH (H588), never of a container. It crosses the same floor, target policy, approval, contract and kernel, and no
+command rule, reviewing model or session grant covers it. It then ends with everything it started: on this computer at the
+latest with the hub, on another machine at its limits, also while the hub is off; see
 [/processes](SESSION_COMMANDS.md#processes--programs-that-run-in-the-background-h302).
 
 **The terminal in the app** (Build → Terminal, H138, H185) adds no switch: it is there when `JARVIS_TERMINAL_TARGETS`,

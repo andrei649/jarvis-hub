@@ -39,7 +39,8 @@ Default-off. ``from_env()`` reads:
 - ``JARVIS_TERMINAL_SSH_CONNECT_TIMEOUT_S`` — TCP/handshake budget (default 10).
 
 :meth:`SshTransport.exchange` is a second way over the same wire, for the hub alone: it
-carries the fixed scripts of ``remote_checkpoint`` (H442), never a command of an agent.
+carries the fixed scripts of ``remote_checkpoint`` (H442) and ``remote_jobs`` (H588). A command
+of an agent goes that way only as the words after such a script, once :meth:`run` let it pass.
 
 The enabling flag ``JARVIS_TERMINAL_SSH_HOST`` is checked by the runner, not
 here: a transport object existing is not a permission to run.
@@ -356,8 +357,12 @@ class SshTransport:
         cwd: str | Path | None = None,
         timeout: int | None = None,
         max_output: int | None = None,
+        background: Callable[[list[str], str], Awaitable[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
-        """Execute ``argv`` on ``target``; every refusal is a named reason, never an exception."""
+        """Execute ``argv`` on ``target``; every refusal is a named reason, never an exception.
+
+        *background* starts it there instead and leaves it running (H588): it is given the argv and the
+        folder once every check of a command that is waited for has passed, and answers for the result."""
         host = self.host_for(target)
         if host is None:
             return {"ok": False, "reason": "ssh_target_not_declared"}
@@ -415,6 +420,8 @@ class SshTransport:
             await asyncio.to_thread(child_network.refuse_elsewhere, f"terminal:{host.target}")
         except child_network.ChildNetworkRefused as refusal:
             return {"ok": False, "reason": refusal.reason, "detail": refusal.detail, **base}
+        if background is not None:
+            return {**await background(argv_list, workdir), **base, "cwd": workdir}
         try:
             proc = await self._spawn(
                 *self.ssh_argv(host, remote),
@@ -479,8 +486,8 @@ class SshTransport:
                        timeout: int, max_stdout: int) -> dict[str, Any]:
         """Run one of the hub's own fixed scripts on *target* and hand back its raw output.
 
-        For the checkpoints of a remote folder (``remote_checkpoint``), which move file bytes:
-        no agent and no request reaches it. The machine, its key and the owner's network lists
+        For the checkpoints of a remote folder (``remote_checkpoint``), which move file bytes, and for the
+        programs that stay on a machine (``remote_jobs``). No agent and no request reaches it by itself. The machine, its key and the owner's network lists
         are held to as in :meth:`run`; an answer longer than *max_stdout* is cut off and refused.
         """
         host = self.host_for(target)

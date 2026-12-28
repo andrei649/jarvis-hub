@@ -7,7 +7,8 @@ The owner sets the limits of a target on its page (``target_config.py``). Who en
   (``limit_launch.py``), and :class:`Watch` for what all processes of the command use together. It looks five
   times a second and ends the command with all it started once a limit is passed. A program that wants to
   get around that can; one that runs away cannot. What must hold against a hostile program runs in a container.
-* Another machine: only the time. The hub holds nothing else there.
+* Another machine: only the time: of a command by the hub, of a program that stays there by what watches over it
+  (``remote_jobs.py``). The hub holds nothing else there.
 
 A limit that a target cannot hold is refused when the owner sets it, and again when a command comes
 (:func:`unsupported`): it is never passed over.
@@ -123,7 +124,7 @@ def supported(backend: str, *, session: bool = False) -> tuple[str, ...]:
         kept = ("storage_mb", "lifetime_minutes") if session else ()
         return ("timeout_s", "cpus", "memory_mb", "processes", *kept, "session")
     if backend == "ssh":
-        return ("timeout_s",)
+        return ("timeout_s", "lifetime_minutes")
     found = ["timeout_s", "lifetime_minutes"]
     if os.name == "posix" and (os.path.isdir("/proc/self") or _psutil() is not None):
         found += ["memory_mb", "processes", "storage_mb"]
