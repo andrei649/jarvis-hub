@@ -93,7 +93,9 @@ async def test_a_sign_of_cmd_never_becomes_a_command_of_its_own(ask, tmp_path):
     assert dotted["reason"] == (host_programs.UNSAFE_WORD if WINDOWS else "executable_not_found") and not marker.exists()
 
 
-async def test_dir_is_a_word_of_cmd_on_windows_and_a_program_here(ask):
+async def test_dir_is_a_word_of_cmd_on_windows_and_a_program_here(ask, monkeypatch):
+    if WINDOWS:     # without the folders of Git for Windows, which has a dir.exe of its own
+        monkeypatch.setenv("PATH", os.path.join(os.environ["SYSTEMROOT"], "System32"))
     done = await ask("dir")
     assert done.get("reason") == host_programs.SHELL_WORD if WINDOWS else done["ok"]
     if WINDOWS:
@@ -117,7 +119,8 @@ async def test_a_path_of_the_other_side_reaches_the_file_and_the_folder(ask, mon
     other = there + ("/" if WINDOWS else "\\")
     monkeypatch.setenv("JARVIS_FILE_ROOTS", there)
     tools = FileTools(FileScope.from_env(), snapshots=SnapshotStore(tmp_path / "kept"))
-    assert (await tools.write_file({"path": other + "ț.txt", "content": "ășț\r\n"}, approved=True))["ok"]
+    wrote = await tools.write_file({"path": other + "ț.txt", "content": "ășț\r\n"}, approved=True)
+    assert wrote["ok"], wrote
     assert (here / "ț.txt").read_bytes() == "ășț\r\n".encode()
     assert "ășț" in str(await tools.read_file({"path": other + "ț.txt"}))
     assert (await tools.read_file({"path": other + ".." + other[-1] + "x"}))["reason"] == "outside_scope"

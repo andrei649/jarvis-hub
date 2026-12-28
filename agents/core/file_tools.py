@@ -1095,11 +1095,14 @@ def _atomic_write(target: Path, data: bytes, *, mode: int | None = None) -> None
             os.chmod(tmp, mode)
         os.replace(tmp, target)
         if hasattr(os, "O_DIRECTORY"):
-            directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+            # The file is in place by now; a drive that cannot sync a folder (a Windows one seen
+            # from WSL) must not turn that into a failed write.
+            with contextlib.suppress(OSError):
+                directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
