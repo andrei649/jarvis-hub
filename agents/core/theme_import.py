@@ -220,7 +220,7 @@ def from_vscode(document: Mapping, name: str = "") -> dict:
     return {
         "id": identity, "name": label, "scheme": scheme, "base": BASE, "css": css(theme), "theme": theme,
         "changed": [{"role": role, "from": given[role], "to": fitted[role]}
-                    for role in fitted if role in given and apart(given[role], fitted[role]) >= .02],
+                    for role in fitted if role in given and given[role] != fitted[role]],
         "unused": sum(1 for key in colours if key not in _KEYS), "unread": unread,
     }
 

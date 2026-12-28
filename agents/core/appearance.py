@@ -269,7 +269,8 @@ def use_theme(theme_id: str) -> dict:
 
 
 def remove_theme(theme_id: str) -> dict:
-    """Forget an installed theme. If it was on the page, the page goes back to the look chosen before."""
+    """Forget an installed theme. If it was on the page, the page goes back to the
+    shipped look chosen last, also when the owner's own theme was shown before it: that one is kept."""
     def change(value: dict, choices: dict) -> None:
         rows = _installed(value)
         left = [row for row in rows if row['theme'].get('id') != theme_id]

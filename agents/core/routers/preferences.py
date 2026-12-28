@@ -187,7 +187,7 @@ def _market_client(orch):
 
 async def _market(method: str, url: str, limit: int, **kwargs) -> bytes:
     """What the Marketplace answers, or ``ImportRefused``. A redirect is not followed."""
-    from agents.core.http_client import PluginEgressError
+    from agents.core.http_client import PluginEgressError, name_lookup_failed
 
     orch = get_orch()
     if not orch:
@@ -206,7 +206,8 @@ async def _market(method: str, url: str, limit: int, **kwargs) -> bytes:
     except theme_import.ImportRefused:
         raise
     except PluginEgressError as exc:
-        raise theme_import.ImportRefused('egress_denied') from exc
+        # A hub without a connection may go there; the owner is not told to look for a rule.
+        raise theme_import.ImportRefused('no_answer' if name_lookup_failed(exc) else 'egress_denied') from exc
     except Exception as exc:  # noqa: BLE001 (its own words are not for the page)
         logger.warning('the VS Code Marketplace did not answer (type=%s)', type(exc).__name__)
         raise theme_import.ImportRefused('no_answer') from exc

@@ -169,6 +169,12 @@ def test_a_theme_nothing_could_be_read_on_is_changed_until_it_can_and_says_what_
         assert min(owner_theme.apart(own[role], fixed[sign]) for sign in ('accent', 'stop', 'ok', 'warn', 'bad', 'info', 'cloud')) >= .05
 
 
+def test_a_small_change_of_a_colour_is_named_too(hub):
+    theme = shown(hub, {'colors': {'editor.background': '#2e3440', 'editor.foreground': '#d8dee9'}})['themes'][0]
+    drawn = re.search(r'--n-bg:(#[0-9a-f]{6});', theme['css'])[1]
+    assert drawn != '#2e3440' and {'role': 'bg', 'from': '#2e3440', 'to': drawn} in theme['changed']
+
+
 def test_a_file_as_vs_code_writes_it_is_read_with_its_comments_and_trailing_commas(hub):
     raw = b'\xef\xbb\xbf// a // comment\n{ /* "colors": { */ "name": "Sea // glass, }", "colors": {"editor.background": "#101820", // dark\n }, }'
     assert shown(hub, raw)['themes'][0]['name'] == 'Sea // glass, }'
@@ -296,6 +302,17 @@ def test_the_marketplace_is_not_asked_when_the_kernel_says_no_and_a_file_still_w
     assert shown(hub, vsix())['themes'][0]['name'] == 'Fjord'
 
 
+def test_a_hub_without_a_connection_does_not_say_that_it_is_not_allowed(hub, market, monkeypatch):
+    made = preferences._market_client
+
+    def offline(orch):
+        client = made(orch)
+        client._resolver = lambda host, *, mode: ([], f'DNS resolution failed for {host}')
+        return client
+    monkeypatch.setattr(preferences, '_market_client', offline)
+    assert fetch(hub, status=502) == {'error': 'no_answer'} and market.asked == []
+
+
 @pytest.mark.parametrize(('answer', 'status', 'why'), [
     (httpx.Response(404), 404, 'not_found'), (httpx.Response(302, headers={'location': 'https://example.com/x.vsix'}), 502, 'no_answer'),
     (httpx.Response(500, text='their words'), 502, 'no_answer'), (httpx.Response(200, text='<html>sign in</html>'), 422, 'not_a_theme'),
@@ -347,6 +364,16 @@ def test_an_installed_theme_and_the_owners_own_do_not_overwrite_or_remove_each_o
     assert gone['theme']['name'] == 'Mine' and gone['preferences']['own_theme'] == 'on'
     use(hub, {'id': own['theme']['id']})
     assert hub.delete(f'{LOOK}/theme', params={'id': own['theme']['id']}).json()['preferences']['own_theme'] == 'off'
+
+
+def test_removing_the_one_in_use_goes_to_the_last_look_and_keeps_the_owners_own_theme(hub):
+    hub.put(LOOK, json={'look': 'atlas'})
+    own = hub.put(f'{LOOK}/theme', json={'theme': {'name': 'Mine', 'base': 'briefing'}, 'replaces': None}).json()['theme']
+    fjord = install(hub)
+    use(hub, fjord)
+    left = hub.delete(THEMES, params={'id': fjord['id']}).json()
+    assert (left['preferences']['look'], left['preferences']['own_theme'], page()[1]['data-look']) == ('atlas', 'off', 'atlas')
+    assert left['theme']['id'] == own['id'] and use(hub, own).json()['preferences']['own_theme'] == 'on'
 
 
 def test_installing_twice_keeps_one_and_the_hub_says_when_it_is_full(hub):
