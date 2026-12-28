@@ -1300,5 +1300,20 @@
   "POST /api/admin/ops/uninstall": "admin",
   "POST /api/admin/ops/update/channel": "admin",
   "POST /sessions/{session_id}/revise": "admin",
-  "GET /api/analytics/turn-limits": "admin"
+  "GET /api/analytics/turn-limits": "admin",
+  "DELETE /api/browser/preview/{page_id}": "admin",
+  "DELETE /api/outbound-webhooks/{ident}": "admin",
+  "GET /api/browser/preview": "admin",
+  "GET /api/browser/preview/{page_id}/picture": "admin",
+  "GET /api/browser/preview/{page_id}/text": "admin",
+  "GET /api/files/media": "admin",
+  "GET /api/outbound-webhooks": "admin",
+  "GET /api/outbound-webhooks/{ident}/deliveries": "admin",
+  "PATCH /api/outbound-webhooks/{ident}": "admin",
+  "POST /api/browser/sessions/{session_id}/steps": "admin",
+  "POST /api/host/desktop-access": "admin",
+  "POST /api/memory/provider/gone": "admin",
+  "POST /api/outbound-webhooks": "admin",
+  "POST /api/outbound-webhooks/{ident}/rotate": "admin",
+  "POST /api/outbound-webhooks/{ident}/test": "admin"
 }

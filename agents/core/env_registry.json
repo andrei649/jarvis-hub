@@ -8382,7 +8382,7 @@
     "set_in": "the process environment only"
    },
    "section": "",
-   "purpose": "Colour skin of the terminal interface, by its short name; it wins over the saved one.",
+   "purpose": "Colour skin of the terminal chat that agents/run.py opens and of nerva skin render, by its short name; it wins over the saved one. nerva chat uses no skin.",
    "required_when": "",
    "doc": "scripts/gen_env_registry.py"
   },
