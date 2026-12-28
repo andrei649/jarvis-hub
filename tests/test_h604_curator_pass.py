@@ -454,7 +454,7 @@ async def test_a_booted_hub_undoes_a_retirement_after_it_was_restarted(environme
         assert done.status_code == 200, done.text
         return done.json()["action"]["applied"]
 
-    orch, _backend = await _build_fake_orchestrator(home, "first boot")
+    orch, _backend = await _build_fake_orchestrator("first boot")
     try:
         orch.skill_usage.note_created("old-notes", ORIGIN_AGENT)
         orch.skill_usage.bump("old-notes", "use")
@@ -471,7 +471,7 @@ async def test_a_booted_hub_undoes_a_retirement_after_it_was_restarted(environme
     finally:
         await orch.aclose()
 
-    orch, _backend = await _build_fake_orchestrator(home, "second boot")
+    orch, _backend = await _build_fake_orchestrator("second boot")
     try:
         monkeypatch.setattr(web, "orch", orch)
         client = TestClient(web.app)

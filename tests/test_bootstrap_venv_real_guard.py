@@ -28,7 +28,9 @@ def env(tmp_path):
 def test_normal_interpreter_links_and_internal_alias_pass_without_execution(env):
     root, python = env
     calls = []
-    assert bootstrap.ensure_venv(root, run=lambda *a, **k: pytest.fail('candidate Python executed')) == (python, False)
+    probes = []
+    assert bootstrap.ensure_venv(root, run=lambda argv, **kw: probes.append(argv) or SimpleNamespace(returncode=0)) == (python, False)
+    assert probes == [[str(python), '-I', '-S', '-c', 'pass']]        # only whether it starts: nothing installed runs
     bootstrap.pip_install_locked(python, root, run=lambda argv, **kw: calls.append(argv) or SimpleNamespace(returncode=0))
     assert calls[0][0] == str(python)
 

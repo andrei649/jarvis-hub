@@ -9,7 +9,7 @@ said, and neither sends anything: a collector is switched on with ``observabilit
 from __future__ import annotations
 
 import argparse
-from datetime import date, datetime
+from datetime import date
 
 #: The most the hub keeps of fourteen days, as OpenTelemetry (``trace_history.MAX_DAY_BYTES``).
 LARGEST = 1 << 30
@@ -57,6 +57,7 @@ def _usd(value: float) -> str:
 
 
 def _list(ns: argparse.Namespace, ctx) -> int:
+    from . import owner_time
     from .sync_cmd import _line
     from .usage_cmd import _count
 
@@ -72,7 +73,7 @@ def _list(ns: argparse.Namespace, ctx) -> int:
     ctx.say(f"{_count(found['turns'], 'turn')} for {period} (UTC), {_usd(found['cost_usd'])}"
             + (f" (not counted: {_count(found['unpriced_calls'], 'model call')} without a known price)" if found["unpriced_calls"] else ""))
     for row in found["traces"]:
-        when = datetime.fromtimestamp(row["ended"]).astimezone().strftime("%Y-%m-%d %H:%M")
+        when = owner_time.shown(row["ended"])
         ctx.say(f"  {when}  {_usd(row['cost_usd'])}  {_line(', '.join(row['agents']) or 'no agent')} on {_line(row['channel'])}, "
                 f"{row['ms'] / 1000:.1f} s" + ("" if row["ok"] else ", failed"))
         for call in row["models"]:

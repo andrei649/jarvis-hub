@@ -156,7 +156,7 @@ async def test_actual_isolated_hub_boot_exposes_curator_without_creating_an_oper
     monkeypatch.setattr(settings_db, "DB_PATH", tmp_path / "settings.db")
     monkeypatch.setattr(settings_db, "_initialized", False)
     monkeypatch.setattr(web, "ADMIN_TOKEN", "owner-curator")
-    orch, _backend = await _build_fake_orchestrator(tmp_path, "local boot fixture")
+    orch, _backend = await _build_fake_orchestrator("local boot fixture")
     try:
         assert orch.curator_operations is not None
         monkeypatch.setattr(web, "orch", orch)
