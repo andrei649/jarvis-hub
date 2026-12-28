@@ -317,9 +317,9 @@ NOT_A_MODEL_PROVIDER: dict[str, tuple[str, frozenset[str]]] = {
         frozenset({"MemoryManager._init_qdrant"})),
     "agents/core/memory/providers.py": (
         "opens a Qdrant store this profile used before (Qdrant REST API, memory vectors) to delete what it "
-        "still owes, to find the copies of a turn that a removal has to reach (H425), or to read the owner's "
-        "texts for an export; no model prompt",
-        frozenset({"marked_left", "open_place", "settle_left"})),
+        "still owes, to find the copies of a turn that a removal has to reach (H425), to read the owner's "
+        "texts for an export, or to ask whether one that the owner calls gone still answers; no model prompt",
+        frozenset({"give_up", "marked_left", "open_place", "settle_left"})),
     "agents/core/data_export.py": (
         "reads the owner's texts from the Qdrant stores of this profile for their own export; no model prompt",
         frozenset({"_dump_search_memory"})),

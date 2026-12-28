@@ -13644,6 +13644,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/memory/provider/gone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Memory Provider Gone
+         * @description The owner says a service that search memory was kept in is gone for good. It is forgotten with the
+         *     deletions it owes, so that a later deletion does not wait for it. One that is in use, or that lets this
+         *     profile read it, is not given up (409). Nothing is erased there. Admin-only, recorded in the intent log as ``memory.service_gone``.
+         */
+        post: operations["memory_provider_gone_api_memory_provider_gone_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/memory/provider/move": {
         parameters: {
             query?: never;
@@ -18159,7 +18181,8 @@ export interface paths {
          *     latest saved assistant reply. Listing never marks a reply or selects a chat.
          *     Each row's ``delivery_channel`` is ``telegram`` when a Telegram message is recorded in
          *     the chat and ``unknown`` otherwise; it says nothing about where a chat was imported from
-         *     (``source``). ``telegram=only`` or ``telegram=hide`` filters by it before pagination,
+         *     (``source``). A row that continues other chats names them in ``earlier_parts``, the nearest
+         *     first: older messages can be there alone, and such a chat is mostly in no row of its own. ``telegram=only`` or ``telegram=hide`` filters by it before pagination,
          *     together with the project and archive filters, and is echoed in the response.
          *
          *     H435: website visitors', webhooks' and other people's MCP conversations are listed only
@@ -27074,6 +27097,11 @@ export interface components {
         MemoryApprovalBody: {
             /** Enabled */
             enabled: boolean;
+        };
+        /** MemoryGoneBody */
+        MemoryGoneBody: {
+            /** Address */
+            address: string;
         };
         /** MemoryMoveBody */
         MemoryMoveBody: {
@@ -52707,6 +52735,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    memory_provider_gone_api_memory_provider_gone_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemoryGoneBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
