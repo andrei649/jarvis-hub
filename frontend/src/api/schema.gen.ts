@@ -4005,9 +4005,32 @@ export interface paths {
         put?: never;
         /**
          * Rooms Stop
-         * @description H245 — end the answers that are being written in the room now.
+         * @description H245 — end the answers that are being written in the room now, and (H656) the discussion of its agents, which
+         *     is the owner's to end.
          */
         post: operations["rooms_stop_api_rooms__room_id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/rooms/{room_id}/discussions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rooms Discuss
+         * @description H656 — let agents of the room discuss a topic among themselves, within a number of turns and a time. The hub
+         *     leads it: it goes on when the page is closed. ``GET /api/rooms/{id}`` says how it stands, and what is said is in
+         *     the room's history.
+         */
+        post: operations["rooms_discuss_api_rooms__room_id__discussions_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -30019,6 +30042,28 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** RoomDiscussionBody */
+        RoomDiscussionBody: {
+            /** Topic */
+            topic: string;
+            /** Agents */
+            agents?: string[] | null;
+            /**
+             * Max Turns
+             * @default 8
+             */
+            max_turns: number;
+            /**
+             * Max Seconds
+             * @default 600
+             */
+            max_seconds: number;
+            /**
+             * Client Event Id
+             * @default
+             */
+            client_event_id: string;
+        };
         /** RoomPromoteBody */
         RoomPromoteBody: {
             /**
@@ -39154,6 +39199,41 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rooms_discuss_api_rooms__room_id__discussions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoomDiscussionBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
