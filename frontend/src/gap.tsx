@@ -28,6 +28,7 @@ import { AuthProfilesPanel } from './panels/auth-profiles';
 import { AccountConnect, signInWord } from './panels/account-connect';
 import { ProcessesPanel } from './panels/processes';
 import { DeleteRoom } from './panels/room-delete';
+import { TerminalPanel } from './panels/terminal';
 import { WebhooksPanel } from './panels/webhooks';
 import { McpPanel } from './panels/mcp';
 import { SavedFacts } from './panels/saved-facts';
@@ -6854,6 +6855,7 @@ const PANEL_COMPONENTS = {
   IntegrationsPanel,
   DocsPanel,
   ProcessesPanel,
+  TerminalPanel,
   WebhooksPanel,
   McpPanel,
   LogsPanel,

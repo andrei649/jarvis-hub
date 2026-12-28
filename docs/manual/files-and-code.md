@@ -1,10 +1,10 @@
 ---
 summary: Let Nerva read and change files in the folders you name, run commands and scripts, and give work to a coding agent of your choice.
-pages: /v2/console/processes, /v2/console/files, /v2/console/outside-agents, /v2/console/sandbox, /v2/console/code-intel, /v2/console/decision-inbox
+pages: /v2/console/terminal, /v2/console/processes, /v2/console/files, /v2/console/outside-agents, /v2/console/sandbox, /v2/console/code-intel, /v2/console/decision-inbox
 commands: nerva chat, nerva processes list, nerva processes show, nerva processes stop, nerva processes restart, nerva outside add, nerva outside login, nerva outside run, nerva outside show, nerva lsp list, nerva lsp install, nerva lsp trust, nerva kernel explain
 settings: llm.tool_loop_enabled, llm.project_dir, llm.execute_code, llm.execute_code_image, security.sandbox_timeout, security.sandbox_memory
 variables: NERVA_FILE_TOOLS, NERVA_FILE_ROOTS, NERVA_FILE_WRITE_ROOTS, NERVA_TERMINAL_TARGETS, NERVA_TERMINAL_LOCAL_HOST, NERVA_TERMINAL_LOCAL_ROOTS
-tests: tests/test_file_tools.py, tests/test_h505_file_tool_confinement.py, tests/test_local_transport.py, tests/test_h302_background_processes.py, tests/test_code_tools.py, tests/test_h421_outside_agents.py, tests/test_lsp_rows.py, tests/test_h405_verification_gate.py, frontend/src/panels/files.test.tsx, tests/test_h216_file_preview.py, tests/test_h474_worktree_lifecycle.py
+tests: tests/test_file_tools.py, tests/test_h505_file_tool_confinement.py, tests/test_local_transport.py, tests/test_h302_background_processes.py, tests/test_h138_browser_terminal.py, frontend/src/panels/terminal.test.tsx, tests/test_code_tools.py, tests/test_h421_outside_agents.py, tests/test_lsp_rows.py, tests/test_h405_verification_gate.py, frontend/src/panels/files.test.tsx, tests/test_h216_file_preview.py, tests/test_h474_worktree_lifecycle.py
 ---
 # Files, terminal and code
 
@@ -17,6 +17,7 @@ Nerva can work in folders of yours: look for something, change a file, run the t
 - **Runs a command** in a folder you name, after your yes. The request says in words what the command would do, such as "High risk: recursive delete". A few commands, such as erasing a whole disk, are refused whoever approves them.
 - **Keeps a long program going** while you write on: a build, a server, a download. It has a time limit, and the chat hears when it ends.
 - **Goes on when a test fails.** When a check of the project fails after a change, the model gets the turn back and repairs it, or says what still fails. The line under the answer says when changed code was not checked. `/verify on-stop off` in a chat stops the first, and `/verify ledger` lists the checks that ran.
+- **Gives you a terminal in the app.** Under **Build → Terminal** you type a command, approve it there and see what it writes as it comes. The terminal is still there after another page or a reload.
 - **Runs a script it wrote** in a container, without your files and without the internet, to count or compare a lot of data. This needs no yes from you.
 - **Checks code after a change** with a language server, and tells the model which new mistakes the change brought in.
 - **Gives a chat its own copy of a git project.** After `/worktree new login`, this chat changes files in a second folder on a branch of its own, so two chats do not get in each other's way. `/worktree use login` goes on there later, with whatever is not committed.
@@ -54,6 +55,8 @@ nerva processes stop PROGRAM
 
 The first prints "proc_47e93a70 running python3 build.py" and until when. The last answers "Ended after 61 s: you stopped it."
 
+To run commands yourself, press Ctrl+` on any page of the app, choose **New terminal** and type `python3 build.py`. **Ask to run** shows the request in place, and **Run it** starts it. Tick **Let me type into it while it runs** for a program that asks questions. `cd` and `clear` need no yes. Ctrl+Shift+` opens another terminal, Ctrl+Shift with an arrow goes to the next, and Ctrl+Shift+W closes one where the browser leaves that key to the page.
+
 To have Python code checked, install a language server and allow it in one git project. The first command makes a request that you approve too:
 
 ```bash
@@ -78,6 +81,7 @@ The first line says where the copy is and at which commit it began.
 - One chat at a time works in a copy of a project. `--fetch` connects to the address of the project's remote; Nerva gives it no sign-in, so for a private repository run `git fetch` yourself and leave `--fetch` out. Work that is not committed, pushed or merged is never removed with a copy.
 - A command starts in the folder you named, but it runs with your rights and can reach the rest of the computer. Read it before you say yes. Commands run only while the [approval mode](tasks-and-approvals.md) is **Auto**.
 - A command is one program with its arguments. For `&&` or a pipe, Nerva has to write a script first. A command that does not run in the background is ended after a minute, or after up to ten when the request says so.
+- The terminal of the app is no shell: each line is one program and one request, on the computer that Nerva runs on. What you type into a running program is not asked about again, so a shell is not offered that. Programs that draw on the whole screen, such as `vim`, may look wrong. A terminal without a program ends when no page has shown it for half an hour, and all of them end with Nerva.
 - At most eight programs run in the background, each for a day at most. They end with Nerva, and with `/pause` in a chat. **Stop all agents** in the app does not end them.
 - Scripts in a container need Docker, `llm.execute_code` on, and a restart of Nerva. To keep values between two scripts, also name an image with its digest in `llm.execute_code_image`.
 - Coding agents of others need Linux with `bubblewrap`, a git project in `llm.project_dir`, and usually an account of yours with their maker. Nerva installs none of them. What such an agent does inside its copy is not asked for step by step, and it can send your project to the hosts you allow. The tests use a small program in place of a real agent.

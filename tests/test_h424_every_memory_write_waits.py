@@ -988,6 +988,7 @@ NOT_MEMORY = {
     "agents/cli/client.py: had",                                          # the pieces of an answer that arrived
     "agents/cli/pets.py: store",
     "agents/core/environments/execution.py: self._processes",             # a program is kept, not a memory
+    "agents/core/environments/terminal_sessions.py: self._held",           # the same
     "agents/core/environments/processes.py: _Log(self.folder, row['id'])",
     "agents/cli/trial.py: daily_trial",                                    # the trial's own record of results
     "agents/core/chat_wire.py: _open_wires",                               # sockets open now

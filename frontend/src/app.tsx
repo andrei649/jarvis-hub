@@ -25,6 +25,7 @@ import { approvalIds, mergeToolEvent } from './turn-tools';
 import { fileNotes, replyFiles } from './home/talk/ReplyFiles';
 import { bindings as shortcutBindings, firesInInputs, matchAction, publishDefault, useShortcutOverrides } from './shortcuts';
 import { TALK, TalkNote, useTalkKey } from './talk-key';
+import { askTerminal } from './panels/terminal-requests';
 import { ShortcutsPanel } from './shortcuts-panel';
 import { ScreenAskBox, useScreenAsk } from './screen-ask';
 import { PointerOverlay } from './pointer';
@@ -781,6 +782,8 @@ function App({ floating = false }: {
       // Over Cinema too: its answer paints above it. A held key asks once.
       if (action.id === 'session.screen') { e.preventDefault(); if (!e.repeat) askScreen(); return; }
       if (cinema) return;   // Cinema owns the keyboard (Esc exits it)
+      // From inside the terminal too, whose output is a log and whose line is a field.
+      if (action.id.startsWith('terminal.')) { if (askTerminal(action.id.slice(9))) e.preventDefault(); return; }
       // The chat transcript is in the tab order (its `role="log"` region), so it is a place a
       // keyboard user reads FROM. Without this, typing a digit while reading jumps to another
       // page and drops focus to <body>; `a` goes to Glance. Same reasoning as the input/textarea

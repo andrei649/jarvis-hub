@@ -289,6 +289,10 @@ def _review_tool_args(preview: dict, payload: dict) -> None:
             for name, value in named.items():
                 fields.update((name if index == 1 else f"{name} ({index})", part)
                               for index, part in enumerate(_docket_parts(value), 1))
+        from agents.core.environments import terminal_sessions
+
+        if (line := terminal_sessions.card_facts(payload)) is not None:      # H138: whether typing is part of the yes
+            fields.update({"terminal": line[0], "typed input": line[1]})
         risk = preview.get("command_risk") or {}
         minutes, port = args.get("background_minutes"), args.get("ready_port")
         goes_on = ""

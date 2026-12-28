@@ -701,6 +701,21 @@ def _ws_setup_kanban(monkeypatch, live=False):
     monkeypatch.setattr(dashboard_api, "_EventTail", Tail)
 
 
+def _ws_setup_terminal(monkeypatch, live=False):
+    """No terminals on this hub, or one that is open and idle."""
+    from agents.core.environments.terminal_sessions import Session, TerminalRefused, Terminals
+    from agents.core.routers import terminal
+
+    held = Terminals(None)
+    session = Session("/", 80, 24, held._clock())
+    held._sessions["term_probe"] = session
+
+    def none():
+        raise TerminalRefused("terminal_unavailable")
+
+    monkeypatch.setattr(terminal, "_held", (lambda: held) if live else none)
+
+
 def _ws_setup_wire(monkeypatch, live=False):
     from agents import web
     from agents.core import chat_wire
@@ -715,6 +730,7 @@ WS_PROBES = {
     "WS /api/kanban/events": ("/api/kanban/events", _ws_setup_kanban),
     "WS /api/hermes/ws": ("/api/hermes/ws", _ws_setup_hermes),
     "WS /chat/wire": ("/chat/wire", _ws_setup_wire),
+    "WS /api/terminal/sessions/{session_id}/ws": ("/api/terminal/sessions/term_probe/ws", _ws_setup_terminal),
 }
 
 

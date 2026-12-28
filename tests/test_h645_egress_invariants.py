@@ -37,6 +37,8 @@ NOT_HELD = {
         creative/video_renderer.py desktop_drivers/capture.py video_analysis.py""",
     "the timer of the operating system, told when the hub is needed": """
         autonomy/jobs_wake.py""",
+    "a way to start that local_transport.py hands to the gate, with a terminal around the program": """
+        environments/pseudo_terminal.py""",
     "the hub's own update, or a command the owner runs": """
         hermes_runtime/distribution.py hub_update.py hub_update_apply.py hub_update_repair.py uninstall.py uninstall_app.py""",
     "the ssh client to a hub of the owner's, whose address the hub checks first and which runs no command": """

@@ -196,6 +196,9 @@ class _Log:
         self.now, self.before = folder / f"{name}.log", folder / f"{name}.0.log"
         self.dropped = dropped
         self._pending = b""
+        #: Told what was kept, masked, and what still waits for the end of its line, not masked (H138). In the
+        #: thread that writes.
+        self.sink: Callable[[str, bytes], None] | None = None
 
     def write(self, chunk: bytes, *, last: bool = False) -> bool:
         """Keep *chunk*; whether an older piece was dropped. A line that is not whole yet waits, so that a
@@ -205,10 +208,13 @@ class _Log:
 
         self._pending += chunk
         upto = len(self._pending) if last else whole_lines(self._pending, least=1)
+        raw, self._pending = self._pending[:upto], self._pending[upto:]
+        text = scrub_stored_text(raw.decode("utf-8", "replace"))
+        if self.sink is not None:
+            self.sink(text, self._pending)
         if not upto:
             return False
-        raw, self._pending = self._pending[:upto], self._pending[upto:]
-        kept = scrub_stored_text(raw.decode("utf-8", "replace")).encode("utf-8")
+        kept = text.encode("utf-8")
         turned = False
         if self._size(self.now) + len(kept) > LOG_BYTES and self._size(self.now):
             self.dropped += self._size(self.before)
@@ -283,6 +289,8 @@ class Processes:
         self.on_end: list[Callable[[dict], Any]] = []
         #: Whether what a program was started for still goes on (a run of a goal, H464). None: always.
         self.wanted: Callable[[Mapping], bool] | None = None
+        #: The owner's terminals, whose lines are such programs (:func:`.terminal_sessions.of`).
+        self.terminals: Any = None
 
     # ── the records ──────────────────────────────────────────────────────
 
@@ -401,9 +409,9 @@ class Processes:
 
     async def adopt(self, proc: Any, *, command: str, cwd: str, target: str, minutes: int, task_id: int | None = None,
                     agent: str = "", ready_port: int | None = None, ready_path: str | None = None,
-                    network: Any = None, mark: str = "") -> dict:
+                    network: Any = None, mark: str = "", sink: Callable[[str, bytes], None] | None = None) -> dict:
         """Keep *proc*, just started in a session of its own with one pipe for all its output and *mark* as
-        its :data:`MARK`.
+        its :data:`MARK`. *sink* hears its output as it comes (:attr:`_Log.sink`).
         One that cannot be recorded is ended and refused: nothing runs that nobody can find."""
         ident, now = f"proc_{secrets.token_hex(4)}", self._clock()
         try:
@@ -438,6 +446,7 @@ class Processes:
             logger.warning("a background program could not be recorded and was ended", exc_info=True)
             raise ProcessRefused("process_not_recorded", "The hub could not record the program, so it ended it.") from exc
         live = self._live[ident] = _Live(ident, proc, _Log(self.folder, ident), network)
+        live.log.sink = sink
         live.task = asyncio.create_task(self._follow(live, dict(row)), name=f"background program {ident}")
         shown = self.view(row)
         self._tell(self.on_start, shown)

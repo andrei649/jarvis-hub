@@ -675,6 +675,8 @@ async def clear_live_memory(orch) -> tuple[list[str], list[str]]:
     _forget_in_flight(orch, mem, erasing=True)
     try:
         await _clear_live_stores(orch, mem, cleared, _note_failure)
+        if (terminals := getattr(getattr(orch, "processes", None), "terminals", None)) is not None:
+            terminals.forget()          # H138: what the open ones showed is in memory only
     finally:
         _forget_in_flight(orch, mem, erasing=False)
         await cancel()

@@ -495,6 +495,14 @@ def place_lines(task: Any) -> list[str]:
     return ["runs in: " + card_safe(where[0]), "branch: " + card_safe(where[1]), CARD]
 
 
+def terminal_lines(task: Any) -> list[str]:
+    """What the card of a line typed in one of the owner's terminals adds: whether typing is allowed (H138)."""
+    from agents.core.environments.terminal_sessions import card_facts
+
+    facts = card_facts(task.get("payload")) if isinstance(task, dict) else None
+    return [] if facts is None else ["terminal: " + card_safe(facts[0]), "typed input: " + facts[1]]
+
+
 def render_card(ctx, task: dict) -> None:
     """One approval card. Nerva's own words at column 0; hub and model text card-safe."""
     from agents.core.autonomy.file_undo import undo_label
@@ -507,7 +515,7 @@ def render_card(ctx, task: dict) -> None:
     _say(ctx, "title:")
     _say(ctx, GUTTER + _bounded(card_safe(task.get("title", "")), 400))
     payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
-    for line in (*risk_lines(task), *place_lines(task), *(message_lines(task) or script_lines(task) or agent_lines(task) or clip_lines(task)
+    for line in (*risk_lines(task), *place_lines(task), *terminal_lines(task), *(message_lines(task) or script_lines(task) or agent_lines(task) or clip_lines(task)
                                       or browser_lines(task) or hook_lines(task) or media_lines(task)
                                       or _payload_summary(payload))):
         _say(ctx, line)

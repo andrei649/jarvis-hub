@@ -39,6 +39,7 @@ Then press Ctrl+/ for the list of keys. These are the ones you start with:
 | M | Cinema mode: Nerva at work, on the full screen |
 | Ctrl+K | find a page or run a command |
 | Ctrl+Shift+Space | hold it and [talk](voice.md) |
+| Ctrl+` | go to the [terminal](files-and-code.md) and back |
 | Ctrl+Shift+X | ask about the [screen](pictures.md) |
 
 Click a key in the list and press the new one. The arrow beside it brings the old key back, and **Reset all** brings back all of them.

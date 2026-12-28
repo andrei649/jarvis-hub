@@ -148,6 +148,7 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
     from agents.core.autonomy.dry_run import browser_request
     from agents.core.autonomy.file_undo import undo_label
     from agents.core.child_terminal import CARD, card_facts
+    from agents.core.environments import terminal_sessions
 
     tool, args = _args(card)
     task_id = card.get("id")
@@ -167,6 +168,8 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
         content.append(text_block("Risk: " + safe_line(risk["summary"], 600)))
     if where := card_facts(card.get("payload")):             # H402
         content.append(text_block(f"Runs in: {safe_line(where[0], 1024)}\nBranch: {safe_line(where[1], 240)}\n{CARD}"))
+    if line := terminal_sessions.card_facts(card.get("payload")):       # H138
+        content.append(text_block(f"Terminal: {safe_line(line[0], 40)}\nTyped input: {line[1]}"))
     if note:
         content.append(text_block(safe_line(note, 400)))
     locations: list[dict[str, Any]] = []

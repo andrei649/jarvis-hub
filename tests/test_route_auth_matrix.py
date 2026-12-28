@@ -273,6 +273,7 @@ PUBLIC_BY_DESIGN = {
 WS_GUARDED_IN_HANDLER = {
     "WS /api/kanban/events": "admin",
     "WS /api/hermes/ws": "admin",
+    "WS /api/terminal/sessions/{session_id}/ws": "admin",
     # H177: the credential arrives inside a single-use ticket, so the probe asks for one first.
     "WS /chat/wire": "user",
 }
@@ -311,6 +312,15 @@ IN_HANDLER_GUARD_SITES = {
     "agents/core/routers/hermes_runtime.py:websocket_rpc": (
         _INH + "test_websocket_in_handler_guard_refuses_unauthenticated[WS /api/hermes/ws]",
         _INH + "test_websocket_closes_when_credential_is_revoked_mid_stream[WS /api/hermes/ws]"),
+    # H138: when it opens, once a second while it shows, and before anything the page asks for.
+    "agents/core/routers/terminal.py:terminal_socket": (
+        _INH + "test_websocket_in_handler_guard_refuses_unauthenticated[WS /api/terminal/sessions/{session_id}/ws]",
+        "tests/test_h138_browser_terminal.py::test_a_terminal_is_the_owners_alone"),
+    "agents/core/routers/terminal.py:_show": (
+        "tests/test_h138_browser_terminal.py::test_a_page_whose_sign_in_ends_is_shut_out_also_when_it_asks_for_nothing",),
+    "agents/core/routers/terminal.py:_hear": (
+        _INH + "test_websocket_closes_when_credential_is_revoked_mid_stream[WS /api/terminal/sessions/{session_id}/ws]",
+        "tests/test_h138_browser_terminal.py::test_what_is_typed_after_the_sign_in_ended_reaches_no_program"),
     # H177: the guard judges the sign-in a ticket stands for, at the moment its socket opens.
     "agents/core/chat_wire.py:_ticketed_request": (
         _INH + "test_websocket_in_handler_guard_refuses_unauthenticated[WS /chat/wire]",

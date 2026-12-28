@@ -226,6 +226,8 @@
     "/v2/console/sandbox/",
     "/v2/console/processes",
     "/v2/console/processes/",
+    "/v2/console/terminal",
+    "/v2/console/terminal/",
     "/v2/console/templates",
     "/v2/console/templates/",
     "/v2/console/acquisition",

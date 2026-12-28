@@ -64,7 +64,7 @@ const FIXTURE_LANE_SPECS = ['**/smoke.spec.ts', '**/deep-links.spec.ts', '**/not
   '**/routing-consent.spec.ts', '**/memory-graph.spec.ts', '**/runtime-mismatch.spec.ts',
   '**/sw03-finish-and-resume.spec.ts', '**/private-vault.spec.ts',
   '**/composer-live.spec.ts', '**/preview-recovery.spec.ts', '**/voice-barge.spec.ts', '**/voice-controls.spec.ts',
-  '**/ui-plugin-isolation.spec.ts'];
+  '**/ui-plugin-isolation.spec.ts', '**/terminal.spec.ts'];
 // e2e.yml now exposes this as a dispatch input, so pin what a non-integer means here
 // instead of leaving it to coercion. `Math.max(1, Number(x))` returns NaN for an
 // unparseable x and passes it straight to `repeatEach`; measured on @playwright/test

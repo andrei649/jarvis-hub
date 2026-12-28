@@ -3697,6 +3697,8 @@ from agents.core.routers.profile_bundles import router as _profile_bundles_route
 app.include_router(_profile_bundles_router)
 from agents.core.routers.processes import router as _processes_router  # noqa: E402
 app.include_router(_processes_router)
+from agents.core.routers.terminal import router as _terminal_router  # noqa: E402
+app.include_router(_terminal_router)
 from agents.core.routers.migration import router as _migration_router  # noqa: E402
 app.include_router(_migration_router)
 

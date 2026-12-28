@@ -276,6 +276,16 @@ jobs:
         env:
           E2E_PYTHON: python
 
+      # A terminal in the page (H138, H185): approved programs, their output as it is written, the size of the
+      # window, typing, and the same terminal after another page and a reload (playwright.terminal.config.ts).
+      # Chromium only, once per run; about half a minute.
+      - name: A terminal streams, is typed into and is found again (real hub, real programs)
+        if: ${{ !cancelled() && matrix.project == 'chromium' }}
+        run: npx playwright test -c playwright.terminal.config.ts
+        working-directory: frontend
+        env:
+          E2E_PYTHON: python
+
       - name: Upload workspace screenshots
         if: ${{ failure() && matrix.project == 'chromium' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2

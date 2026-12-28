@@ -538,6 +538,14 @@ the same floor, target policy, approval, contract and kernel, and no command rul
 session grant covers it. It then ends with everything it started, at the latest with the hub; see
 [/processes](SESSION_COMMANDS.md#processes--programs-that-run-in-the-background-h302).
 
+**The terminal in the app** (Build → Terminal, H138, H185) adds no switch: it is there when `JARVIS_TERMINAL_TARGETS`,
+`JARVIS_TERMINAL_LOCAL_HOST` and `JARVIS_ACTION_KERNEL` are on. Each line is such a program, with a pseudo-terminal
+around it (a pseudo-console on Windows 10 1809 and later, pipes where there is neither). The stored request names the
+terminal and says whether typing is allowed; without that nothing is passed on, and a line that names a shell
+without a script is refused it. What is typed is checked for keys the hub holds and, a whole line at a time, against
+the floor. It is not checked further and not recorded beyond what the program shows of it. A yes given while a page shows the terminal starts the
+program at once, also during the night shift; without a page the worker takes it up at its next round.
+
 A terminal request is screened when the chat makes it: a command the floor refuses never
 becomes an approval card, and the model gets `hardline_denied` with the rule. A command of more
 than 4000 characters, which the terminal does not run, is answered `command_too_long`. Every other

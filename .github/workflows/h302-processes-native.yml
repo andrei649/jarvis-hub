@@ -2,7 +2,8 @@ name: H302 background programs (macOS, Linux and Windows native)
 
 # agents/core/environments/processes.py ends a program with everything it started: through a process group, a
 # job object on Windows, and a start time that tells its pid from a later one. Only each system can say
-# whether that holds. The hub is booted too: an approved command, a run that waits for it, and a project's server.
+# whether that holds. The hub is booted too: an approved command, a run that waits for it, a project's server, and a
+# terminal in the browser (H138), which is a pseudo-terminal here and a pseudo-console on Windows.
 # A skipped case is not a pass, so this job fails on any.
 
 on:
@@ -11,12 +12,17 @@ on:
     paths:
       - "agents/core/environments/processes.py"
       - "agents/core/environments/local_transport.py"
+      - "agents/core/environments/pseudo_terminal.py"
+      - "agents/core/environments/terminal_sessions.py"
+      - "agents/core/environments/windows_console.py"
       - "agents/core/exec_cache.py"
+      - "agents/core/routers/terminal.py"
       - "agents/core/process_commands.py"
       - "agents/core/autonomy/goal_programs.py"
       - "agents/core/verify/command.py"
       - "agents/core/verify/project.py"
       - "agents/core/verify/runner.py"
+      - "tests/test_h138_browser_terminal.py"
       - "tests/test_h302_*.py"
       - "tests/test_h023_start_a_project.py"
       - "tests/test_h464_run_programs.py"
@@ -54,7 +60,7 @@ jobs:
       - name: Real programs, their children, and how each one ends
         run: >-
           python -m pytest tests/test_h302_process_tree.py tests/test_h302_background_processes.py
-          tests/test_h464_run_programs.py tests/test_h023_start_a_project.py -v --tb=short --timeout=180
+          tests/test_h138_browser_terminal.py tests/test_h464_run_programs.py tests/test_h023_start_a_project.py -v --tb=short --timeout=180
           --junitxml=h302-native-junit.xml
         env:
           JARVIS_TESTING: "1"

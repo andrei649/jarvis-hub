@@ -30,6 +30,7 @@ from .autonomy import TaskExecutor
 from .autonomy.inbox import UNBOUND_APPROVALS, build_decision_card, chosen_language
 from .autonomy.queue import LEARNING_PROPOSAL_KINDS
 from .autonomy.worker import is_night_window, night_tier_cap
+from .environments import terminal_sessions
 from .environments.processes import MAX_MINUTES
 from .orchestrator_bindings import bind_external_orchestrator_attribute
 from .system_profiles import active_posture
@@ -1503,10 +1504,18 @@ class AutonomyCoordinator:
                     return {"ok": False, "reason": child_terminal.CHANGED, "detail": child_terminal.CHANGED_DETAIL}
                 child_transport = child_terminal.transport(child_tree, timeout=default_timeout())
 
+            # H138: a line of a terminal the owner has open gets a terminal around it and shows there.
+            line = None
+            if isinstance(stored, dict) and terminal_sessions.KEY in stored:
+                try:
+                    line = terminal_sessions.of(self._orch).run_of(approved)
+                except terminal_sessions.TerminalRefused as refused:
+                    return {"ok": False, "reason": refused.reason, "detail": str(refused)}
+
             runner = GovernedTargetRunner(
                 self._target_registry(),
                 getattr(self._orch, "sandbox", None),
-                local_transport=child_transport,
+                local_transport=child_transport if line is None else line.transport,
                 authorizer=action_kernel,
                 approval_check=_durable_terminal_approval,
                 request_check=current_request,
@@ -1519,7 +1528,7 @@ class AutonomyCoordinator:
                 checkpoint_origin_lookup=checkpoint_origin_lookup,
                 holds_key=getattr(getattr(self._orch, "credential_boundary", None),
                                   "holds_known_value", None),
-                processes=getattr(self._orch, "processes", None),
+                processes=getattr(self._orch, "processes", None) if line is None else line,
             )
             from .action_origin import bind_action_origin, reset_action_origin
 
@@ -1531,7 +1540,8 @@ class AutonomyCoordinator:
             result = {}
             try:
                 # A sub-agent may have ended by now: no reclaim takes its tree while the command runs.
-                with worktrees.lease(child_tree["path"]) if child_tree is not None else contextlib.nullcontext():
+                with (worktrees.lease(child_tree["path"]) if child_tree is not None else
+                      terminal_sessions.counted() if line is not None else contextlib.nullcontext()):
                     result = await runner.run(
                         target=args["target"], agent=getattr(approved, 'agent', ''),
                         command=args["command"], approved_task_id=approved_task_id,
@@ -1543,6 +1553,8 @@ class AutonomyCoordinator:
                     result = {**result, "branch": child_tree["branch"], "confined": child_terminal.RAN}
             finally:
                 reset_action_origin(origin_token)
+                if line is not None:
+                    line.finish(result)
                 if result.get("process_id"):           # H302: what it changed is known once it ended
                     self._orch.processes.when_ended(result["process_id"], lambda _record: asyncio.ensure_future(
                         asyncio.to_thread(server.checkouts.record_command, approved_task_id, before)))
@@ -1610,7 +1622,8 @@ class AutonomyCoordinator:
 
             title = delegated_title("Tool 'terminal_run' via RPC")
             payload = {'tool': 'terminal_run', 'target': 'terminal_run', 'args': dict(args),
-                       **child_adapter.payload(child), **(child_terminal.request_facts() if child is None else {})}
+                       **child_adapter.payload(child), **(child_terminal.request_facts() if child is None else {}),
+                       **terminal_sessions.request_facts()}
             _refuse_at_closed_door(worker, actor, 'toolrpc.terminal_run')
             # Production worker intake owns the bridge and creates one exact
             # typed Action; do not leave a broad tool.rpc decision for that CAS.

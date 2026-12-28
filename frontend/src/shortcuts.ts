@@ -68,6 +68,13 @@ const SHARED_ACTIONS: ShortcutAction[] = [
   { id: 'session.palette', category: 'Session', label: 'Command palette', chord: 'mod+k', scope: 'global', inInputs: true },
   { id: 'session.shortcuts', category: 'Session', label: 'Keyboard shortcuts', chord: 'mod+/', scope: 'global', inInputs: true },
   { id: 'session.screen', category: 'Session', label: 'Ask about the screen', chord: 'mod+shift+x', scope: 'global', inInputs: true },
+  // The terminals (panels/terminal-requests.ts). The backtick with shift is a tilde on most keyboards. The last three
+  // answer only on the terminal's page; elsewhere they stay the browser's, and some browsers keep Ctrl+Shift+W always.
+  { id: 'terminal.toggle', category: 'Navigation', label: 'Terminal', chord: 'mod+`', scope: 'global', inInputs: true },
+  { id: 'terminal.new', category: 'Session', label: 'New terminal', chord: 'mod+~', scope: 'global', inInputs: true },
+  { id: 'terminal.previous', category: 'Session', label: 'Previous terminal', chord: 'mod+shift+arrowup', scope: 'global', inInputs: true },
+  { id: 'terminal.next', category: 'Session', label: 'Next terminal', chord: 'mod+shift+arrowdown', scope: 'global', inInputs: true },
+  { id: 'terminal.close', category: 'Session', label: 'Close the terminal', chord: 'mod+shift+w', scope: 'global', inInputs: true },
 ];
 
 /** The registry (PHASE_B_PLAN.md §3.6): masthead order on 1–9, 0 the conversation;

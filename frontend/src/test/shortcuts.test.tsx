@@ -26,6 +26,8 @@ describe('the registry — H209', () => {
       'view.console': '`', 'view.ambient': 'a', 'view.cinema': 'm',
       'cinema.orb': 'o', 'cinema.mesh': 'n', 'cinema.brain': 'b',
       'composer.focus': '/', 'session.palette': 'mod+k', 'session.shortcuts': 'mod+/', 'session.screen': 'mod+shift+x', 'voice.talk': 'mod+shift+space',
+      'terminal.toggle': 'mod+`', 'terminal.new': 'mod+~', 'terminal.previous': 'mod+shift+arrowup', 'terminal.next': 'mod+shift+arrowdown',
+      'terminal.close': 'mod+shift+w',
     });
     expect(CATEGORIES).toEqual(['Navigation', 'View', 'Composer', 'Session']);
     for (const c of CATEGORIES) expect(ACTIONS.some((a) => a.category === c)).toBe(true);
@@ -124,7 +126,8 @@ describe('overrides', () => {
     expect(readOverrides({ 'session.palette': 'p', 'session.shortcuts': 'mod+j', 'view.ambient': 'p' }))
       .toEqual({ 'session.shortcuts': 'mod+j', 'view.ambient': 'p' });
     const list = bindings({});
-    expect(list.filter(firesInInputs).map((b) => b.id)).toEqual(['session.palette', 'session.shortcuts', 'session.screen']);
+    expect(list.filter(firesInInputs).map((b) => b.id)).toEqual(['session.palette', 'session.shortcuts', 'session.screen',
+      'terminal.toggle', 'terminal.new', 'terminal.previous', 'terminal.next', 'terminal.close']);
     expect(firesInInputs(bindings({ 'view.ambient': 'mod+j' }).find((b) => b.id === 'view.ambient'))).toBe(false);
     // A bare key handed straight to bindings() (never through readOverrides or rebind) still
     // does not answer inside a field.
@@ -199,7 +202,7 @@ describe('dispatch', () => {
     expect(searchBindings(list, 'COMPOSER').map((b) => b.id)).toEqual(['composer.focus']);
     expect(searchBindings(list, 'cinema.').map((b) => b.id)).toEqual(['cinema.orb', 'cinema.mesh', 'cinema.brain']);
     expect(searchBindings(list, 'ctrl+k').map((b) => b.id)).toEqual(['session.palette']);
-    expect(searchBindings(list, '`').map((b) => b.id)).toEqual(['view.console']);
+    expect(searchBindings(list, '`').map((b) => b.id)).toEqual(['view.console', 'terminal.toggle']);
   });
 });
 
