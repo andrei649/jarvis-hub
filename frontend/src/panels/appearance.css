@@ -496,6 +496,16 @@
 .ap-own-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--n-s-2) var(--n-s-3); }
 @media (max-width: 759px) { .ap-own-top { grid-template-columns: minmax(0, 1fr); } }
 
+/* ---------- themes from elsewhere (theme-install.tsx) ------------------------------------ */
+.ap-ask { flex: 1 1 260px; min-width: 0; max-width: 480px; }
+.ap-found { display: grid; align-content: start; gap: var(--n-s-2); min-width: 0; }
+.ap-found summary { cursor: pointer; }
+.ap-terms { max-height: 220px; margin: var(--n-s-2) 0 0; padding: var(--n-s-2); overflow: auto; background: var(--n-bg-2); font-family: var(--n-font-mono); font-size: var(--n-fs-meta); white-space: pre-wrap; }
+.ap-kept { display: grid; margin: 0; padding: 0; list-style: none; }
+.ap-kept > li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--n-s-2) var(--n-s-3); padding: var(--n-s-2) 0; border-top: 1px solid var(--n-rule); }
+.ap-kept-words { display: grid; flex: 1 1 260px; gap: var(--n-s-1); min-width: 0; overflow-wrap: anywhere; font-size: var(--n-fs-label); }
+.ap-kept-words code { color: var(--n-text-2); font-family: var(--n-font-mono); font-size: var(--n-fs-meta); }
+
 /* ---------- forced colours: backgrounds and shadows are dropped, so state moves to rules -- */
 @media (forced-colors: active) {
   .ap-opt-text { border-bottom-style: none; padding-bottom: 2px; }

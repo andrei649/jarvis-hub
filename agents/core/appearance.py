@@ -22,7 +22,8 @@ OPTIONS = {
     'dotgrid': ('off', 'on'),
     # H221: HUD language; the codes mirror frontend/src/data.ts LANGUAGES (translated tables only).
     'lang': ('en', 'ro'),
-    # H134: 'on' lays the owner's own theme (below) over the look it starts from.
+    # H134: 'on' lays the owner's own theme (below) over the look it starts from; H212: or the
+    # installed theme that was chosen last.
     'own_theme': ('off', 'on'),
 }
 DEFAULTS = {key: values[0] for key, values in OPTIONS.items()}
@@ -64,15 +65,57 @@ def _response(value: dict) -> dict:
     pinned = settings_db._pinned('appearance', 'preferences', document)
     if pinned is not document and isinstance(pinned, dict):
         document = _document(pinned)
-    theme, problems = owner_theme.stored(value.get('_theme'))
+    theme, problems, schemes = _chosen(value)
     if theme is None or problems or _look_is_pinned():
         document.pop('own_theme', None)
     return {
         'revision': _revision(value), 'sequence': _sequence(value), 'configured': bool(document),
         'preferences': {**DEFAULTS, **document},
         'theme': None if theme is None or problems else
-        {'id': theme['id'], 'name': theme['name'], 'base': theme['base'], 'css': owner_theme.css(theme)},
+        {'id': theme['id'], 'name': theme['name'], 'base': theme['base'], 'css': owner_theme.css(theme), 'schemes': schemes},
+        'themes': _named(value),
     }
+
+
+# ── themes from elsewhere (H212) ───────────────────────────────────
+# '_installed' keeps them beside the owner's own '_theme', as the same kind of data (theme_import.py
+# makes them), and '_chosen' is the id of the one that 'own_theme' shows; without it, the owner's own.
+INSTALLED_LIMIT = 32
+_ABOUT = ('source', 'extension', 'version', 'licence')
+
+
+def _installed(value: dict) -> list[dict]:
+    """The rows of installed themes as they are kept, without what is not one."""
+    rows = value.get('_installed')
+    return [row for row in rows if isinstance(row, dict) and isinstance(row.get('theme'), dict)] if isinstance(rows, list) else []
+
+
+def _schemes(theme: dict | None) -> list[str]:
+    """The schemes an installed theme is drawn in: those it has colours for."""
+    return [scheme for scheme in owner_theme.SCHEMES if theme and scheme in theme['colours']] or list(owner_theme.SCHEMES)
+
+
+def _chosen(value: dict) -> tuple[dict | None, list[dict], list[str]]:
+    """The theme that 'own_theme' shows, what stands against it, and the schemes it is drawn in.
+
+    A theme made for an editor has one scheme. As with Classic, the page then has that one whatever
+    scheme is chosen, so using the theme always shows it and the choice is kept for the other looks."""
+    wanted = value.get('_chosen')
+    if isinstance(wanted, str):
+        for row in _installed(value):
+            if row['theme'].get('id') == wanted:
+                theme, problems = owner_theme.stored(row['theme'])
+                return theme, problems, _schemes(theme)
+    theme, problems = owner_theme.stored(value.get('_theme'))
+    return theme, problems, list(owner_theme.SCHEMES)
+
+
+def _named(value: dict) -> list[dict]:
+    """Every theme that can be chosen now: the owner's own (``made``) first, then the installed ones."""
+    kept = [(value.get('_theme'), True), *((row['theme'], False) for row in _installed(value))]
+    judged = [(*owner_theme.stored(theme), made) for theme, made in kept]
+    return [{'id': theme['id'], 'name': theme['name'], 'made': made}
+            for theme, problems, made in judged if theme is not None and not problems]
 
 
 def _look_is_pinned() -> bool:
@@ -107,8 +150,9 @@ def _change(change) -> dict:
 
         check_setting_write('appearance', 'preferences', document)     # G1: pinned leaves are refused
         kept = {**document, '_revision': uuid.uuid4().hex, '_sequence': _sequence(value) + 1}
-        if '_theme' in value:       # kept even while it cannot be used: it is the owner's only copy
-            kept['_theme'] = value['_theme']
+        for name in ('_theme', '_installed', '_chosen'):        # kept even while it cannot be used: the owner's only copy
+            if name in value:
+                kept[name] = value[name]
         conn.execute("""INSERT INTO settings(category,key,value,label,kind,opts)
                         VALUES('appearance','preferences',?,'Appearance preferences','json','[]')
                         ON CONFLICT(category,key) DO UPDATE SET value=excluded.value""", (json.dumps(kept),))
@@ -158,6 +202,7 @@ def save_theme(document: object, replaces: str | None) -> dict:
         if not _is_current(value, replaces):
             raise RevisionConflict()
         value['_theme'] = theme
+        value.pop('_chosen', None)
         choices['own_theme'] = 'on'
 
     return _change(change)
@@ -168,8 +213,75 @@ def delete_theme(theme_id: str) -> dict:
     def change(value: dict, choices: dict) -> None:
         if not _is_current(value, theme_id):
             raise RevisionConflict()
+        on_screen = _chosen(value)[0]
         value.pop('_theme', None)
-        if 'own_theme' in choices:
+        if 'own_theme' in choices and (on_screen is None or on_screen['id'] == theme_id):    # not an installed one in use
             choices['own_theme'] = 'off'
+
+    return _change(change)
+
+
+class ThemesFull(Exception):
+    """No more themes are kept until one is removed."""
+
+
+def read_themes() -> list[dict]:
+    """Every theme beside the shipped looks, with the rules that draw its card on the page."""
+    settings_db.ensure_initialized()
+    conn = settings_db.get_conn()
+    try:
+        value = _stored(conn.execute(_ROW).fetchone())
+    finally:
+        conn.close()
+    listed = [(value.get('_theme'), None), *((row['theme'], row) for row in _installed(value))]
+    themes = []
+    for kept, row in listed:
+        theme, problems = owner_theme.stored(kept)
+        if theme is None:
+            continue
+        about = {key: row[key][:200] if isinstance(row.get(key), str) else '' for key in _ABOUT} if row else None
+        themes.append({'id': theme['id'], 'name': theme['name'], 'base': theme['base'], 'css': owner_theme.css(theme),
+                       'schemes': _schemes(theme) if row else list(owner_theme.SCHEMES),
+                       'usable': not problems, 'from': about})
+    return themes
+
+
+def install_theme(theme: dict, about: dict) -> dict:
+    """Keep *theme* (theme_import.py) beside the others. What is on the page does not change."""
+    def change(value: dict, _choices: dict) -> None:
+        rows = [row for row in _installed(value) if row['theme'].get('id') != theme['id']]
+        if len(rows) >= INSTALLED_LIMIT:
+            raise ThemesFull()
+        value['_installed'] = [*rows, {'theme': theme, **{key: about[key] for key in _ABOUT}}]
+
+    return _change(change)
+
+
+def use_theme(theme_id: str) -> dict:
+    """Show one of the themes that are kept. ``LookupError`` when it is gone or cannot be used."""
+    def change(value: dict, choices: dict) -> None:
+        if theme_id not in [theme['id'] for theme in _named(value)]:
+            raise LookupError(theme_id)
+        value['_chosen'] = theme_id
+        choices['own_theme'] = 'on'
+
+    return _change(change)
+
+
+def remove_theme(theme_id: str) -> dict:
+    """Forget an installed theme. If it was on the page, the page goes back to the look chosen before."""
+    def change(value: dict, choices: dict) -> None:
+        rows = _installed(value)
+        left = [row for row in rows if row['theme'].get('id') != theme_id]
+        if len(left) == len(rows):
+            raise LookupError(theme_id)
+        if left:
+            value['_installed'] = left
+        else:
+            value.pop('_installed', None)
+        if value.get('_chosen') == theme_id:
+            value.pop('_chosen')
+            if 'own_theme' in choices:
+                choices['own_theme'] = 'off'
 
     return _change(change)

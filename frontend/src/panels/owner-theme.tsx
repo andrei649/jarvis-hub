@@ -119,7 +119,7 @@ const COPY = defineCatalog<Copy, Lang>({
   },
 });
 
-export const ownThemeWords = (lang: Lang): Pick<Copy, 'mine'> => COPY[lang];
+export const ownThemeWords = (lang: Lang): Pick<Copy, 'mine' | 'roles'> => COPY[lang];
 
 /** The colour a role shows: the draft's own, or the look's, following a role that points at another. */
 export function shownColour(catalogue: Pick<Catalogue, 'bases'>, draft: Pick<ThemeDraft, 'base' | 'colours'>, scheme: Scheme, role: string): string {
@@ -342,12 +342,13 @@ export function OwnThemeSection(props: { api: AppearanceApi; lang: Lang; scheme:
   const id = useId();
   const t = useMemo(() => COPY[props.lang], [props.lang]);
   if (!props.api.saveTheme || !props.api.deleteTheme) return null;
+  const made = props.api.themes ? props.api.themes.some((theme) => theme.made) : !!props.api.theme;
   return (
     <section className="ap-section" aria-labelledby={id} data-own-theme-editor="">
       <div className="ap-section-head"><h3 id={id} className="ap-section-title">{t.title}</h3></div>
       <p className="ap-hint">{t.hint}</p>
       {open ? <Editor {...props} onClose={() => setOpen(false)} />
-        : <div><button type="button" className="ap-btn" onClick={() => setOpen(true)}>{props.api.theme ? t.edit : t.make}</button></div>}
+        : <div><button type="button" className="ap-btn" onClick={() => setOpen(true)}>{made ? t.edit : t.make}</button></div>}
     </section>
   );
 }

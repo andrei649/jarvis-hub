@@ -13,9 +13,9 @@
  * page then keeps what it has and the HUD still renders.
  */
 import { readFirstAppearance } from '../appearance';
-import { ownThemeInUse, showOwnTheme, type OwnTheme } from './own-theme';
+import { lookInUse, ownThemeInUse, showOwnTheme, type OwnTheme } from './own-theme';
 import {
-  DEFAULT_SCHEME_PREFERENCE, SCHEME_PREFERENCES, resolveScheme, themeById, type Scheme, type SchemePreference,
+  DEFAULT_SCHEME_PREFERENCE, SCHEME_PREFERENCES, resolveScheme, type Scheme, type SchemePreference,
 } from './registry';
 
 type Preferences = Readonly<Partial<Record<string, string>>>;
@@ -147,7 +147,7 @@ function syncThemeColor(root: HTMLElement) {
  */
 export function applyAppearanceToDocument(preferences: Preferences, prefersDark: boolean | null, ownTheme: OwnTheme | null = null): Scheme {
   const own = ownThemeInUse(preferences, ownTheme);
-  const theme = themeById(own?.base ?? preferences.look);
+  const theme = lookInUse(preferences, ownTheme);
   const scheme = resolveScheme(theme, schemePreference(preferences.scheme), prefersDark);
   if (typeof document === 'undefined') return scheme;
   const root = document.documentElement;

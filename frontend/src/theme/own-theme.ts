@@ -6,9 +6,12 @@
  * theme lays colours, typefaces and corners over one of the looks: `data-look` is that look's, so
  * every rule written for it keeps working.
  */
-import { themeById, type Scheme, type ThemeId } from './registry';
+import { themeById, type Scheme, type ThemeId, type ThemeInfo } from './registry';
 
-export interface OwnTheme { id: string; base: ThemeId; css: string; name: string }
+/** `schemes`: those the theme is drawn in; a theme made for an editor (H212) has one. */
+export interface OwnTheme { id: string; base: ThemeId; css: string; name: string; schemes?: readonly Scheme[] }
+
+export interface KeptTheme { id: string; name: string; made: boolean }
 
 /** What a first frame is drawn from, with nothing left to look up: index.html reads it from the
  *  hub's page or from the browser's copy. The hub writes the same shape (appearance_bootstrap.py). */
@@ -28,7 +31,15 @@ export function readOwnTheme(value: unknown): OwnTheme | null {
   if (!theme || typeof theme !== 'object' || typeof theme.id !== 'string' || !ID.test(theme.id) || typeof theme.css !== 'string') return null;
   const base = themeById(theme.base);
   if (base.id !== theme.base || base.family !== 'nerva') return null;
-  return { id: theme.id, base: base.id, css: theme.css, name: typeof theme.name === 'string' ? theme.name : '' };
+  const schemes = base.schemes.filter((scheme) => !Array.isArray(theme.schemes) || theme.schemes.includes(scheme));
+  return { id: theme.id, base: base.id, css: theme.css, name: typeof theme.name === 'string' ? theme.name : '', schemes: schemes.length ? schemes : base.schemes };
+}
+
+/** The themes the hub keeps, from its answer; an older hub names only the one it shows. */
+export function readKeptThemes(value: unknown, theme: OwnTheme | null): KeptTheme[] {
+  if (!Array.isArray(value)) return theme ? [{ id: theme.id, name: theme.name, made: true }] : [];
+  return value.filter((one) => one && typeof one.id === 'string' && ID.test(one.id))
+    .map((one) => ({ id: one.id, name: typeof one.name === 'string' ? one.name : '', made: one.made === true }));
 }
 
 /** The owner's theme while it is chosen; null when a look is shown as it is. */
@@ -36,15 +47,32 @@ export function ownThemeInUse(preferences: Preferences, theme: OwnTheme | null |
   return theme && preferences.own_theme === 'on' ? theme : null;
 }
 
+/** The look on screen: a shipped one, or the one under the owner's theme with that theme's own name and schemes. */
+export function lookInUse(preferences: Preferences, theme: OwnTheme | null | undefined): ThemeInfo {
+  const own = ownThemeInUse(preferences, theme);
+  return own ? lookOf(own) : themeById(preferences.look);
+}
+
+export function lookOf(own: OwnTheme): ThemeInfo {
+  const base = themeById(own.base), schemes = own.schemes ?? base.schemes;
+  return { ...base, schemes, defaultScheme: schemes.includes(base.defaultScheme) ? base.defaultScheme : schemes[0], name: own.name ? { en: own.name, ro: own.name } : base.name };
+}
+
 export function paintOf(preferences: Preferences, theme: OwnTheme | null | undefined): Paint {
   const own = ownThemeInUse(preferences, theme);
-  const look = themeById(own?.base ?? preferences.look);
+  const look = lookInUse(preferences, theme);
   return {
     look: look.id, own: own?.id ?? '', schemes: look.schemes, fallback: look.defaultScheme,
     scheme: preferences.scheme || 'dark', font: preferences.font || 'theme', density: preferences.density || 'normal',
     layout: preferences.layout || 'standard', motion: preferences.motion || 'system',
   };
 }
+
+// "Install a theme…" of the command sheet asks here, because the page it opens may not be there yet, or may be open already.
+export const INSTALL_ASKED = 'nerva:install-theme';
+let installAsked = false;
+export function askToInstallTheme(): void { installAsked = true; window.dispatchEvent(new Event(INSTALL_ASKED)); }
+export function takeInstallAsked(): boolean { const was = installAsked; installAsked = false; return was; }
 
 const rulesIn = (id: string): string | null => document.getElementById(id)?.textContent ?? null;
 

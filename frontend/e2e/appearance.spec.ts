@@ -199,3 +199,48 @@ test('each layout draws the same page at its own width, Home with its day, conve
     await at('standard', '/v2/?demo=1', '.n-spread__cell--day');
   } finally { await large.close(); }
 });
+
+test('a theme made for VS Code is installed from a file, stays from the first frame on, changes no state colour, and is removed', async ({page, request}) => {
+  await request.put('/api/preferences/appearance', {data: {...defaults, look: 'atlas', scheme: 'light', layout: 'standard'}});
+  const signs = () => page.evaluate(() => ['ok', 'warn', 'bad', 'info', 'cloud', 'accent', 'stop'].map((role) =>
+    getComputedStyle(document.documentElement).getPropertyValue(`--n-${role}`).trim()));
+  await request.put('/api/preferences/appearance', {data: {look: 'ledger', scheme: 'dark'}});
+  await page.goto('/v2/console/appearance?demo=1');
+  await expect(page.locator('html')).toHaveAttribute('data-look', 'ledger');
+  const ledger = await signs();
+  await request.put('/api/preferences/appearance', {data: {look: 'atlas', scheme: 'light'}});
+  await sampled(page);
+  await page.reload();
+
+  const part = page.locator('[data-theme-install]');
+  await part.locator('input[type="file"]').setInputFiles({name: 'fjord.json', mimeType: 'application/json', buffer: Buffer.from(`{ // Fjord
+    "name": "Fjord", "type": "dark", "colors": {"editor.background": "#101820", "editor.foreground": "#5a6672",
+    "sideBar.background": "#0c1218", "errorForeground": "#00ff00", "button.background": "#ffffff",},}`)});
+  await expect(part.getByText('From a file. It names no licence.')).toBeVisible();
+  await expect(part.locator('[data-theme-found] .n-theme-scope')).toHaveCSS('background-color', 'rgb(16, 24, 32)');
+  await part.getByText(/of its colours w(as|ere) adjusted for Nerva/).click();
+  await expect(part.getByText('Words: #5a6672')).toBeVisible();
+  await part.getByRole('button', {name: 'Install', exact: true}).click();
+  await expect(part.getByText('Installed. The page stays as it is until you use it.')).toBeVisible();
+  await expect(page.locator('html')).toHaveAttribute('data-look', 'atlas');
+  await part.getByRole('button', {name: 'Use it'}).click();
+  const fjord = page.getByRole('button', {name: 'Fjord', exact: true});
+  await expect(fjord).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('html')).toHaveAttribute('data-scheme', 'dark');      // the owner's scheme is light, the theme has only dark
+  expect(await signs()).toEqual(ledger);
+
+  await page.reload();
+  await expect(fjord).toHaveAttribute('aria-pressed', 'true');
+  await page.waitForTimeout(400);
+  const seen = await looks(page);
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toContain('ledger dark standard rgb(16, 24, 32)');
+
+  await part.getByRole('button', {name: 'Remove Fjord'}).click();
+  await part.getByRole('button', {name: 'Remove it'}).click();
+  await expect(fjord).toHaveCount(0);
+  await expect(page.locator('html')).not.toHaveAttribute('data-own-theme', /./);
+  await expect(page.locator('html')).toHaveAttribute('data-look', 'atlas');
+  await expect(page.locator('html')).toHaveAttribute('data-scheme', 'light');
+  expect(JSON.stringify(await (await request.get('/api/preferences/appearance/themes')).json())).not.toContain('Fjord');
+});

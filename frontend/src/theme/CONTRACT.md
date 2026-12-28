@@ -305,7 +305,7 @@ animation — a ticker that does not move is still readable). Panels (`.panel`, 
   theme's `--n-bg`. `system` follows `prefers-color-scheme` live.
 - One owner instance: `App` creates `useAppearance()` once and provides it through
   `AppearanceProvider`; any component reads it with `useAppearanceContext()`, which returns
-  `{ preferences, setPreference(key, value), status, error, retry, motion, theme, saveTheme, deleteTheme }` (the same shape
+  `{ preferences, setPreference(key, value), status, error, retry, motion, theme, saveTheme, deleteTheme, themes, useTheme, installTheme, removeTheme }` (the same shape
   `useAppearance()` returns). Outside the provider it returns `null`.
 
 ## 7b. The first frame, and the owner's own theme (H134, 2026-12-28)
@@ -328,12 +328,22 @@ when it is saved and again each time it is read. Free CSS, assets and addresses 
 the surface that shows approvals. A stylesheet that changes a look's colours needs
 `python scripts/gen_appearance_bases.py` in the same commit.
 
+**A theme from elsewhere is the same data (H212, 2026-12-28).** `agents/core/theme_import.py` reads a colour
+theme made for VS Code, from a file or from its Marketplace, and makes an owner's theme over Ledger of it:
+thirteen of its surface, ink and line colours, never its error, warning, badge or button colours. A colour on
+which a word, a state or the stop could not be read is moved until it can, and the page says which. A neutral
+role also stays 0.05 (OKLab) from the signature, the stop and every state. Installed themes are kept beside the
+owner's own (`_installed` and `_chosen` in the appearance document, at most 32) and are judged on each read. They
+are not looks: they never enter `THEMES`, `OPTIONS['look']` or `themes/*.css`. Such a theme has one scheme, so
+the page is shown in it whatever `scheme` says, as for Classic; `lookInUse()` in `own-theme.ts` gives the look
+with the theme's own name and schemes.
+
 ## 8. Personalisation (Settings)
 
 A real settings page, not only the command palette: Console panel id `appearance`
 ("Personalisation" / "Personalizare"), later a second-level page of the Settings area.
 It offers, in this order: **Theme** (a card per theme with a live `.n-theme-scope` preview,
-the name and tagline, the schemes it supports; then the owner's own theme and its editor), **Scheme**
+the name and tagline, the schemes it supports; then the owner's own theme and the installed ones, the editor, and where themes are installed and removed), **Scheme**
 (Dark · Light · Same as system), then Density, Layout, Motion, Typeface (the existing five font ids), Language, and Accent (Classic only).
 Every change applies instantly and syncs like every other appearance edit. Copy exists in
 English and Romanian. While this page is open, the shell does not repeat its own

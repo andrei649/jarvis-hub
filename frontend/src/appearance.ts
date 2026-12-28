@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiDelete, apiGet, apiPut } from './api/client';
+import { apiDelete, apiGet, apiPost, apiPut } from './api/client';
 import { basePath } from './base-path';
 import { LANGUAGES } from './data';
 import { currentGateway } from './gateway';
-import { firstLook, paintOf, readOwnTheme, type OwnTheme } from './theme/own-theme';
+import { firstLook, paintOf, readKeptThemes, readOwnTheme, type KeptTheme, type OwnTheme } from './theme/own-theme';
 import { DEFAULT_SCHEME_PREFERENCE, DEFAULT_THEME, SCHEME_PREFERENCES, THEME_IDS } from './theme/registry';
 
 const OPTIONS = {
@@ -26,14 +26,15 @@ const KEYS = Object.keys(DEFAULTS) as AppearanceKey[];
 const isKey = (key: string): key is AppearanceKey => (KEYS as string[]).includes(key);
 const ENDPOINT = '/api/preferences/appearance';
 const THEME_ENDPOINT = '/api/preferences/appearance/theme';
+const THEMES_ENDPOINT = '/api/preferences/appearance/themes';
 // The key keeps its v1 name (contract §7); the stored object carries its own shape version.
 const CACHE_VERSION = 2;
 const cacheKeyFor = (base: string) => 'hud.appearance.v1:' + (base || '/');
 type Patch = Partial<Appearance>;
 /** `sequence` counts the hub's saves: the greater of two copies is the newer one. */
 type Saved = {preferences: Appearance; theme: OwnTheme | null; sequence: number};
-type Reply = Saved & {revision:string; configured: boolean};
-type State = Saved & {pending: Patch; status: 'loading' | 'local' | 'synced' | 'saving' | 'unsynced'; error: string};
+type Reply = Saved & {themes: KeptTheme[]; revision:string; configured: boolean};
+type State = Saved & {themes: KeptTheme[]; pending: Patch; status: 'loading' | 'local' | 'synced' | 'saving' | 'unsynced'; error: string};
 
 function normalize(value: unknown): Patch {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
@@ -50,10 +51,13 @@ function reply(value: unknown): Reply {
     throw new Error('Invalid appearance response');
   }
   return {revision:typeof result.revision === 'string' ? result.revision : '0', configured:result.configured, preferences:{...DEFAULTS, ...normalize(result.preferences)},
-    theme:readOwnTheme(result.theme), sequence:count(result.sequence)};
+    theme:readOwnTheme(result.theme), themes:readKeptThemes(result.themes, readOwnTheme(result.theme)), sequence:count(result.sequence)};
 }
 const count = (value: unknown): number => (Number.isSafeInteger(value) && (value as number) > 0 ? value as number : 0);
-const adopted = (saved: Reply, pending: Patch): Saved => ({preferences:{...saved.preferences,...pending}, theme:saved.theme, sequence:saved.sequence});
+const adopted = (saved: Reply, pending: Patch): Saved & {themes: KeptTheme[]} => ({preferences:{...saved.preferences,...pending}, theme:saved.theme, themes:saved.themes, sequence:saved.sequence});
+/** The hub's own refusal about a theme, not a missing right or a fault. */
+export const saidWhy = (status: number, body: unknown): boolean =>
+  status >= 400 && status < 500 && status !== 401 && typeof (body as {error?: unknown} | undefined)?.error === 'string';
 let lastEditTime = 0;
 type Edit = {id:string; patch:Patch; time:number};
 function newEdit(key:string, patch:Patch): Edit {
@@ -131,7 +135,7 @@ function readCache(key: string): State {
     pending = {...pending, ...adoptLegacyLang(key, cached, pending)};
   } catch { /* unavailable/corrupt browser storage keeps safe defaults */ }
   pending = {...pending,...patches(journal(key))};
-  return {...saved, preferences:{...saved.preferences,...pending}, pending, status:'loading', error:''};
+  return {...saved, themes:readKeptThemes(null, saved.theme), preferences:{...saved.preferences,...pending}, pending, status:'loading', error:''};
 }
 /**
  * The appearance the first paint shows: `known()` under the owner's pending edits. Synchronous and
@@ -295,7 +299,16 @@ export function useAppearance() {
       return answer;
     }), [theme]);
   const deleteTheme = useCallback((id: string) => theme(() => apiDelete(`${THEME_ENDPOINT}?id=${encodeURIComponent(id)}`)), [theme]);
+  // The three changes to the themes that are kept (H212). A refusal ("it is gone", "no more fit") is the page's to explain.
+  const kept = useCallback((send: () => Promise<unknown>) => theme(async () => {
+    const answer = await send() as {error?: unknown};
+    if (typeof answer?.error === 'string') throw Object.assign(new Error('Theme refused'), {body:answer});
+    return answer;
+  }), [theme]);
+  const useTheme = useCallback((id: string) => kept(() => apiPut(`${THEMES_ENDPOINT}/use`, {id}, {accept:saidWhy})), [kept]);
+  const installTheme = useCallback((id: string) => kept(() => apiPost(THEMES_ENDPOINT, {id}, {admin:true, accept:saidWhy})), [kept]);
+  const removeTheme = useCallback((id: string) => theme(() => apiDelete(`${THEMES_ENDPOINT}?id=${encodeURIComponent(id)}`, {admin:true})), [theme]);
   const retry = useCallback(() => {void refresh(); void flush();}, [refresh,flush]);
-  return {...state, setPreference, retry, saveTheme, deleteTheme,
+  return {...state, setPreference, retry, saveTheme, deleteTheme, useTheme, installTheme, removeTheme,
     motion:state.preferences.motion === 'system' ? reducedMotion ? 'calm' : 'lively' : state.preferences.motion};
 }

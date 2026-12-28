@@ -4,7 +4,7 @@ pages: /v2/console/appearance, /v2/console/pets
 commands: nerva skin list, nerva skin use, nerva skin render, nerva skin reset, nerva pets show, nerva pets on, nerva pets off
 settings: pets.enabled, pets.overlay_enabled, pets.scale, pets.roam
 variables: NERVA_SKIN
-tests: frontend/src/test/appearance-panel.test.tsx, frontend/src/test/theme-contrast.test.ts, frontend/src/test/first-look.test.ts, tests/test_h134_owner_theme.py, frontend/src/test/shortcuts.test.tsx, frontend/src/test/shortcuts-ledger.test.ts, tests/test_appearance_preferences.py, tests/test_lot4_hermes_equivalents.py, tests/test_h214_h238_h590_pets.py
+tests: frontend/src/test/appearance-panel.test.tsx, frontend/src/test/theme-contrast.test.ts, frontend/src/test/first-look.test.ts, tests/test_h134_owner_theme.py, tests/test_h212_owner_themes.py, frontend/src/test/shortcuts.test.tsx, frontend/src/test/shortcuts-ledger.test.ts, tests/test_appearance_preferences.py, tests/test_lot4_hermes_equivalents.py, tests/test_h214_h238_h590_pets.py
 ---
 # Look, language and keys
 
@@ -14,6 +14,7 @@ tests: frontend/src/test/appearance-panel.test.tsx, frontend/src/test/theme-cont
 
 - **Nine themes.** Ledger, Presence, Briefing, Workbench, Threshold, Console and Atlas each have a dark and a light form. Obsidian and Graphite are dark only. Each card shows a small preview before you choose.
 - **A theme of your own.** **Make a theme** starts from one of the seven themes with a light form and lets you change its colours, typefaces and corners, with a preview. Nerva refuses one that would be hard to read and says which colours to change. The colours of a signature, of the stop and of the states stay as they are, so a request for approval always looks like one. You can save a theme to a file and open it in another Nerva.
+- **Themes made for VS Code.** Under **Themes from elsewhere**, search the VS Code Marketplace or open a theme file (`.json` or `.vsix`). Nerva shows what the theme looks like here, its licence and which colours it adjusted so that everything stays readable. **Install** keeps it, **Use it** puts it on the page, and **Remove** takes it away and brings back the look you had. A signature, the stop and the states keep their colours here too.
 - **Colour scheme**: **Dark**, **Light**, or **Same as system**, which changes together with your computer.
 - **English and Romanian.** Press **EN** or **RO** at the top of any page, or choose under **Language**. The model is asked to answer in the language you write in, whatever the pages speak.
 - **Layout.** On a large screen, **Wide** uses the whole width and **Centred** keeps the page in a column in the middle.
@@ -48,7 +49,10 @@ To see the companion, press Ctrl+K, type `companions`, open **Companions** and p
 
 ## Limits
 
-- You can keep one theme of your own; more fit in files. It holds colours, typefaces and corners only: no pictures, no fonts from a file and no CSS. It changes these pages, not Nerva Workspace, Galaxy or the terminal.
+- You can keep one theme of your own, with more in files, and 32 installed ones. A theme holds colours, typefaces and corners only: no pictures, no fonts from a file and no CSS. It changes these pages, not Nerva Workspace, Galaxy or the terminal.
+- What you type to find a theme goes to Microsoft, when you press **Find**. Nothing is sent when you open a file. The terms of the Marketplace and the licence of the theme apply.
+- A theme made for VS Code is light or dark, not both, and stays so whatever **Colour scheme** says. Nerva takes its surfaces, words and lines, not its icons, typefaces or the colours of code. Older themes in `.tmTheme` files cannot be read.
+- Only the owner of the hub installs and removes themes. Everybody who can open the pages can choose among them.
 - Home shows the agents and the record beside the rest only from 2200 pixels up, and not in the **Centred** layout.
 - There is no setting for the size of the text. In a browser, use the zoom of the browser. **Presence** has the largest letters on buttons and in menus.
 - There is no separate theme for high contrast. The two dark-only themes are not held to the contrast test above.

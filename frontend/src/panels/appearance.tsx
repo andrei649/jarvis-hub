@@ -22,13 +22,14 @@ import React, { useId, useLayoutEffect, useState, useSyncExternalStore, type Rea
 import { LANGUAGES } from '../data';
 import { useAppearanceContext, type AppearanceApi } from '../theme/appearance-context';
 import { readPrefersDark, subscribePrefersDark } from '../theme/apply';
-import { ownThemeInUse, showOwnTheme } from '../theme/own-theme';
+import { lookInUse, lookOf, ownThemeInUse, showOwnTheme } from '../theme/own-theme';
 import {
   DEFAULT_SCHEME_PREFERENCE, SCHEME_PREFERENCES, THEMES, resolveScheme, themeById,
   type Scheme, type SchemePreference, type ThemeId, type ThemeInfo,
 } from '../theme/registry';
 import { NotificationSettings } from './notification-settings';
 import { OwnThemeSection, ownThemeWords } from './owner-theme';
+import { InstallThemeSection, themeOrigin, useKeptThemes } from './theme-install';
 import './appearance.css';
 import { defineCatalog } from '../frame/strings';
 
@@ -57,6 +58,7 @@ interface Copy {
   title: { theme: string; scheme: string; density: string; layout: string; motion: string; font: string; lang: string; accent: string };
   hint: { theme: string; density: string; layout: string; motion: string; font: string; lang: string; accent: string };
   inUse: string;
+  notShown: string;
   /** The schemes a theme designs, as its card says them. */
   schemes: { dark: string; light: string; darkLight: string; lightDark: string };
   scheme: Record<SchemePreference, string>;
@@ -103,6 +105,7 @@ const COPY = defineCatalog<Copy, Lang>({
       accent: 'The one colour of the Classic themes.',
     },
     inUse: 'In use',
+    notShown: 'The theme was not changed: the hub did not answer, or the theme was removed in another window.',
     schemes: { dark: 'Dark only', light: 'Light only', darkLight: 'Dark and light', lightDark: 'Light and dark' },
     scheme: { dark: 'Dark', light: 'Light', system: 'Same as system' },
     schemeWord: { dark: 'dark', light: 'light' },
@@ -162,6 +165,7 @@ const COPY = defineCatalog<Copy, Lang>({
       accent: 'Singura culoare a temelor clasice.',
     },
     inUse: 'Activă',
+    notShown: 'Tema nu s-a schimbat: hubul nu a răspuns sau tema a fost eliminată din altă fereastră.',
     schemes: {
       dark: 'Doar întunecată', light: 'Doar luminoasă',
       darkLight: 'Întunecată și luminoasă', lightDark: 'Luminoasă și întunecată',
@@ -434,7 +438,17 @@ function Personalisation({ api }: { api: AppearanceApi }) {
   const ownTheme = api.theme ?? null;
   const own = ownThemeInUse(preferences, ownTheme);
   useLayoutEffect(() => { showOwnTheme(ownTheme); }, [ownTheme]);   // its card is drawn also while it is not in use
-  const active = themeById(own?.base ?? preferences.look);
+  const keptThemes = useKeptThemes(api);
+  // The theme shown last is known without the hub; the hub's list adds the others, each with its rules.
+  const cards = [...(ownTheme && !keptThemes.list.some((one) => one.id === ownTheme.id) ? [{ ...ownTheme, usable: true, from: null }] : []),
+    ...keptThemes.list.filter((one) => one.usable)];
+  const [notShown, setNotShown] = useState(false);
+  const show = (id: string) => {
+    setNotShown(false);
+    if (id === ownTheme?.id) choose('own_theme', 'on');
+    else void api.useTheme?.(id).catch(() => { setNotShown(true); keptThemes.reload(); });
+  };
+  const active = lookInUse(preferences, ownTheme);
   const classic = active.family === 'classic';
   const schemePreference = asSchemePreference(preferences.scheme);
   const accent = asAccent(preferences.accent);
@@ -489,24 +503,27 @@ function Personalisation({ api }: { api: AppearanceApi }) {
               />
             </li>
           ))}
-          {ownTheme ? (
-            <li>
+          {cards.map((card) => (
+            <li key={card.id}>
+              {card.id === ownTheme?.id ? null : <style>{card.css}</style>}
               <ThemeCard
-                theme={{ ...themeById(ownTheme.base), name: { en: ownTheme.name || ownThemeWords('en').mine, ro: ownTheme.name || ownThemeWords('ro').mine },
-                  tagline: { en: ownThemeWords('en').mine, ro: ownThemeWords('ro').mine } }}
+                theme={{ ...lookOf(card), name: { en: card.name || ownThemeWords('en').mine, ro: card.name || ownThemeWords('ro').mine },
+                  tagline: card.from ? { en: themeOrigin('en', card.from), ro: themeOrigin('ro', card.from) } : { en: ownThemeWords('en').mine, ro: ownThemeWords('ro').mine } }}
                 lang={lang}
                 t={t}
-                active={!!own}
-                scheme={resolveScheme(themeById(ownTheme.base), schemePreference, prefersDark)}
+                active={own?.id === card.id}
+                scheme={resolveScheme(lookOf(card), schemePreference, prefersDark)}
                 accent={accent}
-                own={ownTheme.id}
-                onChoose={() => choose('own_theme', 'on')}
+                own={card.id}
+                onChoose={() => show(card.id)}
               />
             </li>
-          ) : null}
+          ))}
         </ul>
+        {notShown ? <p role="alert" className="ap-hint ap-reason">{t.notShown}</p> : null}
       </div>
       <OwnThemeSection api={api} lang={lang} scheme={resolveScheme(active, schemePreference, prefersDark)} preview={() => <Miniature t={t.mini} />} />
+      <InstallThemeSection api={api} lang={lang} kept={keptThemes} preview={() => <Miniature t={t.mini} />} />
 
       <Choice
         title={t.title.scheme}

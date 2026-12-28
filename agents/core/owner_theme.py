@@ -88,12 +88,15 @@ def _linear(colour: str) -> tuple[float, float, float]:
     return red, green, blue
 
 
-def _contrast(one: str, other: str) -> float:
+# The pages ask for the same few pairs each time they read the look, so the answers are kept.
+@functools.lru_cache(maxsize=4096)
+def contrast(one: str, other: str) -> float:
     dark, light = sorted(0.2126 * r + 0.7152 * g + 0.0722 * b for r, g, b in (_linear(one), _linear(other)))
     return (light + 0.05) / (dark + 0.05)
 
 
-def _apart(one: str, other: str) -> float:
+@functools.lru_cache(maxsize=4096)
+def apart(one: str, other: str) -> float:
     """How far two colours look from each other (OKLab distance)."""
     def lab(colour: str) -> tuple[float, float, float]:
         r, g, b = _linear(colour)
@@ -124,7 +127,7 @@ def _unreadable(base: str, scheme: str, own: Mapping[str, str]) -> list[dict]:
 
     problems = []
     for role, on, needs in (*((role, on, 4.5) for role in _ON_EVERY_GROUND for on in _GROUNDS), *_PAIRS):
-        ratio = _contrast(value(role), value(on)) if touched(role, on) else needs
+        ratio = contrast(value(role), value(on)) if touched(role, on) else needs
         if ratio < needs:
             problems.append({"kind": "contrast", "scheme": scheme, "role": role, "on": on,
                              "ratio": math.floor(ratio * 100) / 100, "needs": needs})
@@ -132,7 +135,7 @@ def _unreadable(base: str, scheme: str, own: Mapping[str, str]) -> list[dict]:
     pairs = [(role, "text", 0.05) for role in _STATES] + [("emph-wash", on, 0.02) for on in ("bg", "bg-2", "sheet")]
     pairs += [(role, on, 0.05) for role in ("primary", "emph") if source(role) in own for on in ("accent", "stop")]
     problems += [{"kind": "alike", "scheme": scheme, "role": role, "on": on}
-                 for role, on, least in pairs if touched(role, on) and _apart(value(role), value(on)) < least]
+                 for role, on, least in pairs if touched(role, on) and apart(value(role), value(on)) < least]
     return problems
 
 

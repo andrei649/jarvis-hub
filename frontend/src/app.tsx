@@ -8,7 +8,7 @@ import type {FileReference} from './composer-files';
 import type { components } from './api/schema.gen';
 import { useAppearance, type AppearanceKey } from './appearance';
 import { AppearanceProvider, type AppearanceApi } from './theme/appearance-context';
-import { ownThemeInUse } from './theme/own-theme';
+import { askToInstallTheme, lookInUse, ownThemeInUse } from './theme/own-theme';
 import { applyAppearanceToDocument, readPrefersDark, subscribePrefersDark } from './theme/apply';
 import { resolveScheme, themeById, type SchemePreference } from './theme/registry';
 /* HUD v2 · APP ROOT — the Ledger frame (docs/design/hud-next/PHASE_B_PLAN.md §2.1). Every route is a
@@ -220,6 +220,7 @@ function App({ floating = false }: {
   const { density, layout, scanline, dotgrid, accent } = appearance.preferences;
   // The look on screen: the owner's own theme lies over one of them (theme/own-theme.ts).
   const own = ownThemeInUse(appearance.preferences, appearance.theme);
+  const lookTheme = lookInUse(appearance.preferences, appearance.theme);
   const look: string = own?.base ?? appearance.preferences.look;
   const schemePreference = appearance.preferences.scheme as SchemePreference;
   const motion = appearance.motion;
@@ -232,7 +233,7 @@ function App({ floating = false }: {
     setPrefersDark(readPrefersDark());
     return subscribePrefersDark(setPrefersDark);
   }, []);
-  const scheme = resolveScheme(themeById(look), schemePreference, prefersDark);
+  const scheme = resolveScheme(lookTheme, schemePreference, prefersDark);
   useLayoutEffect(() => {
     applyAppearanceToDocument({ ...appearance.preferences, motion }, prefersDark, appearance.theme);
   }, [appearance.preferences, appearance.theme, motion, prefersDark]);
@@ -243,12 +244,18 @@ function App({ floating = false }: {
     setPreference: (key: string, value: string) => appearance.setPreference(key as AppearanceKey, value),
     error: appearance.error, retry: appearance.retry, motion: appearance.motion,
     theme: appearance.theme, saveTheme: appearance.saveTheme, deleteTheme: appearance.deleteTheme,
-  }), [appearance.theme, appearance.saveTheme, appearance.deleteTheme, appearance.preferences, appearance.setPreference, appearance.status, appearance.error, appearance.retry, appearance.motion]);
+    themes: appearance.themes, useTheme: appearance.useTheme, installTheme: appearance.installTheme, removeTheme: appearance.removeTheme,
+  }), [appearance.theme, appearance.saveTheme, appearance.deleteTheme, appearance.themes, appearance.useTheme, appearance.installTheme, appearance.removeTheme, appearance.preferences, appearance.setPreference, appearance.status, appearance.error, appearance.retry, appearance.motion]);
   const setLook = useCallback((value: string) => appearance.setPreference('look', value), [appearance.setPreference]);
   const setScheme = useCallback((value: string) => appearance.setPreference('scheme', value), [appearance.setPreference]);
   const setDensity = useCallback((value: string) => appearance.setPreference('density', value), [appearance.setPreference]);
   const setLayout = useCallback((value: string) => appearance.setPreference('layout', value), [appearance.setPreference]);
-  const showOwn = useCallback(() => appearance.setPreference('own_theme', 'on'), [appearance.setPreference]);
+  // The one shown last comes back without the hub; another one is the hub's to put on the page.
+  const lastShown = appearance.theme?.id;
+  const showKept = useCallback((id: string) => {
+    if (id === lastShown) appearance.setPreference('own_theme', 'on');
+    else void appearance.useTheme(id).catch(() => { /* api/client.ts has recorded the refusal for the notice */ });
+  }, [appearance.setPreference, appearance.useTheme, lastShown]);
   const setScanline = useCallback((value: string) => appearance.setPreference('scanline', value), [appearance.setPreference]);
   const setDotgrid = useCallback((value: string) => appearance.setPreference('dotgrid', value), [appearance.setPreference]);
   const setFont = useCallback((value: string) => appearance.setPreference('font', value), [appearance.setPreference]);
@@ -2355,6 +2362,7 @@ function App({ floating = false }: {
     demo,
     setDemo: (on: boolean) => { if (on) setDemo(true); else exitDemo(); },
     onPersonalisation: () => navigateHud(PERSONALISATION_PATH),
+    onInstallTheme: () => { askToInstallTheme(); navigateHud(PERSONALISATION_PATH); },
   };
   return (
     <AppearanceProvider value={appearanceApi}>
@@ -2371,7 +2379,7 @@ function App({ floating = false }: {
         </RouteBoundary>
       ) : (
         <Frame route={route} page={page} hub={hub} adminSettled={liveModes.adminSettled} lang={frameLang} setLang={setLang} scheme={scheme} schemePreference={schemePreference}
-          setScheme={setScheme} theme={themeById(look)} navigation={FRAME_NAVIGATION} onFind={openFind} onGlance={openGlance}
+          setScheme={setScheme} theme={lookTheme} navigation={FRAME_NAVIGATION} onFind={openFind} onGlance={openGlance}
           demo={demo} onExitDemo={exitDemo} turns={turns} outcome={footOutcome} shortcutOverrides={shortcutOverrides} voiceStatus={voice.status}
           power={power} pressure={pressure} onDismissPressure={dismissPressure} routeNotice={notice}
           routeNoticePage={routeNoticeAt?.page ?? null} onDismissRouteNotice={dismissNotice}
@@ -2393,7 +2401,7 @@ function App({ floating = false }: {
       <PetCompanionOverlay enabled={!demo} agentState={petAgentState} />
       <CommandSheet open={palette} filter={sheetFilter} onClose={() => setPalette(false)} lang={frameLang} navigate={navigateHud}
         agents={agents} onOpenAgent={(id) => setDossier(id)} onWriteTo={writeTo} actions={sheetActions}
-        ui={{ font: appearance.preferences.font, setFont, look, setLook, scheme: schemePreference, setScheme, density, setDensity, layout, setLayout, ownTheme: appearance.theme && { name: appearance.theme.name || 'Your theme', on: !!own }, useOwnTheme: showOwn, motion: appearance.preferences.motion, setMotion, scanline, setScanline, dotgrid, setDotgrid }}
+        ui={{ font: appearance.preferences.font, setFont, look, setLook, scheme: schemePreference, setScheme, density, setDensity, layout, setLayout, themes: appearance.themes.map((one) => ({ id: one.id, name: one.name || 'Your theme', on: one.id === own?.id })), showTheme: showKept, motion: appearance.preferences.motion, setMotion, scanline, setScanline, dotgrid, setDotgrid }}
         accent={accent} setAccent={setAccent} setLang={setLang} shortcutOverrides={shortcutOverrides}
         entities={{ open: openFound, demo }} />
       {shortcutsOpen && <ShortcutsPanel overrides={shortcutOverrides} onChange={changeShortcuts} onClose={() => setShortcutsOpen(false)} />}

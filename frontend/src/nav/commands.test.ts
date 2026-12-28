@@ -196,8 +196,8 @@ describe('actions and the appearance rows', () => {
       'Layout · Standard ✓', 'Layout · Wide', 'Layout · Centred', 'Motion · System', 'Motion · Lively ✓', 'Motion · Calm', 'Scanline · On', 'Dot grid · On',
     ]) expect(labels, row).toContain(row);
     const classic = buildCommands(ctx({ ui: { look: 'obsidian', scheme: 'light', scanline: 'off', dotgrid: 'on' } })).filter((x) => x.group === 'appearance').map((x) => x.label.en);
-    const own = buildCommands(ctx({ ui: { look: 'ledger', ownTheme: { name: 'Harbour', on: true } } })).filter((x) => x.group === 'appearance').map((x) => x.label.en);
-    expect(own).toEqual(expect.arrayContaining(['Look · Harbour ✓', 'Look · Ledger']));   // one look is ticked, the one on screen
+    const own = buildCommands(ctx({ ui: { look: 'ledger', themes: [{ id: '0123456789ab', name: 'Harbour', on: true }, { id: 'ba9876543210', name: 'Fjord', on: false }] } })).filter((x) => x.group === 'appearance').map((x) => x.label.en);
+    expect(own).toEqual(expect.arrayContaining(['Look · Harbour ✓', 'Look · Fjord', 'Look · Ledger']));   // one look is ticked, the one on screen
     expect(classic).toEqual(expect.arrayContaining(['Look · Obsidian ✓', 'Look · Graphite', 'Scheme · Light ✓', 'Dot grid · Off']));
   });
 

@@ -1177,3 +1177,5 @@ tokens each offered tool's definition costs, and the whole offer.
 **2026-12-28 (H625, H573):** a container has the `nerva` command, keeps skills, texts and the backup key in its volume, and every way to run Nerva has its start, stop, restore and removal on one page. mobile: frozen, 2026-11-25.
 **2026-12-28 (H055, H564):** the desktop **Code intelligence** page finds where a name is defined (`POST /api/codeintel/lsp/definition`, admin) and shows the sandbox of macOS and Windows, too. mobile: frozen, 2026-11-25.
 **2026-12-28 (H091):** the desktop **Channels** card shows the messengers that extensions add, takes their keys and turns each on or off (`GET /api/admin/channels/packages`, `PUT`/`DELETE …/{channel_id}/secret`, `POST …/{channel_id}/enable|disable`, admin). mobile: frozen, 2026-11-25.
+
+**2026-12-28 (H212):** colour themes made for VS Code, installed, used and removed on the desktop's **Personalisation** (`/api/preferences/appearance/themes`). mobile: frozen, 2026-11-25.

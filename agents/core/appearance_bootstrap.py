@@ -40,10 +40,11 @@ def paint(appearance: dict) -> dict:
     own = theme if theme and preferences['own_theme'] == 'on' else None
     look = own['base'] if own else preferences['look']
     known = owner_theme.looks()[look]
+    schemes = [scheme for scheme in owner_theme.SCHEMES if scheme in known and (not own or scheme in own['schemes'])]
     return {
         'look': look, 'own': own['id'] if own else '',
-        'schemes': [scheme for scheme in owner_theme.SCHEMES if scheme in known], 'fallback': known['fallback'],
-        'grounds': {scheme: _ground(look, scheme, own) for scheme in owner_theme.SCHEMES if scheme in known},
+        'schemes': schemes, 'fallback': known['fallback'] if known['fallback'] in schemes else schemes[0],
+        'grounds': {scheme: _ground(look, scheme, own) for scheme in schemes},
         **{key: preferences[key] for key in ('scheme', 'font', 'density', 'layout', 'motion')},
     }
 
@@ -81,7 +82,7 @@ def dress(page: str, appearance: dict) -> str:
     start = {
         'sequence': appearance['sequence'], 'configured': appearance['configured'],
         'preferences': appearance['preferences'], 'paint': shown,
-        'theme': {'id': own['id'], 'base': own['base']} if own else None,
+        'theme': {'id': own['id'], 'base': own['base'], 'schemes': own['schemes']} if own else None,
     }
     head = f'<meta name="nerva-appearance" content="{markup.escape(json.dumps(start, separators=(",", ":")))}" />\n'
     head += f'<style id="nerva-own-theme-sent">{own["css"] if own else ""}</style>'
