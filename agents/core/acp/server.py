@@ -202,6 +202,8 @@ class _Session:
     #: What the editor was last told of the mode the hub holds, and how often it chose one.
     mode: str = ""
     chosen: int = 0
+    #: One choice at a time, in the order they came: the hub is to end on the last one.
+    choosing: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def __post_init__(self) -> None:
         if not self.hub:
@@ -385,15 +387,27 @@ class AcpServer:
     async def _choose(self, session: _Session, mode: Any) -> None:
         if mode not in [m["id"] for m in MODES]:
             raise RpcError(INVALID_PARAMS, "the mode is default or plan: an editor cannot make Nerva ask less")
-        try:
-            await self.backend.set_mode(session.hub, mode)
-        except BackendRefused as exc:
-            if exc.reason == "plan_mode_unreadable":
-                raise RpcError(INVALID_REQUEST, "the hub cannot read which conversations are read-only, so all of them "
-                                                "are; /plan off in a chat starts that list over") from None
-            raise RpcError(INVALID_REQUEST, _hub_refusal("the hub did not change the mode", exc)) from None
-        session.mode = mode
-        session.chosen += 1
+        async with session.choosing:
+            try:
+                await self._tell_mode(session, mode)
+            except BackendRefused as exc:
+                if exc.reason == "plan_mode_unreadable":
+                    raise RpcError(INVALID_REQUEST, "the hub cannot read which conversations are read-only, so all of "
+                                                    "them are; /plan off in a chat starts that list over") from None
+                raise RpcError(INVALID_REQUEST, _hub_refusal("the hub did not change the mode", exc)) from None
+            session.mode = mode
+            session.chosen += 1
+
+    async def _tell_mode(self, session: _Session, mode: str) -> None:
+        while True:
+            hub = session.hub
+            try:
+                return await self.backend.set_mode(hub, mode)
+            except BackendRefused as exc:
+                if exc.status != 410:
+                    raise
+                if hub == session.hub:      # the hub let go of it: ``_reopen`` puts the one that follows in this mode
+                    return None
 
     async def _sync_mode(self, session: _Session) -> None:
         """Renew the lease, and tell the editor when the mode is another one than it shows."""
@@ -675,6 +689,8 @@ class AcpServer:
         session.running = True
         session.cancel = asyncio.Event()
         try:
+            async with session.choosing:        # a mode chosen before this message counts for it
+                pass
             if session.pending_mcp:
                 await self._consent_mcp(session)
             if session.cancel.is_set():
@@ -713,7 +729,8 @@ class AcpServer:
         if await self._steer(session, words):
             await self._aside(session, f"Passed to the running answer: \u201c{render.safe_line(words, 200)}\u201d")
         else:
-            await self._aside(session, "Not passed on: no answer is being written now. Send it as a message.")
+            await self._aside(session, "Not passed on: no answer is being written now. Send it as a "
+                                       "message when this one is over.")
         return {"stopReason": "end_turn"}
 
     async def _steering(self, params: Any) -> dict[str, Any]:

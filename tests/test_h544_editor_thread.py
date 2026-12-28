@@ -139,6 +139,15 @@ async def test_a_message_while_an_answer_runs_says_how_to_steer_it_and_steering_
         # The answer pauses for the request, so nothing takes the words up, and the person hears that.
         assert editor.said.count("Not read") == 1 and "I accept it" in editor.said.split("Not read")[1]
         assert len(editor.permissions) == 1 and not target.exists()           # still asked, and still a no
+
+        async def pick(_params):                                               # the person is being asked
+            await editor.prompt(sid, "/steer in Dutch")
+            return "reject"
+
+        editor.pick = pick
+        await editor.prompt(sid, "write b", tool("file_write", "two", path=str(target), content="x"), ["I asked."])
+        assert "Send it as a message when this one is over." in editor.said    # one sent now would be refused
+        editor.pick = None
         assert (await editor.prompt(sid, "/steer too late"))["stopReason"] == "end_turn"
         assert "No turn is running" in editor.said                             # the hub's own answer
 

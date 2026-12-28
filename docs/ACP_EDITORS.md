@@ -192,6 +192,7 @@ Each conversation has two modes, in the editor's own picker (`session/set_mode`,
   the desktop app, within a minute.
 - A conversation that is opened again, copied (`session/fork`, or continued in the app) or that the hub had closed
   keeps it. If the hub cannot make the new conversation read-only, it does not send your message.
+- When the hub had closed the conversation, a mode you choose counts from your next message.
 - There is no "accept edits", "don't ask" or "bypass": such a mode is an error and changes nothing, and so are any
   other option and the choice of a model (`session/set_model`).
 

@@ -406,6 +406,50 @@ async def test_a_slow_look_at_the_mode_does_not_undo_a_newer_choice(tmp_path):
         await close()
 
 
+async def test_quick_choices_reach_the_hub_in_their_order_and_before_the_next_message(tmp_path):
+    """An editor's key walks through the modes; its last choice is the one that counts."""
+    class Slow(FakeBackend):
+        now, waits, ran = "default", [0, 0.05, 0, 0.05], []
+
+        async def set_mode(self, session_id, mode):
+            await asyncio.sleep(self.waits.pop(0))
+            self.now = mode
+
+        async def stream_turn(self, session_id, message, on_event, cancel, *, attachments=None):
+            self.ran.append(self.now)
+            return {"type": "end", "text": ""}
+
+    backend, editor = Slow(), Editor()
+    _server, close = await _wire(backend, editor)
+    try:
+        await editor.conn.request("initialize", {"protocolVersion": 1})
+        sid = (await editor.conn.request("session/new", {"cwd": str(tmp_path)}))["sessionId"]
+        await asyncio.gather(*[editor.conn.request("session/set_mode", {"sessionId": sid, "modeId": mode})
+                               for mode in ("plan", "default", "plan")])
+        assert backend.now == "plan"
+        backend.now = "default"
+        await asyncio.gather(
+            editor.conn.request("session/set_mode", {"sessionId": sid, "modeId": "plan"}),
+            editor.conn.request("session/prompt", {"sessionId": sid, "prompt": [{"type": "text", "text": "tidy up"}]}))
+        assert backend.ran == ["plan"]
+    finally:
+        await close()
+
+
+async def test_read_only_chosen_after_the_hub_let_go_holds_for_the_conversation_that_follows(hub):
+    """The computer slept or the hub restarted: the thread has no conversation of the hub until its next message."""
+    from agents.core.acp import sessions
+
+    file = price(hub)
+    async with desk(hub) as editor:
+        sid = await editor.new()
+        sessions.pop(sid)
+        assert await editor.ask("session/set_mode", sessionId=sid, modeId="plan") == {}
+        await editor.prompt(sid, "raise the price", passage(file), ["I cannot."])
+        assert editor.server.sessions[sid].hub != sid and "new Nerva conversation" in editor.said
+        assert editor.permissions == [] and "plan_mode" in hub.model.asked[-1] and file.read_bytes() == BEFORE
+
+
 # ── a command, and the standing yes that an editor does not offer ────────────
 
 
