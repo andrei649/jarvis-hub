@@ -14,7 +14,8 @@ text is appended under ``--- Attached Context ---``, so the owner can say "look 
   for the owner alone, through the page reader ``web_extract`` uses.
 - **Bounded.** At most :data:`MAX_REFS` references per message, :data:`MAX_REF_BYTES` per
   reference and :data:`MAX_TOTAL_BYTES` in all; a larger file or range is cut, and says so.
-  A binary file (a NUL byte in its head) is not attached.
+  A document (PDF, Office, notebook …) is attached as its text, with what that text does not
+  hold (H444); another binary file (a NUL byte in its head) is not attached.
 - **Warnings, not failures.** A reference that cannot be attached (refused, missing, a
   directory, binary, a bad line range) becomes a one-line warning in the attached section;
   the message itself is always sent.
@@ -32,6 +33,7 @@ text is appended under ``--- Attached Context ---``, so the owner can say "look 
 from __future__ import annotations
 
 import contextvars
+import io
 import os
 import re
 from dataclasses import dataclass, field
@@ -192,13 +194,16 @@ def _attach_one(scope, raw: str, start: int | None, end: int | None, budget: int
         head = _read_head(path, BINARY_SNIFF_BYTES)
     except (OSError, ValueError):
         return None, f"{label} — not attached: could not be read"
-    if b"\x00" in head:
+    document, why = _document(path, size, head, None if start is not None else budget)
+    if why:
+        return None, f"{label} — not attached: {why}"
+    if document is None and b"\x00" in head:
         return None, f"{label} — not attached: a binary file"
     if start is not None and (start < 1 or end < start):
         return None, f"{label} — not attached: a bad line range"
     try:
         # Read no more than a line range could need, and never past the byte budget.
-        with path.open("r", encoding="utf-8", errors="replace") as handle:
+        with io.StringIO(document.text) if document else path.open("r", encoding="utf-8", errors="replace") as handle:
             if start is None:
                 text, last = handle.read(budget + 1), None
             else:
@@ -215,8 +220,29 @@ def _attach_one(scope, raw: str, start: int | None, end: int | None, budget: int
     record = {"ref": label, "name": raw, "path": str(path), "bytes": len(text.encode("utf-8", errors="replace")),
               "size": size, "truncated": cut, "start": start, "end": last, "flags": _flags(text)}
     record["text"] = text
-    warning = f"{label} — cut to {record['bytes']} bytes" if cut else None
-    return record, warning
+    said = [f"cut to {record['bytes']} bytes"] if cut else []
+    said += document.notes if document else []
+    return record, f"{label} — {'; '.join(said)}" if said else None
+
+
+def _document(path: Path, size: int, head: bytes, budget: int | None):
+    """``(what the reader of attached files makes of a document, None)``, ``(None, why not)``, or two
+    ``None`` for a file that is no document."""
+    from . import chat_files, document_reading, file_tools
+
+    try:
+        if not document_reading.detect(path.name, head):
+            return None, None
+        data = file_tools._admitted_bytes(path) if size <= file_tools.MAX_DOCUMENT_BYTES else size
+        if isinstance(data, int):
+            return None, "a document of more than 50 MB"
+        return chat_files.read(path.name, data, max_bytes=file_tools.MAX_DOCUMENT_BYTES, carried=budget), None
+    except OSError:
+        return None, "could not be read"
+    except (chat_files.FileRefused, document_reading.Unsupported) as why:
+        if b"\x00" not in head and getattr(why, "code", "") == "file_unreadable":
+            return None, None               # a text that only begins like a document
+        return None, str(why)
 
 
 def _flags(text: str) -> list[str]:

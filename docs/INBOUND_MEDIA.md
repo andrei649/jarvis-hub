@@ -11,12 +11,14 @@ rejected. An unreadable or malformed stored value uses the 8 MiB default.
 A Telegram file whose message, or Telegram itself, already says it is over the limit is not
 downloaded. Every other download stops when its actual received bytes cross the limit, regardless of
 the sender's declared size. Either way the sender is told the limit, and nothing is read. The local
-vision and speech readers check again before inference or extraction. Telegram documents use the
-Workspace's bounded parser for PDF, DOCX, XLSX, CSV, plain text, and Markdown;
-the file extension selects a parser only after the file's bytes match that type.
-Extracted text is capped at 8,000 characters and fenced as untrusted sender data. For a longer
-document the chat is told that only the beginning is being answered.
-Unsupported or unreadable documents receive a plain refusal, without pretending
+vision and speech readers check again before inference or extraction. A PDF, DOCX or XLSX sent on
+Telegram first goes through the Workspace's bounded parser; its text is then the one that the file
+tool and the app read in the same file. CSV, plain text and Markdown come from the Workspace's parser.
+The file extension selects a parser only after the file's bytes match that type.
+Extracted text is capped at 8,000 characters and fenced as untrusted sender data. The chat is told, before
+the answer, when only the beginning is being answered, up to which page, and which pages, pictures or
+parts could not be read. Documents that Nerva does not read (`.doc`, `.xls`, `.ppt`, Apple files, files with
+macros or a password) and unreadable ones receive a refusal that says what to do, without pretending
 the file was read. The adapter checks sender pairing before fetching any readable
 photo, voice note, or document. An unpaired sender's file is held exactly like a text
 message: in a direct chat it opens a pairing request, in a group it gets no reply. Existing local-provider requirements remain in
@@ -46,7 +48,7 @@ refused with that reason, and what a camera wrote beside the picture is removed.
 | Video, video note, GIF | the local vision model on up to three still frames taken across its length (from its first seconds when the file does not state one), and the local speech engine on the first three minutes of its sound; needs ffmpeg | a fenced description, with how many frames it rests on and whether the sound was heard |
 | Voice note | the local speech engine | the sender's words, as if typed |
 | Audio file | the local speech engine, within the length limit below | a fenced transcript, because a file is not the sender speaking |
-| PDF, DOCX, XLSX, PPTX, CSV, text, Markdown | the document parser | fenced text |
+| PDF, DOCX, XLSX, PPTX, ODT, ODS, EPUB, RTF, Jupyter notebook, CSV, text, Markdown | the document parser | fenced text, and what of the document is not in it |
 | Location or venue, only from the owner in the private chat | nothing to download | the position rounded to three decimals (about 100 m), with the venue's name and address, fenced |
 
 A command written under a document, sticker, audio file or GIF runs on its own, and the file is not

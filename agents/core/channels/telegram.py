@@ -70,10 +70,10 @@ from .inbound_video import note as video_note
 from .inbound_video import turn_text as video_turn_text
 from .inbound_document import InboundDocumentReader
 from .inbound_document import DocumentText as InboundDocumentText
-from .inbound_document import CUT_LINE as DOCUMENT_CUT_LINE
 from .inbound_document import REASON_DOWNLOAD as DOCUMENT_REASON_DOWNLOAD
 from .inbound_document import REASON_TOO_LARGE as DOCUMENT_REASON_TOO_LARGE
 from .inbound_document import note as document_note
+from .inbound_document import told as document_told
 from .inbound_document import turn_text as document_turn_text
 from . import turn_sign, unbegun, voice_mode
 from .batching import Coalescer, configured, is_command
@@ -3890,8 +3890,8 @@ class TelegramChannel(ChannelAdapter):
             document = await self._read_document(attachment)
             if not document.ok:
                 return "", _unread(document, document_note)
-            if document.cut:
-                await self.send(DOCUMENT_CUT_LINE, chat_id=chat_id, voice=False)
+            if said := document_told(document):
+                await self.send(said, chat_id=chat_id, voice=False)
             return document_turn_text(document, spoken), ""
         if attachment.kind in (KIND_VIDEO, KIND_VIDEO_NOTE, KIND_ANIMATION):
             video_res = await self._read_video(attachment)

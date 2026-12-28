@@ -17,7 +17,7 @@ You write to a Telegram bot of your own, and Nerva answers there. Nerva fetches 
 - **Lets you decide from the phone.** What needs your yes arrives as a card. You see the whole request first and approve exactly that. You can also refuse it with a reason, or put it off.
 - **Asks you with buttons** when your message can be read in two ways and the model may use tools (`llm.tool_loop_enabled`). **Other** takes your own words.
 - **Changes the model with a tap.** `/model` in your own chat shows the models, and one tap sets the one that answers that conversation. A model of a provider asks once more, with its price.
-- **Reads what you send**: photos, videos, voice notes, PDF, Word, Excel, PowerPoint and text files. They are read on your computer. What was read goes to the model that answers, as if you had typed it.
+- **Reads what you send**: photos, videos, voice notes, PDF, Office, OpenDocument, EPUB, RTF, notebook and text files. They are read on your computer. What was read goes to the model that answers, as if you had typed it.
 - **Sends files and voice notes.** In your own chat a reply can carry up to four files that Nerva made. After `/voice voice` it answers a voice note with one, and reads a long answer to its end.
 - **Stays quiet at night.** Reminders and results of scheduled jobs from 22 to 7 wait and come in the morning.
 - **Shows how a longer message goes**, with a reaction on it: eyes while Nerva works or the message waits behind another answer, then a thumb up, folded hands when something waits for you, or a thumb down when it failed.

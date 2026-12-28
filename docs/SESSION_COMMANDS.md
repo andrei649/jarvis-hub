@@ -334,7 +334,8 @@ when does the boat leave? @url:https://example.com/timetable
 
 Nerva adds the file, the uncommitted changes of your project or the text of the web page below
 your message, for this message only: the conversation keeps what you typed. Type `@` and press
-Tab to choose the kind.
+Tab to choose the kind. A PDF, an Office file or another document is added as its text, with a line
+that says what the text does not hold, such as scanned pages; `#L10-40` counts the lines of that text.
 
 A page is read once, when the model is about to answer, by the same reader the model's own page
 tool uses: HTML, plain text or a PDF, without JavaScript and without your sign-ins. The site

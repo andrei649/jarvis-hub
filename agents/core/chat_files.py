@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import file_tools
+from . import document_reading, file_tools
 from .channels.media_delivery import DeliverableFile
 from .context_refs import MAX_REF_BYTES
 from .reply_attachments import _DAY, _ID, KEEP_DAYS, Store, session_source
@@ -34,8 +34,7 @@ MAX_BYTES = 10 * 1024 * 1024
 MAX_NAME = 120
 #: What one turn can carry (``context_refs.MAX_EDITOR_ITEMS``).
 MAX_PER_TURN = 8
-TAKES = "PDF, Word, Excel, PowerPoint, OpenDocument, EPUB, RTF, notebook and text files"
-_ZIPPED = (".docx", ".xlsx", ".pptx", ".ods", ".odt", ".epub")
+TAKES = document_reading.READS
 _UNSEEN = re.compile("[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\"\\\\/:*?<>|]")
 
 #: What the parsers made of the last few documents, so a question does not parse one again.
@@ -61,6 +60,7 @@ class Reading:
     text: str
     mime: str
     notes: list[str] = field(default_factory=list)
+    units: document_reading.Units | None = None
 
 
 def plain_name(name: object) -> str:
@@ -75,17 +75,11 @@ def plain_name(name: object) -> str:
 
 
 def _suffix(name: str, data: bytes) -> str:
-    """How the file is read: the ending of a document type its bytes agree with, or "" for text."""
-    ending = Path(name).suffix.lower()
-    if data.startswith(b"%PDF-"):
-        return ".pdf"
-    if data.startswith(b"{\\rtf"):
-        return ".rtf"
-    if data.startswith(b"PK\x03\x04"):
-        if ending in _ZIPPED:
-            return ending
-        raise FileRefused("file_type", f"an archive cannot be read here: attach one of its files ({TAKES})")
-    return ending if ending == ".ipynb" else ""
+    """How the file is read: as the document its bytes and its ending say, or "" for text."""
+    try:
+        return document_reading.detect(name, data)
+    except document_reading.Unsupported as why:
+        raise FileRefused("file_type", str(why)) from None
 
 
 def _plain_text(data: bytes) -> str:
@@ -103,28 +97,23 @@ def _plain_text(data: bytes) -> str:
     return text
 
 
-def _missing(annotations: dict[str, Any]) -> list[str]:
-    """What of a document its text does not hold, in words for the person and for the model."""
-    notes = []
-    stopped = annotations.get("extraction_incomplete")
-    if stopped:
-        notes.append(f"only the first {stopped['units_read']} of its {stopped['units_total']} "
-                     f"{stopped['unit']}s were read")
-    warning = annotations.get("coverage_warning") or {}
-    if warning.get("reason") == "docx_content_not_extracted":
-        notes.append("its equations are not in the text")
-    elif warning:
-        notes.append("some of its pages hold no text that can be read, such as a scan")
-    if annotations.get("visual_content"):
-        notes.append("its pictures and charts are not in the text")
+def _missing(parsed: file_tools._ParsedDocument, carried: int | None) -> list[str]:
+    """What of a document its text does not hold, or the *carried* first bytes of it leave out, in words for
+    the person and for the model."""
+    notes = document_reading.notes(parsed.annotations)
+    if carried and parsed.units is not None and len(parsed.text) > carried:
+        notes.append(f"a message carries its text up to {parsed.units.ends(carried)}")
     return notes
 
 
-def read(name: str, data: bytes) -> Reading:
-    """The text of *data*, or :class:`FileRefused`. Heavy for a document: call it off the event loop."""
+def read(name: str, data: bytes, *, max_bytes: int = MAX_BYTES, carried: int | None = MAX_REF_BYTES,
+         seconds: float | None = None) -> Reading:
+    """The text of *data*, or :class:`FileRefused`. Heavy for a document: call it off the event loop.
+    *carried* is how much of the text its reader will send on; the notes say where that ends.
+    *seconds* is a shorter time for parsing than the usual one."""
     if not data:
         raise FileRefused("file_empty", "the file is empty")
-    if len(data) > MAX_BYTES:
+    if len(data) > max_bytes:
         raise too_large()
     suffix = _suffix(name, data)
     if not suffix:
@@ -137,16 +126,17 @@ def read(name: str, data: bytes) -> Reading:
         parsed = _parsed.get(key)
         if parsed is None:
             try:
-                parsed = file_tools._parse_document(suffix, data, Path(name))
+                parsed = file_tools._parse_document(suffix, data, Path(name), seconds=seconds)
             except Exception:  # noqa: BLE001 - whatever a parser says, the file cannot be used
                 logger.info("an attached %s could not be read", suffix, exc_info=True)
                 parsed = None
             if parsed is None:
-                raise FileRefused("file_unreadable", f"the file is damaged, protected with a password, or no {suffix} file")
+                raise FileRefused("file_unreadable", document_reading.why_unreadable(suffix, data)
+                                  or f"the file is damaged, protected with a password, or no {suffix} file")
             if parsed.annotations.get("extraction_incomplete", {}).get("reason") != "time_limit":
                 _parsed.put(key, parsed)
         mime = {".pdf": "application/pdf", ".rtf": "application/rtf"}.get(suffix, "application/octet-stream")
-        reading = Reading(parsed.text.decode("utf-8"), mime, _missing(parsed.annotations))
+        reading = Reading(parsed.text.decode("utf-8"), mime, _missing(parsed, carried), parsed.units)
     if not reading.text.strip():
         raise FileRefused("file_no_text", "there is no text in this file. If it is a scan, attach pictures of its pages")
     return reading

@@ -127,7 +127,7 @@ def test_docx_walks_tables_in_document_order_and_counts_its_parts(monkeypatch):
     assert out.stopped is None and out.unit == "block"
     assert out.units_read == out.units_total == 10
     assert out.content_counts == {
-        "tables": 1, "text_boxes": 1, "headers_footers": 2, "notes": 1,
+        "tables": 1, "text_boxes": 1, "headers_footers": 2, "notes": 1, "comments": 0,
         "images": 1, "charts": 0, "diagrams": 0, "embedded_objects": 0, "equations": 0,
     }
 

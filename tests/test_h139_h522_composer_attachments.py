@@ -368,7 +368,7 @@ def test_what_a_message_does_not_carry_of_a_file_is_said_to_the_person_and_to_th
     long = upload(hub, chat, "long.txt", b"line of text\n" * 6000).json()
     assert (long["text_bytes"], long["sent_bytes"]) == (78_000, 64_000)
     half = upload(hub, chat, "half.pdf", pdf("Page one has words.", "", "")).json()
-    assert half["notes"] == ["some of its pages hold no text that can be read, such as a scan"]
+    assert half["notes"] == ["pages 2-3 of its 3 hold no text that can be read, such as a scan"]
     assert ask(hub, chat, [long["id"], half["id"]]).status_code == 200
     words = told(hub)
     assert "long.txt — cut to 64000 bytes" in words and f"half.pdf — {half['notes'][0]}" in words

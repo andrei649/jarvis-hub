@@ -108,7 +108,9 @@ Governance (MOONSHOT §5):
   budgeted (``extraction_incomplete``), and garbled pages and pages holding images
   are named beside the text (no OCR is performed). A .docx is walked in document
   order — tables, text boxes, headers/footers, notes — and its images, charts and
-  equations are named (:func:`_docx_annotations`).
+  equations are named (:func:`_docx_annotations`). Which files are documents, what is refused by name
+  (``unsupported_document``) and the sentences for a person are :mod:`agents.core.document_reading`,
+  which the chat page, ``@file:`` and Telegram share.
 * H303 — a line window can be *numbered* (``line_numbers: true`` prefixes each line
   with its 1-based number, ``cat -n`` style) and *capped* per line (``max_line_chars``:
   a longer line is cut to that many characters plus :data:`LINE_CUT_MARKER`, still
@@ -153,7 +155,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from agents.core import image_source, project_context, subagent_files
+from agents.core import document_reading, image_source, project_context, subagent_files
 from agents.core.automation_contracts import ContractTemplate, predicate
 from agents.core.env_config import env_flag, env_int, env_list
 from agents.core.environments import SECRET_ENV_SUBSTRINGS
@@ -1562,18 +1564,32 @@ class FileTools:
             if not target.is_file():
                 return {"ok": False, "reason": "not_a_file"}
             size = target.stat().st_size
-            if not raw and target.suffix.lower() in DOCUMENT_SUFFIXES:
-                return _read_document(target, size, limit, offset, cache=self._documents,
-                                      window=window, line_format=line_format)
+            suffix = target.suffix.lower()
+            if not raw:
+                kind, head = suffix, b"\x00"
+                if suffix not in DOCUMENT_SUFFIXES and size and not self._is_spill(target):
+                    with target.open("rb") as handle:
+                        head = handle.read(document_reading.HEAD_BYTES)
+                    try:
+                        kind = document_reading.detect(target.name, head)
+                    except document_reading.Unsupported as why:
+                        return _unsupported(why)
+                if kind in DOCUMENT_SUFFIXES:
+                    page = _read_document(target, size, limit, offset, cache=self._documents,
+                                          window=window, line_format=line_format, kind=kind)
+                    if b"\x00" in head or page.get("reason") != "extraction_failed":
+                        return page         # else a text that only begins like a document
             if window is not None:
                 with target.open("rb") as handle:
                     page = {"ok": True, "path": str(target),
                             **_line_page(handle, *window, budget=limit, **line_format),
                             "size": size}
+                if not raw and "\x00" in page["content"]:
+                    page["not_text"] = _NOT_TEXT
                 if self._is_spill(target):
                     page["tainted"] = True
                 return page
-            if not raw and offset == 0 and target.suffix.lower() in IMAGE_SUFFIXES:
+            if not raw and offset == 0 and suffix in IMAGE_SUFFIXES:
                 image = _read_image(target, size)
                 if image is not None:
                     return image
@@ -1584,6 +1600,8 @@ class FileTools:
                     data = handle.read(limit)
             page = {"ok": True, "path": str(target), **_page(data, offset=offset, total=size),
                     "size": size}
+            if not raw and b"\x00" in data:
+                page["not_text"] = _NOT_TEXT
             if self._is_spill(target):
                 page["tainted"] = True
             return page
@@ -2536,6 +2554,17 @@ class FileTools:
             logger.debug("file tools audit sink failed", exc_info=True)
 
 
+#: Said beside a page of a file that is no text and no document Nerva knows.
+_NOT_TEXT = ("this file is not UTF-8 text: the content is its bytes read as letters, not words it holds. A text "
+             "file in another encoding has to be saved as UTF-8 first")
+
+
+def _unsupported(why: document_reading.Unsupported) -> dict:
+    """A document that no reader here takes, named instead of handed over as letters (H444, H576)."""
+    return {"ok": False, "reason": "unsupported_document", "format": why.format,
+            "detail": f"{why}. raw=true returns its bytes"}
+
+
 def _parser_available(suffix: str) -> bool:
     import importlib.util
 
@@ -2858,6 +2887,7 @@ class _ParsedDocument:
     text: bytes
     total_lines: int
     annotations: dict[str, Any]
+    units: document_reading.Units | None = None     # its pages, slides, sheets, cells or chapters
 
 
 class DocumentCache:
@@ -2965,17 +2995,56 @@ def _docx_annotations(counts: Mapping[str, int]) -> dict[str, Any]:
     return annotations
 
 
-def _parse_document(suffix: str, data: bytes, target: Path) -> _ParsedDocument | None:
+def _visual_ranges(result: DocumentExtraction, unit: str) -> dict[str, Any]:
+    """The numbered parts that hold pictures, and those that are little else (H536)."""
+    fields: dict[str, Any] = {}
+    if result.image_pages:
+        ranges = page_ranges(result.image_pages, unit=unit)
+        fields = {f"{unit}s_with_images": len(result.image_pages), "ranges": ranges["ranges"],
+                  "omitted_range_count": ranges["omitted_range_count"]}
+    if result.mostly_image_pages:
+        ranges = page_ranges(result.mostly_image_pages, unit=unit)
+        fields |= {f"{unit}s_mostly_image": len(result.mostly_image_pages), "mostly_image_ranges": ranges["ranges"],
+                   "omitted_mostly_image_range_count": ranges["omitted_range_count"]}
+    return fields
+
+
+def _structured_annotations(suffix: str, result: DocumentExtraction) -> dict[str, Any]:
+    """The same for a spreadsheet, a deck, a notebook, a book or a rich text."""
+    annotations: dict[str, Any] = {}
+    counts, kind = result.content_counts, suffix.lstrip(".")
+    if parts := {k: int(v) for k, v in counts.items() if k not in DOCX_VISUAL_KINDS and v}:
+        annotations["document_parts"] = parts
+    visual = {k: int(counts[k]) for k in DOCX_VISUAL_KINDS if counts.get(k)}
+    ranges = _visual_ranges(result, result.unit)
+    if visual or ranges:
+        annotations["visual_content"] = {
+            "reason": f"{kind}_images",
+            "detail": ("This document holds pictures, charts or objects. file_read returns only its text and "
+                       "performs no OCR: what they show is not in the content."),
+            "unit": result.unit, **visual, **ranges,
+        }
+    if left := {k: int(v) for k, v in result.left_out.items() if v}:
+        annotations["coverage_warning"] = {
+            "reason": f"{kind}_content_not_extracted",
+            "detail": f"Not in the content: {document_reading.left_out_words(left)}.", **left,
+        }
+    return annotations
+
+
+def _parse_document(suffix: str, data: bytes, target: Path, *,
+                    seconds: float | None = None) -> _ParsedDocument | None:
+    limits = {} if seconds is None else {"max_seconds": seconds}
     stream = io.BytesIO(data)
     stream.name = str(target)  # type: ignore[attr-defined]  # what a parser error names
     if suffix == ".pdf":
-        result = extract_pdf_document(stream)
+        result = extract_pdf_document(stream, **limits)
     elif suffix == ".docx":
-        result = extract_docx_document(stream)
+        result = extract_docx_document(stream, **limits)
     else:
         from .document_formats import extract_structured_document
 
-        result = extract_structured_document(suffix, stream)
+        result = extract_structured_document(suffix, stream, **limits)
     if not isinstance(result, DocumentExtraction):
         return None
     annotations: dict[str, Any] = {}
@@ -2983,34 +3052,23 @@ def _parse_document(suffix: str, data: bytes, target: Path) -> _ParsedDocument |
         coverage = pdf_coverage_warning(result.pages)
         if coverage is not None:
             annotations["coverage_warning"] = coverage
-        if result.image_pages:
-            ranges = page_ranges(result.image_pages)
+        if ranges := _visual_ranges(result, "page"):
             annotations["visual_content"] = {
                 "reason": "pdf_pages_with_images",
                 "detail": (
                     "These pages hold embedded images. file_read returns only the text "
                     "layer and performs no OCR: charts, scans and pictures on them are "
                     "not in the content."
+                    + (" The pages in mostly_image_ranges are a picture or a drawing with little or no text: "
+                       "do not say what the document does not mention before someone looked at them."
+                       if result.mostly_image_pages else "")
                 ),
-                "pages_with_images": len(result.image_pages),
-                "ranges": ranges["ranges"],
-                "omitted_range_count": ranges["omitted_range_count"],
+                **ranges,
             }
     elif suffix == ".docx":
         annotations.update(_docx_annotations(result.content_counts))
-    elif result.content_counts:
-        parts = {k: int(v) for k, v in result.content_counts.items() if k != "images" and v}
-        if parts:
-            annotations["document_parts"] = parts
-        if result.content_counts.get("images"):
-            annotations["visual_content"] = {
-                "reason": f"{suffix.lstrip('.')}_images",
-                "detail": (
-                    "This document contains embedded image outputs. file_read returns "
-                    "only the text and code cells without binary image payloads."
-                ),
-                "images": int(result.content_counts["images"]),
-            }
+    else:
+        annotations.update(_structured_annotations(suffix, result))
     if result.stopped is not None:
         limit = ("the extracted-text ceiling" if result.stopped == "text_limit"
                  else "the extraction time budget")
@@ -3029,14 +3087,18 @@ def _parse_document(suffix: str, data: bytes, target: Path) -> _ParsedDocument |
             ),
         }
     text = result.text.encode("utf-8")
-    return _ParsedDocument(text=text, total_lines=_count_lines(text), annotations=annotations)
+    units = document_reading.Units.of(
+        result.unit, result.pages, total=result.units_total, read=result.units_read, numbers=result.unit_numbers,
+        separator=result.separator) if suffix in document_reading.UNITS else None
+    return _ParsedDocument(text=text, total_lines=_count_lines(text), annotations=annotations, units=units)
 
 
 def _read_document(target: Path, size: int, limit: int, offset: int = 0, *,
                    cache: DocumentCache | None = None,
                    window: tuple[int, int] | None = None,
-                   line_format: Mapping[str, Any] | None = None) -> dict:
-    """Extract a bounded text page from an admitted .pdf / .docx input.
+                   line_format: Mapping[str, Any] | None = None, kind: str | None = None) -> dict:
+    """Extract a bounded text page from an admitted document (one of :data:`DOCUMENT_SUFFIXES`;
+    *kind* names the reader when the name of the file does not).
 
     ``offset`` counts bytes of the *extracted text* (UTF-8), not of the file: that is
     the text the reader was shown, so it is the only thing a page number can mean.
@@ -3053,7 +3115,7 @@ def _read_document(target: Path, size: int, limit: int, offset: int = 0, *,
     """
     if size > MAX_DOCUMENT_BYTES:
         return _too_large(size)
-    suffix = target.suffix.lower()
+    suffix = kind or target.suffix.lower()
     if not _parser_available(suffix):
         return {
             "ok": False,
@@ -3063,13 +3125,20 @@ def _read_document(target: Path, size: int, limit: int, offset: int = 0, *,
     data = _admitted_bytes(target)
     if isinstance(data, int):
         return _too_large(data)
+    try:
+        # The bytes can say that a .doc was renamed to .docx, that a password locks the file, or that a
+        # .docx is a PDF.
+        found = document_reading.detect(f"document{suffix}", data)
+        suffix = found if found and _parser_available(found) else suffix
+    except document_reading.Unsupported as why:
+        return _unsupported(why)
     key = (suffix, hashlib.sha256(data).hexdigest())
     parsed = cache.get(key) if cache is not None else None
     cached = parsed is not None
     if parsed is None:
         parsed = _parse_document(suffix, data, target)
         if parsed is None:
-            return {"ok": False, "reason": "extraction_failed", "detail": "the file could not be parsed"}
+            return {"ok": False, "reason": "extraction_failed", "detail": document_reading.why_unreadable(suffix, data) or "the file could not be parsed"}
         stop = parsed.annotations.get("extraction_incomplete", {}).get("reason")
         if cache is not None and stop != "time_limit":
             # A time-budget stop depends on machine load: caching it would serve the
@@ -3752,8 +3821,9 @@ _PATH_SCHEMA = {"type": "string", "maxLength": MAX_PATH_CHARS}
 FILE_TOOL_SPECS: dict[str, dict[str, Any]] = {
     "file_read": {
         "description": (
-            "Read one UTF-8 file inside the owner's file roots (bounded bytes); a .pdf or "
-            ".docx is returned as its extracted text (raw=true for the bytes). offset "
+            "Read one UTF-8 file inside the owner's file roots (bounded bytes), or the extracted text of "
+            f"a document: {document_reading.READS}. Other document types (.doc, .xls, .ppt, Apple, macros) "
+            "and archives are refused by name; raw=true returns any file's bytes. offset "
             "starts the read at that byte; a read that stops early returns next_offset — "
             "pass it back as offset to page through a large file or a spilled tool result. "
             "Or read by lines: line_offset (1-based first line) and line_limit (default "
@@ -3763,13 +3833,11 @@ FILE_TOOL_SPECS: dict[str, dict[str, Any]] = {
             "for reading code — and max_line_chars (8..100000; default 2000 when numbered, "
             "no cap otherwise) cuts a longer line with a ' …[+N chars]' marker while it "
             "still counts as one line, so a minified line cannot fill a page by itself. "
-            "PDF/DOCX extraction accepts at most 50 MB (50,000,000 bytes); raw=true pages bytes. "
-            "A .docx is read in document order: tables as | rows, text boxes, "
-            "headers/footers and notes included; its images, charts and objects (no OCR) "
-            "and equations are reported beside the content. "
-            "PDF page gaps without extracted text, pages of garbled text and pages "
-            "holding images (no OCR is done) are reported separately from content; an "
-            "unchanged document is parsed once and later pages come from cache. "
+            "Documents may have at most 50 MB (50,000,000 bytes). Tables come as | rows; text boxes, "
+            "headers, notes and comments of a .docx are included. What the text does not hold is reported "
+            "beside it, and no OCR is done: coverage_warning (PDF pages without text or with garbled text, "
+            "parts left out) and visual_content (pictures and charts; mostly_image_ranges are pages that "
+            "are a picture with little text). Say so instead of concluding that a document is silent. "
             "A .png/.jpg/.gif/.webp image (up to 3,750,000 bytes) is returned as the image "
             "itself; raw=true returns its bytes."
         ),
