@@ -4,7 +4,7 @@ pages: /v2/console/terminal, /v2/console/processes, /v2/console/files, /v2/conso
 commands: nerva chat, nerva processes list, nerva processes show, nerva processes stop, nerva processes restart, nerva outside add, nerva outside login, nerva outside run, nerva outside show, nerva lsp list, nerva lsp install, nerva lsp trust, nerva kernel explain
 settings: llm.tool_loop_enabled, llm.project_dir, llm.execute_code, llm.execute_code_image, security.sandbox_timeout, security.sandbox_memory
 variables: NERVA_FILE_TOOLS, NERVA_FILE_ROOTS, NERVA_FILE_WRITE_ROOTS, NERVA_TERMINAL_TARGETS, NERVA_TERMINAL_LOCAL_HOST, NERVA_TERMINAL_LOCAL_ROOTS
-tests: tests/test_file_tools.py, tests/test_h505_file_tool_confinement.py, tests/test_local_transport.py, tests/test_h302_background_processes.py, tests/test_h138_browser_terminal.py, frontend/src/panels/terminal.test.tsx, tests/test_code_tools.py, tests/test_h421_outside_agents.py, tests/test_lsp_rows.py, tests/test_h405_verification_gate.py, frontend/src/panels/files.test.tsx, tests/test_h216_file_preview.py, tests/test_h474_worktree_lifecycle.py, tests/test_h217_windows_wsl_launch.py
+tests: tests/test_file_tools.py, tests/test_h505_file_tool_confinement.py, tests/test_local_transport.py, tests/test_h302_background_processes.py, tests/test_h138_browser_terminal.py, frontend/src/panels/terminal.test.tsx, tests/test_code_tools.py, tests/test_h421_outside_agents.py, tests/test_lsp_rows.py, tests/test_h564_edit_diagnostics.py, tests/test_h405_verification_gate.py, frontend/src/panels/files.test.tsx, tests/test_h216_file_preview.py, tests/test_h474_worktree_lifecycle.py, tests/test_h217_windows_wsl_launch.py
 ---
 # Files, terminal and code
 
@@ -19,7 +19,7 @@ Nerva can work in folders of yours: look for something, change a file, run the t
 - **Goes on when a test fails.** When a check of the project fails after a change, the model gets the turn back and repairs it, or says what still fails. The line under the answer says when changed code was not checked. `/verify on-stop off` in a chat stops the first, and `/verify ledger` lists the checks that ran.
 - **Gives you a terminal in the app.** Under **Build → Terminal** you type a command, approve it there and see what it writes as it comes. The terminal is still there after another page or a reload.
 - **Runs a script it wrote** in a container, without your files and without the internet, to count or compare a lot of data. This needs no yes from you.
-- **Checks code after a change** with a language server, and tells the model which new mistakes the change brought in.
+- **Checks code after a change** with a language server, and tells the model which new mistakes the change brought in, with file and line, also in the other files it changed in that project since the server started. After you take a change back, the next check is of the files as they are then.
 - **Gives a chat its own copy of a git project.** After `/worktree new login`, this chat changes files in a second folder on a branch of its own, so two chats do not get in each other's way. `/worktree use login` goes on there later, with whatever is not committed.
 - **Gives a task to a coding agent of another maker**, which works on its own copy of your project. You get its changes as a branch of git and merge them if you like them.
 - **Shows files in the app.** Under **Settings → Files** you look into folders that you list in `NERVA_FILE_BROWSER_DIRS`: read a text, see a picture, play a sound or a video, download and upload. **show beside the conversation** keeps a file in view while you chat. Renaming and deleting there make a request.
@@ -64,7 +64,7 @@ nerva lsp install pyright
 nerva lsp trust /home/me/project
 ```
 
-After a change with a mistyped name, the model then reads `"itens" is not defined`, with the line.
+After a change with a mistyped name, the model then reads `shop.py:4:16-20` and `"itens" is not defined`. If you approve the change later, it reads that at the start of its next turn.
 
 To start a chat in its own copy of the project, begun at the newest main branch, and to go on in it later:
 

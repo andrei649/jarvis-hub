@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import unicodedata
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 MAX_TITLE_CHARS = 200
@@ -205,6 +206,26 @@ def card_tool_call(card: dict[str, Any], *, diff: dict[str, Any] | None = None,
     if locations:
         call["locations"] = locations
     return call
+
+
+def is_edit(card: dict[str, Any]) -> bool:
+    return _args(card)[0] in ("file_write", "file_patch")
+
+
+def new_problems(result: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """``(text, locations)`` of the mistakes a file edit brought in (H564), from its result."""
+    report = result.get("lsp_diagnostics")
+    if not isinstance(report, dict) or not isinstance(report.get("path"), str) or not result.get("path"):
+        return "", []
+    rows = [(report["path"], row) for row in report.get("new") or []]
+    rows += [(other["path"], row) for other in report.get("other_files") or [] for row in other["new"]]
+    if not rows:
+        return "", []
+    # The report names files from the workspace's folder: the edited file, without its own name there.
+    root = Path(result["path"]).parents[len(PurePosixPath(report["path"]).parts) - 1]
+    lines = [f"- {safe_line(row['location'], 200)} {row['severity']}: {safe_line(row['message'], 200)}" for _, row in rows]
+    return ("\n\nNew problems after this edit:\n" + "\n".join(lines),
+            [{"path": str(root / name), "line": row["line"]} for name, row in rows])
 
 
 def permission_options(card: dict[str, Any]) -> list[dict[str, Any]]:

@@ -12,6 +12,7 @@ dropped on arrival.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import json
 import logging
@@ -34,6 +35,13 @@ MAX_HEADER_BYTES = 8 * 1024
 MAX_FRAME_BYTES = 8 * 1024 * 1024
 MAX_DIAGNOSTICS_PER_DOC = 1000
 MAX_TRACKED_DOCS = 2000
+#: Documents kept open at once. An open document hides its file from the server, so each one
+#: is compared with the disk before an edit; the least recently edited one is closed.
+MAX_OPEN_DOCS = 20
+#: Files whose last reported diagnostics are remembered.
+MAX_TOLD = 200
+#: Files changed behind the server's back that are named to it one by one.
+MAX_DISK_CHANGES = 500
 #: How long a push without a version must stay quiet before it counts as settled.
 SETTLE_SECONDS = 0.35
 #: The end-of-check mark (:meth:`LspClient._mark_end`): one unknown name, and no library to load.
@@ -102,9 +110,10 @@ async def read_frame(reader: asyncio.StreamReader) -> dict | None:
 
 
 class _DocState:
-    __slots__ = ("version", "text", "published_version", "diagnostics", "seq", "at", "end")
+    __slots__ = ("version", "text", "published_version", "diagnostics", "seq", "at", "end", "language")
 
     def __init__(self) -> None:
+        self.language = ""
         self.version = 0
         self.text: str | None = None
         self.published_version: int | None = None
@@ -156,6 +165,7 @@ class LspClient:
         self.publishes = 0
         self.timeouts = 0
         self._next_id = 0
+        self._versions = 0   # one count for all documents: a reopened one never repeats a version
         self._pending: dict[int, asyncio.Future] = {}
         self._docs: dict[str, _DocState] = {}
         self._publish: asyncio.Condition | None = None   # created on start (loop-bound)
@@ -163,6 +173,11 @@ class LspClient:
         self._stderr_task: asyncio.Task | None = None
         self._write_lock: asyncio.Lock | None = None
         self.doc_locks: dict[str, asyncio.Lock] = {}
+        self._published_at = 0.0
+        #: uri → the text and diagnostics of the last report about that file.
+        self.told: dict[str, tuple[str, list[dict]]] = {}
+        #: Files a rollback or a delete changed; filled from any thread, read on the client's loop.
+        self.disk_changes: collections.deque[Path] = collections.deque(maxlen=MAX_DISK_CHANGES)
 
     # ── lifecycle ────────────────────────────────────────────────────────────
 
@@ -278,12 +293,19 @@ class LspClient:
             raise LspError("server_exited")
         if self._write_lock is None:
             raise LspError("not_started")
-        async with self._write_lock:
-            proc.stdin.write(encode(message))
-            try:
-                await proc.stdin.drain()
-            except (ConnectionError, BrokenPipeError):
-                raise LspError("server_exited") from None
+        try:
+            async with asyncio.timeout(self.timeout):
+                async with self._write_lock:
+                    proc.stdin.write(encode(message))
+                    await proc.stdin.drain()
+        except (ConnectionError, BrokenPipeError):
+            raise LspError("server_exited") from None
+        except TimeoutError:
+            # It no longer reads what it is sent: nothing it says later can be about this text.
+            self.timeouts += 1
+            self.state, self.error = "exited", "stopped_reading"
+            kill_group(proc.pid)
+            raise LspError("timeout", "send") from None
 
     async def request(self, method: str, params: Any, *, timeout: float | None = None) -> Any:
         self._next_id += 1
@@ -406,7 +428,7 @@ class LspClient:
         state.published_version = version if isinstance(version, int) and not isinstance(version, bool) else None
         state.diagnostics = [d for d in diagnostics[:MAX_DIAGNOSTICS_PER_DOC] if isinstance(d, dict)]
         state.seq += 1
-        state.at = time.monotonic()
+        state.at = self._published_at = time.monotonic()
         self.publishes += 1
         if self._publish is None:
             return
@@ -471,7 +493,11 @@ class LspClient:
                 raise LspError("too_many_documents")
             state = self._docs[uri] = _DocState()
         seq = state.seq
-        state.version += 1
+        state.language = language_id
+        self._docs[uri] = self._docs.pop(uri)          # last in the dict: the most recently edited
+        await self._close_oldest(keep=uri)
+        self._versions += 1
+        state.version = self._versions
         self.last_used = time.time()
         if state.text is None:
             await self.notify("textDocument/didOpen", {"textDocument": {
@@ -483,6 +509,100 @@ class LspClient:
         state.text = text
         state.end = await self._mark_end()
         return uri, state.version, seq
+
+    # ── the disk and the other open documents (H597) ──────────────────────────
+
+    def _open(self, *, but: str = "") -> list[str]:
+        return [uri for uri, state in self._docs.items() if state.text is not None and uri != but]
+
+    def _busy(self, uri: str) -> bool:
+        lock = self.doc_locks.get(uri)
+        return lock is not None and lock.locked()
+
+    async def close(self, uri: str) -> None:
+        """Stop holding *uri* open: from here on the server reads that file from the disk."""
+        state = self._docs.pop(uri, None)
+        if not self._busy(uri):
+            self.doc_locks.pop(uri, None)
+        if state is not None and state.text is not None:
+            await self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
+
+    async def _close_oldest(self, *, keep: str) -> None:
+        rows = self._open(but=keep)
+        for uri in rows[: max(0, len(rows) + 1 - MAX_OPEN_DOCS)]:
+            if not self._busy(uri):
+                await self.close(uri)
+
+    async def refresh_from_disk(self) -> bool:
+        """Make the server see the files as they are now.
+
+        A server believes the text of an open document over the disk. After a rollback, a
+        delete, a branch change or the owner's own edit that text is old, and what the server
+        says of every file that uses it is wrong. So each open document that differs from its
+        file is closed, and it and the files in :attr:`disk_changes` are named as changed.
+        True when there was one.
+        """
+        held = {uri: self._docs[uri].text or "" for uri in self._open() if not self._busy(uri)}
+        stale = await asyncio.to_thread(lambda: [uri for uri, text in held.items() if not _same_on_disk(uri, text)])
+        changed: dict[str, None] = {}
+        while self.disk_changes:
+            path = self.disk_changes.popleft()
+            if self._inside_root(path):
+                changed[path_to_uri(path)] = None
+        for uri in stale:
+            await self.close(uri)
+            changed[uri] = None
+        await self.files_changed(list(changed))
+        return bool(changed)
+
+    async def files_changed(self, uris: list[str], *, created: bool = False) -> None:
+        events: list[dict] = []
+        for uri in uris:
+            path = uri_to_path(uri)
+            if path is None:
+                continue
+            if created or path.exists():
+                # 1 created, 2 changed: a file that a rollback brought back is both, by server.
+                events += [{"uri": uri, "type": 1}] + ([] if created else [{"uri": uri, "type": 2}])
+            else:
+                events.append({"uri": uri, "type": 3})
+        if events:
+            await self.notify("workspace/didChangeWatchedFiles", {"changes": events})
+
+    def tell(self, uri: str, text: str, diagnostics: list[dict]) -> None:
+        """Remember what a report said of *uri*: only what it did not say is new later on."""
+        self.told.pop(uri, None)
+        self.told[uri] = (text, list(diagnostics))
+        while len(self.told) > MAX_TOLD:
+            self.told.pop(next(iter(self.told)))
+
+    async def settle(self, uri: str, *, timeout: float) -> None:
+        """Wait until the server is done with the files that use the changed one, *uri*.
+
+        No message says that it is. It is given until it was quiet for :data:`SETTLE_SECONDS`,
+        at most *timeout*. What it finds later is in the next report."""
+        if self._publish is None:
+            return
+        begun = time.monotonic()
+        async with self._publish:
+            while self.alive:
+                now = time.monotonic()
+                wait = min(max(begun, self._published_at) + SETTLE_SECONDS, begun + timeout) - now
+                if wait <= 0:
+                    break
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self._publish.wait(), wait)
+
+    def latest(self, uri: str) -> tuple[str, list[dict]] | None:
+        """``(text, diagnostics)`` of an open document; None while the answer is about an older text."""
+        state = self._docs.get(uri)
+        if (state is None or state.text is None or not state.seq
+                or state.published_version not in (None, state.version)):
+            return None
+        return state.text, list(state.diagnostics)
+
+    def others(self, uri: str) -> list[str]:
+        return [other for other in self._open(but=uri) if not self._busy(other)]
 
     async def wait_diagnostics(self, uri: str, version: int, seq: int, *,
                                timeout: float | None = None) -> list[dict]:
@@ -530,6 +650,15 @@ class LspClient:
         self.last_used = time.time()
         self.served += 1
         return list(state.diagnostics)
+
+
+def _same_on_disk(uri: str, text: str) -> bool:
+    path = uri_to_path(uri)
+    data = text.encode("utf-8")
+    try:
+        return path is not None and path.stat().st_size == len(data) and path.read_bytes() == data
+    except OSError:
+        return False
 
 
 def kill_group(pid: int) -> None:

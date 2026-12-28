@@ -156,12 +156,23 @@ class HubBackend:
                 return str(task.get("status") or "")
         return ""
 
-    async def task_status(self, task_id: int) -> str | None:
+    async def _task(self, task_id: int) -> dict[str, Any] | None:
         reply = await self._call("GET", "/autonomy/tasks?limit=200")
         for task in (reply.get("tasks") if isinstance(reply, dict) else None) or []:
             if isinstance(task, dict) and task.get("id") == task_id:
-                return str(task.get("status") or "")
+                return task
         return None
+
+    async def task_status(self, task_id: int) -> str | None:
+        task = await self._task(task_id)
+        return None if task is None else str(task.get("status") or "")
+
+    async def task_result(self, task_id: int) -> dict[str, Any]:
+        """What the tool of an executed card answered, or {}."""
+        task = await self._task(task_id) or {}
+        ran = task.get("result")
+        ran = ran.get("result") if isinstance(ran, dict) else None
+        return ran if isinstance(ran, dict) else {}
 
     async def answer_question(self, prompt_id: str, answer: str | None) -> bool:
         body: dict[str, Any] = {"answer": answer} if answer else {"cancel": True}

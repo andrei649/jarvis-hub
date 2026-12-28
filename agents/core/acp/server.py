@@ -127,6 +127,7 @@ class Backend(Protocol):
     async def decide(self, task_id: int, action: str, reason: str | None) -> str: ...
     async def consent(self, task_id: int, revision: str, choice: str) -> str: ...
     async def task_status(self, task_id: int) -> str | None: ...
+    async def task_result(self, task_id: int) -> dict[str, Any]: ...
     async def answer_question(self, prompt_id: str, answer: str | None) -> bool: ...
     async def add_session_mcp(self, session_id: str, server: dict[str, Any]) -> dict[str, Any]: ...
     async def todo(self, session_id: str) -> list[dict[str, Any]]: ...
@@ -798,7 +799,9 @@ class AcpServer:
                                      "status": "in_progress"})
         final = await self._follow(task_id, state)
         if final == "done":
-            await self._card_done(session, call, "completed", "Accepted; the hub ran it.")
+            edited = render.is_edit(card)
+            said, places = await self._new_problems(session, task_id) if edited else ("", [])
+            await self._card_done(session, call, "completed", "Accepted; the hub ran it." + said, places)
         elif final in _TERMINAL:
             await self._card_done(session, call, "failed", f"Accepted; the hub reports it {final}.")
         else:
@@ -815,9 +818,27 @@ class AcpServer:
                 break
         return state
 
-    async def _card_done(self, session: _Session, call: dict[str, Any], status: str, text: str) -> None:
+    async def _new_problems(self, session: _Session, task_id: int) -> tuple[str, list[dict[str, Any]]]:
+        """H564: the mistakes a language server found that the edit brought in, as text and as
+        places the editor can open."""
+        try:
+            said, places = render.new_problems(await self.backend.task_result(task_id))
+        except Exception:  # noqa: BLE001 - the edit is done; this is what else is known about it
+            logger.debug("the check of edit #%s could not be read", task_id, exc_info=True)
+            return "", []
+        inside = []
+        for place in places:
+            try:
+                inside.append({**place, "path": str(confine(session.root, place["path"]))})
+            except AcpPathError:
+                continue
+        return said, inside
+
+    async def _card_done(self, session: _Session, call: dict[str, Any], status: str, text: str,
+                         places: list[dict[str, Any]] | None = None) -> None:
         await self._notify(session, {"sessionUpdate": "tool_call_update", "toolCallId": call["toolCallId"],
-                                     "status": status, "content": [*call["content"], render.text_block(text)]})
+                                     "status": status, "content": [*call["content"], render.text_block(text)],
+                                     **({"locations": places} if places else {})})
 
     async def _reject(self, session: _Session, task_id: int, reason: str) -> None:
         session.open_cards.discard(task_id)

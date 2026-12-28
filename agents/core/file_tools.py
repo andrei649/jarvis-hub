@@ -1915,11 +1915,14 @@ class FileTools:
 
     # ── gated (reversible by construction) ───────────────────────────────────
 
-    async def write_file(self, args: Mapping[str, Any], *, approved: bool = False) -> dict:
+    async def write_file(self, args: Mapping[str, Any], *, approved: bool = False,
+                         replaces: bytes | None = None) -> dict:
         """Snapshot the previous bytes, then replace the file atomically.
 
         ``approved`` is set only by the ToolRPC execute path (durable approval
         already verified); a direct caller stays subject to a kernel QUEUE.
+        ``replaces``: the bytes the new content was made from; a file that holds
+        others by now is left as it is.
         """
         content = args.get("content")
         if not isinstance(content, str):
@@ -1929,7 +1932,7 @@ class FileTools:
             return {"ok": False, "reason": "too_large"}
         lsp = self._lsp_target(args.get("path"))
         if lsp is None:
-            result = await self._mutate(args.get("path"), "write", data, approved=approved)
+            result = await self._mutate(args.get("path"), "write", data, approved=approved, replaces=replaces)
         else:
             # H564/H597: baseline the running language server, write, re-query, and hand
             # the model only the diagnostics its own edit introduced. The baseline (and
@@ -1950,7 +1953,7 @@ class FileTools:
                     logger.warning("language-server baseline failed", exc_info=True)
 
             result = await self._mutate(args.get("path"), "write", data, approved=approved,
-                                        before_effect=baseline)
+                                        before_effect=baseline, replaces=replaces)
             ticket = tickets[0] if tickets else None
             if ticket is not None and result.get("ok") is True:
                 try:
@@ -1960,7 +1963,7 @@ class FileTools:
                     report = {"server": ticket.server, "status": "unavailable", "reason": "internal_error",
                               "notice": lsp_manager.NOTICE}
                 result["lsp_diagnostics"] = report
-                if report.get("new"):
+                if report.get("new") or report.get("other_files"):
                     # Third-party text: the loop fences a declared-tainted result as data.
                     result["tainted"] = True
         if result.get("ok") is True:
@@ -2000,7 +2003,8 @@ class FileTools:
         except ValueError as exc:
             detail = getattr(exc, "detail", "")
             return {"ok": False, "reason": str(exc) or "bad_patch", **({"detail": detail} if detail else {})}
-        result = await self.write_file({"path": str(target), "content": updated}, approved=approved)
+        result = await self.write_file({"path": str(target), "content": updated}, approved=approved,
+                                       replaces=raw_bytes)
         if result.get("ok") is True:
             result["op"] = "patch"
             result["replacements"] = replacements
@@ -2033,7 +2037,8 @@ class FileTools:
         return await self._mutate(args.get("path"), "delete", b"", approved=approved)
 
     async def _mutate(self, raw_path: object, op: str, data: bytes, *, approved: bool,
-                      before_effect: Callable[[], Awaitable[None]] | None = None) -> dict:
+                      before_effect: Callable[[], Awaitable[None]] | None = None,
+                      replaces: bytes | None = None) -> dict:
         try:
             target = self.scope.resolve(raw_path)
         except FileScopeError as exc:
@@ -2098,6 +2103,14 @@ class FileTools:
             captured, CapturedPreimage
         ) else None
         snap = captured.snapshot if isinstance(captured, CapturedPreimage) else captured
+        if replaces is not None and (not snap.existed or snap.blob_sha != hashlib.sha256(replaces).hexdigest()):
+            # A patch keeps the rest of the file as it was read; written over a newer text it
+            # would take that text back without a word.
+            return _result({
+                "ok": False, "reason": "changed_since_read", "snapshot_ref": snap.ref,
+                "detail": "The file changed while the patch was applied, so nothing was written. "
+                          "Read it again and send the patch once more.",
+            }, target, op, "refused")
 
         payload = {
             "kind": KIND,
@@ -2228,6 +2241,10 @@ class FileTools:
                 "snapshot_ref": snap.ref,
             }, target, op, "unknown")
         self._record(f"file.{op}", str(target), ok=True, snapshot_ref=snap.ref)
+        if op == "delete":
+            from .codeintel.lsp.manager import disk_changed
+
+            disk_changed([target])
         return _result({
             "ok": True,
             "op": op,
@@ -2294,7 +2311,12 @@ class FileTools:
 
         try:
             with file_changes([target], "rollback", actor="owner"):
-                return self._put_back(snap, target)
+                restored = self._put_back(snap, target)
+            if restored:
+                from .codeintel.lsp.manager import disk_changed
+
+                disk_changed([target])                  # H597: it still holds the rolled-back text
+            return restored
         except SkillLedgerError as exc:
             logger.warning("file snapshot restore refused: the skill it belongs to could not be recorded (%s)",
                            exc.reason)

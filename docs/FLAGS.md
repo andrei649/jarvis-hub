@@ -2355,11 +2355,18 @@ says nothing about continuity — the fallback is named in the result shape, not
 
 ## H055/H564/H597 — language servers (code diagnostics after an edit)
 
-Code: `agents/core/codeintel/lsp/`. After `file_write` replaces a file a language server
-serves, the running server's diagnostics are taken before and after the write and only the
+Code: `agents/core/codeintel/lsp/`. After `file_write` or `file_patch` changes a file a language
+server serves, the running server's diagnostics are taken before and after the change and only the
 ones the edit introduced are added to the tool result as `lsp_diagnostics` (bounded to 20,
-attributed to the edited lines, injection-scanned; a result carrying any is `tainted`, so the
-loop fences it as data). No server for the file type, or `JARVIS_LSP=0`: the result is
+each with its `location` as `path:line:column-column` from the workspace root and whether it is on
+an edited line, injection-scanned; a result carrying any is `tainted`, so the loop fences it as
+data). `other_files` has what the edit broke in files edited earlier, and `earlier: true` marks what
+appeared since the last report for another reason: a rollback, your own change, a check that timed
+out. Up to 20 files are held open in the server; one that differs from the disk is closed before the
+next check, and rollbacks and deletes are announced to it. An edit that ran after its turn had ended
+(you approved it later) puts its first five mistakes in the next turn's observation of that request,
+and an editor connected over ACP gets every place as a location it can open. A server that stops
+reading is ended after one timeout. No server for the file type, or `JARVIS_LSP=0`: the result is
 exactly as before. A server starts only in a **git workspace the owner trusted** for
 language servers (`nerva lsp trust <root>`, `POST /api/codeintel/lsp/trust`, admin; the
 record is `<data root>/codeintel/lsp-trust.json`), and only once the write passed its

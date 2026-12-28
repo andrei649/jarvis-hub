@@ -1761,7 +1761,11 @@ class FileCheckpointHistory:
             except SkillLedgerError as exc:
                 logger.warning("a rollback of skill files was refused: they could not be recorded (%s)", exc.reason)
                 return {"ok": False, "reason": "ledger_unavailable"}
-            return effect()
+            result = effect()
+        from .codeintel.lsp.manager import disk_changed
+
+        disk_changed([Path(path) for path in paths])            # H597: also after a restore that stopped halfway
+        return result
 
     def _restore(self, entry_id: int, force: bool, bound_current: tuple | None,
                  effect_check: Callable[[], bool] | None) -> dict:

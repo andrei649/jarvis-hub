@@ -3803,6 +3803,14 @@ class TaskQueue:
                 item['outcome'] = 'outcome_unknown' if lost else 'execution_failed'
             if stopped(task.result) is not None:
                 item['outcome'] = 'cancelled_by_owner'       # H598: not a "no" to the request, and not a failure
+            ran = task.result.get('result') if isinstance(task.result, dict) else None
+            if item['outcome'] == 'completed' and isinstance(ran, dict) and 'lsp_diagnostics' in ran:
+                # H564: the edit ran after its turn had ended; without this the model would never
+                # read which mistakes it brought in.
+                from ..codeintel.lsp.diff import problems
+
+                if found := problems(ran['lsp_diagnostics']):
+                    item['new_problems'] = found
             deadline = normalize_approval_deadline(task.approval_deadline_at)
             expired_at = normalize_approval_deadline(task.expired_at)
             if deadline is not None:
