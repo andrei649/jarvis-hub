@@ -234,6 +234,7 @@ def test_what_a_setting_or_a_command_already_does_is_not_called_a_gap(tmp_path, 
         ("POST /autonomy/policy", "autonomy.agent_modes", {"jarvis": "ask"}),
         ("POST /api/rooms/{room_id}/approval-mode", "autonomy.room_modes", {"a-room": "ask"}),
         ("PUT /api/admin/channels/rules", "channels.inbound_rules", {"telegram": {"mention": True}}),
+        ("PUT /api/admin/channels/profiles", "llm.channel_overrides", {"telegram": {"verbosity": "quiet"}}),
         ("PUT /plugins/{plugin_id}/toggle", "plugins.weather", False),
     ]:
         assert actions[route].get("terminal") == "config set", route
@@ -494,6 +495,17 @@ class _Terminal:
         if status >= 400:
             raise urllib.error.HTTPError(request.full_url, status, "", reply.headers, reply)
         return reply
+
+
+@pytest.mark.parametrize("words", [["chat", "-r", "latest", "hello"], ["chat", "-w", "login", "hello"],
+                                   ["chat", "-i", "-r", "latest"], ["chat", "-i", "-w", "login"]], ids=" ".join)
+def test_a_guest_who_opens_a_chat_the_owner_may_open_is_told_which_token_it_takes(hub, tmp_path, monkeypatch, words):
+    from agents.cli import nerva
+
+    monkeypatch.setattr(nerva, "_is_tty", lambda _stream: "-i" in words)
+    code, said, asked = _Terminal(hub, tmp_path, monkeypatch).run(words, user_token=GUEST)
+    assert asked == ["POST /sessions/worktree" if "-w" in words else "POST /sessions/resolve"]
+    assert code == 4 and NOT_ENOUGH in said, said
 
 
 #: What a command asks for only after an answer of the hub, or of the person, that is not given

@@ -2351,6 +2351,12 @@ def not_let_in(ctx: Context, exc: HubError, words: str) -> int:
     return EXIT_AUTH
 
 
+def _before_the_chat(ctx: Context, exc: HubError, words: str) -> None:
+    """Why ``nerva chat`` ended before a message went out: *words*, and the token when that is what is missing."""
+    hint = f"\n{_auth_hint(ctx.client(), exc.reason)}" if exc.status in (401, 403) else ""
+    ctx.err.write(f"{words}{hint}\n")
+
+
 def _read_hint(client: Any, reason: str = "") -> str:
     """The status lines' version of the hint, for a read the hub refused (a user-tier
     read). The hub's reason rules causes out: a hub with no user token configured
@@ -10235,14 +10241,14 @@ def _interactive_chat(ns: argparse.Namespace, ctx: Context) -> int:
             resolved = ctx.client().post("/sessions/resolve", {
                 "selector": selector or "latest", "latest_mode": bool(getattr(ns, "continue_latest", False))})
         except HubError as exc:
-            ctx.err.write(f"{_plain(exc, 300)}\n")
+            _before_the_chat(ctx, exc, _plain(exc, 300))
             return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
         session = resolved.get("session_id") if isinstance(resolved, dict) else None
     if ns.worktree is not None:
         try:
             session = _enter_worktree(ns, ctx, session)
         except HubError as exc:
-            ctx.err.write(f"no chat was started: {_plain(exc, 700)}\n")
+            _before_the_chat(ctx, exc, f"no chat was started: {_plain(exc, 700)}")
             return EXIT_AUTH if exc.status in (401, 403) else EXIT_FAILED
     from .repl import Repl, load_readline
 
@@ -10383,7 +10389,7 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 ctx.err.write(f"{exc}\n")
                 return finish(EXIT_FAILED, status="failed", reason=str(exc))
             except HubError as exc:
-                ctx.err.write(f"{exc}\n")
+                _before_the_chat(ctx, exc, str(exc))
                 return finish(EXIT_AUTH if exc.status in {401, 403} else EXIT_FAILED,
                               status="unauthorised" if exc.status in {401, 403} else "failed", reason=str(exc))
         if getattr(ns, "worktree", None) is not None:
@@ -10393,7 +10399,7 @@ def cmd_chat(ns: argparse.Namespace, ctx: Context) -> int:
                 finish(EXIT_NO_HUB, status="no_hub", reason="no hub is reachable")
                 raise
             except HubError as exc:
-                ctx.err.write(f"the message was not sent: {_plain(exc, 700)}\n")
+                _before_the_chat(ctx, exc, f"the message was not sent: {_plain(exc, 700)}")
                 return finish(EXIT_AUTH if exc.status in {401, 403} else EXIT_FAILED,
                               status="unauthorised" if exc.status in {401, 403} else "failed", reason=str(exc))
         if selected_session:

@@ -29,8 +29,8 @@
     {"route": "POST /api/permissions/chat-edits/{task_id}/decision", "what": "answer that request", "why": "gap"},
     {"route": "POST /api/permissions/voices", "what": "ask to speak with a voice you added yourself", "why": "gap"}
    ]},
-  {"id": "settings", "title": "Settings", "pages": ["/v2/console/settings"],
-   "routes": ["/api/admin/settings", "/api/admin/config", "/api/admin/env", "/api/admin/task-models", "/api/admin/local-fallbacks", "/api/model"],
+  {"id": "settings", "title": "Settings", "pages": ["/v2/console/settings", "/v2/console/onboarding"],
+   "routes": ["/api/admin/settings", "/api/admin/config", "/api/admin/env", "/api/admin/task-models", "/api/admin/local-fallbacks", "/api/model", "/api/onboarding/posture"],
    "look": ["config list", "config get", "config effective", "config map"],
    "actions": [
     {"route": "POST /api/admin/config/reload", "what": "read `.env` and the stored keys again without a restart", "terminal": "config reload"},
@@ -41,6 +41,7 @@
     {"route": "PUT /api/model/auxiliary", "what": "give one background job a cloud provider", "why": "gap"},
     {"route": "PUT /api/admin/local-fallbacks", "what": "put the fallback models in order", "terminal": "config fallbacks edit", "how": "here"},
     {"route": "DELETE /api/admin/local-fallbacks/rests", "what": "ask a resting model again", "terminal": "config fallbacks retry", "how": "here"},
+    {"route": "POST /api/onboarding/posture", "what": "choose how much of Nerva is on", "terminal": "setup features"},
     {"route": "POST /api/admin/settings/import", "what": "read settings from a file", "why": "gap"},
     {"route": "POST /api/admin/settings/reseed", "what": "put every setting back at once", "why": "gap"},
     {"route": "POST /api/admin/settings/{category}/reset", "what": "put one group of settings back", "why": "gap"},
@@ -157,6 +158,7 @@
    "actions": [
     {"route": "POST /sessions/search", "what": "find messages in retained native, archived and imported conversations", "terminal": "sessions search"},
     {"route": "POST /sessions/continue", "what": "go on from a conversation in a new one", "terminal": "sessions continue", "why": "files"},
+    {"route": "POST /sessions/worktree", "what": "work in a git worktree of the project", "terminal": "chat --worktree", "why": "bridge"},
     {"route": "POST /sessions/deleted/{set_id}/restore", "what": "undo a delete", "terminal": "sessions undelete"},
     {"route": "POST /sessions/deleted/{set_id}/purge", "what": "erase what an undo could bring back", "terminal": "sessions undelete --erase"},
     {"route": "POST /sessions/find", "what": "find conversations by age, source, cost and more", "terminal": "sessions list", "why": "bridge"},
@@ -183,7 +185,7 @@
     {"route": "DELETE /api/vlm/composer/active-images/{handle}", "what": "drop one of them", "why": "window"}
    ]},
   {"id": "watch", "title": "Logs, use, cost and the audit record", "pages": ["/v2/console/logs", "/v2/console/usage", "/v2/console/apm", "/v2/console/audit-anchors", "/v2/console/posture", "/v2/console/network-monitor", "/v2/console/quality"],
-   "routes": ["/api/admin/logs", "/api/admin/stats", "/api/admin/apm", "/api/admin/audit", "/api/admin/inspector", "/api/admin/tool-events", "/api/admin/network", "/api/admin/retention", "/api/analytics", "/api/traces", "/api/security", "/api/feedback", "/api/quality"],
+   "routes": ["/api/admin/logs", "/api/admin/stats", "/api/admin/apm", "/api/admin/audit", "/api/admin/inspector", "/api/admin/tool-events", "/api/admin/network", "/api/admin/retention", "/api/admin/traces", "/api/analytics", "/api/traces", "/api/security", "/api/feedback", "/api/quality"],
    "look": ["logs", "usage", "insights", "limits", "monitoring status", "inspect", "tools"],
    "actions": [
     {"route": "POST /api/security/dependencies/audit", "what": "look for known holes in installed packages", "terminal": "security audit", "why": "files"},
@@ -321,6 +323,7 @@
     {"route": "POST /api/skills/publishing/{publication}/rollback", "what": "take it back", "terminal": "skills published --take-back"},
     {"route": "POST /api/skills/registries/search", "what": "search the sources of skills", "terminal": "skills search"},
     {"route": "POST /api/skills/switch", "what": "switch a skill off or on", "terminal": "skills off"},
+    {"route": "POST /api/capabilities/toolsets/switch", "what": "switch a group of tools off or on", "terminal": "skills off --toolset"},
     {"route": "POST /api/skills/taps/install", "what": "install a skill from a source", "terminal": "skills install"},
     {"route": "POST /api/skills/updates", "what": "hold a skill at its version, or let it move again", "terminal": "skills opt-out"},
     {"route": "POST /api/skills/{name}/approve", "what": "approve a skill that waits", "why": "gap"},
@@ -345,14 +348,19 @@
     {"route": "PUT /api/skills/setup/{name:path}/{var}", "what": "fill in a value a skill needs", "why": "gap"},
     {"route": "DELETE /api/skills/setup/{name:path}/{var}", "what": "remove it", "why": "gap"}
    ]},
-  {"id": "extensions", "title": "Extensions and packages", "pages": ["/v2/console/extensions", "/v2/console/acquisition", "/v2/console/capabilities"],
-   "routes": ["/api/plugins", "/plugins", "/api/acquisition", "/api/tools"],
+  {"id": "extensions", "title": "Extensions and packages", "pages": ["/v2/console/extensions", "/v2/console/ui-plugins", "/v2/console/acquisition", "/v2/console/capabilities"],
+   "routes": ["/api/plugins", "/plugins", "/api/ui-plugins", "/api/acquisition", "/api/tools"],
    "look": ["extensions list"],
    "actions": [
     {"route": "POST /api/plugins/extensions/activate", "what": "prove a consented descriptor in the sandbox and expose its tools and commands", "terminal": "extensions activate", "why": "files"},
     {"route": "POST /api/plugins/extensions/consent", "what": "agree to exactly what a descriptor declares, or withdraw it", "terminal": "extensions consent", "why": "files"},
     {"route": "POST /api/plugins/extensions/install", "what": "verify an author's extension in the sandbox and queue its install card", "terminal": "extensions install", "why": "files"},
     {"route": "PUT /plugins/{plugin_id}/toggle", "what": "switch a built-in connection on or off", "terminal": "config set", "how": "here"},
+    {"route": "POST /api/ui-plugins/review", "what": "read the files of a UI plugin before you install it", "why": "gap"},
+    {"route": "POST /api/ui-plugins/install", "what": "ask to install that UI plugin (an approval card)", "why": "gap"},
+    {"route": "PATCH /api/ui-plugins/{ident}", "what": "switch a UI plugin, or one of its permissions, on or off", "why": "gap"},
+    {"route": "DELETE /api/ui-plugins/{ident}", "what": "remove a UI plugin", "why": "gap"},
+    {"route": "POST /api/ui-plugins/{ident}/open", "what": "open the frame of a UI plugin", "why": "window"},
     {"route": "POST /api/acquisition/{request_id}/drive", "what": "look for a package that fills a gap", "why": "gap"},
     {"route": "POST /api/acquisition/proposals/{proposal_id}/decision", "what": "approve or refuse a package", "why": "gap"},
     {"route": "POST /api/acquisition/signing-key", "what": "make the key that signs packages", "why": "gap"},
@@ -431,6 +439,7 @@
     {"route": "POST /api/channels/pairing/link", "what": "make a link that lets one person in", "terminal": "channels setup"},
     {"route": "POST /api/channels/pairing/clear-pending", "what": "drop all requests that wait", "terminal": "pairing clear-pending"},
     {"route": "PUT /api/admin/channels/rules", "what": "set the rules of a group chat", "terminal": "config set", "how": "here"},
+    {"route": "PUT /api/admin/channels/profiles", "what": "set the personality, the skills and the verbosity of a channel, a chat or a topic", "terminal": "config set", "how": "here"},
     {"route": "POST /api/channels/pairing/code", "what": "set the code a new person sends", "why": "gap"},
     {"route": "POST /api/channels/pairing/link/revoke", "what": "withdraw all open pairing links", "why": "gap"},
     {"route": "POST /api/channels/dead-targets/clear", "what": "try a chat again that had gone", "why": "gap"},
@@ -619,7 +628,7 @@
     {"route": "POST /api/hermes/rpc", "what": "what its page asks of it", "why": "window"},
     {"route": "POST /api/hermes/ws/ticket", "what": "keep its page up to date", "why": "window"}
    ]},
-  {"id": "build", "title": "Workflows, workshop and media", "pages": ["/v2/console/workflows", "/v2/console/workflow-builder", "/v2/workshop", "/v2/console/media-director", "/v2/console/ambient-watch", "/v2/console/support-voice"],
+  {"id": "build", "title": "Workflows, workshop and media", "pages": ["/v2/console/workflows", "/v2/console/workflow-builder", "/v2/workshop", "/v2/console/media-director", "/v2/console/images", "/v2/console/ambient-watch", "/v2/console/support-voice"],
    "routes": ["/api/workflows", "/api/workshop", "/api/media", "/api/canvas", "/api/ambient", "/api/admin/voice"],
    "look": [],
    "actions": [
@@ -633,6 +642,8 @@
     {"route": "POST /api/canvas/blender-export", "what": "save a model for Blender", "why": "screen"},
     {"route": "POST /api/media/devices", "what": "add a screen or a speaker", "why": "gap"},
     {"route": "DELETE /api/media/devices/{device_id}", "what": "remove it", "why": "gap"},
+    {"route": "POST /api/media/generation-tasks/{task_id}/cancel", "what": "stop a picture that waits or is being made", "why": "gap"},
+    {"route": "POST /api/media/generation-tasks/{task_id}/again", "what": "ask once more for a picture that did not come", "why": "gap"},
     {"route": "POST /api/ambient/monitors", "what": "watch something in the background", "why": "gap"},
     {"route": "PUT /api/ambient/monitors/{monitor_id}", "what": "change that", "why": "gap"},
     {"route": "DELETE /api/ambient/monitors/{monitor_id}", "what": "stop it", "why": "gap"},

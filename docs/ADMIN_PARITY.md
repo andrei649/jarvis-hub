@@ -5,30 +5,30 @@ What only the owner may do, on the web pages and with `nerva` in a terminal, and
 two still lacks. Nerva's tests hold this list against the running program: they fail when an
 action is missing here, when a command named here is gone, and when a page no longer has its side.
 
-The hub takes 517 kinds of request that change something and that it takes from the owner alone.
-308 can be made in both places, 186 only on a page and 17 only in a terminal;
+The hub takes 528 kinds of request that change something and that it takes from the owner alone.
+311 can be made in both places, 193 only on a page and 18 only in a terminal;
 6 come from another program or are sent by hand. What a guest may ask for too is not listed.
 
 | Area | Actions | In both | Only on a page | Only in a terminal |
 |---|---|---|---|---|
 | Emergency stop and hard limits | 4 | 2 | 2 | 0 |
 | Approvals and what Nerva may do alone | 15 | 9 | 6 | 0 |
-| Settings | 12 | 7 | 5 | 0 |
+| Settings | 13 | 8 | 5 | 0 |
 | Keys and connected services | 21 | 14 | 7 | 0 |
 | Who may sign in | 6 | 1 | 5 | 0 |
 | Accounts you sign in to | 17 | 13 | 3 | 1 |
 | Models and providers | 41 | 34 | 5 | 1 |
-| Conversations | 26 | 14 | 10 | 2 |
+| Conversations | 27 | 14 | 10 | 3 |
 | Logs, use, cost and the audit record | 7 | 1 | 4 | 1 |
 | Scheduled jobs | 20 | 15 | 5 | 0 |
 | Boards and projects | 35 | 25 | 8 | 2 |
 | Agents | 24 | 8 | 16 | 0 |
-| Skills | 52 | 32 | 18 | 2 |
-| Extensions and packages | 10 | 1 | 6 | 3 |
+| Skills | 53 | 33 | 18 | 2 |
+| Extensions and packages | 15 | 1 | 11 | 3 |
 | MCP servers | 26 | 24 | 2 | 0 |
 | Webhooks | 9 | 8 | 1 | 0 |
 | Hooks | 5 | 5 | 0 | 0 |
-| Channels, guests and your presence | 16 | 12 | 3 | 0 |
+| Channels, guests and your presence | 17 | 13 | 3 | 0 |
 | Memory | 22 | 8 | 14 | 0 |
 | Backup | 6 | 4 | 2 | 0 |
 | Update, restart, uninstall and support | 7 | 5 | 1 | 1 |
@@ -37,7 +37,7 @@ The hub takes 517 kinds of request that change something and that it takes from 
 | Code, files and programs | 16 | 7 | 9 | 0 |
 | Browser and desktop control | 14 | 6 | 8 | 0 |
 | Editors and other agent programs | 12 | 3 | 5 | 4 |
-| Workflows, workshop and media | 14 | 0 | 14 | 0 |
+| Workflows, workshop and media | 16 | 0 | 16 | 0 |
 | Companions | 9 | 9 | 0 | 0 |
 | Payments and accounts | 5 | 0 | 5 | 0 |
 
@@ -120,7 +120,7 @@ To look, in a terminal: `nerva approvals list`, `nerva approvals mode`, `nerva a
 
 ### Settings
 
-Pages: `/v2/console/settings`  
+Pages: `/v2/console/settings`, `/v2/console/onboarding`  
 To look, in a terminal: `nerva config list`, `nerva config get`, `nerva config effective`, `nerva config map`
 
 | Action | In a terminal | Asks | On a page |
@@ -132,6 +132,7 @@ To look, in a terminal: `nerva config list`, `nerva config get`, `nerva config e
 | Choose the model of one background job | `nerva config task-models` | this computer | yes |
 | Put the fallback models in order | `nerva config fallbacks edit` | this computer | yes |
 | Ask a resting model again | `nerva config fallbacks retry` | this computer | yes |
+| Choose how much of Nerva is on | `nerva setup features` | the hub | yes |
 
 **No command yet:** give one background job a cloud provider; read settings from a file; put every setting back at once; put one group of settings back; undo the last such reset.
 
@@ -254,6 +255,7 @@ To look, in a terminal: `nerva sessions history`, `nerva sessions list`, `nerva 
 |---|---|---|---|
 | Find messages in retained native, archived and imported conversations | `nerva sessions search` | the hub | yes |
 | Go on from a conversation in a new one | `nerva sessions continue` | the hub | no: it works on a file, an editor or an installation on the computer where you type it |
+| Work in a git worktree of the project | `nerva chat --worktree` | the hub | no: the page gets the same result through other requests |
 | Undo a delete | `nerva sessions undelete` | the hub | yes |
 | Erase what an undo could bring back | `nerva sessions undelete --erase` | the hub | yes |
 | Find conversations by age, source, cost and more | `nerva sessions list` | the hub | no: the page gets the same result through other requests |
@@ -409,6 +411,7 @@ To look, in a terminal: `nerva skills list`, `nerva skills history`, `nerva skil
 | Take it back | `nerva skills published --take-back` | the hub | yes |
 | Search the sources of skills | `nerva skills search` | the hub | yes |
 | Switch a skill off or on | `nerva skills off` | the hub | yes |
+| Switch a group of tools off or on | `nerva skills off --toolset` | the hub | yes |
 | Install a skill from a source | `nerva skills install` | the hub | yes |
 | Hold a skill at its version, or let it move again | `nerva skills opt-out` | the hub | yes |
 | Put back an earlier version of a skill | `nerva skills restore` | the hub | yes |
@@ -421,7 +424,7 @@ To look, in a terminal: `nerva skills list`, `nerva skills history`, `nerva skil
 
 ### Extensions and packages
 
-Pages: `/v2/console/extensions`, `/v2/console/acquisition`, `/v2/console/capabilities`  
+Pages: `/v2/console/extensions`, `/v2/console/ui-plugins`, `/v2/console/acquisition`, `/v2/console/capabilities`  
 To look, in a terminal: `nerva extensions list`
 
 | Action | In a terminal | Asks | On a page |
@@ -431,7 +434,9 @@ To look, in a terminal: `nerva extensions list`
 | Verify an author's extension in the sandbox and queue its install card | `nerva extensions install` | the hub | no: it works on a file, an editor or an installation on the computer where you type it |
 | Switch a built-in connection on or off | `nerva config set` | this computer | yes |
 
-**No command yet:** look for a package that fills a gap; approve or refuse a package; make the key that signs packages; withdraw a package; go back to its earlier version; clear old entries of the package record.
+**No command yet:** read the files of a UI plugin before you install it; ask to install that UI plugin (an approval card); switch a UI plugin, or one of its permissions, on or off; remove a UI plugin; look for a package that fills a gap; approve or refuse a package; make the key that signs packages; withdraw a package; go back to its earlier version; clear old entries of the package record.
+
+**Sent by the page itself while you use it:** open the frame of a UI plugin.
 
 ### MCP servers
 
@@ -517,6 +522,7 @@ To look, in a terminal: `nerva channels status`, `nerva pairing list`, `nerva se
 | Make a link that lets one person in | `nerva channels setup` | the hub | yes |
 | Drop all requests that wait | `nerva pairing clear-pending` | the hub | yes |
 | Set the rules of a group chat | `nerva config set` | this computer | yes |
+| Set the personality, the skills and the verbosity of a channel, a chat or a topic | `nerva config set` | this computer | yes |
 
 **No command yet:** set the code a new person sends; withdraw all open pairing links; try a chat again that had gone.
 
@@ -691,10 +697,10 @@ To look, in a terminal: `nerva outside list`, `nerva outside show`
 
 ### Workflows, workshop and media
 
-Pages: `/v2/console/workflows`, `/v2/console/workflow-builder`, `/v2/workshop`, `/v2/console/media-director`, `/v2/console/ambient-watch`, `/v2/console/support-voice`  
+Pages: `/v2/console/workflows`, `/v2/console/workflow-builder`, `/v2/workshop`, `/v2/console/media-director`, `/v2/console/images`, `/v2/console/ambient-watch`, `/v2/console/support-voice`  
 To look, in a terminal: only on the page
 
-**No command yet:** make a workflow; change it; delete it; see what a project hand-over holds; add a screen or a speaker; remove it; watch something in the background; change that; stop it; ask for a program that speaks or listens.
+**No command yet:** make a workflow; change it; delete it; see what a project hand-over holds; add a screen or a speaker; remove it; stop a picture that waits or is being made; ask once more for a picture that did not come; watch something in the background; change that; stop it; ask for a program that speaks or listens.
 
 **Needs the page: a file, a picture or a code to show there:** look into such a file; import it; look into a Blender file; save a model for Blender.
 
