@@ -162,6 +162,28 @@ describe('CreativePanel — the planner never claims to have generated anything'
     expect(sent()[1].scenes).toEqual(sent()[0].scenes);
   });
 
+  it('sends the brief of the plan that is shown while a changed one is still being planned', async () => {
+    const shown = { goal: 'First', format: 'short-video', slug: 'first', stages: STAGES, exports: [README_PACK],
+      provenance: { source_inputs: [], generated: false, note: 'plan only', plan_id: 'plan-1111111111111111', chain: [] },
+      storyboard: { runtime_seconds: 3, generated: false, localization: { tracks: [] },
+        assembly: { unknown_transitions: [], scenes: [{ id: 'hook', seconds: 3, start: 0, end: 3, transition: 'cut' }] } } };
+    const fn = routes({ '/api/market/watchlist/saved': SAVED([]), '/api/creative/plan': { body: shown }, '/api/creative/render': { body: { renders: [] } } });
+    const answer = fn.getMockImplementation();
+    let plans = 0;
+    fn.mockImplementation((url, init) => (String(url).includes('/api/creative/plan') && ++plans > 1 ? new Promise(() => {}) : answer(url, init)));
+    render(<CreativePanel />);
+    const goal = screen.getByPlaceholderText('goal (what this campaign is for)');
+    fireEvent.change(goal, { target: { value: 'First' } });
+    fireEvent.change(screen.getByPlaceholderText(/^storyboard scenes/), { target: { value: 'hook | 3 | Meet Nerva' } });
+    fireEvent.click(screen.getByText('plan'));
+    await screen.findByText('make a video of these scenes');
+    fireEvent.change(goal, { target: { value: 'Second' } });
+    fireEvent.click(screen.getByText('plan'));
+    await waitFor(() => expect(plans).toBe(2));
+    fireEvent.click(screen.getByText('make a video of these scenes'));
+    expect(screen.getByLabelText('video title').value).toBe('First');
+  });
+
   it('renders a 422 from /api/creative/plan as a refusal with the pydantic msg intact', async () => {
     routes({
       '/api/market/watchlist/saved': SAVED([]),

@@ -263,9 +263,9 @@ export function CreativePanel() {
     const [baseLang, ...otherLangs] = captionLangs.split(',').map((s) => s.trim()).filter(Boolean);
     const brief = { goal: goal.trim(), format: format.trim(), platforms: [...picked], inputs,
       ...(scenes.length ? { scenes, base_lang: baseLang || 'en', target_langs: otherLangs } : {}) };
-    setPlanSent(brief);
+    // The plan and what it was asked with change together: a video names the plan by its brief.
     act('/api/creative/plan', brief,
-      (r: any) => { setPlan(r); setPlanErr(''); },
+      (r: any) => { setPlan(r); setPlanSent(brief); setPlanErr(''); },
       (err: any) => { setPlan(null); setPlanErr(why(err)); });
   };
 

@@ -69,8 +69,8 @@ function WhereFrom({ job }: { job: any }) {
             ? <span style={{ color: 'var(--amber)' }}>the record of the plan was changed</span>
             : <span>each stage matches the plan</span>}
       </div>
-      {files.map((file: any) => (
-        <div key={String(file.scene)} style={{ color: 'var(--amber)' }}>the file of {String(file.scene)} ({String(file.media)}) is gone or another one</div>
+      {files.map((file: any, index: number) => (
+        <div key={index} style={{ color: 'var(--amber)' }}>the file of {String(file.scene)} ({String(file.media)}) is gone or another one</div>
       ))}
       {from.video === false && <div style={{ color: 'var(--amber)' }}>the video is gone from the media store or is another file</div>}
       {from.video === true && files.length === 0 && <div>the video and the files of its scenes are the ones it was made with</div>}

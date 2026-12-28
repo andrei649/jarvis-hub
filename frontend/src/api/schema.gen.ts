@@ -4326,7 +4326,8 @@ export interface paths {
         };
         /**
          * Creative Render State
-         * @description One storyboard render: its scenes, what each waits for, its cost and its video.
+         * @description One storyboard render: its scenes, what each waits for, its cost, its video, and whether that
+         *     still matches its plan and its files.
          */
         get: operations["creative_render_state_api_creative_render__render_id__get"];
         put?: never;
@@ -30387,6 +30388,7 @@ export interface components {
              * @enum {string}
              */
             aspect: "16:9" | "9:16" | "1:1";
+            brief?: components["schemas"]["agents__core__routers__creative__BriefBody"] | null;
             /** Scenes */
             scenes: components["schemas"]["RenderSceneBody"][];
             /**

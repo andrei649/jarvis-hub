@@ -109,6 +109,18 @@ describe('StoryboardRender', () => {
     expect(shown.queryByText('each stage matches the plan')).toBeNull();
   });
 
+  it('names each file that is gone when two scenes have one name', async () => {
+    const origin = { plan_id: 'plan-0123456789abcdef', goal: '', matches: false, stages: [], video: true,
+      files: [{ scene: 'hook', media: 'md-aaaaaaaaaaaa', matches: false }, { scene: 'hook', media: 'md-bbbbbbbbbbbb', matches: false }] };
+    hub((_method, url) => (url.includes('/api/media/catalog') ? [200, MEDIA] : [200, { renders: [{ ...JOB, state: 'done', provenance: origin }] }]));
+    const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(<StoryboardRender />);
+    expect(await screen.findByText('the file of hook (md-aaaaaaaaaaaa) is gone or another one')).toBeTruthy();
+    expect(screen.getByText('the file of hook (md-bbbbbbbbbbbb) is gone or another one')).toBeTruthy();
+    expect(said.mock.calls.filter(([message]) => /same key/.test(String(message)))).toEqual([]);
+    said.mockRestore();
+  });
+
   it('looks again while a card waits, and then offers the video', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let done = false;
