@@ -331,11 +331,12 @@ async def test_when_the_new_conversation_cannot_be_made_read_only_nothing_is_sen
         sid = await editor.new()
         await editor.ask("session/set_mode", sessionId=sid, modeId="plan")
         sessions.pop(sid)
+        held = set(sessions._SESSIONS)                            # what earlier files of this run left open
         monkeypatch.setattr(plan_mode.PlanModeStore, "enter", lambda *_a, **_k: (_ for _ in ()).throw(OSError("full")))
         hub.model.play(["never sent"])
         await editor.prompt(sid, "raise the price")
         assert hub.model.asked == [] and "read-only" in editor.said
-        assert sessions.count() == 0                              # the one it had opened was let go
+        assert set(sessions._SESSIONS) == held                    # the one it had opened was let go
 
 
 def test_the_mode_route_is_the_owners_and_the_editors_that_holds_the_conversation(hub, tmp_path):

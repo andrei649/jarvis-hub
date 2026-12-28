@@ -302,3 +302,6 @@ def test_the_editors_list_names_a_conversation_as_the_hub_does(hub):
     assert named.status_code == 200, named.text
     rows = hub.client.get("/api/acp/sessions", headers=OWNER).json()["sessions"]
     assert next(row for row in rows if row["session_id"] == opened["session_id"])["title"] == "The till's rounding"
+    closed = hub.client.delete(f"/api/acp/sessions/{opened['session_id']}",
+                               headers={**OWNER, "X-ACP-Holder": opened["holder"]})
+    assert closed.status_code == 200, closed.text
