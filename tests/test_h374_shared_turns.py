@@ -182,8 +182,10 @@ async def test_a_paid_fallback_round_is_billed_when_the_turn_then_runs_out_of_ti
     monkeypatch.setattr(hub.orch, "_agent_call_timeout", lambda **kw: (0.6, "flat"))
     hub.answers = {"lm-studio": 503, "anthropic": lambda row: paid_call("hang")}
     await hub.ask()
-    assert hub.wires() == [("lm-studio", "first"), ("anthropic", CLAUDE)]
-    assert ledger()[0] == pytest.approx(CLAUDE_ROUND_USD)
+    # H416: the tool gets a share of the time, so the model is asked once more to finish; both paid rounds are billed.
+    assert hub.wires() == [("lm-studio", "first"), ("anthropic", CLAUDE), ("anthropic", CLAUDE)]
+    assert "near its limit" in str(hub.sent[-1].body["messages"])
+    assert ledger()[0] == pytest.approx(2 * CLAUDE_ROUND_USD)
 
 
 async def test_a_streamed_turn_that_is_refused_midway_still_bills_the_paid_rounds(hub, ledger):
