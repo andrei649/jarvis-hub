@@ -26,8 +26,9 @@ const WORDS: Record<State, [string, string]> = {
   unreadable: ['unreadable', 'var(--red)'],
 };
 const TROUBLE = new Set<State>(['expired', 'revoked', 'refused', 'unreadable']);
-const VIEWS = [['in-use', 'set'], ['trouble', 'needs attention'], ['missing', 'not set'], ['all', 'all']] as const;
-type View = typeof VIEWS[number][0];
+const VIEWS = [{ id: 'in-use', label: 'configured' }, { id: 'trouble', label: 'needs attention' },
+  { id: 'missing', label: 'not set' }, { id: 'all', label: 'every one' }] as const;
+type View = typeof VIEWS[number]['id'];
 const small = { fontSize: 'var(--n-fs-meta)' };
 const quiet = { ...small, color: 'var(--ink-2)' };
 
@@ -51,7 +52,7 @@ export function ToolCredentials({ fresh }: { fresh?: unknown }) {
         What each service last said about the key or sign-in Nerva uses with it. Opening this list asks nobody; a key that no request has carried yet reads “set”.
       </div>
       <div role="group" aria-label="which credentials" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
-        {VIEWS.map(([id, label]) => (
+        {VIEWS.map(({ id, label }) => (
           <button key={id} className="tool-btn" aria-pressed={view === id} onClick={() => setView(id)}>
             {label} ({rows.filter((row) => fits(row, id)).length})
           </button>

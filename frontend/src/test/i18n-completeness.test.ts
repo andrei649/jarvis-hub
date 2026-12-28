@@ -27,6 +27,7 @@ const SIDE_BY_SIDE: Record<string, string[]> = {
   'panels/processes.tsx': ['WHY'],
   'panels/skill-asks.tsx': ['WORDS'],
   'panels/task-models.tsx': ['LABELS', 'SOURCE_LABELS'],
+  'panels/uninstall.tsx': ['MODES', 'NO_COPY', 'WHAT'],
   'nav/areas.ts': ['OVERVIEW'],
 };
 /** Not copy: how a Romanian message begins (for the colour of a refusal), and what each language calls itself. */
