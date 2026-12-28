@@ -227,6 +227,16 @@ jobs:
         env:
           E2E_PYTHON: python
 
+      # A browser page as the screen of a room (H535): it pairs, plays an approved file, takes an urgent
+      # announcement and goes back to its place (playwright.media-screen.config.ts). Chromium only, once per
+      # run; about two minutes, because the hub looks for accepted cards every 15 seconds.
+      - name: A paired screen plays, is interrupted and goes back (real hub)
+        if: ${{ !cancelled() && matrix.project == 'chromium' }}
+        run: npx playwright test -c playwright.media-screen.config.ts
+        working-directory: frontend
+        env:
+          E2E_PYTHON: python
+
       # One piece of work (SW-03): a chat with a file, a Workshop card, its exported file, a Stop with
       # messages waiting, a hub that is killed and started again, a model that is gone
       # (playwright.sw03.config.ts). Chromium only, once per run; about a minute and a half.

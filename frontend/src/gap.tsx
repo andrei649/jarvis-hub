@@ -67,6 +67,7 @@ import { VOICE_COMMAND_KIND, VoiceCommandCard, VoiceCommands } from './panels/vo
 import { CodeIntelPanel } from './panels/codeintel';
 import { CreativePanel } from './panels/creative';
 import { BinaryCard, downloadMediaBundle } from './panels/binary-artifacts';
+import { MediaScreens, SCREEN_REASONS } from './panels/media-screens';
 import { ImagesPanel } from './panels/images';
 import { editValid } from './api/images';
 import { ImageRegionProof } from './panels/image-region';
@@ -165,7 +166,7 @@ function MediaOutcome({ value }) {
   if (!value) return null;
   if (value.output && value.output.ok === false) {
     return <div role="alert" style={{ ...noteS, color: 'var(--red)', marginTop: 8 }}>
-      refused · {value.output.reason || value.reason || 'media_action_failed'}
+      refused · {SCREEN_REASONS[value.output.reason] || value.output.reason || value.reason || 'media_action_failed'}
     </div>;
   }
   if (value.status === 'completed' && value.output?.ok === true && value.output?.verified === true) {
@@ -5701,6 +5702,13 @@ export function MediaGalleryPanel() {
   );
 }
 
+/** What a device that is asked says of itself; the hub's own record stands where a driver cannot ask. */
+const liveWords = (live) => {
+  const at = Number(live.position_seconds);
+  if (live.state === 'unreachable') return 'does not answer';
+  return at > 0 && live.state !== 'finished' ? `${live.state} at ${Math.floor(at / 60)}:${String(Math.floor(at % 60)).padStart(2, '0')}` : live.state;
+};
+
 /* H29 — governed presentation across owner-curated media devices. This panel is
    deliberately metadata-only: it lists registry/session state but never embeds
    remote media in the HUD. */
@@ -5802,7 +5810,7 @@ export function MediaDirectorPanel() {
           <Row key={session.device_id || i}>
             <span style={{ ...mono, color: 'var(--ink-2)' }}>{session.device_id}</span>
             <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
-              {session.state || 'unknown'} · {session.privacy === 'private' && !session.content?.value
+              {(session.live ? liveWords(session.live) : session.state) || 'unknown'} · {session.privacy === 'private' && !session.content?.value
                 ? 'private content' : <>{session.content?.type || 'content'}:{String(session.content?.value || '').slice(0, 80)}</>}
             </span>
             <button className="tool-btn" aria-label={`restore ${session.device_id}`} onClick={() => restore(session.device_id)}>restore</button>
@@ -5869,6 +5877,7 @@ export function MediaDirectorPanel() {
           </form>
           {adminMessage && <div role="status" style={{ ...noteS, color: 'var(--ink-2)', marginTop: 6 }}>{adminMessage}</div>}
         </section>
+        <MediaScreens />
       </>}
     </Card>
   );

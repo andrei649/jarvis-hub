@@ -23,6 +23,7 @@
     {"slug": "workshop", "title": "The Workshop", "path": "docs/manual/workshop.md", "group": "What Nerva does"},
     {"slug": "web", "title": "The web", "path": "docs/manual/web.md", "group": "What Nerva does"},
     {"slug": "pictures", "title": "Pictures and videos", "path": "docs/manual/pictures.md", "group": "What Nerva does"},
+    {"slug": "screens", "title": "Screens in the house", "path": "docs/manual/screens.md", "group": "What Nerva does"},
     {"slug": "tasks-and-approvals", "title": "Tasks and approvals", "path": "docs/manual/tasks-and-approvals.md", "group": "What Nerva does"},
     {"slug": "files-and-code", "title": "Files, terminal and code", "path": "docs/manual/files-and-code.md", "group": "What Nerva does"},
     {"slug": "browser", "title": "The browser", "path": "docs/manual/browser.md", "group": "What Nerva does"},

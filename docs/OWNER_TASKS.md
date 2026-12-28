@@ -700,19 +700,25 @@ If you have no Mac, an agent can start the macOS and Windows jobs of `desktop-na
 
 **Desktop.** Follow part 1 of [packet P9](#p9-operator-keyboard) in a separate or disposable desktop session, never one with open work. Then part 2, which is one command and tries the keyboard, the mouse, a drag and the takeover.
 
-**Media.** Optional. Since `731e2821` a media request waits as one card in **Decisions**, runs once when you accept it and never when you reject it. The only driver is a test driver without sound. A driver for a real device, for example a Spotify speaker, needs your yes first: no item of [the finish-line decision](decisions/2026-11-25-nerva-finish-line.md) is media playback, and its first working rule says "No item, no work". If you want one, write the device and the date in that file. To see a card yourself, rehearse once in a disposable profile. Run these lines in the window that starts the hub. Do not put them in `.env`:
+**Media.** Optional. Since `731e2821` a media request waits as one card in **Decisions**, runs once when you accept it and never when you reject it. Two drivers ship: a browser page on a TV or a tablet, which plays and shows, and a test driver without sound. A driver that needs an account or another package, for example a Spotify speaker or a Chromecast, needs your yes first: no item of [the finish-line decision](decisions/2026-11-25-nerva-finish-line.md) is media playback. If you want one, write the device and the date in that file. To try a real screen, use a disposable profile. Run these lines in the window that starts the hub. Do not put them in `.env`:
 
 ```powershell
 $env:JARVIS_PROFILE = "finish-check"
 $env:JARVIS_MEDIA_DIRECTOR = "1"
 $env:JARVIS_UNIFIED_ACTION_API = "1"
 $env:JARVIS_ACTION_KERNEL = "1"
-$env:JARVIS_MEDIA_DRIVERS = "local_file"
-$env:JARVIS_MEDIA_ROOTS = "<absolute path of a folder with one test file>"
+$env:JARVIS_MEDIA_DRIVERS = "browser_tab"
+$env:JARVIS_MEDIA_ROOTS = "<absolute path of a folder with a song and a short sound>"
 .\START.bat
 ```
 
-Open **Build**, press **N more pages** and open **Media director**. Register a device of kind `local` with `play` in its supported modes, present the test file with content type `local` and approve the card in **Work**, **Decisions**. It worked if the page then shows a playing session. No sound is expected.
+1. Open **Build**, press **N more pages** and open **Media director**. Under **Screens** add one and note its code.
+2. On the TV or the tablet open the address that stands there, with the address of this computer in your network, and type the code.
+3. Present the song with content type `local` and approve the card in **Work**, **Decisions**. You must hear it, and **Sessions** must show how far it is.
+4. While it plays, present the short sound with urgency `high` and mode `announce`, and approve it. You must hear it instead of the song.
+5. Press **restore** and approve. The song must go on where it was cut, and the finished card must say `verified: true`.
+
+Record the device, its browser, and whether 3, 4 and 5 held. This is the trial on real hardware that H535 asks for.
 
 **Nodes.** Nothing to do. Say so if you have a second machine and one named task that must run on it. That is the real consumer that [NERVA_2_ROADMAP.md](NERVA_2_ROADMAP.md) asks for.
 

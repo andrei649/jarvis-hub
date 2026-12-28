@@ -1342,6 +1342,7 @@ _OWN_DOORS = (
     ("/api/channels/pairing/request", "user", "pairing"),
     ("/api/webhooks/", "service", "webhook"), ("/api/a2a/task", "service", "a2a"),
     ("/api/room-peers/peer/", "service", "room_peer"), ("/api/widget/", "service", "widget"),
+    ("/api/media/screen/", "service", "media_screen"),
     ("/api/oauth/", "service", "oauth"),
     ("/api/security/capabilities/check", "service", "capability"),
     ("/api/backup/", "service", "backup"),
@@ -3483,6 +3484,7 @@ from agents.core.routers.missions import router as _missions_router  # noqa: E40
 from agents.core.routers.bench import router as _bench_router  # noqa: E402
 from agents.core.routers.ops import router as _ops_router  # noqa: E402
 from agents.core.routers.media_director import router as _media_director_router  # noqa: E402
+from agents.core.routers.media_screens import router as _media_screens_router  # noqa: E402
 from agents.core.routers.acquisition import router as _acquisition_router  # noqa: E402
 from agents.core.routers.ambient import router as _ambient_router  # noqa: E402
 from agents.core.routers.self_improvement import router as _self_improvement_router  # noqa: E402
@@ -3676,6 +3678,7 @@ app.include_router(_sessions_router)
 app.include_router(_bench_router)
 app.include_router(_ops_router)
 app.include_router(_media_director_router)
+app.include_router(_media_screens_router)
 app.include_router(_acquisition_router)
 app.include_router(_ambient_router)
 app.include_router(_self_improvement_router)

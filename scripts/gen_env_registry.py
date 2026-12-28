@@ -186,8 +186,8 @@ PURPOSES = {
                            " on Windows, ;).",
     "MEDIA_DELIVERY_MAX_BYTES": "Largest file in bytes sent through a chat channel (at most 50 MiB).",
     "MEDIA_DIRECTOR": "Give the model the tools that play media or speak on your devices, each behind an approval.",
-    "MEDIA_DRIVERS": "Comma-separated players the media director may use; local_file is the one that ships, and an "
-                     "unknown name switches all of them off.",
+    "MEDIA_DRIVERS": "Comma-separated players the media director may use: browser_tab (a TV or tablet that has /screen "
+                     "open) and local_file (a trial without sound). An unknown name switches all of them off.",
     "MEDIA_PRESENCE_ROOM": "Room that presence:auto stands for when the media director picks where to play.",
     "MEDIA_ROOTS": "Folders whose files the media director may play, separated as in PATH (: or, on Windows, ;); one "
                    "bad entry closes them all.",

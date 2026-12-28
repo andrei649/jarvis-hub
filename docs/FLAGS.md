@@ -187,6 +187,14 @@ file either. The file is on the card itself.
 - To try it without a real player, set `JARVIS_MEDIA_DRIVERS=local_file`, name a folder in
   `JARVIS_MEDIA_ROOTS` and register a device of kind `local`. It keeps the state of a player and
   makes no sound.
+- **A real device is a browser page** (H535): with `JARVIS_MEDIA_DRIVERS=browser_tab` a TV or a tablet that
+  has `/screen` open plays and shows ([Screens in the house](manual/screens.md),
+  `agents/core/media_screens.py`). The page holds a key that a one-use code gave it; the key reads that
+  screen's own command, and the clip has a ticket that ends with the command. `verified` is the page's
+  report about its own player. A file no browser plays (`unsupported_media_type`), a screen that is not
+  paired (`screen_not_paired`) or whose page is not open (`screen_not_connected`) is refused without a
+  card. When the page does not answer or cannot play the file, the result is `failed` and what played
+  before goes on. Once a film has ended, the next request there interrupts nothing.
 
 **The model's `speak` tool (H313) takes the same facade.** Registered only while
 `JARVIS_MEDIA_DIRECTOR` is on, it is a gated ToolRPC tool (owner at the HUD or

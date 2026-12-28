@@ -65,6 +65,7 @@ RULES = [
     # docs/design/HUD_V2_REMAINING.md and mobile/PARITY.md.
     ("/api/os/", "HUD_GAP:jarvis-os"),
     ("/os", "HUD_GAP:jarvis-os"),
+    ("/screen", "NOT_IN_HUD"),  # H535: the page a TV or a tablet opens; the Media Director page pairs it
     # machine-facing — intentionally not a HUD surface
     ("/.well-known/", "NOT_IN_HUD"),
     ("/healthz", "NOT_IN_HUD"),  # H23.11 liveness probe (LB / systemd / Docker HEALTHCHECK)
@@ -729,6 +730,12 @@ MACHINE_FACING: dict[str, str] = {
     "/api/capture/surfaces": "passive-capture agent",
     "/api/channels/pairing/request": "inbound pairing request from a sender",
     "/api/widget/{token}/message": "embed snippet, running on a third-party page",
+    # H535: agents/web/screen.html calls these by addresses relative to itself, so that it works under a base path.
+    "/screen": "the page of a TV or a tablet, opened there by its address",
+    "/api/media/screen/pair": "the page /screen, on the device: exchanges a pairing code for its key",
+    "/api/media/screen/next": "the page /screen, on the device: what it should show",
+    "/api/media/screen/status": "the page /screen, on the device: what its player does",
+    "/api/media/screen/clip/{ticket}": "the player of the page /screen loads its file here",
     "/api/toolrpc/call": "ToolRPC transport",
     "/api/toolrpc/tools": "ToolRPC transport",
     "/api/memory/tool-spec": "tool schema, consumed by models not humans",

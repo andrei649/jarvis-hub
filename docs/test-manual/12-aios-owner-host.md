@@ -323,7 +323,7 @@ Env: `JARVIS_MEDIA_DIRECTOR=1` (else every route answers
 plus `JARVIS_UNIFIED_ACTION_API` and `JARVIS_ACTION_KERNEL` for the facade, `JARVIS_MEDIA_ROOTS`
 (absolute, existing dirs, `os.pathsep`-separated) for `local` content, `JARVIS_MEDIA_URL_ALLOWLIST`
 for `url` content, `JARVIS_MEDIA_CATALOG` for `catalog`/`query` content, and
-`JARVIS_MEDIA_DRIVERS` (comma-separated driver names; today `local_file`) to bind real drivers —
+`JARVIS_MEDIA_DRIVERS` (comma-separated driver names; today `browser_tab` and `local_file`) to bind real drivers —
 unset keeps every kind on the honest `NullMediaDriver` refusal; one unknown name fails the whole
 list closed — and `JARVIS_MEDIA_PRESENCE_ROOM` (a room name) to enable the `presence:auto`
 target (unset keeps it refusing `presence_unknown`). Media env changes need a restart (the
@@ -341,7 +341,9 @@ only when, after a truthy `play()`, `status()` reports `ok` + `state: "playing"`
 *governed rail* — session board, restore, duration verification, the `verified` chip, durable
 state under `data_path("media")/now_playing.json` that really flips to `idle` past the declared
 duration — but produces **no sound or image**, so AIO-032/033's audible/visible halves stay a
-SKIP on it; it exists so the rail is provable before you buy hardware.
+SKIP on it; it exists so the rail is provable before you buy hardware. **`browser_tab`** is a real
+device: a browser page on a TV or a tablet ([Screens in the house](../manual/screens.md)). It proves
+both halves, and `frontend/e2e/media-screen.spec.ts` runs it with a real browser.
 
 **Read this before writing your steps.** Three real resolution paths exist: (a)
 `registry.resolve_target(target)`, which accepts a device id **or a room name with a unique

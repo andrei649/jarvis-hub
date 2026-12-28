@@ -254,9 +254,13 @@ async def media_register_device(body: DeviceBody):
 async def media_remove_device(device_id: str):
     if not _enabled():
         return nocache_json(_disabled_body())
-    removed = _get_director().registry.remove(device_id)
-    if not removed:
+    director = _get_director()
+    if not director.registry.remove(device_id):
         return nocache_json({"enabled": True, "error": "unknown device"}, status_code=404)
+    from agents.core import media_screens
+
+    director.sessions.clear(device_id)        # a device that gets this name later starts without a past
+    media_screens.hub().forget(device_id)
     return nocache_json({"enabled": True, "removed": device_id})
 
 
@@ -277,7 +281,8 @@ async def media_sessions():
     if not _enabled():
         return nocache_json(_disabled_body())
     return nocache_json({"enabled": True, "sessions": [
-        _shown_to_the_caller(session) for session in _get_director().sessions.list()]})
+        {**_shown_to_the_caller(session), "live": _get_director().live(session["device_id"])}
+        for session in _get_director().sessions.list()]})
 
 
 @router.post("/api/media/present", dependencies=[Depends(user_guard)])

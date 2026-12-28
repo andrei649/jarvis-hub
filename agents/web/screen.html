@@ -1,0 +1,197 @@
+<!doctype html>
+<!-- A TV, a tablet or an old laptop as an output device of Nerva (H535; agents/core/media_screens.py).
+     Opened on the device itself. It holds one key of its own, which reads this screen's commands and
+     nothing else of the hub. What plays is never named here: everybody in the room can read it. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nerva screen</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #07090d; color: #e6ecf5; font: 20px/1.5 system-ui, sans-serif; }
+  #stage { position: fixed; inset: 0; display: grid; place-items: center; }
+  #stage img, #stage video { max-width: 100vw; max-height: 100vh; width: 100%; height: 100%; object-fit: contain; }
+  #card { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 18px; padding: 24px; text-align: center; background: #07090d; }
+  #card[hidden] { display: none; }
+  h1 { margin: 0; font-size: 34px; font-weight: 600; }
+  p { margin: 0; max-width: 34em; }
+  form { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  form[hidden], button[hidden] { display: none; }
+  input, button { font: inherit; padding: 10px 16px; border-radius: 8px; border: 1px solid #56657d; background: #131a26; color: inherit; }
+  input { width: 11em; text-align: center; letter-spacing: .15em; text-transform: uppercase; }
+  button { background: #24508f; border-color: #6f9be0; cursor: pointer; }
+  :focus-visible { outline: 3px solid #9cc1ff; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<main id="card">
+  <h1 id="title">Nerva screen</h1>
+  <p id="says" role="status"></p>
+  <form id="pair" hidden>
+    <label for="code">Code</label>
+    <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="12" required>
+    <button>Use this screen</button>
+  </form>
+  <button id="go" type="button" hidden></button>
+</main>
+<script>
+(() => {
+  'use strict';
+  const KEY = 'nerva.screen.key', NAME = 'nerva.screen.name', SLOW_MS = 8000;
+  const at = (id) => document.getElementById(id);
+  const stage = at('stage'), card = at('card'), says = at('says'), pair = at('pair'), go = at('go');
+  const kept = { get: (k) => { try { return localStorage.getItem(k) || ''; } catch { return ''; } },
+    set: (k, v) => { try { v ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch { /* until it is closed */ } } };
+  const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+  const newId = () => [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  let key = kept.get(KEY), page = newId(), now = null, run = 0;
+
+  function show(text, { form = false, press = '', then = null } = {}) {
+    says.textContent = text;
+    pair.hidden = !form;
+    go.hidden = !press; go.textContent = press; go.onclick = then;
+    card.hidden = false;
+    if (form) at('code').focus();
+    if (press) go.focus();
+  }
+  const resting = () => show(now ? 'Playing a sound.' : `Ready${kept.get(NAME) ? `: ${kept.get(NAME)}` : ''}. Leave this page open.`);
+  function dress() { if (now && now.command.kind !== 'audio') card.hidden = true; else resting(); }
+
+  const ask = (path, body) => fetch(path, { method: body ? 'POST' : 'GET', cache: 'no-store', signal: AbortSignal.timeout(40000),
+    headers: { 'x-nerva-screen': key, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body) });
+
+  /* What this page really has on its player, not what it was told. */
+  function report(state, held = now, error = '') {
+    const { seq = 0, command = {}, player } = held || {};
+    const loaded = player ? (player.currentSrc || player.src) : '';
+    const asked = command.src ? new URL(command.src, location.href).href : '';
+    return ask('api/media/screen/status', { page, seq, state, error, limit: command.limit ?? null,
+      src: loaded === asked ? command.src || '' : loaded.slice(0, 2000),
+      position: player && Number.isFinite(player.currentTime) ? player.currentTime : 0 }).catch(() => {});
+  }
+  const stateNow = () => (now.over ? 'finished' : now.command.kind !== 'image' && now.player.paused ? 'paused' : 'playing');
+
+  function drop(held) {
+    if (!held) return;
+    clearTimeout(held.timer);
+    held.dropped = true;
+    if (held.player.pause) { held.player.pause(); held.player.removeAttribute('src'); held.player.load(); }
+    held.player.remove();
+  }
+  function over(held) {
+    if (held.dropped || held.over) return;
+    held.over = true;
+    if (held.player.pause) held.player.pause();
+    report('finished', held);
+  }
+
+  function load(command) {
+    const player = document.createElement(command.kind === 'image' ? 'img' : command.kind === 'video' ? 'video' : 'audio');
+    if (command.kind === 'image') player.alt = '';
+    else { player.preload = 'auto'; player.playsInline = true; }
+    return new Promise((ready, failed) => {
+      const late = setTimeout(() => failed(new Error('slow')), SLOW_MS);
+      const settle = (how, what) => { clearTimeout(late); how(what); };
+      player.addEventListener('error', () => settle(failed, new Error('unplayable')), { once: true });
+      if (command.kind === 'image') player.addEventListener('load', () => settle(ready, player), { once: true });
+      else {
+        player.addEventListener('loadedmetadata', () => { if (command.position) player.currentTime = command.position; }, { once: true });
+        player.addEventListener('canplay', () => settle(ready, player), { once: true });
+      }
+      player.src = command.src;
+    });
+  }
+
+  async function begin(command) {
+    const before = now, held = { seq: command.seq, command, player: null, over: false };
+    let resumes = false;
+    try {
+      held.player = await load(command);
+      if (command.kind !== 'image') {
+        resumes = !!before && !!before.player.pause && !before.player.paused && !before.over;
+        if (resumes) before.player.pause();                 // what plays goes on until the new one can
+        await held.player.play();
+        if (command.paused) held.player.pause();
+      }
+    } catch (error) {
+      if (resumes) before.player.play().catch(() => {});
+      return report('error', held, error && error.name === 'NotAllowedError' ? 'sound_not_allowed' : 'cannot_play');
+    }
+    now = held;
+    drop(before);
+    stage.replaceChildren(held.player);
+    if (command.limit) held.timer = setTimeout(() => over(held), command.limit * 1000);
+    if (command.kind !== 'image') {
+      held.player.addEventListener('ended', () => over(held));
+      held.player.addEventListener('error', () => { if (!held.dropped) report('error', held, 'cannot_play'); });
+      for (const event of ['playing', 'pause']) held.player.addEventListener(event, () => { if (now === held && !held.over) report(stateNow()); });
+    }
+    dress();
+    return report(stateNow());
+  }
+
+  async function follow(command) {
+    if (!command.seq) { const before = now; now = null; drop(before); dress(); return report('idle'); }
+    if (command.same_as && now && now.seq === command.same_as) {
+      now.seq = command.seq; now.command = { ...command, src: now.command.src };
+      if (now.player.pause) { if (command.paused) now.player.pause(); else await now.player.play().catch(() => {}); }
+      return report(command.paused ? 'paused' : stateNow());
+    }
+    return begin(command);
+  }
+
+  function leave(text, options) { run += 1; const before = now; now = null; drop(before); show(text, options); }
+
+  async function listen() {
+    const mine = ++run;
+    resting();
+    while (mine === run) {
+      try {
+        const answer = await ask(`api/media/screen/next?page=${page}&have=${now ? now.seq : 0}`);
+        if (mine !== run) return;
+        if (answer.status === 401) { kept.set(KEY, ''); key = ''; return leave('This screen is not paired any more. Type a new code from Nerva: Build, Media director, Screens.', { form: true }); }
+        if (answer.status === 409) return leave('Another page is this screen now.', { press: 'Use this page instead', then: () => { page = newId(); listen(); } });
+        if (!answer.ok) throw new Error(String(answer.status));
+        const { command } = await answer.json();
+        if (command) await follow(command); else if (!now) resting();
+      } catch {
+        if (mine !== run) return;
+        if (!now) show('Nerva does not answer. This page tries again by itself.');
+        await wait(3000);
+      }
+    }
+  }
+  setInterval(() => { if (now && !now.over) report(stateNow()); }, 2000);
+
+  /* A browser plays no sound on a page nobody has touched. That is found out before the hub counts on it. */
+  async function soundAllowed() {
+    const silence = new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=');
+    try { await silence.play(); return true; } catch (error) { return error.name !== 'NotAllowedError'; }
+  }
+  async function start(touched) {
+    try { await navigator.wakeLock?.request('screen'); } catch { /* the device decides when it sleeps */ }
+    if (touched || await soundAllowed()) return listen();
+    show('This browser plays no sound until somebody has pressed something here.', { press: 'Start this screen', then: () => start(true) });
+  }
+
+  pair.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    try {
+      const answer = await ask('api/media/screen/pair', { code: at('code').value });
+      const got = await answer.json().catch(() => ({}));
+      if (!answer.ok) return show(got.error || `Nerva answered ${answer.status}.`, { form: true });
+      at('code').value = '';
+      key = got.key; kept.set(KEY, key); kept.set(NAME, got.name);
+      await start(true);
+    } catch { show('Nerva does not answer. Try again.', { form: true }); }
+  });
+
+  if (key) start(false);
+  else show('To show and play things here, type the code that Nerva gives you: Build, Media director, Screens.', { form: true });
+})();
+</script>
+</body>
+</html>

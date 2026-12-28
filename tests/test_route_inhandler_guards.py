@@ -340,6 +340,49 @@ def _probe_backup_ticket(client, monkeypatch, tmp_path):
             client.post("/api/backup/download", data={"ticket": issued.json()["ticket"]}))
 
 
+def _screens(client, monkeypatch, tmp_path):
+    """A hub with the screen driver, one paired screen and one clip on it: ``(its key, the clip's path)``."""
+    from agents.core import media_screens
+    from agents.core.routers import media_director
+
+    film = tmp_path / "film.mp4"
+    film.write_bytes(b"synthetic")
+    for name, value in {"JARVIS_HOME": str(tmp_path / "home"), "JARVIS_MEDIA_DIRECTOR": "1",
+                        "JARVIS_MEDIA_DRIVERS": "browser_tab", "JARVIS_MEDIA_ROOTS": str(tmp_path)}.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(media_director, "_director", None)
+    monkeypatch.setattr(media_screens, "_hub", None)
+    monkeypatch.setattr(media_screens.ScreenHub.ask, "__kwdefaults__", {"wait": 0.0})
+    screens = media_screens.hub()
+    screens.answer_seconds = 0.0
+    key = screens.pair(screens.new_code("tv")[0])[1]
+    screens._screens["tv"].seen = screens._now()
+    monkeypatch.setattr(screens, "_back", lambda screen: None)       # nobody answers here: the clip stays wanted
+    screens.play("tv", {"type": "local", "value": str(film)})
+    return key, "/" + media_screens._source(screens._screens["tv"].command)
+
+
+def _probe_screen(method, path, **sent):
+    def probe(client, monkeypatch, tmp_path):
+        key, _clip = _screens(client, monkeypatch, tmp_path)
+        call = lambda held: getattr(client, method)(path, headers={"X-Nerva-Screen": held}, **sent)  # noqa: E731
+        return call("x" * 43), call(key)
+    return probe
+
+
+def _probe_screen_pair(client, monkeypatch, tmp_path):
+    from agents.core import media_screens
+
+    _screens(client, monkeypatch, tmp_path)
+    code = media_screens.hub().new_code("tv")[0]
+    return tuple(client.post("/api/media/screen/pair", json={"code": typed}) for typed in ("AAAA-AAAA", code))
+
+
+def _probe_screen_clip(client, monkeypatch, tmp_path):
+    _key, clip = _screens(client, monkeypatch, tmp_path)
+    return client.get("/api/media/screen/clip/" + "x" * 32), client.get(clip)
+
+
 def _probe_widget_snippet(client, monkeypatch, tmp_path):
     token, revoked = _real_widgets(monkeypatch, tmp_path)
     assert client.get(f"/api/widget/{revoked}").status_code == 404
@@ -485,6 +528,11 @@ HTTP_PROBES = {
     "GET /api/oauth/chatgpt/callback": (_probe_chatgpt_callback, {403}),
     "POST /api/widget/{token}/message": (_probe_widget_message, {404}),
     "POST /api/backup/download": (_probe_backup_ticket, {404}),
+    "POST /api/media/screen/pair": (_probe_screen_pair, {403}),
+    "POST /api/media/screen/status": (_probe_screen("post", "/api/media/screen/status", json={
+        "page": "probe-page", "seq": 0, "state": "idle"}), {401}),
+    "GET /api/media/screen/next": (_probe_screen("get", "/api/media/screen/next?page=probe-page"), {401}),
+    "GET /api/media/screen/clip/{ticket}": (_probe_screen_clip, {404}),
     "GET /api/widget/{token}": (_probe_widget_snippet, {404}),
     "GET /api/widget/{token}/config": (_probe_widget_config, {404}),
     "GET /ui-plugins/frame/{ticket}/{what:path}": (_probe_ui_plugin_frame, {404}),

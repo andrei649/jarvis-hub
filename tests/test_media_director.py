@@ -33,6 +33,9 @@ from agents.core.media_director import (  # noqa: E402
     resolve_content,
 )
 
+#: What a present or a restore adds when the driver's own status says that it plays.
+CONFIRMED = {"verified": True, "verification": "driver-status-match"}
+
 
 class FakeDriver:
     def __init__(self, *, fail_play: bool = False, lie_in_status: bool = False):
@@ -780,7 +783,7 @@ def test_an_announce_over_media_keeps_that_media_as_the_restore_point():
     assert previous["mode"] == "play" and previous["previous"] is None
 
     # And restore brings back the media, never a replay of an announcement.
-    assert director.restore("tv-1") == {"ok": True, "restored": "previous_session"}
+    assert director.restore("tv-1") == {"ok": True, "restored": "previous_session", **CONFIRMED}
     restored = director.sessions.get("tv-1")
     assert restored.mode == "play"
     assert restored.content["value"] == "https://93.184.216.34/x"
@@ -977,7 +980,7 @@ def test_restore_replays_the_verified_duration_contract():
     restored = director.restore("tv-1")
 
     assert first["verified"] is True and interrupted["ok"] is True
-    assert restored == {"ok": True, "restored": "previous_session"}
+    assert restored == {"ok": True, "restored": "previous_session", **CONFIRMED}
     assert driver.durations == [30.0, None, 30.0]
     assert director.sessions.get("tv-1").duration_seconds == 30.0
 
@@ -1080,7 +1083,7 @@ def test_restore_replays_previous_session_or_stops_to_idle():
         interrupt_budget=budget,
     )
     restored = director.restore("tv-1")
-    assert restored == {"ok": True, "restored": "previous_session"}
+    assert restored == {"ok": True, "restored": "previous_session", **CONFIRMED}
     assert director.sessions.get("tv-1").content["value"] == "https://93.184.216.34/x"
 
     # No previous snapshot → stop to idle and clear the session.
@@ -1264,7 +1267,7 @@ def test_local_file_driver_passes_the_verify_rail_and_restores():
     assert second["ok"] is True and second["verified"] is True
 
     restored = director.restore("tv-1")
-    assert restored == {"ok": True, "restored": "previous_session"}
+    assert restored == {"ok": True, "restored": "previous_session", **CONFIRMED}
     assert director.sessions.get("tv-1").content["value"] == "https://93.184.216.34/x"
 
     # The restored session carries no further snapshot → a second restore stops

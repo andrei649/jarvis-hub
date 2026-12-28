@@ -218,6 +218,17 @@ def _widget(method, tail):
     return setup
 
 
+def _screen(method, path, body=None):
+    def setup(rig):
+        from tests.test_route_inhandler_guards import _screens
+
+        c = _phone()
+        _screens(c, rig.monkeypatch, rig.tmp_path)
+        sent = {"json": body} if body else {}
+        return lambda: getattr(c, method)(path, headers={"X-Nerva-Screen": CANARY}, **sent)
+    return setup
+
+
 def _v1(method, path, body=None):
     def setup(rig):
         _openai_api(rig.monkeypatch, rig.tmp_path)
@@ -536,6 +547,14 @@ DOORS = {
     "POST /api/widget/{token}/message": (_widget("post", "/message"), "service", "invalid", "widget"),
     "GET /api/widget/{token}": (_widget("get", ""), "service", "invalid", "widget"),
     "GET /api/widget/{token}/config": (_widget("get", "/config"), "service", "invalid", "widget"),
+    "POST /api/media/screen/pair": (_screen("post", "/api/media/screen/pair", {"code": CANARY[:32]}),
+                                    "service", "invalid", "media_screen"),
+    "POST /api/media/screen/status": (_screen("post", "/api/media/screen/status", {
+        "page": "probe-page", "seq": 0, "state": "idle"}), "service", "invalid", "media_screen"),
+    "GET /api/media/screen/next": (_screen("get", "/api/media/screen/next?page=probe-page"),
+                                   "service", "invalid", "media_screen"),
+    "GET /api/media/screen/clip/{ticket}": (_screen("get", f"/api/media/screen/clip/{CANARY}"),
+                                            "service", "invalid", "media_screen"),
     "POST /v1/chat/completions": (_v1("post", "/v1/chat/completions", _CHAT), "user", "invalid", ""),
     "POST /v1/responses": (
         _v1("post", "/v1/responses", {"model": "nerva", "input": "x"}), "user", "invalid", ""),

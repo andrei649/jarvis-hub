@@ -23,12 +23,13 @@ Design rules (repo discipline):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -603,8 +604,15 @@ class LocalFileMediaDriver:
 # The name → constructor table for JARVIS_MEDIA_DRIVERS. Kinds bind to the
 # EXISTING DEVICE_KINDS vocabulary (the HUD/mobile pickers pin it) — the
 # reference driver serves the `local` kind under the config name `local_file`.
-BUILTIN_MEDIA_DRIVERS: dict[str, tuple[str, type]] = {
+def _browser_tab() -> MediaDriver:
+    from agents.core.media_screens import BrowserTabDriver
+
+    return BrowserTabDriver()
+
+
+BUILTIN_MEDIA_DRIVERS: dict[str, tuple[str, Callable[[], MediaDriver]]] = {
     "local_file": ("local", LocalFileMediaDriver),
+    "browser_tab": ("browser_tab", _browser_tab),          # H535: a paired browser page (media_screens)
 }
 
 
@@ -666,6 +674,8 @@ class MediaSession:
     duration_seconds: float | None = None
     state: str = "playing"
     previous: dict | None = None  # snapshot for the restore() rollback
+    #: How far a sound or film had got when something else cut into it, when the device said so.
+    position_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.device_id, str) or not self.device_id or len(self.device_id) > 64:
@@ -691,6 +701,13 @@ class MediaSession:
             or not 0 < float(self.duration_seconds) <= 24 * 3600
         ):
             raise MediaError("session duration_seconds is invalid")
+        if self.position_seconds is not None and (
+            isinstance(self.position_seconds, bool)
+            or not isinstance(self.position_seconds, (int, float))
+            or not math.isfinite(float(self.position_seconds))
+            or float(self.position_seconds) < 0
+        ):
+            raise MediaError("session position_seconds is invalid")
         if self.state not in {"playing", "paused", "idle"}:
             raise MediaError("session state is invalid")
         if self.previous is not None and not isinstance(self.previous, dict):
@@ -763,6 +780,15 @@ def may_interrupt(session: MediaSession | None, *, urgency: str) -> bool:
 # ── the director ─────────────────────────────────────────────────────────────
 
 
+#: A restored item counts as back in its place this many seconds before and after where it was cut.
+_POSITION_BEFORE, _POSITION_AFTER = 1.5, 10.0
+
+
+def _verdict(verified: bool) -> dict:
+    return {"verified": verified,
+            "verification": "driver-status-match" if verified else "unverified-driver-status"}
+
+
 class MediaDirector:
     """The `present()` capability owner (H29.2), bound to the O27 action plane.
 
@@ -807,12 +833,20 @@ class MediaDirector:
         # built before the orchestrator may exist. `presence_room` is the
         # owner's configured desk room; blank keeps presence:auto default-off.
         self._presence = presence
+        #: One present or restore of a device at a time: the driver may wait for the device's answer.
+        self._device_locks: dict[str, threading.Lock] = {}
+        self._locks_guard = threading.Lock()
         self._presence_room = str(presence_room or "").strip()
 
     @property
     def local_roots(self) -> tuple[Path, ...]:
         """The owner-configured roots ``local`` content must live under (read-only)."""
         return tuple(self._local_roots)
+
+    @property
+    def driver_kinds(self) -> frozenset[str]:
+        """The device kinds something here can drive."""
+        return frozenset(self._drivers)
 
     @property
     def presence_room(self) -> str:
@@ -853,6 +887,38 @@ class MediaDirector:
             return driver.supports_duration is True
         except Exception:
             return False
+
+    @staticmethod
+    def _supports_position(driver: MediaDriver) -> bool:
+        try:
+            return getattr(driver, "supports_position", False) is True
+        except Exception:
+            return False
+
+    def _device_lock(self, device_id: str) -> threading.Lock:
+        with self._locks_guard:
+            return self._device_locks.setdefault(device_id, threading.Lock())
+
+    def _is_over(self, device: MediaDevice) -> bool:
+        """Whether the device itself says that nothing plays there any more: the song ended, or
+        its time was up. A device that does not answer, or whose driver cannot ask it, keeps what
+        the board says of it."""
+        driver = self.driver_for(device)
+        return self._supports_position(driver) and self._is_silent(driver, device)
+
+    def _is_silent(self, driver: MediaDriver, device: MediaDevice) -> bool:
+        status = self._drive(driver, "status", device) or {}
+        return bool(status.get("ok")) and status.get("state") in ("idle", "finished")
+
+    def _unplayable(self, device: MediaDevice, content: dict) -> str | None:
+        """The driver's own reason why *content* cannot play on the device now, when it knows one."""
+        ask = getattr(self.driver_for(device), "refusal", None)
+        try:
+            reason = ask(device, content) if callable(ask) else None
+        except Exception:
+            logger.warning("media driver could not be asked: kind=%s device=%s", device.kind, device.id)
+            return None
+        return reason if isinstance(reason, str) and reason else None
 
     @staticmethod
     def _drive(
@@ -916,16 +982,12 @@ class MediaDirector:
         device: MediaDevice,
         content: dict,
         duration,
+        position=None,
     ) -> dict | None:
-        if duration is None:
-            return self._drive(driver, "play", device, content)
-        return self._drive(
-            driver,
-            "play",
-            device,
-            content,
-            duration_seconds=float(duration),
-        )
+        options = {} if duration is None else {"duration_seconds": float(duration)}
+        if position and self._supports_position(driver):
+            options["position_seconds"] = float(position)
+        return self._drive(driver, "play", device, content, **options)
 
     @staticmethod
     def _duration_verified(status: dict, duration) -> bool:
@@ -938,6 +1000,21 @@ class MediaDirector:
             and math.isfinite(float(reported))
             and float(reported) == float(duration)
         )
+
+    def _verified(self, driver: MediaDriver, device: MediaDevice, content: dict, duration, position=None) -> bool:
+        """Whether the device itself says that it plays *content* (or has already played it to its
+        end), for the time asked, and from *position* on."""
+        status = self._drive(driver, "status", device) or {}
+        shown = status.get("content")
+        if not (status.get("ok") and status.get("state") in ("playing", "finished")
+                and isinstance(shown, Mapping) and shown.get("value") == content["value"]
+                and self._duration_verified(status, duration)):
+            return False
+        if not position or status["state"] == "finished":
+            return True
+        reached = status.get("position_seconds")
+        return (isinstance(reached, (int, float)) and not isinstance(reached, bool)
+                and position - _POSITION_BEFORE <= reached <= position + _POSITION_AFTER)
 
     def _checked_present(self, payload: dict) -> dict | tuple[dict, MediaDevice]:
         """Contract → resolve → mode → etiquette → duration: the refusal, or the resolved
@@ -972,7 +1049,7 @@ class MediaDirector:
 
         urgency = payload.get("urgency", "normal")
         current = self.sessions.get(device.id)
-        if not may_interrupt(current, urgency=urgency):
+        if not may_interrupt(current, urgency=urgency) and not self._is_over(device):
             return {
                 "ok": False,
                 "reason": "session_etiquette",
@@ -984,6 +1061,9 @@ class MediaDirector:
             self.driver_for(device)
         ):
             return {"ok": False, "reason": "duration_unsupported"}
+        unplayable = self._unplayable(device, content)
+        if unplayable is not None:
+            return {"ok": False, "reason": unplayable}
         return content, device
 
     def _no_driver(self, device: MediaDevice) -> dict | None:
@@ -1030,12 +1110,22 @@ class MediaDirector:
         checked = self._checked_present(payload)
         if isinstance(checked, dict):
             return checked
-        content, device = checked
+        with self._device_lock(checked[1].id):
+            again = self._checked_present(payload)          # another present may have been first
+            if isinstance(again, dict):
+                return again
+            if again[1].id != checked[1].id:
+                return {"ok": False, "reason": "target_changed"}
+            return self._present(payload, *again, interrupt_budget)
+
+    def _present(self, payload: dict, content: dict, device: MediaDevice, interrupt_budget) -> dict:
         mode = payload.get("mode", "play")
         urgency = payload.get("urgency", "normal")
         current = self.sessions.get(device.id)
         driver = self.driver_for(device)
         duration = payload.get("duration_seconds")
+        if holds_device(current) and self._is_over(device):
+            current = None                                  # it ended by itself: nothing to cut into
 
         budget_refusal = self._consume_interrupt_budget(current, urgency, interrupt_budget)
         if budget_refusal is not None:
@@ -1048,6 +1138,11 @@ class MediaDirector:
             previous = dict(current.previous) if current.previous is not None else None
         else:
             previous = current.to_dict() if current else None
+            if previous is not None and self._supports_position(driver):
+                before = self._drive(driver, "status", device) or {}
+                if (before.get("ok") and isinstance(before.get("content"), Mapping)
+                        and before["content"].get("value") == previous["content"]["value"]):
+                    previous["position_seconds"] = before.get("position_seconds")
         if previous is not None:
             previous["previous"] = None
         outcome = self._play(driver, device, content, duration)
@@ -1060,13 +1155,7 @@ class MediaDirector:
                 "state": outcome.get("state"),
             }
 
-        status = self._drive(driver, "status", device) or {}
-        verified = bool(
-            status.get("ok")
-            and status.get("state") == "playing"
-            and status.get("content", {}).get("value") == content["value"]
-            and self._duration_verified(status, duration)
-        )
+        verified = self._verified(driver, device, content, duration)
         self.sessions.set(
             MediaSession(
                 device_id=device.id,
@@ -1083,9 +1172,17 @@ class MediaDirector:
             "ok": True,
             "device": device.id,
             "content": content,
-            "verified": verified,
-            "verification": "driver-status-match" if verified else "unverified-driver-status",
+            **_verdict(verified),
         }
+
+    def live(self, device_id: str) -> dict | None:
+        """What the device says of itself now, ``{state, reason?, position_seconds?}``, when its
+        driver asks the device; never what plays. None for any other driver."""
+        device = self.registry.get(device_id)
+        if device is None or not self._supports_position(self.driver_for(device)):
+            return None
+        status = self._drive(self.driver_for(device), "status", device) or {"state": "unreachable"}
+        return {name: status[name] for name in ("state", "reason", "position_seconds") if name in status}
 
     def _checked_restore(
         self, device_id: str
@@ -1111,49 +1208,44 @@ class MediaDirector:
         return device, session, previous
 
     def restore(self, device_id: str) -> dict:
-        """The machine-readable rollback: replay the pre-present snapshot."""
-        checked = self._checked_restore(device_id)
-        if isinstance(checked, dict):
-            return checked
-        device, _session, previous = checked
+        """The machine-readable rollback: replay the pre-present snapshot, from where it was cut
+        when the device can. ``verified`` is the device's own word, as for :meth:`present`."""
+        with self._device_lock(str(device_id)):
+            checked = self._checked_restore(device_id)
+            return checked if isinstance(checked, dict) else self._restore(*checked)
+
+    def _restore(self, device: MediaDevice, _session: MediaSession, previous: MediaSession | None) -> dict:
+        device_id = device.id
         driver = self.driver_for(device)
         if previous is None:
             outcome = self._drive(driver, "stop", device)
             if outcome is None:
                 return {"ok": False, "reason": "driver_error"}
-            if outcome.get("ok"):
-                self.sessions.clear(device_id)
-            return {
-                "ok": bool(outcome.get("ok")),
-                "restored": "idle",
-                "reason": outcome.get("reason", ""),
-            }
-        if previous.duration_seconds is None:
-            outcome = self._drive(driver, "play", device, previous.content)
-        else:
-            outcome = self._drive(
-                driver,
-                "play",
-                device,
-                previous.content,
-                duration_seconds=previous.duration_seconds,
-            )
+            if not outcome.get("ok"):
+                return {"ok": False, "restored": "idle", "reason": outcome.get("reason", "")}
+            self.sessions.clear(device_id)
+            return {"ok": True, "restored": "idle", "reason": outcome.get("reason", ""),
+                    **_verdict(self._is_silent(driver, device))}
+        outcome = self._play(driver, device, previous.content, previous.duration_seconds, previous.position_seconds)
         if outcome is None:
             return {"ok": False, "reason": "driver_error"}
         if outcome.get("ok"):
             self.sessions.set(previous)
-            return {"ok": True, "restored": "previous_session"}
+            position = previous.position_seconds if self._supports_position(driver) else None
+            return {"ok": True, "restored": "previous_session", **_verdict(
+                self._verified(driver, device, previous.content, previous.duration_seconds, position))}
         return {"ok": False, "reason": outcome.get("reason", "driver_refused")}
 
     # ── O27 facade binding ───────────────────────────────────────────────────
 
-    def handle_perform(self, payload: dict, ctx, *, interrupt_budget=None) -> dict:
-        """The ``action:media.present`` handler for ``CapabilityActionAPI``."""
-        return self.present(dict(payload), interrupt_budget=interrupt_budget)
+    async def handle_perform(self, payload: dict, ctx, *, interrupt_budget=None) -> dict:
+        """The ``action:media.present`` handler for ``CapabilityActionAPI``. In a thread: a driver
+        may wait for the device, whose answer comes in over the event loop."""
+        return await asyncio.to_thread(self.present, dict(payload), interrupt_budget=interrupt_budget)
 
-    def handle_restore(self, payload: dict, ctx) -> dict:
+    async def handle_restore(self, payload: dict, ctx) -> dict:
         """The separately mediated ``action:media.restore`` handler."""
-        return self.restore(str(payload["device_id"]))
+        return await asyncio.to_thread(self.restore, str(payload["device_id"]))
 
 
 def register_media_capability(api, director: MediaDirector, *, interrupt_budget=None):

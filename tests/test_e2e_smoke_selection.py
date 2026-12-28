@@ -115,6 +115,7 @@ def test_every_other_run_keeps_the_full_suite(event, inputs):
                                                       "playwright.runtime-mismatch.config.ts",
                                                       "playwright.deep-links.config.ts",
                                                       "playwright.voice.config.ts",
+                                                      "playwright.media-screen.config.ts",
                                                       "playwright.sw03.config.ts",
                                                       "playwright.private-vault.config.ts",
                                                       "playwright.composer-live.config.ts",

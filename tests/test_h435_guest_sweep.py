@@ -63,7 +63,7 @@ SILENT = {
     "a UI plugin's own files, behind a one-time ticket that only the owner's open makes": "/ui-plugins/frame/{ticket}/{what:path}",
     "the app itself, its documents and files": """/ /admin /brain /dashboard /docs /docs/oauth2-redirect
         /favicon.ico /manifest.webmanifest /map /mission-control /openapi.json /os /os/{path:path} /redoc /sw.js
-        /sw-v2.js /v1 /v2 /v2/{path:path} /v2/manifest.webmanifest /v2/sw-v2.js /api/help/docs
+        /screen /sw-v2.js /v1 /v2 /v2/{path:path} /v2/manifest.webmanifest /v2/sw-v2.js /api/help/docs
         /api/help/docs/{slug} /api/help/index.json /api/help/llms.txt /api/help/search /api/quickbar/help /api/commands /api/design-manifest /v1/capabilities
         /.well-known/agent-card /.well-known/agent-card.json /.well-known/oauth-protected-resource""",
     "health, load, counts, scores and costs of the hub": """/api/status /api/status/runtime /api/status/slots
@@ -79,7 +79,7 @@ SILENT = {
     "what is installed, offered or switched on, and names of things everybody uses": """/agents /api/agents
         /api/agents/{agent_id}/soul /api/agents/{agent_id}/picture /api/agent-templates /api/ambient/monitors /api/autonomy/escalation/targets
         /api/browser/status /api/capabilities /api/context-refs /api/desktop/allowlist /api/integrations/social
-        /api/integrations/writeback /api/llm/roles /api/local-docs /api/mcp/server /api/media /api/media/devices
+        /api/integrations/writeback /api/llm/roles /api/local-docs /api/mcp/server /api/media /api/media/devices /api/media/screens
         /api/nodes /api/satellites /api/oauth/status /api/oauth/start /api/oauth/callback
         /api/oauth/mcp/callback /api/onboarding/command-center /api/onboarding/model-plan /api/onboarding/wizard
         /api/packs /api/packs/{key}/verify /api/permissions /api/pets /api/pets/doctor /api/pets/gallery
@@ -112,8 +112,8 @@ SILENT = {
         /api/os/workshop/project /api/os/workshop/projects /api/workshop/boards/{board_id}
         /api/workshop/boards/{board_id}/cards/{card_id}/diff /api/workshop/boards/{board_id}/tasks
         /api/workshop/boards/{board_id}/tasks/{task_id} /api/workshop/inspect /api/workshop/search""",
-    "switched off here, with a door of their own (a widget's or an API key)": """/api/widget/{token}
-        /api/widget/{token}/config /v1/models /v1/nous/models /v1/responses/{response_id}""",
+    "switched off here, with a door of their own (a widget's, a screen's or an API key)": """/api/widget/{token}
+        /api/widget/{token}/config /api/media/screen/next /api/media/screen/clip/{ticket} /v1/models /v1/nous/models /v1/responses/{response_id}""",
     "Nerva Workspace: off here, with accounts and stores of its own": """/workspace /workspace/
         /workspace/{path:path} /api/workspace/*""",
 }

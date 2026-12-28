@@ -46,7 +46,7 @@ _AUDITED_KEY = "nerva.auth_failure_audited"
 #: one where a program or another device presents a secret of its own: tier ``service``.
 _SURFACES = frozenset({
     "mcp", "workspace", "websocket", "pairing", "chat",
-    "webhook", "a2a", "room_peer", "widget", "oauth", "browser_broker", "satellite",
+    "webhook", "a2a", "room_peer", "widget", "oauth", "browser_broker", "satellite", "media_screen",
     "capability", "runtime", "key_exchange", "editor", "backup", "plugin_frame",
     # H159: the owner's sign-in with a one-time code, or with an account at an identity provider.
     "sign_in_code", "sign_in_provider"})

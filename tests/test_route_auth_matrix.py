@@ -57,6 +57,8 @@ INTENTIONALLY_OPEN = {
     "POST /api/mcp/server/rpc",             # disabled by default; optional OAuth bearer
     "POST /api/oauth/callback",             # a sign-in's return; its state and binding gate it
     "POST /api/widget/{token}/message",     # widget capability token in the path
+    "POST /api/media/screen/pair",          # H535: a code of ten minutes that the owner's request made, once
+    "POST /api/media/screen/status",        # H535: the key of one paired screen
     "POST /api/channels/pairing/request",   # inbound pairing; lands in approval, mints nothing
     "POST /api/analytics/event",            # H22 public privacy-first beacon; bounded INSERT, mints nothing
     # G12 (H560/H614) OpenAI-compatible API: 404 unless openai_api.enabled, then a bearer key
@@ -183,6 +185,7 @@ PUBLIC_READS = {
     # (404 while NERVA_WORKSPACE is off); the session probe tells an anonymous caller
     # only the setup/SSO booleans — the user, org and CSRF token come back solely for a
     # valid session cookie, which the handler resolves itself (auth.resolve_session).
+    "GET /screen",               # H535: the page a TV opens before it is paired; it holds nothing of the owner's
     "GET /workspace",
     "GET /workspace/",
     "GET /workspace/{path:path}",
@@ -223,6 +226,11 @@ IN_HANDLER_GUARDED = {
     "GET /api/oauth/chatgpt/callback": "an owner-started, unexpired ChatGPT sign-in and its local browser cookie",
     "POST /api/widget/{token}/message": "widget capability token in the path",
     "POST /api/backup/download": "one-use download ticket issued to the owner, in the form body",
+    # H535: 404 unless the Media Director runs with the browser_tab driver.
+    "POST /api/media/screen/pair": "a one-use pairing code the owner asked for, in the body",
+    "POST /api/media/screen/status": "x-nerva-screen: the key of one paired screen",
+    "GET /api/media/screen/next": "x-nerva-screen: the key of one paired screen",
+    "GET /api/media/screen/clip/{ticket}": "a ticket for the one file that a paired screen should play now, in the path",
     "GET /api/widget/{token}": "widget capability token in the path",
     "GET /api/widget/{token}/config": "widget capability token in the path",
     # H211: a frame of nobody's origin sends no sign-in; the owner's opening gave it this ticket.
