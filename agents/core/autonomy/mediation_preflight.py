@@ -41,7 +41,7 @@ PRODUCER_KINDS = frozenset({
     "skills.tap_add", "social.postiz.schedule",
     "social.x.dm", "social.x.post", "social.x.reply", "system.uninstall", "tech_scout.finding", "tool.rpc",
     "toolrpc.a2a_call", "toolrpc.a2a_orchestrate", "toolrpc.browser_run", "toolrpc.channel_send",
-    "toolrpc.desktop_run", "toolrpc.file_delete", "toolrpc.file_patch", "toolrpc.file_write",
+    "toolrpc.desktop_run", "toolrpc.execute_code_run", "toolrpc.file_delete", "toolrpc.file_patch", "toolrpc.file_write",
     "toolrpc.outside_agent", "toolrpc.skill_run", "toolrpc.speak", "toolrpc.terminal_run",
     "toolrpc.text_to_speech", "toolrpc.vision_analyze_cloud", "ui_plugins.install", "writeback.github.comment_issue",
     "writeback.github.create_issue", "writeback.github.review_pull",

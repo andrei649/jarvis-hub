@@ -29,7 +29,11 @@ Four properties make offering it safe, and each is a refusal a test pins:
   the tool is not registered at all while it is off — an unusable tool on the surface
   costs the model context and teaches it to try something that always refuses.
 
-Ungated, and that is a claim about the container rather than about the code: inside the
+**The owner is asked where the Action Kernel says so.** It answers code of a model with "ask
+the owner", so the call files a card with the whole code (``code_requests``) and the code runs
+once that is accepted: one yes for a kept session, or for the one script without sessions.
+
+Otherwise ungated, and that is a claim about the container rather than about the code: inside the
 sandbox a gated tool cannot execute at all — ``ToolRPCServer.handle`` answers
 ``approval_required`` and enqueues the owner's card — the network is ``--network none``,
 the filesystem is read-only, and every response is secret-scrubbed on the way back.
@@ -45,13 +49,15 @@ import hmac
 import json
 import logging
 import os
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from time import monotonic
 
 from . import code_interruptions
 from .action_origin import current_action_origin
 from .capability_manifests import RollbackContract
-from .env_config import process_env
+from .env_config import is_hub_name, process_env
 from .environments.output_limits import (
     MAX_LINE_LENGTH,
     MAX_OUTPUT_BYTES,
@@ -64,6 +70,7 @@ from .environments.output_limits import (
 from .principal import PRIVATE, audience_of
 from .sandbox_invocation import bind
 from .security.taint import is_untrusted_source
+from .session_kernels import OWNER_NOT_ASKED, TEARDOWN_UNCONFIRMED
 from .tool_result_store import DEFAULT_PAGE_BYTES, page_recipe
 from .tool_rpc import ToolRPCValidationError, current_tool_actor
 
@@ -102,6 +109,32 @@ SANDBOX_UNAVAILABLE = "sandbox_unavailable"
 RAW_CREDENTIAL = "raw_credential_refused"
 NOT_ISOLATED = "sandbox_not_isolated"
 AUTHORITY_UNAVAILABLE = "authority_unavailable"
+
+#: A card of the owner stands behind what runs in here, so the kernel's "ask the owner" is answered: code gets
+#: this far only into a session such a card started, or as the approved card itself.
+_OWNER_ASKED: ContextVar[bool] = ContextVar("nerva_owner_asked_for_code", default=False)
+#: The caller an approved card runs for: it runs outside the turn that asked.
+_ACTS_FOR: ContextVar[tuple | None] = ContextVar("nerva_code_acts_for", default=None)
+
+
+class _AskOwner(ToolRPCValidationError):
+    """The kernel wants the owner's yes, and nothing here has it."""
+
+
+def _refusal(refused: ToolRPCValidationError) -> dict:
+    if isinstance(refused, _AskOwner):
+        raise refused
+    return {"ok": False, "reason": refused.reason, **({"detail": refused.detail} if refused.detail else {})}
+
+
+@contextmanager
+def _owner_asked() -> Iterator[None]:
+    token = _OWNER_ASKED.set(True)
+    try:
+        yield
+    finally:
+        _OWNER_ASKED.reset(token)
+
 
 INPUT_SCHEMA = {
     "type": "object",
@@ -331,6 +364,7 @@ class CodeExecutionTool:
         project_redactor=None,
         credential_boundary=None,
         refusal_for: Callable[..., str | None] | None = None,
+        requests=None,
     ) -> None:
         self._server = server
         self._sandbox = sandbox
@@ -355,9 +389,13 @@ class CodeExecutionTool:
         self._credential_boundary = credential_boundary
         # H672. Asked before each call a script makes: what its caller may use now.
         self._refusal_for = refusal_for
+        # H305/H540. The owner's yes and the machine the owner named; absent, code that needs a yes is refused.
+        self._requests = requests
+        if requests is not None:
+            requests.register(self._approved_code)
         self._context_key = os.urandom(32)
 
-    def _execution_context(self, invocation):
+    def _execution_context(self, invocation, *, elsewhere=False):
         from .code_context import normalize_mode
         from .code_env import prepare_code_env
 
@@ -387,7 +425,7 @@ class CodeExecutionTool:
             return None, ""
         # A binding is no reason to refuse a script that has nothing else to carry: on a
         # backend without contexts (WASM) it runs as it did, without tokens, and says so.
-        report_only = not needed and not self._carries_context()
+        report_only = not elsewhere and not needed and not self._carries_context()
         if report_only:
             withheld, credentials = sorted({*withheld, *credentials}), {}
         context = {"mode": mode, "project_root": root, "env": env,
@@ -408,7 +446,10 @@ class CodeExecutionTool:
     def _read_by_the_owner_alone(self) -> bool:
         """H278: what a script prints goes into the answer, so where a group reads that, the
         script is given neither the owner's project nor the owner's variables. Unknown is no."""
+        acts_for = _ACTS_FOR.get()
         try:
+            if acts_for is not None:
+                return audience_of(acts_for[0]) == PRIVATE
             return audience_of(None if self._principal is None else self._principal()) == PRIVATE
         except Exception:
             return False
@@ -603,17 +644,19 @@ class CodeExecutionTool:
 
     # ── the call ─────────────────────────────────────────────────────────────
 
-    async def execute(self, args: Mapping[str, object]) -> dict:
+    def _elsewhere(self) -> bool:
+        """The owner named another machine for code (H540), which then needs no Docker on this one."""
+        return self._requests is not None and bool(self._requests.chosen())
 
-        if self._settings(SETTING, False) is not True:
-            return {"ok": False, "reason": DISABLED}
+    def _isolated_sandbox(self):
+        """``(sandbox, None)``, or ``(None, refusal)`` when no code may run on this computer."""
         sandbox = None
         try:
             sandbox = self._sandbox()
         except Exception:
             logger.warning("sandbox unavailable for execute_code", exc_info=True)
         if sandbox is None:
-            return {"ok": False, "reason": SANDBOX_UNAVAILABLE}
+            return None, {"ok": False, "reason": SANDBOX_UNAVAILABLE}
         # Isolation is re-read per call, not at registration: a host whose Docker
         # daemon stopped since boot refuses the call rather than quietly running
         # model-written code on the host interpreter.
@@ -621,8 +664,16 @@ class CodeExecutionTool:
             isolated = bool(sandbox.is_isolated())
         except Exception:
             isolated = False
-        if not isolated:
-            return {"ok": False, "reason": NOT_ISOLATED}
+        return (sandbox, None) if isolated else (None, {"ok": False, "reason": NOT_ISOLATED})
+
+    async def execute(self, args: Mapping[str, object]) -> dict:
+
+        if self._settings(SETTING, False) is not True:
+            return {"ok": False, "reason": DISABLED}
+        elsewhere = self._elsewhere()
+        sandbox, refused = (None, None) if elsewhere else self._isolated_sandbox()
+        if refused is not None:
+            return refused
         try:
             invocation = self._invocation()
         except Exception:
@@ -636,8 +687,11 @@ class CodeExecutionTool:
 
         async def run_bound():
             token = code_interruptions.capture_scope(capture)
+            # A call made from inside approved code (another agent's turn, say) has no yes of its own.
+            _OWNER_ASKED.set(False)
+            _ACTS_FOR.set(None)
             try:
-                return await self._execute_bound(invocation, args, sandbox)
+                return await self._execute_bound(invocation, args, sandbox, elsewhere)
             finally:
                 code_interruptions.reset_capture(token)
 
@@ -689,23 +743,115 @@ class CodeExecutionTool:
             mark_turn_recall_tainted()
         return result
 
-    async def _execute_bound(self, invocation, args: Mapping[str, object], sandbox) -> dict:
+    async def _execute_bound(self, invocation, args: Mapping[str, object], sandbox, elsewhere: bool = False) -> dict:
 
-        code = str(args.get("code") or "")
+        code, reset = str(args.get("code") or ""), bool(args.get("reset"))
         if self._holds_key(code):
             return {"ok": False, "reason": RAW_CREDENTIAL}
+        if not elsewhere and not self._kernel_wants_the_owner(invocation):
+            try:
+                return await self._run_here(invocation, code, sandbox, reset=reset)
+            except _AskOwner as wanted:
+                if self._requests is None:
+                    return {"ok": False, "reason": wanted.reason, "detail": wanted.detail}
+        elif elsewhere and not self.sessions_on():
+            return {"ok": False, "reason": "sessions_disabled", "detail":
+                    f"Code on another machine runs in a kept session. Turn on {SESSION_SETTING} and name an image with its "
+                    "digest in llm.execute_code_image, then start Nerva again. Nothing ran."}
+        return await self._with_the_owner(invocation, code, sandbox, elsewhere, reset=reset)
+
+    def _kernel_wants_the_owner(self, invocation) -> bool:
+        """Asked without counting: a second question for one call would count twice in the kernel's loop breaker."""
+        if self._requests is None or getattr(self._authorizer, "revalidate", None) is None or not (
+                self.sessions_on() or self._context_requires_grant(invocation)):
+            return False
+        try:
+            self._authorize_cell(invocation, revalidate=True)
+        except _AskOwner:
+            return True
+        except ToolRPCValidationError:
+            pass                                       # it says no, and says it again where it is asked in earnest
+        return False
+
+    async def _with_the_owner(self, invocation, code: str, sandbox, elsewhere: bool, *, reset: bool) -> dict:
+        """Code that needs the owner's yes: into the session that has it, or a card that asks for it."""
+        result = {}
+        try:
+            code = self._requests.admit(invocation, code)
+            if self.sessions_on():
+                with _owner_asked():
+                    run = self._run_elsewhere if elsewhere else self._session_cell
+                    result = await run(invocation, code, sandbox=sandbox, reset=reset, owner_yes=False)
+                if result.get("reason") != OWNER_NOT_ASKED:
+                    return result
+            terms = self._terms(invocation, sandbox, elsewhere)
+            principal = None if self._principal is None else self._principal()
+            asked = await self._requests.ask(invocation, principal, code, terms)
+        except ToolRPCValidationError as refusal:
+            return _refusal(refusal)
+        except (ValueError, TypeError):
+            return {"ok": False, "reason": "code_context_invalid"}
+        if result.get("state_lost"):
+            asked.answer.update(state_lost=True, continuity=result.get("continuity", ""))
+        raise asked
+
+    async def _approved_code(self, invocation, principal, args: Mapping[str, object]) -> dict:
+        """What the owner accepted: this code, where and with what the card says."""
+        code, elsewhere = str(args["code"]), self._elsewhere()
+        if self._settings(SETTING, False) is not True:
+            return {"ok": False, "reason": DISABLED}
+        if self._holds_key(code):
+            return {"ok": False, "reason": RAW_CREDENTIAL}
+        sandbox, refused = (None, None) if elsewhere else self._isolated_sandbox()
+        if refused is not None:
+            return refused
+        token = _ACTS_FOR.set((principal,))
+        try:
+            with _owner_asked():
+                self._requests.unchanged(args, self._terms(invocation, sandbox, elsewhere))
+                if elsewhere:
+                    return await self._run_elsewhere(invocation, code, reset=False, owner_yes=True)
+                return await self._run_here(invocation, code, sandbox, reset=False, owner_yes=True)
+        except (ValueError, TypeError) as refusal:
+            return (_refusal(refusal) if isinstance(refusal, ToolRPCValidationError)
+                    else {"ok": False, "reason": "code_context_invalid"})
+        finally:
+            _ACTS_FOR.reset(token)
+
+    def _terms(self, invocation, sandbox, elsewhere: bool) -> dict:
+        """What a card says of the place and of what the code gets there. Names, never values."""
+        from .code_requests import ONCE
+        from .code_requests import SESSION as KEPT
+
+        kept = self.sessions_on()
+        context, _revision = self._execution_context(invocation, elsewhere=elsewhere)
+        context = context or {}
+        root, names = context.get("project_root"), self._declared(context)
+        given = [*((f"a copy of the project folder {root}",) if root and context.get("mode") == "project" and not elsewhere else ()),
+                 *(() if elsewhere else (f"the variable {name}" for name in names)),
+                 *(f"a token in place of {name}" for name in context.get("credential_names") or ())]
+        return self._requests.terms(
+            invocation, machine=self._requests.machine(invocation.agent) if elsewhere else None, covers=KEPT if kept else ONCE,
+            image=self._requests.image if kept else str(getattr(sandbox, "docker_image", "")),
+            given=", ".join(given) or "nothing of this computer")
+
+    @staticmethod
+    def _declared(context) -> list[str]:
+        """The variables the owner declared for scripts, without the hub's own."""
+        return sorted(name for name in (context or {}).get("env") or () if not is_hub_name(name))
+
+    async def _run_here(self, invocation, code: str, sandbox, *, reset: bool, owner_yes: bool | None = None) -> dict:
         max_calls = max(0, _int_setting(
             self._settings, MAX_TOOL_CALLS_SETTING, DEFAULT_MAX_TOOL_CALLS))
         if self.sessions_on():
-            return await self._session_cell(
-                invocation, code, reset=bool(args.get("reset")), sandbox=sandbox)
+            return await self._session_cell(invocation, code, reset=reset, sandbox=sandbox, owner_yes=owner_yes)
         try:
             requires_grant = self._context_requires_grant(invocation)
             if requires_grant:
                 self._authorize_cell(invocation)
             context, revision = self._execution_context(invocation)
         except ToolRPCValidationError as refusal:
-            return {"ok": False, "reason": refusal.reason}
+            return _refusal(refusal)
         except (ValueError, TypeError):
             return {"ok": False, "reason": "code_context_invalid"}
         if context is not None:
@@ -719,7 +865,7 @@ class CodeExecutionTool:
                     if requires_grant else None)
             return {**result, **report}
         except ToolRPCValidationError as refusal:
-            return {"ok": False, "reason": refusal.reason}
+            return _refusal(refusal)
         finally:
             if lease is not None:
                 lease.close()
@@ -810,9 +956,67 @@ class CodeExecutionTool:
             if spill is not None:
                 spill.discard()
 
+    # ── H540: a session on another machine ───────────────────────────────────
+
+    async def _run_elsewhere(self, invocation, code: str, *, reset: bool, owner_yes: bool, sandbox=None) -> dict:  # noqa: ARG002 - there is none
+        granted = False
+
+        def authorize(_cell):
+            nonlocal granted
+            self._authorize_cell(invocation, revalidate=granted)
+            granted = True
+
+        authorize(code)
+        machine = self._requests.machine(invocation.agent, record=f"execute_code:{invocation.agent}"[:128])
+        held, _revision = self._execution_context(invocation, elsewhere=True)
+        held = held or {}
+
+        def still(_cell):
+            self._authorize_cell(invocation, revalidate=True)
+            if self._requests.machine(invocation.agent) != machine:
+                raise ToolRPCValidationError("machine_changed")
+
+        authorize.revalidate = still
+        # An empty folder of the container, and nothing of this computer.
+        context = {"mode": "strict", "env": {}, "machine": machine, "check_current": lambda: still(code)}
+        left = [*(("the project folder",) if held.get("project_root") else ()), *(f"the variable {name}" for name in self._declared(held))]
+        lease = self._lease(invocation, held)
+        report = {"machine": machine.name, **self._credential_report(held, lease), **({"not_sent": left} if left else {})}
+        try:
+            if reset and not await self._kernels.reset(invocation) and self._unresolved(invocation):
+                return {"ok": False, "reason": TEARDOWN_UNCONFIRMED, "session": True, **self._unresolved(invocation), **report}
+            for again in (True, False):
+                result = await self._leased_cell(
+                    invocation, code, None, authorize, self._counting_broker(), lease,
+                    execution_context=context, revision=machine.mark, revalidate=lambda: granted, owner_yes=owner_yes)
+                if result.get("reason") != TEARDOWN_UNCONFIRMED:
+                    break
+                # Nobody knew whether the last session ended. Ask that machine once more; then this cell can go on.
+                if not again or result.get("continuity") == TEARDOWN_UNCONFIRMED or not await self._kernels.reset(invocation):
+                    return {**result, **self._unresolved(invocation), **report}
+            return {**result, **report}
+        finally:
+            if lease is not None:
+                lease.close()
+
+    def _unresolved(self, invocation) -> dict:
+        """What to say of a session elsewhere that may still run, or nothing when there is none."""
+        from .remote_kernel import SILENCE
+        from .session_kernels import KernelKey
+
+        whose = KernelKey.from_invocation(invocation).as_dict()
+        whose.pop("token")
+        for row in self._kernels.status():
+            if row.get("quarantined") and all(row.get(name) == value for name, value in whose.items()):
+                where = row.get("machine")
+                return {"detail": (f"{where} does not confirm that the last session there ended. It ends by itself {SILENCE} seconds after "
+                                   "it last heard from Nerva. Call again once that machine answers.") if where else
+                        "Docker on this computer does not confirm that the last session ended."}
+        return {}
+
     # ── K2: the session path ─────────────────────────────────────────────────
 
-    async def _session_cell(self, invocation, code: str, *, reset: bool, sandbox) -> dict:
+    async def _session_cell(self, invocation, code: str, *, reset: bool, sandbox, owner_yes: bool | None = None) -> dict:
         """Run one cell in this session's kernel, re-earning the right to first.
 
         The invocation is this cell's own — bound moments ago from the live principal
@@ -821,17 +1025,6 @@ class CodeExecutionTool:
         DENY (a halted kill-switch, an over-budget agent, a runaway loop) stops the
         cell here rather than at whatever it would have done next.
         """
-        from .tool_rpc_runtime import ToolCallBroker
-
-        capture = code_interruptions.current_capture()
-
-        class CountingBroker(ToolCallBroker):
-            async def call(self, tool, args):
-                result = await super().call(tool, args)
-                if capture is not None:
-                    capture.tool_called()
-                return result
-
         granted = False
 
         def authorize_cell(_cell):
@@ -848,7 +1041,7 @@ class CodeExecutionTool:
             authorize_cell(code)
             execution_context, revision = self._execution_context(invocation)
         except ToolRPCValidationError as refusal:
-            return {"ok": False, "reason": refusal.reason, "session": True}
+            return {**_refusal(refusal), "session": True}
         except (ValueError, TypeError):
             return {"ok": False, "reason": "code_context_invalid", "session": True}
 
@@ -863,22 +1056,37 @@ class CodeExecutionTool:
             try:
                 authorize_cell(code)
             except ToolRPCValidationError as refusal:
-                return {"ok": False, "reason": refusal.reason, "session": True}
+                return {**_refusal(refusal), "session": True}
             await self._kernels.reset(invocation)
         lease = self._lease(invocation, execution_context)
         report = self._credential_report(execution_context, lease)
         try:
             return {**await self._leased_cell(
-                invocation, code, sandbox, authorize_cell, CountingBroker, lease,
+                invocation, code, sandbox, authorize_cell, self._counting_broker(), lease,
                 execution_context=execution_context, revision=revision,
-                revalidate=lambda: granted), **report}
+                revalidate=lambda: granted, owner_yes=owner_yes), **report}
         finally:
             # A new cell gets new tokens: one kept in a variable is as dead as the cell.
             if lease is not None:
                 lease.close()
 
+    @staticmethod
+    def _counting_broker():
+        from .tool_rpc_runtime import ToolCallBroker
+
+        capture = code_interruptions.current_capture()
+
+        class CountingBroker(ToolCallBroker):
+            async def call(self, tool, args):
+                result = await super().call(tool, args)
+                if capture is not None:
+                    capture.tool_called()
+                return result
+
+        return CountingBroker
+
     async def _leased_cell(self, invocation, code: str, sandbox, authorize_cell, broker_type, lease, *,
-                           execution_context, revision, revalidate) -> dict:
+                           execution_context, revision, revalidate, owner_yes=None) -> dict:
         """The cell itself, with the tokens it may have exchanged while it runs."""
         from .security.credential_boundary import child_source
         from .tool_rpc_stubs import tool_import_source
@@ -895,11 +1103,12 @@ class CodeExecutionTool:
                 prelude=f"{prelude}\n{tokens}" if tokens else prelude,
                 **({"execution_context": execution_context, "context_id": revision}
                    if execution_context is not None or revision else {}),
+                **({} if owner_yes is None else {"owner_yes": owner_yes}),
             )
         except BaseException:
             self._abandon_stream_spills(out_spill, err_spill)
             raise
-        if outcome.fallback_safe:
+        if outcome.fallback_safe and "machine" not in (execution_context or {}):
             self._abandon_stream_spills(out_spill, err_spill)
             from .session_kernels import KernelRefused
             try:
@@ -949,6 +1158,9 @@ class CodeExecutionTool:
         A resident interpreter authorized once and then fed arbitrary later code is a
         kernel bypass with extra steps. No new action kind: a cell is a ``tool.rpc``
         effect, the same boundary the one-shot path already sits behind.
+
+        "Ask the owner" lets it pass only where the owner was asked (:func:`_owner_asked`): in a
+        session that a card started, or for the code of the approved card itself.
         """
         if self._authorizer is None:
             raise ToolRPCValidationError(SESSION_DENIED)
@@ -966,8 +1178,13 @@ class CodeExecutionTool:
         except Exception:
             logger.warning("session cell authorization failed", exc_info=True)
             raise ToolRPCValidationError(SESSION_DENIED) from None
-        if getattr(decision, "verdict", None) is not Verdict.GRANT:
-            raise ToolRPCValidationError(SESSION_DENIED)
+        verdict = getattr(decision, "verdict", None)
+        if verdict is Verdict.GRANT or (verdict is Verdict.QUEUE and _OWNER_ASKED.get()):
+            return
+        if verdict is Verdict.QUEUE:
+            raise _AskOwner(SESSION_DENIED, detail="Code needs the owner's approval, and there is no way to ask here. Nothing ran.")
+        raise ToolRPCValidationError(SESSION_DENIED, detail=(
+            f"The Action Kernel refused it: {getattr(decision, 'reason', '')}. Nothing ran." if verdict is Verdict.DENY else ""))
 
 
 def _run_taint(stdout: str, stderr: str, *, read_untrusted: bool) -> dict:
@@ -999,10 +1216,12 @@ def register_code_tools(
     credential_boundary=None,
     available: Callable[[], bool] | None = None,
     refusal_for: Callable[..., str | None] | None = None,
+    requests=None,
 ) -> list[str]:
     """Register ``execute_code`` when the owner has switched it on, else nothing.
     ``available`` is its availability check (``register_tool``); ``refusal_for`` the live profile
-    (``ToolProfileResolver.refusal_for``) a running script is held to (H672).
+    (``ToolProfileResolver.refusal_for``) a running script is held to (H672); ``requests`` the way
+    to ask the owner, and to the machine the owner named (``code_requests.CodeRequests``).
 
     Returning ``[]`` and touching no registry is the default: the tool profile can
     only narrow what exists, so "off" has to mean "never registered", not "registered
@@ -1021,15 +1240,16 @@ def register_code_tools(
         authorizer=authorizer, result_store=result_store, shared_session=shared_session,
         environment_registry=environment_registry, environment_source=environment_source,
         project_redactor=project_redactor, credential_boundary=credential_boundary,
-        refusal_for=refusal_for,
+        refusal_for=refusal_for, requests=requests,
     )
     sessions = tool.sessions_on()
+    said = SESSION_DESCRIPTION if sessions else DESCRIPTION
     server.register_tool(
         TOOL,
         tool.execute,
         # The model is shown what it can actually do: `reset` and the persistence
         # promise appear only where a kernel is really behind the tool.
-        description=SESSION_DESCRIPTION if sessions else DESCRIPTION,
+        description=said,
         input_schema=SESSION_SCHEMA if sessions else ONESHOT_SCHEMA,
         capability_id="tool:execute_code",
         preflight=tool.preflight,
@@ -1044,6 +1264,7 @@ def register_code_tools(
         risk="sensitive",
         rollback=ROLLBACK,
         available=available,
+        **({} if requests is None else {"schema_overrides": lambda: {"description": said + requests.note()}}),
     )
     return [TOOL]
 

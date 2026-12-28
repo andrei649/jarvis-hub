@@ -31,6 +31,7 @@ const SENTENCES = {
   'writeback.github.review_pull': ['Posts a comment-only review on a GitHub pull request.', 'Publică o recenzie, doar cu comentarii, la un pull request de pe GitHub.'],
   'toolrpc.skill_run': ['Runs a skill’s script in a closed container.', 'Rulează scriptul unei abilități într-un container închis.'],
   'toolrpc.outside_agent': ['Starts another agent’s program on a copy of your project.', 'Pornește programul altui agent pe o copie a proiectului tău.'],
+  'toolrpc.execute_code_run': ['Runs code the model wrote in a closed container, here or on the machine it names.', 'Rulează cod scris de model într-un container închis, aici sau pe calculatorul pe care îl numește.'],
   'toolrpc.text_to_speech': ['Makes a sound clip; the text goes to a speech service.', 'Face un clip audio; textul ajunge la un serviciu de voce.'],
   'toolrpc.vision_analyze_cloud': ['Sends one picture and a question to an image model outside this computer.', 'Trimite o imagine și o întrebare unui model de imagini din afara acestui calculator.'],
   'toolrpc.speak': ['Speaks aloud in a room.', 'Vorbește cu voce tare într-o cameră.'],

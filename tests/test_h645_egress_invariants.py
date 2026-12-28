@@ -52,7 +52,8 @@ NOT_HELD = {
     "a fixed program of the desktop, given one checked path as an argument": """
         os_reveal.py os_trash.py""",
     "not a start: a text about one, a patch of one, or arguments for one": """
-        code_guidance.py observability/media_reality.py observability/operator_reality.py skills/threat_rules.py""",
+        code_guidance.py observability/media_reality.py observability/operator_reality.py remote_kernel.py
+        skills/threat_rules.py""",
 }
 #: Every mention of a start in a module that also uses the gate, counted: one more is a new
 #: program, and somebody decides about its network before raising the number here.

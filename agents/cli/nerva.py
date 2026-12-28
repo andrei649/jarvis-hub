@@ -5094,6 +5094,7 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
             agent_lines,
             browser_lines,
             card_safe,
+            code_lines,
             hook_lines,
             media_lines,
             message_lines,
@@ -5112,7 +5113,7 @@ def cmd_approvals(ns: argparse.Namespace, ctx: Context) -> int:
                 f"#{card_safe(task.get('id', '?'))[:20]}  tier {card_safe(task.get('risk_tier', '?'))[:8]}  "
                 f"{flag:12s}  {card_safe(task.get('kind', '?'))[:80]}  — {card_safe(task.get('title', ''))[:400]}"
             )
-            for line in (*undo_lines(task), *risk_lines(task), *place_lines(task), *message_lines(task), *script_lines(task), *agent_lines(task), *browser_lines(task),
+            for line in (*undo_lines(task), *risk_lines(task), *place_lines(task), *message_lines(task), *script_lines(task), *agent_lines(task), *code_lines(task), *browser_lines(task),
                          *hook_lines(task), *media_lines(task), *privacy_lines(task)):
                 ctx.say(f"  {line}")
             note = _approval_mode_note(task.get("approval_mode"), task.get("asked_under"))

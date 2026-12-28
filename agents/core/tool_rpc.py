@@ -524,6 +524,15 @@ def _live(futures) -> set:
     return {future for future in tuple(futures or ()) if not future.done()}
 
 
+class AskedInstead(Exception):
+    """An ungated tool did not act: the hub put its own card for this call to the owner (H305). ``answer`` is what
+    :meth:`ToolRPCServer.handle` said of that card, and becomes the answer of the call."""
+
+    def __init__(self, answer: Mapping) -> None:
+        super().__init__(str(answer.get("reason") or ""))
+        self.answer = dict(answer)
+
+
 class SyncHandlerBusy(RuntimeError):
     """Every sync-handler worker of this server is still running a call (H297)."""
 
@@ -1427,6 +1436,8 @@ class ToolRPCServer:
             result = await self._invoke_handler(spec, args, effective_actor, name=name)
         except SyncHandlerBusy:
             return refused("tool_busy")
+        except AskedInstead as asked:
+            return asked.answer
         except Exception as exc:
             logger.warning("tool-rpc handler failed: %s", name, exc_info=True)
             # H297: the model is told what went wrong, in one bounded, secret-free line.
@@ -1618,6 +1629,8 @@ class ToolRPCServer:
         except SyncHandlerBusy:
             record_tool_refused()
             return {"status": "failed", "reason": "tool_busy", "tool": name}
+        except AskedInstead as asked:
+            return {**asked.answer, "status": "failed"}
         except Exception as exc:
             logger.warning("tool-rpc approved execute failed: %s", name, exc_info=True)
             return {"status": "failed", "reason": "tool_error", "tool": name,
@@ -1700,7 +1713,7 @@ class ToolRPCServer:
                     success = True
             record_tool_executed(success=success)
             return result
-        except SyncHandlerBusy:
+        except (SyncHandlerBusy, AskedInstead):
             raise
         except asyncio.CancelledError:
             from .turn_outcome import record_tool_executed

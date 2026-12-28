@@ -9854,6 +9854,10 @@ class Orchestrator:
         close_all = getattr(mcp, "close_all", None)
         if close_all is not None:
             await bounded(close_all(), CLOSE_STEP_BUDGET, "MCP session close")
+        # H305: a code session ends with the hub that kept it, here and on another machine.
+        end_kernels = getattr(getattr(self, "session_kernels", None), "shutdown", None)
+        if end_kernels is not None:
+            await bounded(end_kernels(), CLOSE_STEP_BUDGET, "code session close")
         # H302: no program that was started in the background outlives the hub that holds its output.
         end_programs = getattr(getattr(self, "processes", None), "shutdown", None)
         if end_programs is not None:

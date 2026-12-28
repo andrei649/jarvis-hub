@@ -3319,6 +3319,7 @@ export function SandboxPanel() {
       </Row>
       {kernel ? <Row><span style={{ ...LABEL, fontSize: 'var(--n-fs-meta)' }}>yours</span>
         <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
+          {kernel.machine && <Tag>on {kernel.machine}</Tag>}
           <Tag>{kernel.cells_run} cells</Tag>
           <Tag>idle {Math.round(kernel.idle_seconds)}s</Tag>
           <Tag c={kernel.quarantined ? 'var(--amber)' : kernel.alive ? 'var(--green)' : 'var(--red)'}>
@@ -4846,6 +4847,22 @@ function PictureToSend({ task }) {
   );
 }
 
+/** H305: the whole code a card would run, where, and what the yes covers. */
+function CodeToRun({ task }) {
+  const args = task.kind === 'toolrpc.execute_code_run' ? task.payload?.args : null;
+  if (typeof args?.code !== 'string') return null;
+  const says = [['runs on', args.account ? `${args.place} (${args.account})` : args.place], ['image', args.image], ['is given', args.given],
+    ['your yes covers', args.covers === 'session'
+      ? `later code of the same conversation, without another question, until its session ends (${Math.max(1, Math.floor(args.idle_seconds / 60))} minutes without use, or a reset)`
+      : 'this code, once']];
+  return (
+    <div role="region" aria-label="Code to run" style={{ margin: '4px 0 8px 12px', fontSize: 'var(--n-fs-meta)', maxHeight: 320, overflow: 'auto', overflowWrap: 'anywhere' }}>
+      {says.map(([name, value]) => <div key={name}><span style={{ color: 'var(--ink-2)' }}>{name} · </span>{String(value)}</div>)}
+      <code style={{ display: 'block', whiteSpace: 'pre-wrap', marginTop: 4 }}>{args.code}</code>
+    </div>
+  );
+}
+
 /** The whole of what a media card plays or stops and on which device, or each picture and clip that
     becomes one video, before the decision. */
 function MediaToPlay({ task }) {
@@ -5225,6 +5242,7 @@ export function DecisionInboxPanel() {
           {t.kind === 'memory.forget' && <MemoryApprovalScope task={t} />}
           <MessageToSend task={t} />
           <PictureToSend task={t} />
+          <CodeToRun task={t} />
           <MediaToPlay task={t} />
           {t.kind === ERASE_CHATS_KIND && <ErasedChats task={t} />}
           {t.kind === UNINSTALL_KIND && <UninstallRequest task={t} />}
@@ -5256,7 +5274,7 @@ export function DecisionInboxPanel() {
                         ? <Tag>{preview.data.kept_copy.restorable ? say('restorable', 'se poate reface') : say('copy kept', 'copie păstrată')}</Tag>
                         : preview.data.irreversible && <Tag c="var(--red)">{say('irreversible', 'nu se poate anula')}</Tag>}
                       <Tag c={preview.data.would_execute ? 'var(--green)' : 'var(--ink-2)'}>{preview.data.would_execute ? say('would execute', 'ar rula') : say('would queue', 'ar intra în coadă')}</Tag>
-                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.file_write', 'toolrpc.file_delete', 'toolrpc.channel_send', 'toolrpc.text_to_speech', 'toolrpc.skill_run', 'toolrpc.outside_agent', 'toolrpc.vision_analyze_cloud', 'toolrpc.browser_run', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore', 'skills.publish', 'skills.publish_target', 'ui_plugins.install', 'git.action', 'extensions.install', 'extensions.source_add'].includes(t.kind)
+                      {['toolrpc.terminal_run', 'toolrpc.file_patch', 'toolrpc.file_write', 'toolrpc.file_delete', 'toolrpc.channel_send', 'toolrpc.text_to_speech', 'toolrpc.skill_run', 'toolrpc.outside_agent', 'toolrpc.execute_code_run', 'toolrpc.vision_analyze_cloud', 'toolrpc.browser_run', 'channel.reply', 'writeback.github.review_pull', 'media.present', 'media.restore', 'skills.publish', 'skills.publish_target', 'ui_plugins.install', 'git.action', 'extensions.install', 'extensions.source_add'].includes(t.kind)
                         ? (preview.data.effects || []).map((ef, k) => (
                           <div key={k} style={{ width: '100%', overflowWrap: 'anywhere' }}>
                             {ef.field} <code style={{ whiteSpace: 'pre-wrap' }}>{String(ef.value)}</code>

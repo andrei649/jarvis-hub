@@ -223,6 +223,7 @@ def _review_tool_args(preview: dict, payload: dict) -> None:
         agent_request,
         browser_request,
         clip_request,
+        code_request,
         outgoing_message,
         script_request,
     )
@@ -244,6 +245,13 @@ def _review_tool_args(preview: dict, payload: dict) -> None:
         lines = [(name if index == 1 else f"{name} ({index})", part) for name, text in script
                  for index, part in enumerate(_docket_parts(text), 1)]
         preview["effects"] = [{"field": name, "value": part} for name, part in lines]
+        return
+    code = code_request({"kind": preview["kind"], "payload": payload})
+    if code is not None:
+        preview["target"] = code[0][1]
+        preview["summary"] = "Runs this code in a closed container. Read the code and what your yes covers before approving."
+        preview["effects"] = [{"field": name if index == 1 else f"{name} ({index})", "value": part} for name, text in code
+                              for index, part in enumerate(_docket_parts(text), 1)]
         return
     clip = clip_request({"kind": preview["kind"], "payload": payload})
     if clip is not None:

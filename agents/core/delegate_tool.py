@@ -89,8 +89,8 @@ DESCRIPTION = (
 )
 #: H400 (M3): why a spawn is refused while the Action Kernel is on. The kernel classifies
 #: a ``tool.rpc`` effect at the irreversible tier and answers "ask the owner", and a
-#: delegation has no approval card to wait on, so it is refused — as a session-kernel
-#: cell of ``execute_code`` is. The kernel's classification is not changed for this.
+#: delegation has no approval card to wait on, so it is refused. (Code of ``execute_code``
+#: files a card, ``code_requests``.) The kernel's classification is not changed for this.
 KERNEL_REFUSAL = "kernel_requires_approval"
 KERNEL_REFUSAL_DETAIL = ("with the Action Kernel on (JARVIS_ACTION_KERNEL), delegate_task needs a "
                          "kernel grant; the kernel asks the owner for a tool.rpc effect and a "

@@ -2191,6 +2191,9 @@ class AutonomyCoordinator:
             # H295 — hide execute_code from the turn's offer when no isolated Docker/WASM
             # sandbox backend is reachable, instead of offering it and refusing at call time
             # with sandbox_not_isolated. Cached (~30 s TTL + ~60 s last-known-good grace).
+            # A machine the owner chose instead (H540) is not asked here: a call names what it lacks.
+            if code_requests.chosen():
+                return True
             box = getattr(self._orch, "sandbox", None)
             probe = getattr(box, "is_isolated", None)
             if not callable(probe):
@@ -2217,8 +2220,19 @@ class AutonomyCoordinator:
                                   self._orch, record, str(getattr(self._orch, "session_id", "") or "")))
 
         kernels = self._session_kernels(_get_setting)
+        # H305/H540 — the card that asks the owner for code, and the machine the owner may have named for it.
+        from .code_requests import CodeRequests
+
+        code_requests = CodeRequests(
+            server, settings=_get_setting, registry=self._target_registry,
+            image=str(_get_setting("llm.execute_code_image", "") or "").strip(),
+            cell_seconds=float(getattr(getattr(self._orch, "sandbox", None), "timeout", 30) or 30),
+            idle_seconds=float(_get_setting("llm.execute_code_idle_ttl", 900) or 900),
+            queue=lambda: getattr(self._orch, "autonomy_queue", None),
+        )
         register_code_tools(
             server,
+            requests=code_requests,
             available=_execute_code_usable,
             refusal_for=lambda who, row: self._tool_profile.refusal_for(who, row),     # H672, wired below
             sandbox=lambda: getattr(self._orch, "sandbox", None),
@@ -2558,17 +2572,23 @@ class AutonomyCoordinator:
         from .paths import data_path
         from .session_kernels import SessionKernelManager
         from .detached_kernel import DetachedDockerBackend
+        from .remote_kernel import KernelBackends, RemoteDockerBackend
 
         sandbox = getattr(self._orch, "sandbox", None)
-        backend = DetachedDockerBackend(
-            image,
-            available=lambda: getattr(sandbox, "active_backend", lambda: "")() == "docker",
+        idle = float(get_setting("llm.execute_code_idle_ttl", 900) or 900)
+        seconds = float(getattr(sandbox, "timeout", 30) or 30)
+        backend = KernelBackends(
+            DetachedDockerBackend(
+                image,
+                available=lambda: getattr(sandbox, "active_backend", lambda: "")() == "docker",
+            ),
+            RemoteDockerBackend(image, idle_ttl_seconds=idle, cell_timeout_seconds=seconds, estop=is_engaged),
         )
         return SessionKernelManager(
             backend,
             max_kernels=int(get_setting("llm.execute_code_max_kernels", 4) or 4),
-            idle_ttl_seconds=float(get_setting("llm.execute_code_idle_ttl", 900) or 900),
-            cell_timeout_seconds=float(getattr(sandbox, "timeout", 30) or 30),
+            idle_ttl_seconds=idle,
+            cell_timeout_seconds=seconds,
             estop=is_engaged,
             rpc_root=str(data_path("code_sessions")),
             max_tool_calls=int(get_setting("security.sandbox_max_tool_calls", 50) or 50),

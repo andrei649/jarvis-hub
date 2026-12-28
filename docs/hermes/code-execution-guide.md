@@ -6,6 +6,11 @@ stay in the isolated worker. The owner enables `llm.execute_code`; a composed,
 pinned isolated backend uses persistent session kernels by default. An explicit
 `llm.execute_code_sessions=false` chooses a fresh interpreter per call.
 
+The owner is asked first. The first code of a session files a card with the whole code; it
+runs when the card is accepted, and later code of the same conversation goes on in that
+session without another card. A reset, an idle end or a crash ends the session, and the next
+code is a new card. Without sessions each script is a card of its own.
+
 Import functions using the actual offered tool names:
 
 ```python
@@ -101,7 +106,9 @@ do not inherit the host environment. Provider secrets remain with host-side tool
 Docker/file RPC avoids dependence on AF_UNIX: the same client works on host systems
 with a usable isolated backend and Python inside it. Linux/macOS/Windows environment
 handling has separate tests; this checkpoint is locally tested on macOS, not a new
-live Windows/Docker/remote acceptance run. Remote backend breadth belongs to H660.
+live Windows acceptance run. `tests/test_h305_real_kernels.py` runs `execute_code` from the
+chat turn against a real Docker daemon here and over a real SSH server (the CI job
+`sandbox-isolation`). Other remote backends belong to H660.
 
 ## H595 contract map — all12 frozen entries
 
@@ -158,6 +165,30 @@ Contextual execution on unsupported WASM or a production host fallback returns
 stops the backend before removing its snapshot and mailbox. Local-worker tests
 simulate the isolation boundary; Docker transport checks are distinct from live
 containment.
+
+## A session on another machine
+
+`llm.execute_code_target` names one SSH machine from **Build → Execution targets**. Code then
+runs in a container there and nowhere else (`agents/core/remote_kernel.py`):
+
+- The container is the one of this computer: no network, read-only, no capabilities, memory
+  and process limits, the image pinned by its digest. It has no folder of either machine.
+- `jarvis_tool_call` and the imported functions work as here. The hub answers them, with its
+  approvals and limits; the answers go to that machine.
+- `cwd` is an empty folder of the container. The project folder and declared variables are
+  not sent, and `not_sent` in the result names them. Bound keys work by token.
+- Output has the same limits, and the whole of it is kept on the hub.
+- On that machine, once: `docker pull <the image with its digest>`. The account in
+  `JARVIS_TERMINAL_SSH_HOSTS` must be able to run `docker`. In the `docker` group it can do
+  anything there, so prefer rootless Docker or a machine kept for this.
+
+Reasons: `machine_unreachable` (no answer, another host key, a refused key),
+`remote_docker_missing`, `remote_docker_refused`, `remote_image_missing`,
+`remote_docker_failed`, `target_disabled`, `target_missing`, `target_not_ssh`,
+`request_changed` (the machine, image, a limit or what is given changed since the card), and
+`teardown_unconfirmed` (it is not known whether the last session ended; call again once the
+machine answers). None of them runs the code on this computer. A line that breaks between two
+calls keeps the session for two minutes; one that breaks while code runs ends it.
 
 ## New-message interruption and results
 

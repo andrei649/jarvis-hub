@@ -2027,10 +2027,31 @@ for in context.
 (`agents/core/sandbox_invocation.py`) from the turn's own principal and origin, so it is
 exactly the set that turn was offered — a guest's script gets a guest's tools. It cannot
 call `execute_code` (one turn, one container). A **gated** tool called from inside still
-only enqueues an ask-tier task and returns `approval_required`; that invariant is the
-reason `execute_code` itself is ungated. The container is the sandbox's own:
-`--network none`, read-only, memory/pids/wall bounded, and every response is
-secret-scrubbed on the way back.
+only enqueues an ask-tier task and returns `approval_required`. The container is the
+sandbox's own: `--network none`, read-only, memory/pids/wall bounded, and every response
+is secret-scrubbed on the way back.
+
+**The owner's yes.** The Action Kernel answers the owner's code with "ask the owner", so the
+call files a card (`toolrpc.execute_code_run`) with the whole code, the place, the image and
+what of this computer the code is given. In a kept session (`llm.execute_code_sessions` with
+an image) one yes starts the session and covers later code of that conversation until it
+ends; without sessions each script is a card of its own. The code runs when the card is
+accepted, as the conversation that asked, and one card at a time waits for a conversation.
+A card that the hub asked before it was restarted runs nothing and says so.
+
+**On another machine.** `llm.execute_code_target` names an SSH machine from the execution
+targets (`JARVIS_TERMINAL_SSH_HOSTS`, with `JARVIS_TERMINAL_TARGETS`,
+`JARVIS_TERMINAL_SSH_HOST` and `JARVIS_ACTION_KERNEL` on). Code then runs only there, in a
+kept session in Docker with the limits of this section, and never here instead. It is read at
+each call. That machine needs Docker, the image of `llm.execute_code_image` pulled beforehand
+(Nerva pulls nothing there), and an account that may use Docker. An account in the `docker`
+group can do anything on its machine, so prefer rootless Docker or a machine kept for this.
+What goes there is the code and what the tools it calls answer; no project folder, no
+variable and no key does (a bound key is replaced by a token, and `not_sent` in the result
+names the rest). A session there ends after `llm.execute_code_idle_ttl`, after 12 hours, on
+reset and with the hub; when the hub falls silent or the line is lost, its container ends by
+itself within two minutes. While that machine does not answer, Nerva says that it does not
+know whether the session ended, and starts none beside it.
 
 **When it refuses:** `sandbox_not_isolated` when the host has no Docker/WASM backend —
 model-written code never falls back to the host interpreter, even where
@@ -2096,8 +2117,8 @@ agent's approval mode is `off`. **With the Action Kernel on (`JARVIS_ACTION_KERN
 delegation is off:** the kernel classifies the spawn as a `tool.rpc` effect at the
 irreversible tier and asks the owner, and a delegation has no approval card to wait on,
 so the call is refused with `kernel_requires_approval` (a kernel DENY is
-`kernel_denied`). This is the same as an `execute_code` session cell under the kernel;
-the kernel's classification is not loosened for delegation.
+`kernel_denied`). Code of `execute_code` files a card for the same answer; the kernel's
+classification is not loosened for either.
 
 **Limits the model cannot raise.** `autonomy.max_subagents` (how many run at once; a call
 with more tasks than free slots is refused whole), `autonomy.max_subagent_depth` (a child
@@ -2770,8 +2791,9 @@ failed query to a second configured provider. **Revert:** unset the variable.
 | `NERVA_WORKSPACE_SESSION_IDLE_HOURS` · `NERVA_WORKSPACE_SESSION_MAX_DAYS` | 12 (1..168) · 7 (1..90) | Longer idle / absolute session lifetime | A stolen cookie stays useful longer | Unset + restart: 12 h idle on the next request; 7 days for sessions issued afterwards |
 | `NERVA_WORKSPACE_MAX_CONCURRENT_LLM` | 2 (1..16) | More simultaneous model calls (chat + reports + model test share it) | Overcommits a model server that cannot run them in parallel → timeouts instead of `model_busy` | Unset + restart: 2 for new callers |
 | `NERVA_WORKSPACE_SCHEDULER` | **on** | Scheduled reports, approval expiry, stale-run, interrupted-delivery, pending-answer and interrupted-extraction sweeps, retention deletes every 30 s (the audited steps pause, with one warning, while the audit key is not the trail's) | Off: scheduled reports never run, pending approvals never expire, interrupted documents stay `processing`, a delivery a crash left `pending` stays so, old rows are never deleted | Unset + restart: on again |
-| `llm.execute_code` *(runtime setting)* | off (`code_tools.py`) | Registers ungated `execute_code`: one model-written Python script per call, running in the sandbox, calling tools over file-RPC | Arbitrary code inside the container; inner calls bypass the tool loop's per-tool caps and repeated-call detector (bounded instead by `security.sandbox_max_tool_calls` and the sandbox timeout). Reach is K0-bound to the turn's own offered set, gated tools still only enqueue, and no isolated backend means `sandbox_not_isolated` rather than a host run | Set `false` + restart: `register_code_tools` is a no-op, nothing on the allowlist |
-| `llm.execute_code_sessions` *(runtime setting)* | on when code enabled · needs `llm.execute_code_image` pinned by digest (`session_kernels.py`) | A resident interpreter per agent×principal×session×data-scope: variables, imports and loaded data persist between `execute_code` calls | A long-lived process per active session. Every cell still re-binds K0 authority, requires a current Action Kernel GRANT after its interpreter lock, gets its own tool-call mailbox and re-reads ESTOP — so state persists and permission does not; every loss of state is named on the next cell | Explicitly set `false` + restart: back to the K1 one-shot, kernels destroyed |
+| `llm.execute_code` *(runtime setting)* | off (`code_tools.py`) | Registers `execute_code`: one model-written Python script per call, running in the sandbox, calling tools over file-RPC. The owner is asked before code of the owner's conversations runs | Arbitrary code inside the container; inner calls bypass the tool loop's per-tool caps and repeated-call detector (bounded instead by `security.sandbox_max_tool_calls` and the sandbox timeout). Reach is K0-bound to the turn's own offered set, gated tools still only enqueue, and no isolated backend means `sandbox_not_isolated` rather than a host run | Set `false` + restart: `register_code_tools` is a no-op, nothing on the allowlist |
+| `llm.execute_code_sessions` *(runtime setting)* | on when code enabled · needs `llm.execute_code_image` pinned by digest (`session_kernels.py`) | A resident interpreter per agent×principal×session×data-scope: variables, imports and loaded data persist between `execute_code` calls | A long-lived process per active session. Every cell still re-binds K0 authority, requires the Action Kernel's grant, or the owner's card that started the session, again after its interpreter lock, gets its own tool-call mailbox and re-reads ESTOP — so state persists and permission does not; every loss of state is named on the next cell | Explicitly set `false` + restart: back to the K1 one-shot, kernels destroyed |
+| `llm.execute_code_target` *(runtime setting)* | empty = this computer (`code_requests.py`, `remote_kernel.py`) | Code sessions run in Docker on this declared SSH machine, each started by the owner's yes | The code and what its tools answer leave this computer for that machine. Whoever controls that machine can read them and change what comes back, which stays fenced as outside text | Empty it (no restart): code runs on this computer again; a session there ends with the next code of its conversation, or by itself |
 | `llm.tool_result_thresholds` *(runtime setting)* | `{}` (`tool_result_store.py`) | Per-tool byte ceilings for what a result may put in the context window, as `{tool: bytes}`. Beats the tool's own declaration and the `mcp_` family default; loses to a pinned tool (`file_read` is pinned to no limit, because it is how a spilled result is read back) | Raising one lets that tool fill more of the window; lowering it sends more of its output to disk. Nothing is lost either way — over the ceiling the full result is spilled and the model gets a preview naming the file | Set `{}` (no restart): back to the window-scaled default |
 | `llm.tool_result_context_window` *(runtime setting)* | `0` = auto (`agent_runtime.py`) | The context window the per-result (15 %) and per-turn (30 %) budgets scale against, with 8 KB / 16 KB floors. `0` reads the window of the model the turn is actually running on | Setting it wrong-large lets a turn overfill a small window; wrong-small spills results that would have fit. Distinct from `llm.tool_loop_context_tokens`, which is the *transcript* budget compaction folds against | Set `0` (no restart): the model's own window again |
 | `llm.tool_search` · `llm.tool_search_threshold_pct` · `llm.tool_search_max_tokens` *(runtime settings)* | `auto` · `5` · `4000` (`tool_search.py`, read per turn) | Above the budget `min(5 % of the model window, 4000 tokens)` a turn's MCP tools are sent as three bridge entries (tool search, tool describe, tool call) plus a listing. The whole offer may cost at most three quarters of what the loop has for a request, counted from the model's window, or from the size it is loaded with, listed with or estimated at when the provider reports none; over that, Nerva's own tools go behind the same three entries, a family at a time (board, agents, pictures and video, jobs and skills, desktop, then the costliest), while asking, the clock, the plan, notes, files, the web and a command always stay direct. `on` defers every MCP tool whatever their size (Hermes's own `auto`), `off` defers nothing, so a turn with too many tools for its model is refused by Nerva when the window is reported; when it is not, the request goes out as it is, and the model server may refuse it or cut it. What search/describe return about an MCP tool is fenced as untrusted, so the turn's later actions ask first; what they say of Nerva's own tools is not | None for authority: the bridge reaches only the turn's own offer and a bridged call is unwrapped before every gate, so approval, plan mode, posture and the kernel see the real tool. The model must search before it can use a deferred tool | Set `off` (no restart): every offered tool is sent directly again |

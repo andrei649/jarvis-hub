@@ -138,7 +138,12 @@ class _Frame:
 _current: ContextVar[_Frame | None] = ContextVar('job_toolset_scope', default=None)
 
 
+#: A card that the hub itself files for a tool: whoever may use the tool may ask with it.
+_CARD_FOR = MappingProxyType({'execute_code_run': 'execute_code'})
+
+
 def allows(name: str) -> bool:
+    name = _CARD_FOR.get(name, name)
     frame = _current.get()
     return frame is None or (frame.lifetime.live() and name in frame.names)
 
@@ -146,6 +151,7 @@ def allows(name: str) -> bool:
 def still_allows(name: str) -> bool:
     """H672 — asked before a call runs: the scope still holds *name* by the settings of this
     moment, and so does every scope around it. The offer above is what it began with."""
+    name = _CARD_FOR.get(name, name)
     frame = _current.get()
     while frame is not None:
         if frame.still is not None:

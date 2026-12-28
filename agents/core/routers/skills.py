@@ -764,6 +764,7 @@ def _kernel_mode(orch, get_setting) -> tuple[object, str, str]:
     "no" wins, so the reason names the switch to change rather than the symptom.
     """
     from agents.core.code_tools import SESSION_SETTING, SETTING
+    from agents.core.code_requests import SETTING as MACHINE_SETTING
 
     if get_setting is None:
         return None, ONE_SHOT_MODE, CODE_OFF
@@ -776,6 +777,8 @@ def _kernel_mode(orch, get_setting) -> tuple[object, str, str]:
         # Composed to None: the image is missing or unpinned. The coordinator logged
         # which; the route says the honest short version.
         return None, ONE_SHOT_MODE, NOT_COMPOSED
+    if get_setting(MACHINE_SETTING, ""):
+        return kernels, SESSION_MODE, ""      # H540: in a container on another machine
     sandbox = getattr(orch, "sandbox", None)
     try:
         isolated = bool(sandbox.is_isolated())
@@ -803,6 +806,12 @@ def _caller_key(orch, request):
     return KernelKey.from_invocation(invocation)
 
 
+def _row_of(kernels, key):
+    """The caller's own kernel. Its token also covers what it was started with, so it is found by whose it is."""
+    whose = {name: value for name, value in key.as_dict().items() if name != "token"}
+    return next((row for row in kernels.status() if all(row.get(name) == value for name, value in whose.items())), None)
+
+
 @router.get("/sandbox/kernels", dependencies=[Depends(user_guard)])
 async def sandbox_kernels(request: Request):
     """Report the mode, and the caller's own kernel if they have one."""
@@ -819,8 +828,7 @@ async def sandbox_kernels(request: Request):
         # No authority resolved: report the mode, claim no kernel. Returning someone
         # else's row here would be the exact leak these routes exist to avoid.
         return body
-    body["kernel"] = next(
-        (row for row in kernels.status() if row.get("token") == key.token), None)
+    body["kernel"] = _row_of(kernels, key)
     if body["kernel"] and body["kernel"].get("quarantined"):
         body["reason"] = body["kernel"]["reason"]
     return body
@@ -846,7 +854,7 @@ async def sandbox_kernel_reset(request: Request):
 
     destroyed = await kernels.reset(invocation)
     key = KernelKey.from_invocation(invocation)
-    row = next((item for item in kernels.status() if item.get("token") == key.token), None)
+    row = _row_of(kernels, key)
     if row and row.get("quarantined"):
         reason = row["reason"]
     return {"reset": bool(destroyed), "mode": mode, "reason": reason,

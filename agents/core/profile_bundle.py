@@ -263,7 +263,7 @@ _MACHINE = frozenset().union(
                   "auxiliary_fallbacks gemini_model claude_model ollama_num_ctx min_context_tokens gemini_effort_declarations compatible_provider "
                   "compatible_model compatible_prompt_cache_key compatible_reasoning_enabled "
                   "compatible_effort_declarations vision_model_capabilities reasoning_effort_overrides "
-                  "execute_code_image execute_code_mode execute_code_project_root execute_code_env_passthrough "
+                  "execute_code_image execute_code_target execute_code_mode execute_code_project_root execute_code_env_passthrough "
                   "project_dir tool_result_context_window"),
     _names("local_docs", "folders"),
     _names("observability", "trace_export_endpoint trace_export_environment trace_export_key_name"),

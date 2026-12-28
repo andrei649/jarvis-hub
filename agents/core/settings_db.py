@@ -370,6 +370,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="llm", key="delegate_task", value=False, label="Offer delegate_task to the owner's operator turns: the model starts isolated sub-agents (on: restart to apply; off: at once; refused while the Action Kernel is on)", kind="toggle"),
     dict(category="llm", key="execute_code_sessions", value=True, label="Keep native code variables across cells when enabled", kind="toggle"),
     dict(category="llm", key="execute_code_image", value="", label="Digest-pinned Docker image for persistent code sessions", kind="text"),
+    # H540: read at each call. Each new session there waits for the owner's yes (code_requests.py).
+    dict(category="llm", key="execute_code_target", value="", label="Run code sessions in Docker on this declared SSH machine, by its name (empty = on this computer)", kind="text"),
     dict(category="llm", key="execute_code_mode", value="project", label="Native code context mode", kind="select", opts=["project", "strict"]),
     dict(category="llm", key="execute_code_project_root", value="", label="Absolute project folder available to owner code execution (empty = no project copy)", kind="text"),
     dict(category="llm", key="execute_code_env_passthrough", value=[], label="Host environment variable names allowed for declared code skills (names only)", kind="tags"),
@@ -1943,6 +1945,9 @@ def _validate_value(key: str, value: Any, kind: str, opts: list) -> str | None:
             not isinstance(value, str) or (value != "" and re.fullmatch(
                 r"[a-zA-Z0-9][a-zA-Z0-9./:_-]*@sha256:[0-9a-fA-F]{64}", value) is None)):
         return f"{key}: expected a Docker image pinned by sha256 digest or empty"
+    if key == "execute_code_target" and (
+            not isinstance(value, str) or (value != "" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", value) is None)):
+        return f"{key}: expected the name of an SSH machine from the execution targets, or empty"
     if key == "stt_command_provider":
         from .voice.provider_store import valid_provider_id
         if value != "" and not valid_provider_id(value):

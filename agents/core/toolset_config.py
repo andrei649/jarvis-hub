@@ -59,7 +59,7 @@ _ABOUT: dict[str, _About] = {
                      pages=("long-term-memory",)),
     "code": _About("Code", "Run code in the sandbox.",
                    settings=("llm.execute_code", "llm.execute_code_mode", "llm.execute_code_sessions",
-                             "llm.execute_code_image", "llm.execute_code_project_root",
+                             "llm.execute_code_image", "llm.execute_code_target", "llm.execute_code_project_root",
                              "security.sandbox_timeout", "security.sandbox_memory"), pages=("sandbox",)),
     "skills": _About("Skills", "List and read skills, and propose a change to one for your approval.",
                      settings=("llm.skills_in_prompt", "skills.auto_generate"), pages=("pending-skills",)),

@@ -282,10 +282,14 @@ jobs:
         shell: bash
         run: |
           echo "JARVIS_ACQUISITION_SANDBOX_IMAGE=$(docker image inspect python:3.12-slim --format '{{index .RepoDigests 0}}')" >> "$GITHUB_ENV"
+      - name: SSH server for the code sessions of another machine
+        # tests/test_h305_real_kernels.py runs its own sshd on loopback, as this user.
+        run: command -v /usr/sbin/sshd || (sudo apt-get update && sudo apt-get install -y openssh-server)
       - name: Sandbox containment tests
         run: >-
           python -m pytest
           tests/test_sandbox_isolation.py
+          tests/test_h305_real_kernels.py
           tests/test_h32_acquisition_sandbox_isolation.py
           tests/test_h32_acquisition_reality.py
           tests/test_h570_live_docker_consent.py

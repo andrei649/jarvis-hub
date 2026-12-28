@@ -268,6 +268,19 @@ class Unreachable(RuntimeError):
         self.said = detail or _WHY_NOT.get(reason, reason.replace("_", " "))
 
 
+def why_unreachable(answer: Mapping[str, Any]) -> Unreachable | None:
+    """What kept an answer of ``SshTransport.exchange`` from coming, or None when the machine answered."""
+    if not answer.get("reason"):
+        return None
+    out = answer.get("stdout") or b""
+    before = None if out else _NOT_CONNECTED.search(answer.get("stderr") or b"")
+    never = not out and ("exit_code" not in answer and answer["reason"] not in ("timeout", "output_too_large")
+                         or before is not None)
+    said = before[1] if before else b""
+    return Unreachable("host_key_refused" if said.startswith(b"Host key") else "key_refused" if b"Permission denied" in said
+                       else answer["reason"], str(answer.get("detail") or ""), never=never)
+
+
 class StartRefused(RuntimeError):
     def __init__(self, reason: str, detail: str) -> None:
         super().__init__(detail)
@@ -316,13 +329,8 @@ class Job:
         answer = await transport.exchange(self.target, ["sh", "-c", script, "nerva-job", self.name, *map(str, words)],
                                           timeout=transport.connect_timeout + ANSWER_SECONDS, max_stdout=most + 65_536)
         out = answer.get("stdout") or b""
-        if answer.get("reason"):
-            before = None if out else _NOT_CONNECTED.search(answer.get("stderr") or b"")
-            never = not out and ("exit_code" not in answer and answer["reason"] not in ("timeout", "output_too_large")
-                                 or before is not None)
-            said = before[1] if before else b""
-            raise Unreachable("host_key_refused" if said.startswith(b"Host key") else "key_refused" if b"Permission denied" in said
-                              else answer["reason"], str(answer.get("detail") or ""), never=never)
+        if (gone := why_unreachable(answer)) is not None:
+            raise gone
         found = re.search(rb"(?m)^nerva-job " + self.name.encode() + rb" ([ -~]{1,200})\n", out)
         if found is None:
             raise Unreachable("answer_invalid")
@@ -490,4 +498,4 @@ async def _over(held: Any, live: Away, row: dict[str, Any], found: Mapping[str, 
 
 
 __all__ = ["Away", "GIVE_UP_SECONDS", "Job", "MAX_OUTPUT_MB", "OUTPUT_MB", "StartRefused", "Unreachable", "follow",
-           "keep_from", "new_state"]
+           "keep_from", "new_state", "why_unreachable"]

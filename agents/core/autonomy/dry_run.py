@@ -141,6 +141,22 @@ def agent_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
             ("task", sanitize_text(str(args.get("task") or "")))]
 
 
+def code_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
+    """All that a card to run code the model wrote approves (H305), one ``(name, text)`` a line,
+    the code last and whole, else None. What looks like a secret is masked; a character that nobody could see is
+    refused before there is a card (``code_requests``)."""
+    from ..code_requests import card_rows
+    from ..security.scanner import SecretScanner
+
+    t = _as_dict(task)
+    payload = t.get("payload")
+    args = payload.get("args") if isinstance(payload, dict) and t.get("kind") == "toolrpc.execute_code_run" else None
+    if not isinstance(args, dict):
+        return None
+    mask = SecretScanner().redact
+    return [(name, mask(text)) for name, text in card_rows(args)]
+
+
 def clip_request(task: Union[dict, object]) -> list[tuple[str, str]] | None:
     """All that the card of a sound clip approves (H524): who gets the text, the voice and the whole text, else None.
     Not part of :func:`outgoing_message`, which also writes the words into the card sent to Telegram: before the

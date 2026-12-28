@@ -429,6 +429,15 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
       expect(region.textContent).toContain(shown);
   });
 
+  it('shows the whole code of a card that runs code, where it runs and what the yes covers, without a click', async () => {
+    const code = `total = 0\nfor n in range(3):\n    total += n\n${'# long\n'.repeat(400)}print(total)`;
+    mockFetch({ tasks: [{ id: 8, title: 'Run code', kind: 'toolrpc.execute_code_run', risk_tier: 3, status: 'blocked', payload: {
+      args: { code, place: 'far-box', account: 'me@far.test:22', image: 'python@sha256:ab', given: 'a token in place of MAP_KEY', covers: 'session', idle_seconds: 900 } } }] });
+    render(<DecisionInboxPanel />);
+    const region = await screen.findByRole('region', { name: 'Code to run' });
+    for (const shown of [code, 'far-box (me@far.test:22)', 'a token in place of MAP_KEY', 'later code of the same conversation', '15 minutes']) expect(region.textContent).toContain(shown);
+  });
+
   it.each(['media.present', 'media.restore'])('shows what a %s card plays and where before the decision', async (kind) => {
     const film = `/media/${'long/'.repeat(120)}film.mp4`;
     mockFetch({ tasks: [{ id: 9, title: 'Play …', kind, risk_tier: 3, status: 'blocked',
@@ -450,7 +459,7 @@ describe('DecisionInboxPanel — the north-star resolve action is live', () => {
     expect(region.textContent).toContain('clip md-bbbbbbbbbbbb, 5 s');
   });
 
-  it.each(['skills.publish', 'skills.publish_target', 'ui_plugins.install', 'git.action', 'extensions.install', 'extensions.source_add'])('the preview of a %s card shows every line of what it approves', async (kind) => {
+  it.each(['toolrpc.execute_code_run', 'skills.publish', 'skills.publish_target', 'ui_plugins.install', 'git.action', 'extensions.install', 'extensions.source_add'])('the preview of a %s card shows every line of what it approves', async (kind) => {
     const effects = ['repository', 'folder', 'licence', 'file', 'file', 'check'].map((field, i) => ({ field, value: `value ${i}` }));
     mockFetch({ tasks: [{ id: 7, title: 'Publish', kind, risk_tier: 3, status: 'blocked' }], summary: 'Read it', effects });
     render(<DecisionInboxPanel />);

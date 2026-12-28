@@ -90,6 +90,8 @@ AUTHORITY_EXPIRED = "authority_expired"
 CELL_REFUSED = "cell_refused"
 KERNEL_UNAVAILABLE = "kernel_unavailable"
 TEARDOWN_UNCONFIRMED = "teardown_unconfirmed"
+#: No interpreter that the owner said yes to runs, and this caller has no yes to start one with.
+OWNER_NOT_ASKED = "owner_not_asked"
 CELL_TOO_LONG = "cell_too_long"
 
 #: Named state loss. The caller is told which of these happened, every time.
@@ -491,6 +493,8 @@ class CellOutcome:
     #: the turn's taint whether the cell succeeded or not.
     tainted: bool = False
     execution_context: dict = field(default_factory=dict)
+    #: The reason in a sentence, where the backend has one.
+    detail: str = ""
 
     def as_dict(self) -> dict:
         return {
@@ -501,6 +505,7 @@ class CellOutcome:
             "tool_calls": self.tool_calls,
             **({"execution_context": self.execution_context} if self.execution_context else {}),
             **({"reason": self.reason} if self.reason else {}),
+            **({"detail": self.detail} if self.detail else {}),
         }
 
 
@@ -519,6 +524,8 @@ class _Record:
     #: ran in a turn that had. Its variables outlive the turn, so every later cell runs
     #: tainted until a reset replaces the record (H315 second review).
     tainted: bool = False
+    #: A card the owner accepted opened it to the code of its conversation (H305).
+    owner_yes: bool = False
     #: This interpreter's own host directory, shared with it as its mailbox root. It is
     #: new for every interpreter and removed when the interpreter is (H315 third review):
     #: a file a tainted kernel left there cannot reach the clean kernel after it.
@@ -840,8 +847,11 @@ class SessionKernelManager:
     async def run(self, invocation, cell: str, *,
                   authorize: Callable[[str], None] | None = None,
                   broker=None, sinks=None, prelude: str = "", execution_context=None,
-                  context_id: str = "") -> CellOutcome:
+                  context_id: str = "", owner_yes: bool | None = None) -> CellOutcome:
         """Run one cell in this invocation's kernel, re-earning the right first.
+
+        ``owner_yes`` is True for the code of a card the owner accepted, and False for later code that may only
+        enter an interpreter such a card opened (H305). None where the kernel grants the cell by itself.
 
         ``invocation`` is a *fresh* K0 binding for this cell, not the one that started
         the kernel, and ``broker`` is built from that same binding. Nothing about the
@@ -884,8 +894,11 @@ class SessionKernelManager:
         # lock and try again rather than proceed on a stale record.
         for _attempt in range(3):
             try:
-                record = await self._acquire(key, execution_context=execution_context, lost=context_loss)
+                record = await self._acquire(key, execution_context=execution_context, lost=context_loss,
+                                             owner_yes=owner_yes)
             except KernelRefused as refusal:
+                if context_loss:
+                    self._remember(key, context_loss)
                 # A backend that cannot start one, or a pool with nothing free to
                 # evict. The caller gets a named refusal: raising out of a tool
                 # handler would reach the model as a generic `tool_error` instead.
@@ -897,7 +910,8 @@ class SessionKernelManager:
                 return CellOutcome(ok=False, reason=refusal.reason,
                                    fallback_safe=isinstance(refusal, KernelStartupUnavailable),
                                    state_lost=key in self._expiries,
-                                   continuity=self._expiries.get(key, ""))
+                                   continuity=self._expiries.get(key, ""),
+                                   detail=getattr(refusal, "detail", ""))
             async with record.lock:
                 if self._stopped():
                     await self.shutdown(STOPPED)
@@ -979,7 +993,7 @@ class SessionKernelManager:
                 await self.shutdown(STOPPED)
             else:
                 await self._drop(key, refusal.reason, expected=record)
-            return self._failed_cell(key, refusal.reason, record)
+            return self._failed_cell(key, refusal.reason, record, getattr(refusal, "detail", ""))
         record.cells_run += 1
         record.last_used = self._clock()
         if not payload.get("ok"):
@@ -996,13 +1010,13 @@ class SessionKernelManager:
             execution_context=getattr(record.handle, "execution_context", {}),
         )
 
-    def _failed_cell(self, key, reason, record):
+    def _failed_cell(self, key, reason, record, detail=""):
         unresolved = self._records.get(key) is record and record.quarantined
         return CellOutcome(ok=False,
                            reason=TEARDOWN_UNCONFIRMED if unresolved else reason,
                            state_lost=not unresolved,
                            continuity=TEARDOWN_UNCONFIRMED if unresolved else reason,
-                           kernel_token=key.token)
+                           kernel_token=key.token, detail=detail)
 
     # ── the per-cell mailbox ─────────────────────────────────────────────────
 
@@ -1029,14 +1043,16 @@ class SessionKernelManager:
                             child_mailbox: str, broker, sinks=None) -> dict:
         """Run the cell, answering its tool calls while it runs."""
         store = SessionRPCStore(mailbox, max_tool_calls=self._max_tool_calls) if mailbox else None
+        # A kernel on another machine says itself how long a cell may take there.
+        seconds = getattr(record.handle, "cell_seconds", 0) or self._cell_timeout
         task = asyncio.ensure_future(self._backend.run_cell(
-            record.handle, cell, timeout=self._cell_timeout,
+            record.handle, cell, timeout=seconds,
             rpc_dir=child_mailbox, max_tool_calls=self._max_tool_calls if store else 0,
             **({"sinks": sinks} if sinks else {})))
         served: set[int] = set()
         active = True
         service = None
-        deadline = asyncio.get_running_loop().time() + self._cell_timeout
+        deadline = asyncio.get_running_loop().time() + seconds
         try:
             while not task.done():
                 if self._stopped():
@@ -1145,7 +1161,8 @@ class SessionKernelManager:
               "idle_seconds": round(max(0.0, now - record.last_used), 3),
               "alive": None if record.quarantined else self._backend.alive(record.handle),
               **({"quarantined": True, "reason": TEARDOWN_UNCONFIRMED} if record.quarantined else {}),
-              "backend": getattr(self._backend, "name", "unknown")}
+              "backend": getattr(self._backend, "name", "unknown"),
+              **getattr(record.handle, "shown", {})}
              for key, record in self._records.items()),
             key=lambda row: row["token"],
         )
@@ -1177,7 +1194,8 @@ class SessionKernelManager:
         except Exception:
             return True
 
-    async def _acquire(self, key: KernelKey, *, lost: str = "", execution_context=None) -> _Record:
+    async def _acquire(self, key: KernelKey, *, lost: str = "", execution_context=None,
+                       owner_yes: bool | None = None) -> _Record:
         async with self._guard:
             await self._reap()
             record = self._records.get(key)
@@ -1186,13 +1204,18 @@ class SessionKernelManager:
             if record is not None and hasattr(self._backend, "probe"):
                 await self._backend.probe(record.handle)
             if record is not None and self._backend.alive(record.handle):
+                if owner_yes is False and not record.owner_yes:
+                    raise KernelRefused(OWNER_NOT_ASKED)
+                record.owner_yes = record.owner_yes or owner_yes is True
                 if lost:
                     record.pending_loss = lost
                 return record
             if record is not None:
-                lost = lost or CRASHED
+                lost = lost or getattr(record.handle, "ended", "") or CRASHED
                 if not await self._drop(key, lost):
                     raise KernelRefused(TEARDOWN_UNCONFIRMED)
+            if owner_yes is False:
+                raise KernelRefused(OWNER_NOT_ASKED)
             while len(self._records) >= self._max_kernels:
                 await self._evict()
             mount = self._mount(key)
@@ -1234,7 +1257,7 @@ class SessionKernelManager:
                 self._unmount(mount)       # any other failed start leaves nothing behind
                 raise
             now = self._clock()
-            record = _Record(key=key, handle=handle, created_at=now, last_used=now,
+            record = _Record(key=key, handle=handle, created_at=now, last_used=now, owner_yes=owner_yes is True,
                              pending_loss=lost or self._expiries.pop(key, "") or NEW_KERNEL,
                              rpc_host=Path(mount["rpc_dir"]) if mount else None)
             self._records[key] = record
@@ -1378,7 +1401,7 @@ __all__ = [
     "AUTHORITY_EXPIRED", "CELL_REFUSED", "CELL_TOO_LONG", "CRASHED", "CellOutcome",
     "DEFAULT_CELL_TIMEOUT_SECONDS", "DEFAULT_IDLE_TTL_SECONDS", "DEFAULT_MAX_KERNELS",
     "CONTINUED", "DESTRUCTIVE", "ESTOP_ENGAGED", "EVICTED", "EXPIRED", "KERNEL_UNAVAILABLE", "KernelKey",
-    "KernelRefused", "MAX_CELL_CHARS", "NEW_KERNEL", "PipeKernelBackend", "RESET",
+    "KernelRefused", "MAX_CELL_CHARS", "NEW_KERNEL", "OWNER_NOT_ASKED", "PipeKernelBackend", "RESET",
     "STOPPED", "SessionKernelManager", "TIMED_OUT", "WORKER_SOURCE",
     "docker_kernel_argv",
 ]

@@ -343,25 +343,33 @@ Each needs a real token/account and a live round-trip (send → receive → repl
   `true` and restart. On a host **without** Docker/WASM the tool must answer
   `sandbox_not_isolated`, and nothing must run on the host interpreter — check by
   asking a script to write a file and confirming it does not appear. On a host
-  **with** an isolated backend: a script that loops `jarvis_tool_call("echo", ...)`
+  **with** an isolated backend the call leaves a card with the whole script, and nothing
+  runs before you accept it. Then: a script that loops `jarvis_tool_call("echo", ...)`
   returns one answer for many calls; a script that calls `execute_code` gets
   `tool_not_offered`; a gated tool from inside answers `approval_required` and leaves
   exactly one card. From an inbound channel as a guest, the same script must see only
   the guest's tools in `offered_tools`. Set the setting back to `false`, restart, and
   confirm the tool is gone from the model's list entirely — not present-and-refusing.
-  **This is the only place the isolation claim is actually tested**; the repository's
-  tests fake `is_isolated()` and prove the protocol, not the container.
+  The isolation itself is tested by the CI job `sandbox-isolation`
+  (`tests/test_h305_real_kernels.py`); the other tests fake `is_isolated()` and prove the
+  protocol, not the container.
 - [ ] **Session kernels (K2)** ❌🔑 — Set `llm.execute_code_sessions` and
   `llm.execute_code_image` (pinned `repo@sha256:…`) and restart. Cell 1: `import pandas`
-  / load something; cell 2 must see it. From a second session, the same name must be
+  / load something, and accept its card; cell 2 must see it without another card. From a second session, the same name must be
   undefined. `reset=true` must come back `continuity: "reset"`, `state_lost: true`.
   Kill the container by hand (`docker kill nerva-kernel-*`) — the next cell must read
   `crashed`, never a silent fresh start. `sleep` past the cell timeout: `docker ps` must
   show the container **gone**, not orphaned. Engage ESTOP mid-session: the cell refuses
   `estop_engaged` and `docker ps` shows no kernel left alive. Unset the image digest and
   restart: sessions must stay off with a warning, and the tool's schema must lose
-  `reset`. **This is the only place the container claims are tested** — the repository's
-  tests drive bare interpreters over the same protocol.
+  `reset`. The CI job `sandbox-isolation` runs these against a real daemon.
+- [ ] **A session on another machine (H305, H540)** ❌🔑 — Declare a machine for SSH, pull
+  the image there, name the machine in `llm.execute_code_target`. Ask for a script: the
+  card names the machine, the account and the image, and `docker ps` there shows nothing
+  before you accept. After that it shows one `nerva-kernel-*`, and a second script goes on in
+  it without a card. Pull the network cable between two scripts for a minute: the next one
+  still sees the variables. Pull it for three minutes, or kill the hub (`kill -9`): the
+  container there is gone.
 - [ ] **Session-kernel controls (K3)** ❌🔑 — With sessions live, run a cell, then open
   the SANDBOX card: the kernel row must show your cell count and a rising idle time.
   Press **reset kernel** → "kernel destroyed"; press it again with no kernel →
