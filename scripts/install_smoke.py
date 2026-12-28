@@ -86,10 +86,10 @@ class SmokeResult:
 def _only_here(state_dir: Path) -> dict[str, str | None]:
     """The environment of the whole smoke. Its hub writes a conversation, costs and settings, and the
     owner's data folder may be full of real ones: every name that leads there is replaced (H623)."""
+    names = ("HOME", "PROFILE", "MEMORY_DIR", "USER_HOME", "LLM_WARMUP", "TESTING")
     return {
-        "JARVIS_HOME": str(state_dir), "NERVA_HOME": None,
-        **{f"{spelling}_{name}": None for spelling in ("JARVIS", "NERVA") for name in ("PROFILE", "MEMORY_DIR", "USER_HOME")},
-        "JARVIS_LLM_WARMUP": "0", "NERVA_LLM_WARMUP": None, "JARVIS_TESTING": "1", "NERVA_TESTING": None,
+        **{f"{spelling}_{name}": None for spelling in ("JARVIS", "NERVA") for name in names},
+        "JARVIS_HOME": str(state_dir), "JARVIS_LLM_WARMUP": "0", "JARVIS_TESTING": "1",
     }
 
 
