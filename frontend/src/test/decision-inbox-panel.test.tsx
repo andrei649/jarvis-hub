@@ -53,6 +53,15 @@ it('shows every step of a browser plan whole in its preview', async () => {
   effects.forEach(({ value }) => expect(screen.getByText(value)).toBeTruthy());
 });
 
+it.each(['toolrpc.file_write', 'toolrpc.file_delete'])('names the copy and the branch that a %s of a sub-agent is held to', async kind => {
+  const effects = [{ field: 'tree', value: '/p/app/.worktrees/sub-1' }, { field: 'branch', value: 'sub/sub-1' }];
+  mockFetch({ tasks: [{ id: 84, title: 'An edit', kind, status: 'blocked' }], effects });
+  render(<DecisionInboxPanel />);
+  fireEvent.click(await screen.findByTitle('dry-run preview'));
+  await screen.findByText('/p/app/.worktrees/sub-1');
+  expect(screen.getByText('sub/sub-1')).toBeTruthy();
+});
+
 it.each([true, false])('previews complete pending questions or explains a lost binding: %s', async available => {
   const text = 'Full question ' + 'x'.repeat(17000);
   mockFetch({ tasks: [{ id: 75, title: 'Native question', kind: 'channel.reply', status: 'blocked' }],

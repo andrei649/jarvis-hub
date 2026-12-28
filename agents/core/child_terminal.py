@@ -11,8 +11,8 @@ it; its ``terminal_run`` was not. This module ties the command to the tree in fo
 * **When it runs** (:func:`transport`): the approval often comes after the child ended, so the stored request binds the
   run, not the context. A tree that is gone, was made again or is on another branch runs nothing.
 * **While it runs** (:func:`shut_in`): a working folder alone holds nothing back, since ``python -c`` can write to any
-  path. The command runs under bubblewrap: the tree is writable, the system's programs and the repository's history are
-  read-only, and nothing else of this computer is there. It has no network.
+  path. The command runs under bubblewrap: the tree is writable, the system's programs, the folder of the program it
+  names and the repository's history are read-only, and nothing else of this computer is there. It has no network.
 
 The repository's ``.git`` is read-only because the objects and branches in it are the project's own: a command that
 could write them could destroy the history of every other checkout. So ``git status`` and ``git diff`` work in the
@@ -127,8 +127,12 @@ def shut_in(argv: Sequence[str], *, tree: Path, git_dir: Path, cwd: Path, path: 
         raise confine.ConfinementRefused("sandbox_unavailable")
     pointer, project = str(tree / ".git"), str(tree.parents[1])
     at = wrapped.index("--tmpfs")
-    # An empty folder where the project is, before what is shown of it: under /tmp it would else be a writable one.
-    wrapped[at + 2:at + 2] = ["--tmpfs", project]
+    bound = [Path(wrapped[index + 1]) for index, word in enumerate(wrapped[:wrapped.index("--")]) if word == "--ro-bind"]
+    # An empty folder where the project is, before what is shown of it: under /tmp it would else be a writable one. A
+    # project below a folder that is shown whole (/usr, one of PATH) is read-only with it, and is no mount of its own.
+    hidden = not any(folder in tree.parents[1].parents for folder in bound)
+    # A hub that runs as root would hand its rights to the command, which could then mount it all again, writable.
+    wrapped[at + 2:at + 2] = [*(["--tmpfs", project] if hidden else []), "--cap-drop", "ALL"]
     at = wrapped.index("--chdir")
     wrapped[at:at + 2] = [
         # The file that ties the tree to the repository: the hub's own git reads it afterwards, and one of the command's
@@ -140,7 +144,7 @@ def shut_in(argv: Sequence[str], *, tree: Path, git_dir: Path, cwd: Path, path: 
         *(word for name in ("XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR")
           for word in ("--unsetenv", name)),
         # Last: outside the mounts above a write fails, instead of going to a folder that vanishes with the command.
-        "--remount-ro", project, "--remount-ro", "/", "--chdir", str(cwd)]
+        *(["--remount-ro", project] if hidden else []), "--remount-ro", "/", "--chdir", str(cwd)]
     return wrapped
 
 

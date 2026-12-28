@@ -485,6 +485,16 @@ def risk_lines(task: Any) -> list[str]:
     return ["risk: " + _bounded(card_safe(risk["summary"]), 600)]
 
 
+def place_lines(task: Any) -> list[str]:
+    """Where a sub-agent's command is held to: its own copy of the project, and the branch (H402)."""
+    from agents.core.child_terminal import CARD, card_facts
+
+    where = card_facts(task.get("payload")) if isinstance(task, dict) else None
+    if where is None:
+        return []
+    return ["runs in: " + card_safe(where[0]), "branch: " + card_safe(where[1]), CARD]
+
+
 def render_card(ctx, task: dict) -> None:
     """One approval card. Nerva's own words at column 0; hub and model text card-safe."""
     from agents.core.autonomy.file_undo import undo_label
@@ -497,7 +507,7 @@ def render_card(ctx, task: dict) -> None:
     _say(ctx, "title:")
     _say(ctx, GUTTER + _bounded(card_safe(task.get("title", "")), 400))
     payload = task.get("payload") if isinstance(task.get("payload"), dict) else {}
-    for line in (*risk_lines(task), *(message_lines(task) or script_lines(task) or agent_lines(task) or clip_lines(task)
+    for line in (*risk_lines(task), *place_lines(task), *(message_lines(task) or script_lines(task) or agent_lines(task) or clip_lines(task)
                                       or browser_lines(task) or hook_lines(task) or media_lines(task)
                                       or _payload_summary(payload))):
         _say(ctx, line)

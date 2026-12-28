@@ -7,11 +7,13 @@ and the worker runs a real program under the real confinement.
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -203,6 +205,8 @@ def test_child_command_runs_in_its_tree_and_cannot_write_outside(hub):
 
 @requires_child_confinement
 def test_every_card_names_the_tree_and_its_branch(hub):
+    from agents.cli.chat_prompts import render_card
+    from agents.cli.nerva import Context, main
     from agents.core.acp.render import card_tool_call
     from agents.core.approval_commands import request_text
     from agents.core.autonomy import approval_contract
@@ -226,6 +230,15 @@ def test_every_card_names_the_tree_and_its_branch(hub):
         assert words in said and f"{branch}." in said
     assert branch in build_owner_once_card(card, "0" * 32)["text"]
     assert f"Runs in: {tree}\nBranch: {branch}" in json.dumps(card_tool_call(card.to_view()), ensure_ascii=False).replace("\\n", "\n")
+    # In the terminal, too, where a long request is cut: `nerva chat` and `nerva approvals list`.
+    (row,) = [one for one in hub.client.get("/autonomy/approvals", headers=OWNER).json()["pending"] if one["id"] == card.id]
+    said, row = io.StringIO(), {**row, "payload": {**card.payload, "args": {
+        **card.payload["args"], "command": "python3 where.py " + "x" * 700}}}
+    ctx = Context(environ={}, out=said, err=said, inp=io.StringIO(""),
+                  client_factory=lambda env: SimpleNamespace(get=lambda path, **_: {"pending": [row]}))
+    render_card(ctx, row)
+    assert main(["approvals", "list"], context=ctx) == 0
+    assert said.getvalue().count(tree) == said.getvalue().count(f"branch: {branch}\n") == 2, said.getvalue()
     done = hub.accept(card.id)
     assert done.result["result"]["stdout"].strip() == str(Path(tree) / "pkg")
 
@@ -303,6 +316,33 @@ async def test_nothing_that_a_command_started_goes_on_after_it(hub, seconds, rea
     size = (tree / "beat").stat().st_size
     await asyncio.sleep(0.15)
     assert size and (tree / "beat").stat().st_size == size
+
+
+def _shut(hub, name: str, *argv: str, path: str = os.defpath) -> list[str]:
+    facts = worktrees.child_tree_facts(worktrees.create_child_tree(hub.app, name).to_dict())
+    tree = Path(facts["path"])
+    return child_terminal.shut_in(argv, tree=tree, git_dir=Path(facts["git"]), cwd=tree, path=path)
+
+
+@requires_child_confinement
+def test_a_hub_that_runs_as_root_gives_the_command_none_of_its_rights(hub):
+    """Root inside could mount the read-only folders again, writable. ``unshare -r`` makes an ordinary user root here."""
+    asked = _shut(hub, "root", "sh", "-c", 'id -u; grep CapEff /proc/self/status; mount -o remount,rw,bind "$0" && echo x > "$0/PWNED"',
+                  str(hub.app / ".git"))
+    done = subprocess.run(["unshare", "-Ur", *asked], capture_output=True, text=True, timeout=20)
+    assert not (hub.app / ".git" / "PWNED").exists()
+    user, rights = done.stdout.splitlines()
+    assert user == "0" and int(rights.split()[1], 16) == 0, done
+
+
+@requires_child_confinement
+def test_a_project_below_a_folder_of_programs_still_runs_and_is_not_writable(hub):
+    """As /usr/src/app is: the folder of programs is shown over the place where the project would be hidden."""
+    asked = _shut(hub, "below", "sh", "-c", 'echo made > here.txt && echo x > "$0/planted.py"', str(hub.app),
+                  path=f"{hub.app.parent}{os.pathsep}{os.defpath}")
+    done = subprocess.run(asked, capture_output=True, text=True, timeout=20)
+    assert "Read-only file system" in done.stderr and not (hub.app / "planted.py").exists(), done
+    assert (hub.app / ".worktrees" / "below" / "here.txt").read_text() == "made\n"
 
 
 # ── refused before a card exists ──────────────────────────────────────────────────────────────────────

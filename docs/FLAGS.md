@@ -2063,7 +2063,7 @@ read-only `/review` reviewer never gets a tree.
 folder is the tree or one inside it; another target (`child_tree_target`), another folder
 (`cwd_outside_child_tree`) and a background program (`background_unsupported`) are refused before a card exists. The card names
 the tree and its branch. Once approved, the command runs under bubblewrap: it can write in the tree and in a private `/tmp`, sees the
-system's programs, the folders of `PATH` and the repository's `.git` read-only, and nothing else of this computer. It has no network, so it
+system's programs, the folders of `PATH`, the folder of the program it names and the repository's `.git` read-only, and nothing else of this computer. It has no network, so it
 cannot install packages, and it cannot commit, because the repository's history belongs to every checkout; `git status` and
 `git diff` work. A tree that was removed, made again or moved to another branch since the card runs nothing
 (`child_tree_changed`). Without a working `bwrap` (macOS, Windows, a Linux without user namespaces) such a sub-agent has no
