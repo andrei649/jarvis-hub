@@ -30,7 +30,7 @@ export function inspectorPath(agent: string, view: string): string {
 export function statusLine(s: any): string {
   if (!s) return '';
   const parts = [`backend ${s.backend || 'none'}`, `model ${s.model || '?'}`,
-    `${s.model_state || 'unknown'}${s.loaded_model ? ` (${s.loaded_model})` : ''}`,
+    `${s.model_state || 'unknown'}${s.loaded_model ? ` (${s.loaded_model}${s.loaded_on && s.loaded_on !== s.backend ? ` on ${s.loaded_on}` : ''})` : ''}`,
     `context budget ${s.context_tokens ? s.context_tokens : '75% of the model window'}`,
     `tool loop ${s.tool_loop ? 'on' : 'off'}`];
   // H076: what a choice in chat or for this channel makes the next message run with.

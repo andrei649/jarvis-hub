@@ -139,6 +139,8 @@ describe('InspectorPanel — H227', () => {
     expect(statusLine({ backend: 'lmstudio', model: 'm', model_state: 'ready', context_tokens: 24000, tool_loop: false, safe_mode: true }))
       .toBe('backend lmstudio · model m · ready · context budget 24000 · tool loop off · SAFE MODE');
     expect(statusLine(null)).toBe('');
+    expect(statusLine({ backend: 'lm-studio', model: 'm', model_state: 'ready', loaded_model: 'qwen3:8b', loaded_on: 'ollama' }))
+      .toContain('ready (qwen3:8b on ollama)');
     // H076: a chosen model is named with who chose it; one that cannot answer says so.
     expect(statusLine({ runtime: { chosen: 'ollama:m', source: 'channel', route: 'local-ollama' } }))
       .toContain('chosen ollama:m (channel) via local-ollama');

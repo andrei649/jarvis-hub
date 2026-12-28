@@ -269,23 +269,35 @@ async def test_the_change_to_a_provider_is_said_once_with_the_setting_that_stops
     assert await router.refresh_availability()
     first, second = await hub.ask(agent="friday", path=path), await hub.ask(agent="friday", path=path)
     assert first["said"] == second["said"] == "gemini answer"
-    assert "No model runs on this computer now" in notices(first) and "llm.cloud_fallback never" in notices(first)
+    assert "The local model server that Nerva uses does not answer now" in notices(first) and "llm.cloud_fallback never" in notices(first)
     assert chain.GEMINI in notices(first)
-    assert "No model runs on this computer" not in notices(second)
+    assert "The local model server that Nerva uses does not answer" not in notices(second)
     other = await hub.orch.memory.new_session("another")
     await hub.orch.memory.add_turn(other, "user", "earlier")
-    assert "No model runs on this computer" in notices(await hub.ask(agent="friday", path=path, session_id=other))
+    assert "The local model server that Nerva uses does not answer" in notices(await hub.ask(agent="friday", path=path, session_id=other))
     servers.up.add("lm-studio")
     await router.refresh_availability()
-    assert "No model runs" not in notices(await hub.ask(agent="friday", path=path))
+    assert "The local model server" not in notices(await hub.ask(agent="friday", path=path))
     servers.up.clear()
     await router.refresh_availability()
-    assert "No model runs on this computer now" in notices(await hub.ask(agent="friday", path=path))
+    assert "The local model server that Nerva uses does not answer now" in notices(await hub.ask(agent="friday", path=path))
     settings_db.put_category("llm", {"cloud_fallback": "never"})
     router.set_cloud_fallback_mode("never")
     sent = len(hub.sent)
     await hub.ask(agent="friday", path=path)
     assert len(hub.sent) == sent                                       # what the notice advises does stop it
+
+
+async def test_the_notice_of_a_provider_is_true_while_the_other_model_server_runs(hub, servers):  # noqa: F811
+    """After "set default" the hub uses LM Studio alone, so a running Ollama does not answer for it."""
+    settings_db.put_category("llm", {"backend_type": "lm-studio"})
+    servers.up.update(("lm-studio", "ollama"))
+    servers.router.gemini_api_key = "synthetic"
+    await servers.router.detect()
+    servers.up.discard("lm-studio")
+    await servers.router.refresh_availability()
+    said = notices(await hub.ask(agent="friday"))
+    assert "The local model server that Nerva uses does not answer now" in said and "No model runs" not in said
 
 
 async def test_the_agents_page_shows_what_answers_now_as_the_line_under_an_answer_does(hub, servers, monkeypatch):  # noqa: F811
@@ -316,6 +328,6 @@ async def test_a_hub_that_never_had_a_local_model_is_told_nothing(hub, servers, 
     router.gemini_api_key, router.had_local_model = "synthetic", False
     monkeypatch.setattr(hub.orch.run_history, "locality", lambda since=None: {"local": 0})
     await router.detect()
-    assert "No model runs" not in notices(await hub.ask(agent="friday"))
+    assert "The local model server" not in notices(await hub.ask(agent="friday"))
     monkeypatch.setattr(hub.orch.run_history, "locality", lambda since=None: {"local": 1})     # one before the restart
-    assert "No model runs on this computer now" in notices(await hub.ask(agent="friday"))
+    assert "The local model server that Nerva uses does not answer now" in notices(await hub.ask(agent="friday"))

@@ -139,6 +139,13 @@ describe('trustSignals', () => {
       expect(v.href).toBe('/v2/console/model-setup');
     });
 
+    it('names the server that holds the model, also when it is not the main one', () => {
+      const via = (residents: { provider: string; id: string }[]) => by(trustSignals(input({ hub: hubOf({
+        backend: 'lm-studio', llm: { state: 'ready', model: 'qwen3:8b', residents } }) })), 'model').value.long;
+      expect(via([{ provider: 'ollama', id: 'qwen3:8b' }])).toBe('· ollama');
+      expect(via([{ provider: 'ollama', id: 'qwen3:8b' }, { provider: 'lm-studio', id: 'qwen3:8b' }])).toBe('· lm-studio');
+    });
+
     it('says what is wrong when there is no model or no backend, and Unknown when it did not say', () => {
       const m = (state: 'ready' | 'no_model' | 'offline' | 'unknown') => by(trustSignals(input({ hub: hubOf({ llm: { state, model: null, residents: [] } }) })), 'model');
       expect(m('no_model').value.long).toBe('No model loaded');

@@ -6639,7 +6639,8 @@ class Orchestrator:
 
     def _say_what_left_for_want_of_a_model(self, responses) -> None:
         """Once in a conversation, and again after a local model was back: a provider answers here now
-        because no model runs on this computer, and how to stop that. A hub that never had a local
+        because the local model server that Nerva uses is away, and how to stop that. Another one may
+        run: with ``llm.backend_type`` on one server only that one counts. A hub that never had a local
         model is told nothing: there the provider is what the owner set up."""
         router = getattr(self, "llm_router", None)
         told = self.__dict__.setdefault("_told_that_it_left", {})
@@ -6662,11 +6663,11 @@ class Orchestrator:
 
         model = str(self._last_models.get(left[0]) or "")
         if record_turn_notice("left_for_want_of_a_local_model", say(
-                f"No model runs on this computer now, so this message went to your provider{f' ({model})' if model else ''}, and so "
-                "do the next ones until a local model runs again. To stop that, set Cloud LLM fallback to never in Settings, or type "
+                f"The local model server that Nerva uses does not answer now, so this message went to your provider{f' ({model})' if model else ''}, "
+                "and so do the next ones until it answers again. To stop that, set Cloud LLM fallback to never in Settings, or type "
                 "nerva config set llm.cloud_fallback never.",
-                f"Niciun model nu rulează acum pe acest calculator, așa că mesajul a mers la furnizorul tău{f' ({model})' if model else ''}, "
-                "iar următoarele merg tot acolo până când un model local rulează din nou. Ca să oprești asta, pune „Rezervă la "
+                f"Serverul de modele local pe care îl folosește Nerva nu răspunde acum, așa că mesajul a mers la furnizorul tău{f' ({model})' if model else ''}, "
+                "iar următoarele merg tot acolo până când răspunde din nou. Ca să oprești asta, pune „Rezervă la "
                 "un model din cloud” pe never în Setări sau scrie nerva config set llm.cloud_fallback never.")):
             told[sid] = True
             while len(told) > 256:

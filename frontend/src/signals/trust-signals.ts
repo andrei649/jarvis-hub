@@ -84,7 +84,7 @@ export const TRUST_SIGNAL_STRINGS = defineStrings({
     modelNoModel: 'No model loaded',
     modelNoBackend: 'No local backend reachable',
     modelUnknown: 'Unknown',
-    modelMeaningReady: 'The model the hub found loaded on its local backend.',
+    modelMeaningReady: 'The model the hub found loaded on a local model server.',
     modelMeaningNoModel: 'The backend answered but holds no model; replies cannot be written.',
     modelMeaningNoBackend: 'No local backend answered; replies cannot be written.',
     modelMeaningUnknown: 'The hub did not say whether a model is loaded.',
@@ -173,7 +173,7 @@ export const TRUST_SIGNAL_STRINGS = defineStrings({
     modelNoModel: 'Niciun model încărcat',
     modelNoBackend: 'Niciun backend local accesibil',
     modelUnknown: 'Necunoscut',
-    modelMeaningReady: 'Modelul pe care hubul l-a găsit încărcat pe backendul său local.',
+    modelMeaningReady: 'Modelul pe care hubul l-a găsit încărcat pe un server local de modele.',
     modelMeaningNoModel: 'Backendul a răspuns, dar nu ține niciun model; răspunsurile nu pot fi scrise.',
     modelMeaningNoBackend: 'Niciun backend local nu a răspuns; răspunsurile nu pot fi scrise.',
     modelMeaningUnknown: 'Hubul nu a spus dacă un model este încărcat.',
@@ -383,7 +383,10 @@ export function trustSignals(input: TrustSignalsInput, langIn: Lang | string = '
     switch (hub.llm.state) {
       case 'ready': {
         const id = hub.llm.model;
-        const via = backend ? fmt(s.modelVia, { backend }) : '';
+        // The other server may be the one that holds it: name the server that does, not the main one.
+        const holders = hub.llm.residents.filter((row) => row.id === id).map((row) => row.provider);
+        const holder = holders.length && !holders.includes(backend || '') ? holders[0] : backend;
+        const via = holder ? fmt(s.modelVia, { backend: holder }) : '';
         return view({
           ...base, state: 'live', mark: 'ok', ident: id,
           value: { long: id ? via : [s.modelLoadedNoId, via].filter(Boolean).join(' '), short: id ? via : s.modelLoadedNoId, marks: id ? '' : s.modelLoadedNoId },
