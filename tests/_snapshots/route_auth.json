@@ -1336,5 +1336,6 @@
   "POST /api/ui-plugins/install": "admin",
   "POST /api/ui-plugins/review": "admin",
   "POST /api/ui-plugins/{ident}/open": "admin",
-  "PUT /api/admin/channels/profiles": "admin"
+  "PUT /api/admin/channels/profiles": "admin",
+  "POST /sessions/worktree": "admin"
 }

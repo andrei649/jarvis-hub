@@ -1263,6 +1263,7 @@
   "POST /sessions/resume",
   "POST /sessions/search",
   "POST /sessions/stats",
+  "POST /sessions/worktree",
   "POST /sessions/{session_id}/archive",
   "POST /sessions/{session_id}/background",
   "POST /sessions/{session_id}/branch",

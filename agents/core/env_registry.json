@@ -4931,7 +4931,7 @@
     "set_in": "a .env file or the process environment"
    },
    "section": "",
-   "purpose": "Before an approved command runs on this machine, save the project's files so its changes can be shown and undone.",
+   "purpose": "Before an approved command that can delete or replace files runs here or on an SSH target, save the files of its folder so its changes can be shown and undone.",
    "required_when": "",
    "doc": "docs/FLAGS.md"
   },
