@@ -258,6 +258,35 @@ async def test_a_refusal_the_chat_never_got_is_not_in_the_thread(rig, monkeypatc
     assert hub_.api.texts(OWNER_USER) == [WORDS] and answers == [WORDS]
 
 
+async def test_an_answer_stopped_while_an_earlier_frame_is_still_leaving_is_in_the_thread(rig, monkeypatch):
+    """/stop while the final text waits for a frame of the same message: it ends as a cancelled
+    send, and the part that the chat shows is in its thread."""
+    hub_ = rig("Yes.")
+    await write(hub_, "Are you free?")
+    draft = hub_.adapter.begin_stream(chat_id=OWNER_CHAT)
+    await draft.push("Friday works")
+    leaving, go, post = asyncio.Event(), asyncio.Event(), hub_.api.post
+
+    async def slow(url, **kwargs):
+        leaving.set()
+        await go.wait()
+        return await post(url, **kwargs)
+
+    monkeypatch.setattr(hub_.api, "post", slow)
+    draft._interval = 0
+    frame = asyncio.create_task(draft.push(", 3pm."))
+    await asyncio.wait_for(leaving.wait(), 5)
+    final = asyncio.create_task(draft.finish(ANSWER))
+    await asyncio.sleep(0)
+    final.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await final
+    go.set()
+    await frame
+    _row, messages = await read(hub_, monkeypatch)
+    assert turns(messages) == [("in", "Are you free?"), ("out", "Yes."), ("out", ANSWER)]
+
+
 async def test_an_answer_goes_only_into_the_thread_of_the_chat_it_was_sent_to(rig, monkeypatch):
     async def tells_another_chat(_text):
         await hub_.orch.channel_manager.send("telegram", "Sam asks about Friday.", chat_id=900)

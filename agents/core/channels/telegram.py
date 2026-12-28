@@ -518,6 +518,7 @@ class TelegramDraft:
         if self._refused:
             return SendResult.refused("already_tried")
         sent = SendResult.unconfirmed("no_answer")
+        files = None                                # cancelled before the frame below has landed
         receipt = self._receipt
         if receipt is not None:
             self._keep(self._text if final_text is None else final_text)
