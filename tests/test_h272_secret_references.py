@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -318,6 +319,38 @@ def test_a_replaced_key_that_is_in_use_elsewhere_is_sent_from_there(hub, monkeyp
         catalog.delete_secrets("h272")
         for row in key_pools.overview({}, "deepinfra")["deepinfra"]["profiles"]:
             key_pools.remove("deepinfra", row["key_id"])
+
+
+def test_an_answer_that_a_secret_was_replaced_waits_for_the_refresh_that_saw_it_first(monkeypatch):
+    """The refresh of the leases looks every tick. When it takes the change just before the request does, the
+    request finds none, and must not say "stored" while the old key can still be sent."""
+    old, new = "seen-by-the-refresh-1", "seen-by-the-refresh-2"
+    held = leases.CredentialLeases()
+    monkeypatch.setattr(leases, "LEASES", held)
+    changes = [{HOME: (old, new)}]
+    monkeypatch.setattr(secret_refs, "moved", lambda: changes.pop() if changes else {})
+    seen, go, replaced = threading.Event(), threading.Event(), held.replaced
+
+    def slow(*change):
+        seen.set()
+        assert go.wait(10)
+        replaced(*change)
+
+    monkeypatch.setattr(held, "replaced", slow)
+    found = []
+    refresh = threading.Thread(target=secret_hub.references_moved)
+    request = threading.Thread(target=lambda: found.append((secret_hub.references_moved(), held.withdrawn("Bearer " + old))))
+    refresh.start()
+    try:
+        assert seen.wait(10)
+        request.start()
+        request.join(0.3)
+        assert found == []                          # it waits
+    finally:
+        go.set()
+        refresh.join(10)
+    request.join(10)
+    assert found == [(set(), HOME)]
 
 
 def test_revoking_the_admin_secret_closes_the_door_and_does_not_open_it(hub):

@@ -57,17 +57,23 @@ def supplied_elsewhere(name: str) -> bool:
     return leases.LEASES.bound(name) or secret_refs.reference_in_env(name) is not None
 
 
+#: A change is seen once (``secret_refs.moved``). Whoever looks next waits until it was acted on, so the answer to
+#: a stored or revoked key does not leave before the old value is refused.
+_moving = threading.Lock()
+
+
 def references_moved() -> set[str]:
     """H272 — the variables naming a stored secret that read differently since the last look
     (stored, rotated, deleted or ended): the old value is refused on the wire from here on,
-    and :func:`_apply` brings the hub to the new one."""
-    moved = secret_refs.moved()
-    for name, (old, new) in moved.items():
-        leases.LEASES.replaced(name, old, new)
-        logger.info("%s reads another stored value, or none, from now on", name)
-    leases.LEASES.give_back()
-    # A list of keys (``OPENROUTER_API_KEYS``) concerns whatever is built with the one key.
-    UNAPPLIED.mark(set(moved) | {single for name in moved if (single := leases.list_of(name))})
+    and :func:`_apply` brings the hub to the new one. Waits for a disk: call it in a worker thread."""
+    with _moving:
+        moved = secret_refs.moved()
+        for name, (old, new) in moved.items():
+            leases.LEASES.replaced(name, old, new)
+            logger.info("%s reads another stored value, or none, from now on", name)
+        leases.LEASES.give_back()
+        # A list of keys (``OPENROUTER_API_KEYS``) concerns whatever is built with the one key.
+        UNAPPLIED.mark(set(moved) | {single for name in moved if (single := leases.list_of(name))})
     return set(moved)
 
 
