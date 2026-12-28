@@ -13,14 +13,14 @@ import { openWorkshopImport } from './workshop-import';
      directly; remote http(s) images sit behind an explicit consent click and
      load with referrerPolicy="no-referrer";
    - nothing here auto-saves — a reply is persisted only on a user click. */
-import { BinaryArtifacts } from './panels/binary-artifacts';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { BinaryArtifacts, BinaryCard, type BinaryItem } from './panels/binary-artifacts';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiGet, apiPost, apiDelete } from './api/client';
 import { Markdown } from './markdown';
 import { OfficeExportButton } from './office-export';
 import { WorkshopProjects, type WorkshopRef } from './workshop-projects';
 import { showDateTime } from './clock';
-import { defineStrings } from './frame/strings';
+import { defineStrings, fmt, pick, plural } from './frame/strings';
 
 /* Canvas bounds Markdown bodies to 4,000 chars (agents/core/canvas.py). Send no
    more than the backend keeps, and disclose visibly when the copy was cut. */
@@ -42,6 +42,7 @@ const I18N = defineStrings({
     savedTrunc: '✓ saved · truncated to 4,000 chars',
     saveError: '⚠ save failed — retry',
     saveTitle: 'save to artifacts',
+    filter: 'show one type', all: 'All', pages: 'pages', previous: '← newer', next: 'older →',
   },
   ro: {
     tab: 'Artefacte',
@@ -58,6 +59,22 @@ const I18N = defineStrings({
     savedTrunc: '✓ salvat · trunchiat la 4.000 caractere',
     saveError: '⚠ salvarea a eșuat — reîncearcă',
     saveTitle: 'salvează în artefacte',
+    filter: 'arată un singur tip', all: 'Toate', pages: 'pagini', previous: '← mai noi', next: 'mai vechi →',
+  },
+});
+const same = (one: string, other: string) => ({ one, few: other, other });
+/** How many of each type there are, and which of them a page shows. */
+const COUNTS = defineStrings({
+  en: {
+    all: same('{n} artifact', '{n} artifacts'), image: same('{n} image', '{n} images'), file: same('{n} file', '{n} files'),
+    link: same('{n} link', '{n} links'), note: same('{n} note', '{n} notes'), data: same('{n} table or number', '{n} tables and numbers'),
+    guide: same('{n} tip', '{n} tips'), range: '{from}–{to} of {counted}',
+  },
+  ro: {
+    all: { one: '{n} artefact', few: '{n} artefacte', other: '{n} de artefacte' }, image: { one: '{n} imagine', few: '{n} imagini', other: '{n} de imagini' },
+    file: { one: '{n} fișier', few: '{n} fișiere', other: '{n} de fișiere' }, link: { one: '{n} link', few: '{n} linkuri', other: '{n} de linkuri' },
+    note: { one: '{n} notă', few: '{n} note', other: '{n} de note' }, data: { one: '{n} tabel sau cifră', few: '{n} tabele și cifre', other: '{n} de tabele și cifre' },
+    guide: { one: '{n} indicație', few: '{n} indicații', other: '{n} de indicații' }, range: '{from}–{to} din {counted}',
   },
 });
 const labels = (lang) => I18N[lang === 'ro' ? 'ro' : 'en'];
@@ -225,6 +242,34 @@ function ArtifactCard({ el, L, onPin, onDelete, lang, exportAllowed }) {
   );
 }
 
+/* ── types and pages (H198) ───────────────────────────────────────────────────
+   One list, newest first, of what the canvas keeps (at most 200 elements and 20 tips) and of the
+   attachments (at most 200). Both come whole, so a filter, its counts and its pages always agree,
+   also when something is deleted or arrives in between. */
+export const PAGE_SIZE = 24;
+const KINDS = ['image', 'file', 'link', 'note', 'data', 'guide'] as const;
+type Kind = (typeof KINDS)[number];
+const KIND_OF: Record<string, Kind> = { image_ref: 'image', link: 'link', text: 'note', markdown: 'note', list: 'note', metric: 'data', table: 'data', tip: 'guide', tour: 'guide' };
+type Item = { key: string; kind: Kind; at: number; el?: any; file?: BinaryItem };
+
+function itemsOf(els: any[], files: BinaryItem[]): Item[] {
+  const all: Item[] = [
+    ...els.map((el) => ({ key: `c:${el.id}`, kind: KIND_OF[el.type] || 'note', at: Number(el.created_at) || 0, el })),
+    ...files.map((file) => ({ key: `b:${file.id}`, kind: (String(file.mime).startsWith('image/') ? 'image' : 'file') as Kind, at: Number(file.created_at) || 0, file })),
+  ];
+  return all.sort((a, b) => b.at - a.at);
+}
+
+function Pages({ L, from, to, total, range, onMove }: { L: any; from: number; to: number; total: number; range: string; onMove: (step: number) => void }) {
+  return (
+    <nav className="art-pages" aria-label={L.pages}>
+      <button type="button" className="tool-btn" disabled={from <= 1} onClick={() => onMove(-1)}>{L.previous}</button>
+      <span role="status">{range}</span>
+      <button type="button" className="tool-btn" disabled={to >= total} onClick={() => onMove(1)}>{L.next}</button>
+    </nav>
+  );
+}
+
 /* ── the Artifacts center-tab panel ──────────────────────────────────────── */
 function ArtifactsPanel({ refreshKey = 0, lang, exportAllowed = true, onDiscussProject, onInspectBlend }: {
   refreshKey?: number; lang?: string; exportAllowed?: boolean; onDiscussProject?: (project: WorkshopRef) => void;
@@ -236,6 +281,20 @@ function ArtifactsPanel({ refreshKey = 0, lang, exportAllowed = true, onDiscussP
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
   const blendPicker = useRef<HTMLInputElement>(null);
+  const [files, setFiles] = useState<BinaryItem[]>([]);
+  const refreshFiles = useRef<() => void>(() => {});
+  const takeFiles = useCallback((items: BinaryItem[], again: () => void) => { setFiles(items); refreshFiles.current = again; }, []);
+  const [kind, setKind] = useState<Kind | 'all'>('all');
+  const [page, setPage] = useState(0);
+  const items = useMemo(() => itemsOf(els || [], files), [els, files]);
+  const shown = kind === 'all' ? items : items.filter((item) => item.kind === kind);
+  const last = Math.max(0, Math.ceil(shown.length / PAGE_SIZE) - 1);
+  const at = Math.min(page, last);            // the last item of the last page was deleted: one page back
+  const rows = shown.slice(at * PAGE_SIZE, (at + 1) * PAGE_SIZE);
+  const C = pick(COUNTS, lang);
+  const counted = (which: Kind | 'all', count: number) => plural(lang, C[which], count);
+  const top = useRef<HTMLDivElement>(null);
+  const move = (step: number) => { setPage(at + step); top.current?.scrollIntoView?.({ block: 'start' }); };
 
   const load = useCallback(() => {
     setLoading(true); setLoadErr(null); setActionErr(null);
@@ -265,7 +324,7 @@ function ArtifactsPanel({ refreshKey = 0, lang, exportAllowed = true, onDiscussP
     <div className="artifacts">
       <div className="art-toolbar">
         <span className="art-count">
-          {els !== null && !loading && !loadErr ? `${els.length} artifact${els.length === 1 ? '' : 's'}` : ''}
+          {els !== null && !loading && !loadErr ? counted('all', items.length) : ''}
         </span>
         <a className="tool-btn" href={appUrl('/os/?studio=robot')} target="_blank" rel="noreferrer">
           {lang === 'ro' ? 'Deschide atelierul 3D' : 'Open 3D workshop'}
@@ -285,25 +344,39 @@ function ArtifactsPanel({ refreshKey = 0, lang, exportAllowed = true, onDiscussP
             {lang === 'ro' ? 'Inspectează un fișier Blender' : 'Inspect Blender file'}
           </button>
         </>}
-        <button className="tool-btn" onClick={load} title="refresh artifacts">↻ {L.refresh}</button>
+        <button className="tool-btn" onClick={() => { load(); refreshFiles.current(); }} title="refresh artifacts">↻ {L.refresh}</button>
       </div>
       {exportAllowed && <WorkshopProjects lang={lang} actionLabel={lang === 'ro' ? 'Discută în chat' : 'Discuss in chat'}
         onChoose={onDiscussProject}/>}
-      <BinaryArtifacts />
+      <BinaryArtifacts onItems={takeFiles} />
       {actionErr && <div className="art-note err" role="alert">{actionErr}</div>}
-      {loading ? (
-        <div className="art-note">{L.loading}</div>
-      ) : loadErr ? (
+      {loading && <div className="art-note">{L.loading}</div>}
+      {!loading && loadErr && (
         <div className="art-note err" role="alert">
           {loadErr} <button className="tool-btn" onClick={load}>{L.retry}</button>
         </div>
-      ) : !els || els.length === 0 ? (
-        <div className="art-note">{L.empty}</div>
-      ) : (
-        <div className="art-list">
-          {els.map((el) => <ArtifactCard key={el.id} el={el} L={L} onPin={togglePin} onDelete={remove} lang={lang} exportAllowed={exportAllowed} />)}
-        </div>
       )}
+      {!loading && !loadErr && !items.length && <div className="art-note">{L.empty}</div>}
+      {!loading && items.length > 0 && <>
+        <div ref={top} className="art-kinds" role="group" aria-label={L.filter}>
+          {(['all', ...KINDS] as const).map((which) => {
+            const count = which === 'all' ? items.length : items.filter((item) => item.kind === which).length;
+            return (which === 'all' || which === kind || count > 0) && (
+              <button key={which} type="button" className="tool-btn" aria-pressed={kind === which} onClick={() => { setKind(which); setPage(0); }}>
+                {which === 'all' ? L.all : counted(which, count)}
+              </button>
+            );
+          })}
+        </div>
+        {!shown.length && kind !== 'all' && <div className="art-note">{counted(kind, 0)}</div>}
+        <div className={`art-list art-grid${kind === 'image' ? ' art-grid--images' : ''}`}>
+          {rows.map((item) => (item.file
+            ? <BinaryCard key={item.key} item={item.file} refresh={() => refreshFiles.current()} atOnce />
+            : <ArtifactCard key={item.key} el={item.el} L={L} onPin={togglePin} onDelete={remove} lang={lang} exportAllowed={exportAllowed} />))}
+        </div>
+        {shown.length > PAGE_SIZE && <Pages L={L} from={at * PAGE_SIZE + 1} to={at * PAGE_SIZE + rows.length} total={shown.length}
+          range={fmt(C.range, { from: at * PAGE_SIZE + 1, to: at * PAGE_SIZE + rows.length, counted: counted(kind, shown.length) })} onMove={move} />}
+      </>}
     </div>
   );
 }

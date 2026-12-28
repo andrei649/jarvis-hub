@@ -627,18 +627,19 @@ async def test_an_attachment_of_the_owners_is_not_there_for_a_guest(hub):
     async def every_way(client, item):
         return [(await client.get("/api/artifacts")).json()["items"], (await client.get("/api/media/catalog")).json()["items"],
                 (await client.get(f"/api/artifacts/{item}/blob")).status_code,
+                (await client.get(f"/api/artifacts/{item}/text")).status_code,
                 item in (await client.post("/api/media/export", json={"ids": [item]})).content.decode("latin-1").split("missing")[0],
                 (await client.post(f"/api/artifacts/{item}/pin")).status_code]
 
     async with http(OWNER) as owner, http(GUEST) as guest:
         item = (await owner.post("/api/artifacts", files={"file": ("pot.gif", gif)})).json()["id"]
-        assert await every_way(guest, item) == [[], [], 404, False, 404]
+        assert await every_way(guest, item) == [[], [], 404, 404, False, 404]
         assert (await guest.delete(f"/api/artifacts/{item}")).status_code == 404
         listed, shown, *rest = await every_way(owner, item)
-        assert [listed[0]["id"], shown[0]["id"], *rest] == [item, item, 200, True, 200]
+        assert [listed[0]["id"], shown[0]["id"], *rest] == [item, item, 200, 415, True, 200]
         own = (await guest.post("/api/artifacts", files={"file": ("lemon.gif", gif)})).json()["id"]
         listed, shown, *rest = await every_way(guest, own)
-        assert [[one["id"] for one in listed], [one["id"] for one in shown], *rest] == [[own], [own], 200, True, 200]
+        assert [[one["id"] for one in listed], [one["id"] for one in shown], *rest] == [[own], [own], 200, 415, True, 200]
 
 
 async def test_a_guest_sees_and_clears_only_what_guests_put_on_the_canvas(hub):

@@ -1,4 +1,6 @@
 """Authenticated bounded attachment intake and shared media delivery."""
+import asyncio
+import threading
 from email import policy
 from email.parser import BytesParser
 
@@ -8,6 +10,7 @@ from fastapi.responses import Response
 from ..artifact_store import MAX_UPLOAD, BinaryArtifactStore, resolve_blob
 from ..env_config import env_flag
 from ..session_access import HOUSE_GUEST, kept_apart, may_see
+from ..web_helpers import nocache_json
 from ._deps import user_guard
 
 router = APIRouter(dependencies=[Depends(user_guard)])
@@ -80,6 +83,57 @@ async def artifacts_blob(artifact_id: str):
         'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store',
         'Content-Security-Policy': "sandbox; default-src 'none'",
     })
+
+
+#: One preview shows at most this much text of a document, and two are read at a time.
+PREVIEW_CHARS = 64_000
+_preview_slots = threading.BoundedSemaphore(2)
+_PREVIEW_PROBLEMS = {'encrypted_pdf': 'it needs a password', 'too_many_pages': 'it has too many pages',
+                     'too_much_text': 'it holds too much text', 'timeout': 'it takes too long to read'}
+
+
+@router.get('/api/artifacts/{artifact_id}/text')
+async def artifacts_text(artifact_id: str):
+    """The text of a PDF by page, for a look without opening the file: plain text, nothing of it runs (H198)."""
+    from ..workspace import extract
+
+    if artifact_id.startswith('ba-'):
+        require_enabled()
+
+    def read():
+        _check_theirs(artifact_id)
+        return resolve_blob(artifact_id)
+
+    try:
+        meta, data = await asyncio.to_thread(read)
+    except (ValueError, OSError):
+        raise HTTPException(404, 'artifact_not_found') from None
+    if meta['mime'] != 'application/pdf':
+        raise HTTPException(415, 'only the text of a PDF can be shown')
+    if not _preview_slots.acquire(blocking=False):
+        raise HTTPException(429, 'two documents are being read; try again in a moment')
+    reading = asyncio.create_task(extract.extract_document(data, 'pdf', ocr=False))
+    reading.add_done_callback(_free_preview_slot)
+    try:
+        found = await asyncio.shield(reading)      # the slot is held until the reading ends, also without a caller
+    except extract.ExtractionError as exc:
+        if exc.code == 'no_text':       # a scan: that is an answer, not a failure
+            return nocache_json({'id': artifact_id, 'page_count': exc.page_count, 'pages': [], 'truncated': False})
+        raise HTTPException(422, _PREVIEW_PROBLEMS.get(exc.code, 'it cannot be read as a PDF')) from None
+    pages, left = [], PREVIEW_CHARS
+    for segment in found.segments:
+        if left <= 0:
+            break
+        pages.append({'page': segment.page, 'text': segment.text[:left]})
+        left -= len(segment.text)
+    return nocache_json({'id': artifact_id, 'page_count': found.page_count, 'pages': pages, 'truncated': left < 0
+                         or len(pages) < len(found.segments)})
+
+
+def _free_preview_slot(task):
+    _preview_slots.release()
+    if not task.cancelled():
+        task.exception()        # a caller that left does not leave an error nobody read
 
 
 @router.delete('/api/artifacts/{artifact_id}')

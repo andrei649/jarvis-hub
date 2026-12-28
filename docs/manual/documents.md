@@ -3,8 +3,8 @@ summary: Ask about a Word, Excel, PowerPoint or PDF file, take an answer away as
 pages: /v2/chat, /v2/artifacts, /v2/workshop, /v2/console/local-docs
 commands: nerva config env-path, nerva config set
 settings: llm.tool_loop_enabled, channels.max_inbound_media_bytes, local_docs.folders, memory.recall_enabled
-variables: NERVA_FILE_TOOLS, NERVA_FILE_ROOTS, NERVA_WORKSPACE_KILLABLE_EXTRACTION, NERVA_WORKSPACE_OCR, NERVA_WORKSPACE_OCR_LANG
-tests: frontend/src/test/composer-attachments.test.tsx, frontend/src/test/local-docs-panel.test.tsx, tests/test_settings_without_a_row.py, frontend/src/test/composer-office.test.tsx, frontend/src/test/office-export.test.tsx, frontend/src/workshop-studio/OfficeFileEditor.test.tsx, tests/test_canvas_office_edit.py, tests/test_office_edit.py, tests/test_pptx_document_reader.py, tests/test_file_read_h444_documents.py, tests/test_workspace_ocr.py
+variables: NERVA_FILE_TOOLS, NERVA_FILE_ROOTS, NERVA_BINARY_ARTIFACTS, NERVA_WORKSPACE_KILLABLE_EXTRACTION, NERVA_WORKSPACE_OCR, NERVA_WORKSPACE_OCR_LANG
+tests: frontend/src/test/composer-attachments.test.tsx, frontend/src/test/local-docs-panel.test.tsx, tests/test_settings_without_a_row.py, frontend/src/test/composer-office.test.tsx, frontend/src/test/office-export.test.tsx, frontend/src/test/artifacts-paging.test.tsx, tests/test_h198_artifact_types_and_previews.py, frontend/src/workshop-studio/OfficeFileEditor.test.tsx, tests/test_canvas_office_edit.py, tests/test_office_edit.py, tests/test_pptx_document_reader.py, tests/test_file_read_h444_documents.py, tests/test_workspace_ocr.py
 ---
 # Documents
 
@@ -20,6 +20,7 @@ Nerva reads the text of your files and answers questions about them. It saves an
 - **Writes an answer as a file.** Under a reply, **More** has **Download Word** and **Download PowerPoint**. A table has **Download Excel**. If the table holds formulas, **Download Excel with formulas** keeps the ones Nerva can calculate.
 - **Changes one place in a copy.** You name the exact text, or the cell. The styles and the rest of the file stay, and formulas that use a changed cell get their new result.
 - **Shows the change before it is made.** In the [Workshop](workshop.md), **Office files** on a board keeps one file, as the original and as the changed copy. You press **Review edit**, look, then **Apply to copy**. Both stay in the browser you use.
+- **Keeps what you saved on the Artifacts page.** Saved replies, links, tables and pictures stand there, newest first, in pages of 24; press a type, such as **images** or **notes**, to see that one alone. With `NERVA_BINARY_ARTIFACTS=1` in `.env` you can attach pictures, PDFs, sounds and videos there too: a picture shows itself, **Show text** shows what a PDF says, and **Save attachment as…** puts the file where you choose.
 - **Reads files sent on [Telegram](telegram.md)**: PDF, Word, Excel, PowerPoint, CSV, text and Markdown.
 
 ## Example

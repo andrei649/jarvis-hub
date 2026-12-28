@@ -100,7 +100,7 @@ SILENT = {
         /api/browser/broker/commands/{command_id} /chat/pending /chat/stream/live /sessions/todo""",
     "names and scores, and closed to guests": "/api/eval/datasets",
     "attachments: test_an_attachment_of_the_owners_is_not_there_for_a_guest": """/api/artifacts
-        /api/artifacts/{artifact_id}/blob /api/media/generated/{artifact_id}""",
+        /api/artifacts/{artifact_id}/blob /api/artifacts/{artifact_id}/text /api/media/generated/{artifact_id}""",
     "nothing in the hub writes it": "/memory/{agent_id}",
     "the places search memory can be kept, by name and address, without a text": "/api/memory/providers",
     "pages the guide calls shared": """/api/dashboard/today/entries /api/dashboard/today/entries/{entry_id}
