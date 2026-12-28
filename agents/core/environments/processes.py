@@ -38,6 +38,8 @@ from typing import Any
 from agents.core.persistence.shared_file import one_writer
 from agents.core.security.store_seal import SealedConnection
 
+from .target_limits import LOOK_SECONDS
+
 logger = logging.getLogger("jarvis.processes")
 
 MAX_MINUTES = 24 * 60
@@ -66,6 +68,10 @@ WHY = {
     "estop": "the emergency stop ended it",
     "hub_stop": "the hub stopped",
     "hub_lost": "the hub had ended without stopping it",
+    "memory_limit": "it used more memory than its target allows",
+    "processes_limit": "it had more processes than its target allows",
+    "storage_limit": "it wrote more to the disk than its target allows",
+    "limit_unwatched": "what it used could not be measured any more",
 }
 _ID = re.compile(r"proc_[0-9a-f]{4,12}")
 _READY_PATH = re.compile(r"/[!-~]{0,200}")
@@ -261,6 +267,7 @@ class _Live:
         self.wake, self.ended = asyncio.Event(), asyncio.Event()
         self.task: asyncio.Task | None = None
         self.listeners: list[Callable[[dict], Any]] = []
+        self.watch: Any = None                      # what holds it to the limits of its target (H280)
 
 
 class Processes:
@@ -291,6 +298,8 @@ class Processes:
         self.wanted: Callable[[Mapping], bool] | None = None
         #: The owner's terminals, whose lines are such programs (:func:`.terminal_sessions.of`).
         self.terminals: Any = None
+        #: The containers that stay between commands (:func:`.docker_session.of`).
+        self.containers: Any = None
 
     # ── the records ──────────────────────────────────────────────────────
 
@@ -409,9 +418,11 @@ class Processes:
 
     async def adopt(self, proc: Any, *, command: str, cwd: str, target: str, minutes: int, task_id: int | None = None,
                     agent: str = "", ready_port: int | None = None, ready_path: str | None = None,
-                    network: Any = None, mark: str = "", sink: Callable[[str, bytes], None] | None = None) -> dict:
+                    network: Any = None, mark: str = "", sink: Callable[[str, bytes], None] | None = None,
+                    watch: Any = None) -> dict:
         """Keep *proc*, just started in a session of its own with one pipe for all its output and *mark* as
-        its :data:`MARK`. *sink* hears its output as it comes (:attr:`_Log.sink`).
+        its :data:`MARK`. *sink* hears its output as it comes (:attr:`_Log.sink`). *watch* holds it to the limits
+        of its target (:class:`.target_limits.Watch`).
         One that cannot be recorded is ended and refused: nothing runs that nobody can find."""
         ident, now = f"proc_{secrets.token_hex(4)}", self._clock()
         try:
@@ -446,7 +457,7 @@ class Processes:
             logger.warning("a background program could not be recorded and was ended", exc_info=True)
             raise ProcessRefused("process_not_recorded", "The hub could not record the program, so it ended it.") from exc
         live = self._live[ident] = _Live(ident, proc, _Log(self.folder, ident), network)
-        live.log.sink = sink
+        live.log.sink, live.watch = sink, watch
         live.task = asyncio.create_task(self._follow(live, dict(row)), name=f"background program {ident}")
         shown = self.view(row)
         self._tell(self.on_start, shown)
@@ -494,14 +505,19 @@ class Processes:
         proc = live.proc
         pump = asyncio.create_task(self._pump(live))
         over = asyncio.create_task(_exited(proc))
+        ask_at = 0.0
         try:
             while not over.done():
                 asked = asyncio.create_task(live.wake.wait())
-                await asyncio.wait({over, asked}, timeout=_POLL_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+                await asyncio.wait({over, asked}, timeout=_POLL_SECONDS if live.watch is None else LOOK_SECONDS, return_when=asyncio.FIRST_COMPLETED)
                 asked.cancel()
                 if over.done():
                     break
-                why = "" if live.asked else await asyncio.to_thread(self._why, row)
+                why = ""
+                if not live.asked and time.monotonic() >= ask_at:     # what it uses is looked at more often than this
+                    why, ask_at = await asyncio.to_thread(self._why, row), time.monotonic() + _POLL_SECONDS * 0.9
+                if not why and not live.asked and live.watch is not None:
+                    why = await asyncio.to_thread(live.watch.over)
                 live.asked = live.asked or why      # read again: a stop may have been asked for meanwhile
                 if live.asked:
                     await _end_group(proc, live.grace)
@@ -512,6 +528,8 @@ class Processes:
                     self._tell(self.on_ready, self.view(row))
             await over
             await _end_group(proc, 0)                # what it started and left
+            if live.watch is not None:
+                await asyncio.to_thread(live.watch.end)
             done, _ = await asyncio.wait({pump}, timeout=_DRAIN_SECONDS)
             if done and pump.exception() is not None:
                 logger.warning("the output of a background program was lost in part", exc_info=pump.exception())
@@ -586,12 +604,18 @@ class Processes:
             live.wake.set()
         if lives:
             await asyncio.wait({live.task for live in lives if live.task is not None}, timeout=grace + 5)
+        if self.containers is not None:
+            await self.containers.shutdown()
         return len(lives)
 
     # ── after an unclean end of the hub ──────────────────────────────────
 
     def recover(self) -> int:
         """End what an earlier hub left running, and record what became of it. How many there were."""
+        from . import docker_session
+
+        if (self.folder.parent / docker_session.FOLDER).is_dir():
+            docker_session.of(self).recover()
         left = self._rows("status='running' AND started_at<?", (self._born,))
         for row in left:
             # Its pid with the same start time is that program; another program may have the number now.

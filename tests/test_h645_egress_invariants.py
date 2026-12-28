@@ -25,7 +25,8 @@ def test_every_outbound_rule_names_a_module_and_a_test_that_exist():
 NOT_HELD = {
     "a container or a bubblewrap sandbox without a network": """
         acquisition/sandbox_profile.py codeintel/lsp/confine.py
-        codeintel/lsp/confine_macos.py codeintel/lsp/confine_windows.py detached_kernel.py session_kernels.py
+        codeintel/lsp/confine_macos.py codeintel/lsp/confine_windows.py detached_kernel.py
+        environments/docker_session.py session_kernels.py
         webhook_transform.py""",
     "a fixed question to this machine, or a worker of the hub's own code": """
         code_context.py desktop_drivers/windows_system.py environment_probe.py file_tools.py hardware.py host_probe.py
@@ -57,6 +58,7 @@ NOT_HELD = {
 #: program, and somebody decides about its network before raising the number here.
 BESIDE_THE_GATE = {
     "codeintel/lsp/client.py": 2,  # under bubblewrap without a network; Windows' own taskkill
+    "environments/limit_launch.py": 1,  # becomes the program that local_transport.py had the gate start
     "environments/local_transport.py": 2,  # handed to the gate as the way to start; Windows' own taskkill
     "host_programs.py": 1,  # the class whose defaults it sets on Windows; it starts nothing
     "environments/ssh_transport.py": 1,  # the ssh client, once refuse_elsewhere has let it through

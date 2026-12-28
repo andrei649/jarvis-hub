@@ -30,6 +30,10 @@ const WHY: Record<string, [string, string]> = {
   run: ['the work it belonged to ended', 's-a încheiat lucrarea din care făcea parte'],
   time_limit: ['its time limit was reached', 'a ajuns la limita de timp'], estop: ['the emergency stop ended it', 'l-a oprit oprirea de urgență'],
   hub_stop: ['the hub stopped', 's-a oprit hub-ul'], hub_lost: ['the hub had ended without stopping it', 'hub-ul se închisese fără să-l oprească'],
+  memory_limit: ['it used more memory than its target allows', 'a folosit mai multă memorie decât permite ținta lui'],
+  processes_limit: ['it had more processes than its target allows', 'a avut mai multe procese decât permite ținta lui'],
+  storage_limit: ['it wrote more to the disk than its target allows', 'a scris pe disc mai mult decât permite ținta lui'],
+  limit_unwatched: ['what it used could not be measured any more', 'nu s-a mai putut măsura ce folosește'],
 };
 
 const PROGRAM_STATES = defineStrings({

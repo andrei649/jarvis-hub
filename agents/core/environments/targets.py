@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .target_limits import TargetLimits
+
 logger = logging.getLogger("jarvis.execution_targets")
 
 ALLOW = "allow"
@@ -57,12 +59,16 @@ class TerminalTarget:
     allowed_agents: frozenset[str]
     capabilities: frozenset[str]
     approval_required: frozenset[str] = frozenset()
+    #: H280: what one command may use there. Only the owner sets one.
+    limits: TargetLimits = TargetLimits()
 
     def __post_init__(self) -> None:
         from agents.core.environments import backend_profiles
 
         if type(self.enabled) is not bool:
             raise ValueError("enabled must be a boolean")
+        if type(self.limits) is not TargetLimits:
+            raise ValueError("limits must be TargetLimits")
         if any(isinstance(value, (str, bytes)) for value in (
             self.allowed_agents, self.capabilities, self.approval_required
         )):

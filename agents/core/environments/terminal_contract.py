@@ -1747,6 +1747,16 @@ def _valid_background(view: Mapping[str, Any]) -> bool:
     return type(minutes) is int and 1 <= minutes <= MAX_MINUTES and view.get("backend") == "local"
 
 
+def _valid_limits(view: Mapping[str, Any]) -> bool:
+    """H280: the limits of the target, where the owner set some, are ones it can have, and the time is within them."""
+    if "limits" not in view:
+        return True
+    from .target_limits import problem
+
+    limits = view["limits"]
+    return isinstance(limits, Mapping) and problem(limits) is None and view.get("timeout", 0) <= limits.get("timeout_s", MAX_TIMEOUT_S)
+
+
 def _valid_task_id(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
@@ -1801,6 +1811,8 @@ def _terminal_exec_contract_template() -> ContractTemplate:
                       reason="invalid_timeout"),
             predicate("background-bounded", lambda view, _now: _valid_background(view),
                       reason="invalid_background"),
+            predicate("within-target-limits", lambda view, _now: _valid_limits(view),
+                      reason="invalid_limits"),
             predicate(
                 "durable-approval",
                 lambda view, _now: _valid_task_id(view.get("approved_task_id")),
@@ -1825,6 +1837,7 @@ def terminal_exec_payload(
     approved_task_id: int | None,
     max_timeout: int = MAX_TIMEOUT_S,
     background_minutes: int | None = None,
+    limits: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the canonical ``terminal.exec`` view the contract and kernel see."""
     argv_list = [str(item) for item in argv]
@@ -1840,6 +1853,7 @@ def terminal_exec_payload(
         "max_timeout": max_timeout,
         "approved_task_id": approved_task_id,
         **({} if background_minutes is None else {"background_minutes": background_minutes}),
+        **({"limits": dict(limits)} if limits else {}),
     }
 
 

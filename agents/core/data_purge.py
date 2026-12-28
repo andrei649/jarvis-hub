@@ -681,6 +681,11 @@ async def clear_live_memory(orch) -> tuple[list[str], list[str]]:
         await _clear_live_stores(orch, mem, cleared, _note_failure)
         if (terminals := getattr(getattr(orch, "processes", None), "terminals", None)) is not None:
             terminals.forget()          # H138: what the open ones showed is in memory only
+        from .environments import docker_session
+
+        if (containers := docker_session.of(getattr(orch, "processes", None))) is not None:
+            for name in await containers.forget():       # H280: one that runs would write its files again
+                _note_failure(f"the container session of {name}", RuntimeError("its container could not be ended"))
     finally:
         _forget_in_flight(orch, mem, erasing=False)
         await cancel()

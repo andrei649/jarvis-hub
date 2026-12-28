@@ -31,6 +31,7 @@ import contextlib
 import os
 import secrets
 import shutil
+import signal
 import threading
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -44,6 +45,7 @@ from agents.core.host_programs import ProgramRefused
 from agents.core.wsl_paths import OtherDistribution, local_spelling
 
 from .output_limits import read_capped_stream, render_capped
+from .target_limits import LOOK_SECONDS, TargetLimits, Watch, program_problem
 from .terminal_contract import (
     DEFAULT_TIMEOUT_S,
     MAX_ARG_CHARS,
@@ -242,6 +244,7 @@ class LocalHostTransport:
         stdin_data: bytes | None = None,
         process_group: bool = False,
         background: Callable[..., Awaitable[dict]] | None = None,
+        limits: TargetLimits | None = None,
     ) -> dict[str, Any]:
         """Execute ``argv`` verbatim; every refusal is a named reason, never an exception.
 
@@ -252,14 +255,17 @@ class LocalHostTransport:
         that whole process group, so nothing the child started outlives it. ``background``
         (H302) takes the started program over, in a group of its own and with one pipe for all
         its output, and what it answers is the result; no time limit of a command applies to it. It
-        is told the ``mark`` in the program's environment, by which what it started is known later."""
+        is told the ``mark`` in the program's environment, by which what it started is known later.
+        ``limits`` (H280) are those of the target: the command, in a group of its own, is ended with all it
+        started once it passes one, and what it left running is ended with it."""
         if stdin_data is not None and (not isinstance(stdin_data, bytes) or checkpoint_intent is not None):
             return {"ok": False, "reason": "invalid_stdin"}
         if background is not None and (checkpoint_intent is not None or stdin_data is not None):
             return {"ok": False, "reason": "background_unsupported"}
         if background is not None and self._shut_in is not None:
             return {"ok": False, "reason": "background_unsupported"}
-        process_group = process_group or background is not None
+        limited = limits is not None and limits.watched
+        process_group = process_group or background is not None or limited
         invalid = self.validate_argv(argv)
         if invalid is not None:
             return {"ok": False, "reason": invalid}
@@ -297,6 +303,14 @@ class LocalHostTransport:
                 from agents.core.child_terminal import UNAVAILABLE, UNAVAILABLE_DETAIL
 
                 return {"ok": False, "reason": UNAVAILABLE, "detail": UNAVAILABLE_DETAIL, "argv_sha256": fingerprint}
+        watch = None
+        if limited:
+            if (gone := await asyncio.to_thread(program_problem, started, workdir, env)):
+                return {"ok": False, "reason": gone, "argv_sha256": fingerprint}
+            watch = await asyncio.to_thread(Watch, limits, workdir)
+            if watch.blind:
+                return {"ok": False, "reason": "storage_unmeasured", "detail": watch.said("storage_unmeasured"), "argv_sha256": fingerprint}
+            started = watch.launch(list(started))
         start = time.monotonic()
         from .consent_dispatch import physical_gate as consent_physical_gate
         from .owner_once_dispatch import physical_gate
@@ -449,7 +463,7 @@ class LocalHostTransport:
                 stderr=asyncio.subprocess.PIPE if background is None else asyncio.subprocess.STDOUT,
                 stdin=asyncio.subprocess.DEVNULL if stdin_data is None else asyncio.subprocess.PIPE,
                 cwd=str(workdir),
-                env=env if background is None else {**env, MARK: mark},
+                env=env if background is None and watch is None else {**env, MARK: mark},
                 **({"start_new_session": True} if process_group and os.name == "posix" else {}),
             )
         except (child_network.ChildNetworkRefused, ProgramRefused) as refusal:
@@ -484,13 +498,22 @@ class LocalHostTransport:
                                         run_id=checkpoint["run_id"])
             raise
 
+        if watch is not None:
+            watch.began(proc.pid, mark)
+
+        async def stop() -> bool:
+            if watch is not None:
+                await asyncio.to_thread(watch.end)
+            return await self._kill(proc, group=process_group)
+
         if asyncio.current_task().cancelling():
-            reaped = await self._kill(proc, group=process_group)
+            reaped = await stop()
             await finalize(reaped=reaped)
             raise asyncio.CancelledError
         if background is not None:
             return {"ok": True, "cwd": str(workdir), "argv_sha256": fingerprint,
-                    **await background(proc, cwd=str(workdir), network=network, mark=mark)}
+                    **await background(proc, cwd=str(workdir), network=network, mark=mark,
+                                       **({"watch": watch} if watch is not None else {}))}
 
         from .output_capture import OutputCapture
         capture = OutputCapture()
@@ -509,6 +532,19 @@ class LocalHostTransport:
                 with contextlib.suppress(Exception):
                     proc.stdin.close()
 
+        passed: list[str] = []
+
+        async def look() -> None:
+            while watch is not None and not passed:
+                await asyncio.sleep(LOOK_SECONDS)
+                if proc.returncode is not None:     # what it left running may hold its output open
+                    await asyncio.to_thread(watch.end)
+                    return
+                if (reason := await asyncio.to_thread(watch.over)):
+                    passed.append(reason)
+                    await stop()
+
+        looking = asyncio.create_task(look())
         try:
             (out_head, out_tail, out_total), (err_head, err_tail, err_total), _fed = await asyncio.wait_for(
                 asyncio.gather(
@@ -520,7 +556,7 @@ class LocalHostTransport:
             )
             await asyncio.wait_for(proc.wait(), timeout=bounded)
         except TimeoutError:
-            reaped = await self._kill(proc, group=process_group)
+            reaped = await stop()
             terminal_checkpoint = await finalize(reaped=reaped)
             return {
                 "ok": False,
@@ -533,15 +569,22 @@ class LocalHostTransport:
                 **({"checkpoint": terminal_checkpoint} if terminal_checkpoint else {}),
             }
         except asyncio.CancelledError:
-            reaped = await self._kill(proc, group=process_group)
+            reaped = await stop()
             await finalize(reaped=reaped)
             raise
+        finally:
+            looking.cancel()
+        if watch is not None:
+            await asyncio.to_thread(watch.end)
         terminal_checkpoint = await finalize(reaped=True)
         stdout = render_capped(out_head, out_tail, out_total, max_content_bytes=cap, label="STDOUT")
         stderr = render_capped(err_head, err_tail, err_total, max_content_bytes=cap, label="STDERR")
         exit_code = proc.returncode if isinstance(proc.returncode, int) else -1
+        if limits is not None and limits.storage_mb is not None and exit_code == -signal.SIGXFSZ:
+            passed = passed or ["storage_limit"]
         return {
-            "ok": exit_code == 0,
+            "ok": exit_code == 0 and not passed,
+            **({"reason": passed[0], "detail": watch.said(passed[0])} if passed else {}),
             "exit_code": exit_code,
             "stdout": stdout.text,
             "stdout_capture": capture.seal(cap, successful=exit_code == 0),
@@ -557,8 +600,6 @@ class LocalHostTransport:
     @staticmethod
     async def _kill(proc: Any, *, group: bool = False) -> bool:
         if group and os.name == "posix" and isinstance(getattr(proc, "pid", None), int):
-            import signal
-
             with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
                 os.killpg(proc.pid, signal.SIGKILL)
             with contextlib.suppress(ProcessLookupError, OSError):

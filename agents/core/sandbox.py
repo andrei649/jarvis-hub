@@ -658,7 +658,13 @@ if __name__ == "__main__":
         except Exception as e:
             return SandboxResult(stderr=str(e), exit_code=-1, duration=time.monotonic() - start)
 
-    async def execute_shell(self, command: str) -> SandboxResult:
+    async def execute_shell(self, command: str, *, limits=None, seconds: int | None = None) -> SandboxResult:
+        """Run *command*. *limits* (H280, ``target_limits.TargetLimits``) and *seconds* are those of an execution
+        target; they hold for this command alone, and only a container can hold them."""
+        if limits is not None or seconds is not None:
+            if not self._has_docker:
+                return SandboxResult(stderr="Docker does not answer, so nothing ran.", exit_code=-1)
+            return await self._run_docker(["sh", "-c", command], limits=limits, seconds=seconds)
         if self._has_docker:
             return await self._execute_docker_shell(command)
         from .environments.consent_dispatch import consent_dispatch_scope_present
@@ -695,6 +701,18 @@ if __name__ == "__main__":
             "sh", "-c", command,
         ])
 
+    def dispatch_refused(self, cmd: list[str], seconds: int) -> str:
+        """The last look at the approval of a terminal command, at the moment it starts; why it may not, or ""."""
+        from .environments.consent_dispatch import physical_gate as consent_physical_gate
+        from .environments.legacy_terminal_dispatch import physical_gate as legacy_terminal_gate
+        from .environments.owner_once_dispatch import physical_gate
+
+        for gate, refused in ((consent_physical_gate, "Consent dispatch unavailable"), (physical_gate, "Owner-once dispatch unavailable"),
+                              (legacy_terminal_gate, "Legacy terminal dispatch unavailable")):
+            if gate(self, backend="docker", argv=tuple(cmd), cwd="/workspace", timeout=seconds) is False:
+                return refused
+        return ""
+
     async def _run_docker(
         self,
         cmd: list[str],
@@ -707,8 +725,12 @@ if __name__ == "__main__":
         check_current=None,
         context_run: bool = False,
         private_memory: bool = False,
+        limits=None,
+        seconds: int | None = None,
     ) -> SandboxResult:
         start = time.monotonic()
+        seconds = self.timeout if seconds is None else seconds
+        memory = getattr(limits, "memory_mb", None) or self.max_memory_mb
 
         # Random suffix, not just a whole-second timestamp: two runs started in
         # the same second would otherwise collide on --name and the second
@@ -726,10 +748,10 @@ if __name__ == "__main__":
             "docker", "run", *(["-i"] if startup_data is not None else []), "--rm",
             "--name", container_name,
             "--network", "none",
-            "--memory", f"{self.max_memory_mb}m",
-            "--memory-swap", f"{self.max_memory_mb}m",
-            "--cpus", "1",
-            "--pids-limit", "50",
+            "--memory", f"{memory}m",
+            "--memory-swap", f"{memory}m",
+            "--cpus", str(getattr(limits, "cpus", None) or 1),
+            "--pids-limit", str(getattr(limits, "processes", None) or 50),
             "--read-only",
             *_bind_mount(workdir_path, "/workspace", readonly=True),
             *(item for source, target in (readonly_mounts or [])
@@ -744,24 +766,8 @@ if __name__ == "__main__":
             self.docker_image,
         ] + cmd
 
-        from .environments.consent_dispatch import physical_gate as consent_physical_gate
-
-        if consent_physical_gate(self, backend="docker", argv=tuple(cmd), cwd="/workspace",
-                                 timeout=self.timeout) is False:
-            return SandboxResult(stderr="Consent dispatch unavailable", exit_code=-1,
-                                 duration=time.monotonic() - start)
-        from .environments.owner_once_dispatch import physical_gate
-
-        if physical_gate(self, backend="docker", argv=tuple(cmd), cwd="/workspace",
-                         timeout=self.timeout) is False:
-            return SandboxResult(stderr="Owner-once dispatch unavailable", exit_code=-1,
-                                 duration=time.monotonic() - start)
-        from .environments.legacy_terminal_dispatch import physical_gate as legacy_terminal_gate
-
-        if legacy_terminal_gate(self, backend="docker", argv=tuple(cmd), cwd="/workspace",
-                                timeout=self.timeout) is False:
-            return SandboxResult(stderr="Legacy terminal dispatch unavailable", exit_code=-1,
-                                 duration=time.monotonic() - start)
+        if (refused := self.dispatch_refused(cmd, seconds)):
+            return SandboxResult(stderr=refused, exit_code=-1, duration=time.monotonic() - start)
 
         proc = None
         try:
@@ -786,7 +792,7 @@ if __name__ == "__main__":
                             await proc.stdin.wait_closed()
 
                         await asyncio.wait_for(send_startup(), timeout=max(
-                            0.001, self.timeout - (time.monotonic() - start)))
+                            0.001, seconds - (time.monotonic() - start)))
                     except asyncio.TimeoutError:
                         raise
                     except asyncio.CancelledError:
@@ -800,8 +806,8 @@ if __name__ == "__main__":
                     raise asyncio.CancelledError
                 out_text, err_text = await asyncio.wait_for(
                     self._read_output_capped(proc, sinks),
-                    timeout=(max(0.001, self.timeout - (time.monotonic() - start))
-                             if startup_data is not None else self.timeout),
+                    timeout=(max(0.001, seconds - (time.monotonic() - start))
+                             if startup_data is not None else seconds),
                 )
                 duration = time.monotonic() - start
                 return SandboxResult(
@@ -813,7 +819,7 @@ if __name__ == "__main__":
             except asyncio.TimeoutError:
                 if context_run:
                     await self._stop_docker_context(proc, container_name)
-                    return SandboxResult(stderr=f"Execution timed out after {self.timeout}s",
+                    return SandboxResult(stderr=f"Execution timed out after {seconds}s",
                                          exit_code=-1, duration=time.monotonic() - start,
                                          timed_out=True)
                 proc.kill()
@@ -830,9 +836,9 @@ if __name__ == "__main__":
                     )
                     await killer.wait()
                 duration = time.monotonic() - start
-                logger.warning(f"Docker sandbox timed out after {self.timeout}s")
+                logger.warning(f"Docker sandbox timed out after {seconds}s")
                 return SandboxResult(
-                    stderr=f"Execution timed out after {self.timeout}s",
+                    stderr=f"Execution timed out after {seconds}s",
                     exit_code=-1,
                     duration=duration, timed_out=True,
                 )
@@ -877,6 +883,8 @@ if __name__ == "__main__":
             if consent_dispatch_scope_present():
                 return SandboxResult(stderr="Consented Docker backend unavailable",
                                      exit_code=-1, duration=time.monotonic() - start)
+            if limits is not None:                  # nothing else here holds a command to them
+                return SandboxResult(stderr="Docker does not answer, so nothing ran.", exit_code=-1, duration=time.monotonic() - start)
             if not self.allow_subprocess:
                 return SandboxResult(
                     stderr="Code execution disabled: Docker not available and the host "

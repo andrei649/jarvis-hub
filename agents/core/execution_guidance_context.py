@@ -130,7 +130,8 @@ def execution_guidance_context(coordinator, agent_id: str) -> dict:
             continue
         if target.backend == 'docker' and docker_active:
             lines.append(f'{target.name} (docker): shell commands in container; cwd /workspace; '
-                         'container OS/user unknown until selected. Other tools may use different machines.')
+                         'container OS/user unknown until selected. Other tools may use different machines.'
+                         + (' Files in /workspace stay from one command to the next.' if target.limits.session else ''))
         elif target.backend == 'local' and local_roots:
             local_available = True
             lines.append(f'{target.name} (local): one argv command, no shell operators; '

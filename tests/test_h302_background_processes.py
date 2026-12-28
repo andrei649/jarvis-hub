@@ -260,7 +260,7 @@ def test_it_ends_at_its_time_limit_and_on_the_emergency_stop(hub, monkeypatch):
 @pytest.mark.parametrize("more, why", [
     ({"timeout": 60, "background_minutes": 5}, "Leave timeout out"), ({"ready_port": 8000}, "ready_port goes with background_minutes"),
     ({"background_minutes": 5, "ready_path": "/up"}, "ready_path goes with ready_port"),
-    ({"background_minutes": 5, "target": "docker-sandbox"}, "Only a command on this computer"),
+    ({"background_minutes": 5, "target": "isolated-sandbox"}, "Only a command on this computer"),
 ])
 def test_a_start_that_cannot_be_kept_is_refused_before_it_is_put_to_the_owner(hub, more, why):
     before = len(_asked(hub))

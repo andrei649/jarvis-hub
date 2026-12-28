@@ -413,13 +413,14 @@ ACTION_CAPABILITY_MANIFESTS: dict[str, CapabilityManifest] = {
     # H219 — where approved commands run. The choice is a setting, so the one before is set again.
     "admin.execution_target": _action(
         "admin.execution_target",
-        "Choose the execution target of terminal commands, or switch one off or on.",
+        "Choose the execution target of terminal commands, switch one off or on, set its limits, or end its container session.",
         required=("op", "target"),
-        supports=("choose", "switch"),
+        supports=("choose", "switch", "limits", "end_session"),
         rollback=RollbackContract(
             mode="compensate",
-            description="Choose the target from before, or switch it the other way.",
-            limitations="A command that ran on another target meanwhile is not undone.",
+            description="Choose the target from before, switch it the other way, or set the limits from before.",
+            limitations="A command that ran on another target meanwhile is not undone, and the files of a session do not come "
+                        "back once they were removed with it.",
         ),
         implementation="agents.core.routers.environments:_change",
     ),

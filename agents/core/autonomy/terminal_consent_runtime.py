@@ -94,7 +94,9 @@ def target_config(target, sandbox) -> dict | None:
             'allowed_agents': sorted(target.allowed_agents),
             'capabilities': sorted(target.capabilities),
             'approval_required': sorted(target.approval_required),
-            'transport': transport}
+            'transport': transport,
+            # H280: only where the owner set some, so a yes given before there were any still stands.
+            **({'limits': limits} if (limits := target.limits.shown()) else {})}
 
 
 def target_digest(target, sandbox) -> str | None:

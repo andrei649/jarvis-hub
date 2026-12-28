@@ -512,6 +512,33 @@ it never runs on this computer instead. `/verify` needs the project's folder, so
 container or another machine. What works with files of this computer names `local-host` whatever is chosen: the terminal of the
 app, scheduled scripts, the checks and programs of a goal, board workers and sub-agents.
 
+**Limits (H280).** The same page sets what one command may use on a target; `terminal.targets` keeps it. A limit that a
+target cannot hold is refused when it is set, and a saved one that it cannot hold (after a move to another computer)
+stops its commands with `limit_unsupported`. What is not set is as before.
+
+| Limit | This computer | A container | SSH |
+|---|---|---|---|
+| `timeout_s`, 1 to 600 | the hub ends it | the hub ends it | the hub ends its connection |
+| `memory_mb` | measured five times a second; the kernel stops one process that asks for much more at once | Docker | no |
+| `processes` | measured five times a second | Docker | no |
+| `cpus` | Linux: bound to that many processors | Docker | no |
+| `storage_mb` | what the command writes to the disk (Linux) or its folder grows by; the kernel stops one file at once | with a session: the size of its folder | no |
+| `lifetime_minutes` | a program in the background | with a session: the container | no |
+
+A command that asks for more time gets the limit, and its request shows that. On this computer a command that passes a
+limit is ended with all it started (`memory_limit`, `processes_limit`, `storage_limit`, `timeout`), and what a command of a
+limited target leaves running ends with it. These limits stop a program that runs away; one that works around them,
+for example by binding itself to other processors, is stopped only in a container. On Windows this computer takes the
+two times alone, on macOS the rest only where `psutil` is installed.
+
+**A container that stays (`session`).** Without it each command for a container gets one that ends with it and keeps no
+files. With it the commands go into one container, one after the other, whose `/workspace` is a folder below
+`<data root>/cache/exec/sessions`. It has no network, no capabilities and the hub's own user. It ends by itself after its
+lifetime (eight hours when none is set), and with the hub, the emergency stop, a command past its time and a change of
+the target. The next command then gets a new container on the same files, and its answer says that programs that ran in
+the old one are gone. A command that was cut off is not run again. The files stay until the owner removes them on the
+page or with "forget me"; a backup leaves them out.
+
 Only those routes write the two settings (`PUT /api/environments/chosen`, `PUT /api/environments/targets/{name}`): each
 change crosses the Action Kernel as `admin.execution_target` and is in the audit log before it is saved. Saved values that
 cannot be read or are not valid leave no target, so no command runs.

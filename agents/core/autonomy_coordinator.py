@@ -2582,6 +2582,7 @@ class AutonomyCoordinator:
             target = named or bound or target_config.chosen_target()
             refused = target_config.refusal(target, current_tool_actor(), sandbox=getattr(self._orch, "sandbox", None),
                                             chosen=not named)
+            args = target_config.within_limits(target, args)
         except Exception as exc:
             logger.warning("the saved execution targets cannot be used", exc_info=True)
             raise ToolRPCValidationError("target_config_unreadable", detail="Where commands run could not be read from the "

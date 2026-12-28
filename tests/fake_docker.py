@@ -129,6 +129,12 @@ class FakeDocker:
         box = json.loads((self.home / f"{name}.json").read_text(encoding="utf-8"))
         os.killpg(box["pid"], signal.SIGKILL)
 
+    def kill_commands(self, name: str) -> None:
+        """The commands in a container go with it."""
+        for pid in (self.home / f"{name}.pids").read_text(encoding="utf-8").split():
+            with contextlib.suppress(OSError):
+                os.killpg(int(pid), signal.SIGKILL)
+
     def end_all(self) -> None:
         for path in self.home.glob("*.json"):
             with contextlib.suppress(OSError):

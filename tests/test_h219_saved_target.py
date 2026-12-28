@@ -31,6 +31,10 @@ SANDBOX, HERE = "isolated-sandbox", "local-host"
 class Hub(ChatHub):
     docker: FakeDocker
 
+    def ask(self, session, *calls) -> list[int]:
+        """Without the alerts of the system monitor, which come whenever a service of this computer is down."""
+        return [card for card in super().ask(session, *calls) if self.task(card).kind != "monitor.alert"]
+
     def targets(self) -> dict:
         answer = self.client.get("/api/environments/targets", headers=OWNER)
         assert answer.status_code == 200, answer.text
@@ -64,7 +68,8 @@ class Hub(ChatHub):
         answer = self.client.post("/chat", headers=OWNER, json={"message": text, "session_id": "h219"})
         assert answer.status_code == 200, answer.text
         self.reply = answer.json()["reply"]
-        return sorted(t.id for t in self.orch.autonomy_queue.list(limit=1000) if t.id not in before)
+        return sorted(t.id for t in self.orch.autonomy_queue.list(limit=1000)
+                      if t.id not in before and t.kind != "monitor.alert")
 
 
 @pytest.fixture(scope="module")

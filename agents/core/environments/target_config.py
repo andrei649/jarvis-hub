@@ -3,7 +3,7 @@
 Two settings of the category ``terminal`` hold it: ``default_target``, the target of a command that
 names none, and ``targets``, what the owner set for each one by name. Only the route
 ``PUT /api/environments/...`` writes them (``settings_db.ROUTE_ONLY``): it asks the Action Kernel and
-the audit log first.
+the audit log first. A row of ``targets`` holds ``enabled`` and ``limits`` (``target_limits.py``, H280).
 
 The hub's environment stays the outer switch. A target whose ``JARVIS_TERMINAL_*`` flag is off cannot
 be chosen here and does not come on through here; what is saved only takes away from
@@ -16,6 +16,7 @@ that waits while the owner chooses another target keeps the one it shows.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Mapping
 from dataclasses import replace
@@ -23,7 +24,9 @@ from typing import Any, NamedTuple
 
 from agents.core.env_config import env_flag, other_spelling
 
+from . import target_limits
 from .execution import LOCAL_HOST_FLAG, SSH_HOST_FLAG
+from .target_limits import RANGES, SESSION_MINUTES, TargetLimits
 from .targets import TerminalTarget, default_targets
 
 CATEGORY, DEFAULT_KEY, TARGETS_KEY = "terminal", "default_target", "targets"
@@ -49,11 +52,12 @@ class TargetConfigError(ValueError):
 def _row_problem(name: object, row: object) -> str | None:
     if not isinstance(name, str) or _NAME.fullmatch(name) is None:
         return "a name of a target has letters, digits, - and _, 64 at most"
-    if not isinstance(row, Mapping) or set(row) - {"enabled"}:
-        return f"{name}: expected an object with enabled"
+    if not isinstance(row, Mapping) or set(row) - {"enabled", "limits"} or not isinstance(row.get("limits", {}), Mapping):
+        return f"{name}: expected an object with enabled and limits"
     if type(row.get("enabled", True)) is not bool:
         return f"{name}: enabled is true or false"
-    return None
+    why = target_limits.problem(row.get("limits", {}))
+    return why and f"{name}: {why}"
 
 
 def problem(key: str, value: Any) -> str | None:
@@ -78,10 +82,14 @@ def saved() -> dict[str, Any]:
 
 
 def effective_targets() -> tuple[TerminalTarget, ...]:
-    """The targets as they are in force: what the environment declares, less what the owner switched off."""
-    rows = saved()["targets"]
-    return tuple(replace(target, enabled=target.enabled and rows.get(target.name, {}).get("enabled", True))
-                 for target in default_targets())
+    """The targets as they are in force: what the environment declares, less what the owner switched off, each
+    with the limits the owner set (H280)."""
+    rows, found = saved()["targets"], []
+    for target in default_targets():
+        row = rows.get(target.name, {})
+        found.append(replace(target, enabled=target.enabled and row.get("enabled", True),
+                             limits=TargetLimits(**row.get("limits", {}))))
+    return tuple(found)
 
 
 def chosen_target() -> str:
@@ -164,12 +172,21 @@ def refusal(name: object, agent: str, *, sandbox: Any = None, chosen: bool = Fal
     return None
 
 
+def within_limits(name: str, args: Mapping[str, Any]) -> dict[str, Any]:
+    """*args* of a command for *name* with the times it gets there, so its card says how long it may take."""
+    limits = next((row.limits for row in effective_targets() if row.name == name), TargetLimits())
+    times = {"background_minutes": limits.minutes(args.get("background_minutes"))}
+    if args.get("timeout") is not None:
+        times["timeout"] = limits.seconds(args["timeout"])
+    return {**args, **{key: value for key, value in times.items() if value is not None}}
+
+
 def on_this_computer(name: str) -> bool:
     """Whether *name* works with the folders of the computer the hub runs on."""
     return any(row.name == name and row.backend == "local" for row in default_targets())
 
 
-def view(sandbox: Any = None, last_used: Mapping[str, str] | None = None) -> dict[str, Any]:
+def view(sandbox: Any = None, last_used: Mapping[str, str] | None = None, containers: Any = None) -> dict[str, Any]:
     """Every target for the page: what it is, whether commands can run there, and what keeps them from it."""
     now, declared = saved(), {row.name: row for row in default_targets()}
     chosen, rows = now["default"] or UNCHOSEN, []
@@ -180,14 +197,30 @@ def view(sandbox: Any = None, last_used: Mapping[str, str] | None = None) -> dic
             "name": row.name, "backend": row.backend, "usable": why is None, "enabled": enabled,
             "why": why and {"code": why.code, "needs": list(why.needs), "said": why.said},
             "chosen": row.name == chosen, "last_used": (last_used or {}).get(row.name),
+            "limits": row.limits.shown(), "can_limit": list(target_limits.supported(row.backend, session=True)),
+            "cannot": target_limits.unsupported(row.backend, row.limits),
+            "session": containers.view(row.name) if containers is not None and row.backend == "docker" else None,
         })
     return {"targets": rows, "chosen": chosen, "saved": bool(now["default"]),
-            "missing": None if chosen in declared else chosen}
+            "missing": None if chosen in declared else chosen, "ranges": {name: list(RANGES[name]) for name in RANGES},
+            "session_minutes": SESSION_MINUTES}
 
 
 # ── a change ─────────────────────────────────────────────────────────────────
 
-def plan(name: str, *, enabled: bool | None = None, choose: bool = False, sandbox: Any = None) -> dict[str, Any]:
+def _limits_to_keep(target: TerminalTarget, limits: Mapping[str, Any]) -> dict[str, Any]:
+    kept = {key: value for key, value in limits.items() if value is not None and value is not False}
+    if (why := target_limits.problem(kept)) is not None:
+        raise TargetConfigError("limit_invalid", f"{why}.")
+    if (why := target_limits.unsupported(target.backend, TargetLimits(**kept))):
+        raise TargetConfigError("limit_unsupported", why)
+    if kept.get("cpus", 0) > (have := os.cpu_count() or 1):
+        raise TargetConfigError("limit_invalid", f"This computer has {have} processors.")
+    return kept
+
+
+def plan(name: str, *, enabled: bool | None = None, limits: Mapping[str, Any] | None = None, choose: bool = False,
+         sandbox: Any = None) -> dict[str, Any]:
     """The settings to write for one change, or raise why it cannot be made. Call it under the settings lock:
     it starts from what is saved now."""
     now, declared = saved(), {row.name: row for row in default_targets()}
@@ -201,11 +234,12 @@ def plan(name: str, *, enabled: bool | None = None, choose: bool = False, sandbo
             raise TargetConfigError("target_unusable", why.said)
         return {DEFAULT_KEY: name}
     row = {**now["targets"].get(name, {}), **({} if enabled is None else {"enabled": enabled})}
-    if row.get("enabled") is True:
-        del row["enabled"]                         # as shipped: nothing to keep
+    if limits is not None:
+        row["limits"] = _limits_to_keep(declared[name], limits)
+    row = {key: value for key, value in row.items() if value not in (True, {})}       # as shipped: nothing to keep
     targets = {key: value for key, value in now["targets"].items() if key != name}
     return {TARGETS_KEY: {**targets, **({name: row} if row else {})}}
 
 
 __all__ = ["CATEGORY", "DEFAULT_KEY", "TARGETS_KEY", "UNCHOSEN", "TargetConfigError", "chosen_target", "effective_targets",
-           "on_this_computer", "plan", "problem", "refusal", "saved", "view", "why_off"]
+           "on_this_computer", "plan", "problem", "refusal", "saved", "view", "why_off", "within_limits"]
