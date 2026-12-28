@@ -182,7 +182,7 @@ The backlog itself has confirmed-stale rows; executing a stale plan wastes every
 
 ### Phase 3 — The reachability wave (weeks 3–8) — the DRA headline
 
-9 shipped, user-facing routes have **no graphical client caller** (DRA-15/36 — the CI-enforced
+10 shipped, user-facing routes have **no graphical client caller** (DRA-15/36 — the CI-enforced
 `UNCALLED_BACKLOG` punch list in `tests/test_hud_v2_parity.py`; it held 79 before this wave, and
 `tests/test_doc_reference_integrity.py` keeps this number honest). The owner-jobs routes under
 `/api/jobs` added 2026-09-07 (Hermes absorption, wave 2) were on this list for one commit — the
@@ -211,6 +211,10 @@ cognition trace, retired for drawing stages, timings and routed agents the chat 
 report. The route is still served; the punch-list entry says what a new caller must honour.
 On 2026-11-27 the Kanban task drawer wired durable task log tailing, run liveness inspection and
 governed interrupted-run termination (`12 -> 9`).
+On 2026-12-28 the scripts of HUD v1 stopped counting as callers, since the owner may delete that page
+(AUD-15). One route joined the list (`9 -> 10`): `/api/llm/grammar`. The others that only that page
+called now have a control, or another route that shows the same, on a current page
+(`docs/design/HUD_V2_REMAINING.md`, §8).
 A shrinking number is only good news when it shrinks for the right reason — an earlier pass of this
 sprint moved six routes into `MACHINE_FACING` to get the gate green, and an adversarial review
 caught that four of those reasons were false; they are back on the list. DRA-15 and DRA-36 both stay

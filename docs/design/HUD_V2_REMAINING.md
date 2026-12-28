@@ -1306,14 +1306,18 @@ with plugin-configured checks instead of seeded success. Still open:
   reads cannot replace the current selection. Empty/unavailable data stays explicit. Recalls
   use real search results with no sample fallback, and headline statistics remain unchanged.
   The sample graph, recalls, topic freshness bars and historical slider appear only in explicit
-  Demo. Live decay ranking and bitemporal as-of navigation remain open. Relationships are
+  Demo. Live since then: the past view of the memory map (its timeline, over
+  `GET /api/kg/facts/as-of`, `frontend/src/panels/memory-graph.tsx`), and every item ranked by
+  how much it is used (Memory → Hygiene, `GET /api/memory/decay/ranking`). Relationships are
   presented without directional or semantic-distance claims; this is no 3D embedding map.
   Native H18.28 has local Graph navigation and stale-read guards over the same KG routes;
   focused native/API tests pass, while device/live-Hub acceptance and integration remain open.
   React Native verifies the one-MiB response bound after `Response.text()` on transports
   without a reliable stream reader, and rejects an oversized `Content-Length` before reading.
-- **Trust**: real `%‑local` meter (needs a locality/cost summary endpoint, §6).
-- **Autonomy**: per‑agent AUTO/ASK/OFF **policies** (settings‑backed).
+- ✅ **Trust**: the page counts how many runs were answered on local runners and how many in the cloud,
+  over `GET /api/analytics/locality` (`frontend/src/pages/TrustOverview.tsx`).
+- ✅ **Autonomy**: the policy of each agent (auto, ask, off) is set in the panel Agent Autonomy
+  (`AgentAutonomyPanel` in `frontend/src/gap.tsx`).
 - **Comms**: rooms and the live channel inbox feed the mode. The Console now
   has a Safe Comms draft surface over `GET/POST /api/integrations/social`, so X post/reply/DM drafts
   enter the existing approval queue/preview path instead of sending directly. #551 adds
@@ -1420,8 +1424,31 @@ see `mobile/docs/h1825-briefing-wall.md` and `mobile/docs/h1825-briefing-sources
   kill-switch ("EMERGENCY STOP · halt all agents"), since estop only pauses NEW autonomous work.
 
 ## 8. Cutover (P6 follow‑through)
-- Once verified, flip the default: `JARVIS_HUD=v2` (or hardcode) so `/` serves v2; keep `/v1` as the
-  escape hatch; then archive the old `agents/web/` HUD and update `README` / `STATUS.md` / `NERVA.md`.
+- ✅ v2 is the page at `/` (`agents/web.py`, `index`). The first page, HUD v1, is still served at `/v1`
+  and with `JARVIS_HUD=v1`. Deleting it is the owner's call: AUD-15 in
+  [`OWNER_TASKS.md`](../OWNER_TASKS.md).
+- ✅ What only the scripts of HUD v1 asked the hub for has its place on a current page, or its reason
+  (2026-12-28). `tests/test_hud_v2_parity.py` no longer counts those scripts as callers, so a route that
+  only they use fails the gate.
+
+| Route | Where it is now |
+|---|---|
+| `POST /api/actions/groups/{group_id}/reject` | Work → Decisions: **deny all … alike**, on the first of the cards |
+| `GET /api/memory/decay/ranking` | Memory → Hygiene: **every item, most used first** |
+| `GET /api/memory/entities` | Memory → Knowledge graph: **Names in your messages** |
+| `POST /api/kg/facts` | Memory, What Nerva holds true: **Add a fact** |
+| `GET /api/security/kill-switch/details` | Trust → Emergency stop: who is stopped, since when and why |
+| `GET /security/status` | Trust → Posture: what was scanned, masked and blocked since the hub started |
+| `GET /api/traces/{trace_id}` and `POST /api/traces/clear` | Home → Usage and cost: **Recent turns** |
+| `POST` and `DELETE /api/admin/widgets`, `GET /api/widget/{token}` | Connect: **Put a chat box on a web page**. The line it gives has that web page load the last one |
+| `POST /heartbeat/{agent_id}/run`, `start` and `stop` | Work → Heartbeats |
+| `GET /api/cost` | The same from another route: Home → Usage and cost, by agent, day and model |
+| `POST /api/autonomy/preview` | The same from another route: the preview of each request that waits, with its real arguments |
+| `GET /api/mcp/server` | The same from another route: Connect → MCP servers, Let other programs ask Nerva |
+| `GET /learning/stats` | The same from another route: Work → Learning |
+| `GET /api/cognition` | What was decided for a turn is under Recent turns. The keyword scores were taken off on purpose (Phase B, D11 and D15) |
+| `POST /api/llm/grammar` | **Open.** It turns a JSON schema into a GBNF grammar, and nothing in Nerva takes one. It goes with HUD v1 or stays for programs: the owner's call (AUD-15) |
+| `GET /sw.js` | The service worker of HUD v1 alone; it goes with that page |
 
 ## 9. Known infra issue — ✅ resolved (2026‑08‑31)
 - The old note here said CI **`Analyze (python)` (CodeQL)** intermittently failed because code
@@ -1454,7 +1481,8 @@ the still‑open depth items above. Snapshot: backend ≈299 routes; HUD v2 acti
 - Transcript → governed tasks (H12.25, `POST /api/transcripts/ingest`) — no surface.
 - A2A approval inbox (H16.2 `/api/a2a/inbox*`), payments lifecycle actions (H16.3
   approve/reject/settle), marketplace review (H12.12) — read‑only or absent in Trust/Build.
-- Still missing interactive controls (carried from §2–§5): preference-learning suggestions.
+- Preference-learning suggestions: since then in the panel Autonomy Control
+  (`frontend/src/panels/autonomy-legacy.tsx`), as text. Nothing in the hub applies one, so there is no button.
 
 **Conclusion:** coverage gate still green (nothing silently dropped), but the *depth* gap regrew.
 Tracked as **TASK‑2** in `BACKLOG.md`; estimated 3–5 PRs (~2–3 weeks part‑time) to "nothing missed".
@@ -1475,9 +1503,9 @@ send the admin token (`actA`). +7 frontend tests (19 total).
 base wiring in #505 (Build/Comms/Finance/Health/Knowledge/Family), and the Safe Comms draft panel (#527)
 closes the draft-before-send UI over existing governed social actions. #551 adds
 channel inbox transport v0 for telegram/web. Remaining:
-owner live-data/plugin setup (bank/broker/quotes, Apple Health bridge, websearch backend, WhatsApp
-bridge/frigga live data) and non-v0 inbox channels.
-Estimated 1–2 PRs after #505 for owner-gated/plugin work.
+owner live-data/plugin setup (bank/broker/quotes, Apple Health bridge, websearch backend).
+Ruled out on 2026-11-25 ([decision](../decisions/2026-11-25-nerva-finish-line.md)): messaging platforms
+other than Telegram, so there is no bridge to WhatsApp and no further inbox channel to build.
 *Since‑closed items previously listed here:* CI stale‑bundle guard ✅ (`hud-v2-build` in `ci.yml`),
 §7 locality endpoint ✅ (`GET /api/analytics/locality`, consumed in `app.tsx`/`shell.tsx`), and the
 BUG‑17 audit‑verify Trust chip ✅ (`modes.tsx:117-165` renders the live

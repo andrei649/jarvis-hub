@@ -58,6 +58,7 @@ import { useSelectionGuard, type GuardFlags } from './selection-guard';
 import { PLANS_PATH, PlansInFlight } from './panels/plans';
 import { SKILL_CHANGES_PATH, SkillChangesInbox } from './panels/skill-changes';
 import { TOOL_CARDS_PATH, ToolCardsInbox, toolCards } from './panels/tool-cards';
+import { GuardrailActivity, HaltedScopes, NamesInMessages } from './panels/old-page-readings';
 import { inTwo, useRomanian } from './page-lang';
 import { BatchReferences, SKILL_BATCHES_PATH, SkillBatchEditor, SkillBatchesInbox, SkillConsolidation, SkillConsolidations, SKILL_CONSOLIDATIONS_PATH } from './panels/skill-batches';
 import { RETENTION_KIND, RetentionBanner, RetentionCard, refusedWhy, saveOrder, sentFor } from './panels/retention';
@@ -368,6 +369,7 @@ export function KgPanel() {
         </Row>
       ))}
       {msg && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--accent-light)', marginTop: 6 }}>{msg}</div>}
+      <NamesInMessages />
     </Card>
   );
 }
@@ -452,6 +454,7 @@ export function MemoryWritePanel() {
     </Card>
   </>;
 }
+const RANKED = 100;
 /* DRA-27 (hygiene cut) — `GET /api/memory/decay/candidates` had no client caller, which left
    removal loop half-built: KgPanel could request removal by ID, but nothing told the
    operator which ids had decayed far enough to review. This lists them at an
@@ -460,13 +463,16 @@ export function MemoryHygienePanel() {
   const ro = useRomanian();
   const reviewLabel = ro ? 'verifică ștergerea acestei înregistrări' : 'review removal of this item';
   const [threshold, setThreshold] = useState(0.3);
-  const { d, e, loading, reload } = useApi(`/api/memory/decay/candidates?threshold=${threshold}`);
-  const cands = arr(d, 'candidates');
+  // Every item with its activation, the most used first, or only what fell under the threshold.
+  const [all, setAll] = useState(false);
+  const { d, e, loading, reload } = useApi(all ? `/api/memory/decay/ranking?limit=${RANKED}` : `/api/memory/decay/candidates?threshold=${threshold}`);
+  const cands = arr(d, all ? 'ranking' : 'candidates');
+  const shownItems = cands.slice(0, all ? RANKED : 12);
   const [removalId, setRemovalId] = useState<string | null>(null);
   return (
-    <Card title="MEMORY HYGIENE" live={asLive(d)} sub={d ? `${cands.length} below ${threshold}` : null} onReload={reload}>
+    <Card title="MEMORY HYGIENE" live={asLive(d)} sub={!d ? null : all ? `${cands.length} items` : `${cands.length} below ${threshold}`} onReload={reload}>
       <State e={e} loading={loading} n={cands.length} />
-      {cands.slice(0, 12).map((c, i) => (
+      {shownItems.map((c, i) => (
         <Row key={c.id ?? i}>
           <span style={{ ...noteS, color: 'var(--ink-2)' }}>{c.label || c.id}</span>
           <span style={{ marginLeft: 'auto', display: 'flex', gap: 5, alignItems: 'center' }}>
@@ -480,11 +486,16 @@ export function MemoryHygienePanel() {
       <div style={{ display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' }}>
         <span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>threshold</span>
         <input
-          type="number" step="0.1" min="0" value={threshold}
+          type="number" step="0.1" min="0" value={threshold} disabled={all}
           onChange={(ev) => setThreshold(Number(ev.target.value) || 0)}
           style={{ ...inpS, width: 70 }}
         />
+        <button className="tool-btn" aria-pressed={all} onClick={() => setAll(!all)}>
+          {ro ? 'toate, cele mai folosite întâi' : 'every item, most used first'}</button>
       </div>
+      {!loading && (cands.length > shownItems.length || (all && cands.length === RANKED)) && <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
+        {all ? (ro ? `Doar primele ${RANKED} se arată.` : `Only the first ${RANKED} are shown.`)
+          : (ro ? `Se arată ${shownItems.length} din ${cands.length}.` : `${shownItems.length} of ${cands.length} shown.`)}</div>}
       <div style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)', marginTop: 6 }}>
         {ro ? 'Activare ACT-R sub prag — ✕ deschide verificarea înregistrării și a celor dependente.' : 'ACT-R activation below the threshold — ✕ opens a review of the item and its dependents.'}
       </div>
@@ -1142,6 +1153,7 @@ export function KillSwitchPanel() {
               prompt="type DISENGAGE to release the global halt; scoped halts may remain:" onConfirm={toggle} />
           : <ConfirmAction tier={RISK_TIER.READ_ONLY} label="HALT ALL" onConfirm={toggle} />}
       </span></Row>
+    {halted && <HaltedScopes key={`${d.global}${d.halted_count}`} />}
     {estop?.engaged === true && <Row><span role="note" style={{ ...noteS, color: 'var(--red)' }}>
       The emergency stop is on too: no new work starts by itself. This switch does not lift it. Lift it with /resume in a chat or `nerva estop resume`.
     </span></Row>}
@@ -1426,6 +1438,7 @@ export function PosturePanel() {
               {sb.docker_available && <Tag>docker</Tag>}
             </span>
           </Row>
+          <GuardrailActivity />
           <ReleaseAdvisories value={d.advisories} reload={reload} />
           <DataHandling value={d.data_handling} reload={reload} />
           <CredentialShares value={d.credential_shares} reload={reload} />
@@ -3432,9 +3445,16 @@ export function LearningPanel() {
      product. Both halves land in the same gated decision inbox; approval routes
      the owner to the prompt-VC commit, it does not hot-swap a live prompt. */
   const [evolveNote, setEvolveNote] = useState('');
+  // What the suggestions rest on: how many answers were counted, and what went wrong for whom.
+  const counted = d?.stats;
+  const hints = Object.entries(d?.optimizations || {}).filter(([, hint]) => typeof hint === 'string' && hint) as [string, string][];
   const promote = (id) => { if (!id) return; actA('/learning/promote', { bench_agent: id }, (r) => { setNote(r?.promoted ? 'promoted ' + id : 'not promoted'); setAgent(''); reload(); }); };
   return <Card title="LEARNING · BENCH" live={asLive(d)} sub={cands.length} onReload={reload}>
     <State e={e} loading={loading} n={cands.length} />
+    {typeof counted?.total_interactions === 'number' && <div style={{ ...noteS, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
+      {counted.total_interactions === 0 ? <>No answers counted yet.</> : <>{counted.total_interactions} answers counted, {Math.floor(100 * counted.successful / counted.total_interactions)}% without an error.</>}</div>}
+    {hints.map(([id, hint]) => <details key={id}><summary style={{ ...noteS, fontSize: 'var(--n-fs-meta)' }}>What went wrong for {id}</summary>
+      <pre style={{ ...mono, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: '4px 0' }}>{hint}</pre></details>)}
     {cands.slice(0, 8).map((c, i) => { const id = c.agent || c.bench_agent || c.id || (typeof c === 'string' ? c : ''); return <Row key={i}><span style={mono}>{id}</span><span style={{ fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{c.trigger || c.reason || c.uses || ''}</span><Btn onClick={() => promote(id)}>promote</Btn></Row>; })}
     <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
       <input value={agent} onChange={(ev) => setAgent(ev.target.value)} placeholder="bench agent id (e.g. bruce)" style={{ ...inpS, ...MONO, flex: 1 }} />

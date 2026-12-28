@@ -17,6 +17,7 @@ Nerva writes down each request to a model: which one, how many tokens went in an
 - **Shows a day, in dollars.** `nerva usage` has a line for each model at a provider. In the app it is **Settings → Models → Provider quota → Daily spend**, with **Requests to cloud providers**.
 - **Shows a longer time.** **Home → Usage and cost** begins with **Insights** for up to a year: tokens and cost by model, the tools, the hours when you write, and for each agent how often it finished without an error and how long it took.
 - **Shows what each turn cost.** `nerva traces list --by-cost` names the dearest turns of the last 14 days, with their agents and models, without what was said. You can also have them sent to an OpenTelemetry tool of your own; that is off as shipped.
+- **Shows what was decided for a turn.** Under **Insights**, **Recent turns** has the last 50 since Nerva started: which agent and model answered, and how long each step took. There you can also erase the record of all turns.
 - **Shows how much stayed here.** On the same page, **Where it ran** compares this computer and the providers, by tokens and by cost.
 - **Keeps a daily limit.** Before a request leaves, Nerva sets aside the most that it can cost. If that does not fit any more, the request is not sent. An agent that may use a local model answers with that instead, and the app says so.
 - **Asks before a dear model.** One whose answers cost 40 dollars or more for a million tokens has to be confirmed when you choose it.

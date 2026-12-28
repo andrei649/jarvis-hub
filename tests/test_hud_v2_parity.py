@@ -549,7 +549,11 @@ def _is_test_client_file(path) -> bool:
 _CLIENT_GLOBS = (
     "frontend/src/**/*.ts", "frontend/src/**/*.tsx",
     "mobile/**/*.ts", "mobile/**/*.tsx",
-    "agents/web/static/**/*.js", "agents/web/templates/**/*.html",
+    # The scripts of HUD v1 (agents/web/templates/index.html, served at /v1) are NOT here: the
+    # owner may delete that page (AUD-15), so a route that only it calls has no place in the
+    # product people keep. These four are what /admin loads from the same folder.
+    "agents/web/static/admin.js", "agents/web/static/components.js",
+    "agents/web/static/data.js", "agents/web/static/i18n.js",
     # agents/web/*.html — the four hand-written pages the backend serves directly
     # (brain.html, index.html, mission_control.html, system_map.html). They were missing
     # from this tuple, so their real fetches did not count as callers: brain.html:578
@@ -704,7 +708,8 @@ MACHINE_FACING: dict[str, str] = {
     "/api/memory/search-tool": "agentic-RAG tool path",
     "/readyz": "liveness probe",
     "/favicon.ico": "browser-issued",
-    "/v1": "API version root",
+    "/v1": "HUD v1 itself, opened by its address; it goes when the owner deletes that page (AUD-15)",
+    "/sw.js": "the service worker of HUD v1, registered by that page alone; the current one is /sw-v2.js (AUD-15)",
     "/docs/oauth2-redirect": "FastAPI docs UI",
     "/redoc": "FastAPI docs UI",
     "/v2/{path:path}": "SPA catch-all \u2014 serves the client, is not called by it",
@@ -719,6 +724,27 @@ MACHINE_FACING: dict[str, str] = {
     "/mission-control": "server-rendered page, navigated to rather than fetched",
     "/map": "server-rendered page, navigated to rather than fetched",
     "/api/status": "alias probe"
+}
+
+# Routes that no current page calls because another route already shows the same on one. Each
+# names the page as a person finds it, the client file that draws it, and the route that file
+# reads instead. test_what_is_shown_elsewhere_is_shown_there re-derives the claim: the file must
+# call that route, and an entry goes as soon as a current page calls the route itself.
+SHOWN_ELSEWHERE: dict[str, tuple[str, str, str]] = {
+    # The old COST card added up the traces still in memory. The ledger behind these two keeps
+    # every day: dollars, calls and unpriced calls by agent (USAGE) and by day and model (INSIGHTS).
+    "/api/cost": ("Home, Usage and cost: USAGE and INSIGHTS", "frontend/src/panels/usage.tsx", "/api/admin/apm"),
+    # The old form previewed a kind and a title typed by hand, with no arguments. The same
+    # preview_task() is shown for each real request, with what it will really do.
+    "/api/autonomy/preview": ("Home, a request that waits: If you sign, and Preview", "frontend/src/api/decisions.ts",
+                              "/api/autonomy/tasks/{task_id}/preview"),
+    "/api/mcp/server": ("Connect, MCP servers: Let other programs ask Nerva", "frontend/src/panels/mcp-inbound.tsx",
+                        "/api/admin/mcp/inbound"),
+    "/learning/stats": ("Work, Learning", "frontend/src/gap.tsx", "/learning"),
+    # The keyword scores the old page drew were taken off the current one on purpose
+    # (docs/design/hud-next/PHASE_B_PLAN.md §2.4, D11 and D15). What was decided for a turn, its
+    # intent, agents and times, is in the list of recent turns.
+    "/api/cognition": ("Home, Usage and cost: Recent turns", "frontend/src/panels/recent-turns.tsx", "/api/traces"),
 }
 
 # Today's uncalled user-facing routes. A punch-list, not an allowance: seeded from a real
@@ -747,7 +773,7 @@ UNCALLED_BACKLOG: frozenset[str] = frozenset([
     # than our own client calls them", but the producers here are IN-PROCESS python
     # (browser_agent.py:134 and learning/background_review.py:324 call approvals.request(...)
     # directly) — the opposite of an external HTTP caller. Nothing calls this route. The human
-    # half IS wired (/api/actions/pending + /decide, tools.js:79,81), but those are different
+    # half IS wired (/api/actions/pending + /decide, panels/tool-cards.tsx), but those are different
     # routes and do not make this one called. Uncalled work, so it belongs on the ratchet.
     "/api/actions/request",
     "/api/context/compress",
@@ -758,6 +784,11 @@ UNCALLED_BACKLOG: frozenset[str] = frozenset([
     # its own retained prose says must not move. Deliberately-open UI work: a HUD form over a
     # plan the agent produces is the degenerate-surface trap (BACKLOG DRA-15).
     "/api/desktop/plan",
+    # OPEN (2026-12-28): only HUD v1 had a form for it. It turns a JSON schema into a GBNF
+    # grammar and hands the text back; no setting, command or page of Nerva takes a grammar, so
+    # the text could only be copied into another program. Whether the route goes with HUD v1 or
+    # stays for programs is an API decision for the owner (AUD-15).
+    "/api/llm/grammar",
     "/api/llm/openrouter",
     # STAYS UNWIRED ON PURPOSE (verified 2026-09-01). It is a legacy ALIAS, not a gap:
     # analytics.py:208-221 and analytics.py:224-235 return the identical `snapshot(orch)`,
@@ -1007,6 +1038,10 @@ COMPUTED_URL_CALLERS: dict[str, str] = {
     # AcquisitionPanel: apiPost(`/api/acquisition/${…}/${action}`), action from the buttons
     "/api/acquisition/{name}/revoke": "frontend/src/gap.tsx",
     "/api/acquisition/{name}/rollback": "frontend/src/gap.tsx",
+    # HeartbeatPanel: act('/heartbeat/' + encodeURIComponent(id) + '/' + op), op from the buttons
+    "/heartbeat/{agent_id}/run": "frontend/src/gap.tsx",
+    "/heartbeat/{agent_id}/start": "frontend/src/gap.tsx",
+    "/heartbeat/{agent_id}/stop": "frontend/src/gap.tsx",
     # PromptsPanel: `const base = '/api/admin/prompts/' + agent`, then base + suffix
     "/api/admin/prompts/{agent_id}/ab": "frontend/src/gap.tsx",
     "/api/admin/prompts/{agent_id}/commit": "frontend/src/gap.tsx",
@@ -1100,14 +1135,91 @@ def test_every_user_facing_route_has_a_caller_or_is_on_the_punch_list():
     uncalled = [p for p in _snapshot_routes() if not _has_caller(p, blob)]
     unexplained = [p for p in uncalled
                    if p not in MACHINE_FACING and p not in UNCALLED_BACKLOG
-                   and p not in COMPUTED_URL_CALLERS]
+                   and p not in COMPUTED_URL_CALLERS and p not in SHOWN_ELSEWHERE]
     assert not unexplained, (
         "these routes have no caller in any client and are not declared:\n  "
         + "\n  ".join(unexplained)
         + "\n\nWire one up, or add it to MACHINE_FACING with a reason (something other "
           "than our UI calls it), or to UNCALLED_BACKLOG if it is genuinely unfinished, "
-          "or to COMPUTED_URL_CALLERS naming the client file that builds the URL."
+          "or to COMPUTED_URL_CALLERS naming the client file that builds the URL, or to "
+          "SHOWN_ELSEWHERE naming the page that shows the same from another route."
     )
+
+
+def _scripts_of(html: str) -> set[str]:
+    return set(re.findall(r'<script src="/static/([\w.-]+\.js)', html))
+
+
+#: Libraries, not callers of the hub.
+_VENDORED = {"react.production.min.js", "react-dom.production.min.js"}
+_OLD_PAGE = _AGENTS / "web" / "templates" / "index.html"
+
+
+def _old_page() -> str:
+    """Everything HUD v1 is made of and /admin is not, without its comments; "" once deleted."""
+    if not _OLD_PAGE.is_file():
+        return ""
+    html = _OLD_PAGE.read_text(encoding="utf-8")
+    static = _AGENTS / "web" / "static"
+    names = _scripts_of(html) - _scripts_of(WEB.read_text(encoding="utf-8")) - _VENDORED
+    assert len(names) > 5, "the scripts of the old page were not found; this gate would pass vacuously"
+    return _uncommented("\n".join([html, *((static / name).read_text(encoding="utf-8") for name in sorted(names))]))
+
+
+def _uncommented(source: str) -> str:
+    return re.sub(r"(^|\s)//[^\n]*", r"\1", re.sub(r"/\*.*?\*/", "", source, flags=re.S))
+
+
+def _calls_exactly(path: str, blob: str) -> bool:
+    """Stricter than :func:`_has_caller`: a longer address is not this one, and a last path
+    parameter has to be filled in. That is how `/api/cognition` hid behind
+    `/api/cognition/status`, and withdrawing a widget behind reading the list of them."""
+    chunks = _PATH_PARAM.split(path)
+    pattern = re.escape(chunks[0])
+    for chunk in chunks[1:]:
+        pattern += r"(?:['\"`]\s*\+[^\n]{1,60}?|\$\{[^\n]{1,60}?\})" + (r"['\"`]?" + re.escape(chunk) if chunk else "")
+    return re.search(pattern if path.endswith("}") else pattern + r"(?=/?['\"`?#])", blob) is not None
+
+
+def test_only_the_scripts_that_admin_loads_count_as_callers_from_the_old_folder():
+    counted = {name.rsplit("/", 1)[1] for name in _client_files() if name.startswith("agents/web/static/")}
+    assert counted == _scripts_of(WEB.read_text(encoding="utf-8")) - _VENDORED
+    assert not [name for name in _client_files() if name.startswith("agents/web/templates/")]
+
+
+def test_every_route_that_only_the_old_page_calls_has_its_place_or_its_reason():
+    """What deleting HUD v1 (AUD-15) would take from the owner. Nothing may be on this list
+    without a page that shows the same, or a reason."""
+    old = _old_page()
+    current = _uncommented(_client_blob())
+    only_old = [p for p in _snapshot_routes() if _calls_exactly(p, old) and not _calls_exactly(p, current)]
+    assert not old or "/api/cost" in only_old, "the old page was not read; this gate would pass vacuously"
+    lost = [p for p in only_old if p not in SHOWN_ELSEWHERE and p not in UNCALLED_BACKLOG
+            and p not in COMPUTED_URL_CALLERS and p not in MACHINE_FACING]
+    assert not lost, "only HUD v1 calls these, and no list says where they are now:\n  " + "\n  ".join(lost)
+
+
+def test_what_is_shown_elsewhere_is_shown_there():
+    files, routes = _client_files(), set(_snapshot_routes())
+    current = _uncommented(_client_blob())
+    problems = []
+    for path, (page, client, shown_by) in SHOWN_ELSEWHERE.items():
+        if path not in routes or shown_by not in routes:
+            problems.append(f"{path}: it or {shown_by} is no longer a route")
+        elif not _calls_exactly(shown_by, _uncommented(files.get(client, ""))):
+            problems.append(f"{path}: {client} no longer reads {shown_by}")
+        elif _calls_exactly(path, current):
+            problems.append(f"{path}: a current page calls it now, delete the entry")
+        if len(page) < 12:
+            problems.append(f"{path}: name the page as a person finds it")
+        if path in UNCALLED_BACKLOG or path in MACHINE_FACING:
+            problems.append(f"{path}: it is on two lists")
+    # The owner decides about HUD v1 from this table (AUD-15), so it names what these lists name.
+    remaining = (REPO / "docs/design/HUD_V2_REMAINING.md").read_text(encoding="utf-8")
+    table = remaining.split("## 8. Cutover", 1)[1].split("\n## ", 1)[0]
+    problems += [f"{path}: not in the table of HUD_V2_REMAINING.md, §8" for path in (*SHOWN_ELSEWHERE, "/api/llm/grammar", "/sw.js")
+                 if f"{path}`" not in table]
+    assert not problems, "SHOWN_ELSEWHERE has rotted:\n  " + "\n  ".join(problems)
 
 
 def test_the_uncalled_backlog_only_shrinks():

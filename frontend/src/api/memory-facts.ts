@@ -70,6 +70,11 @@ export async function reviewFact(id: number): Promise<FactReview> {
     stays: typeof value.stays === 'string' ? value.stays : '' };
 }
 
+/** A fact in the owner's words. A relation of several words is kept with underscores, as those
+    read in chats are, so that "lives in" replaces what "lives_in" said before. */
+export const addFact = (subject: string, relation: string, object: string) =>
+  apiPost<{ fact?: unknown; closed?: unknown[]; pending?: boolean }>('/api/kg/facts',
+    { subject, predicate: relation.toLowerCase().replace(/\s+/g, '_'), object }, { admin: true });
 export const rateFact = (id: number, helpful: boolean) =>
   apiPost<{ fact: unknown; recalled: boolean }>(`/api/kg/facts/${id}/feedback`, { helpful }, { admin: true });
 export const retractFact = (id: number, review: string, replacement?: string) =>

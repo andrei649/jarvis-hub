@@ -7,7 +7,8 @@
    The arguments come from the hub with secrets masked. A request it could not send whole that
    way has no approve button until the owner asks to see it whole: it is then read from the
    action feed exactly as it is stored, secrets included, every character that would not be
-   seen escaped. A request with a form or a panel of its own is approved there. Approving takes the card's risk tier, like the queue's own cards. Below, how
+   seen escaped. A request that was made several times over has one card for each, and the first
+   of them can deny all of them at once; there is no such yes. A request with a form or a panel of its own is approved there. Approving takes the card's risk tier, like the queue's own cards. Below, how
    the last requests of either kind were answered: a no, a time that ran out and a withdrawn
    request are three different things.
 
@@ -32,6 +33,22 @@ type Card = {
   expires_at?: string | null; scope?: string[]; scope_partial?: string | null;
   review_elsewhere?: string | null; response?: Answer | null;
 };
+
+type Alike = { id: string; leader_id: string; member_ids: string[]; snapshot: string };
+
+/** The requests that are one request asked again, by the card that stands for them. Only what is
+    all in the list: a card the owner cannot see is never answered with the others. */
+export function alikeCards(reply: any): Record<string, Alike> {
+  const listed = new Set(toolCards(reply).map((c) => c.ref));
+  const found: Record<string, Alike> = {};
+  for (const group of arr(reply, 'tool_card_groups')) {
+    const ids = group?.member_ids;
+    if (typeof group?.id !== 'string' || typeof group.snapshot !== 'string' || !Array.isArray(ids)
+      || ids.length < 2 || !ids.includes(group.leader_id) || !ids.every((id: unknown) => listed.has(id as string))) continue;
+    found[group.leader_id] = group;
+  }
+  return found;
+}
 
 /** The cards this list decides: those no other review owns. */
 export function toolCards(reply: any): Card[] {
@@ -80,6 +97,7 @@ export function ToolCardsInbox({ reply, error, onDecided, demo = false }:
   const [outcome, setOutcome] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [whole, setWhole] = useState<Record<string, string>>({});
+  const [alikeSaid, setAlikeSaid] = useState('');   // the cards it speaks of are gone from the list
   if (error) {
     return <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)', marginTop: 8 }}>
       {t('tool requests could not be read', 'cererile de instrumente nu au putut fi citite')} · {error}
@@ -101,6 +119,23 @@ export function ToolCardsInbox({ reply, error, onDecided, demo = false }:
       (r: any) => settle(answerLine(r?.action?.response, ro)),
       (err: any) => settle(t('refused', 'refuzat') + ' · ' + refusalReason(err)));
   };
+  const denyAlike = (ref: string, group: Alike) => {
+    if (demo || busy[ref]) return;
+    const reason = (reasons[ref] || '').trim();
+    setBusy((b) => ({ ...b, [ref]: true }));
+    const settle = (text: string) => {
+      setBusy((b) => ({ ...b, [ref]: false }));
+      setAlikeSaid(text);
+      if (onDecided) onDecided();
+    };
+    // The snapshot and the exact cards: one more that came meanwhile is not denied unseen.
+    actA(`/api/actions/groups/${encodeURIComponent(group.id)}/reject`,
+      { snapshot: group.snapshot, member_ids: group.member_ids, ...(reason ? { reason } : {}) },
+      (r: any) => settle(t(`${arr(r, 'actions').length} requests denied`, `${arr(r, 'actions').length} cereri refuzate`)),
+      (err: any) => settle(err?.status === 409
+        ? t('none denied · these requests changed meanwhile, look at them again', 'niciuna refuzată · cererile s-au schimbat între timp, uită-te din nou la ele')
+        : t('refused', 'refuzat') + ' · ' + refusalReason(err)));
+  };
   const showWhole = (ref: string) => {
     if (demo || busy[ref]) return;
     setBusy((b) => ({ ...b, [ref]: true }));
@@ -112,14 +147,17 @@ export function ToolCardsInbox({ reply, error, onDecided, demo = false }:
     }).catch((err: any) => setOutcome((o) => ({ ...o, [ref]: t('it could not be read', 'nu a putut fi citită') + ' · ' + refusalReason(err, t('offline', 'hub-ul nu răspunde')) })))
       .finally(() => setBusy((b) => ({ ...b, [ref]: false })));
   };
-  if (!rows.length && !answered.length) return null;
+  const alike = alikeCards(reply);
+  if (!rows.length && !answered.length && !alikeSaid) return null;
   return (
     <div style={{ marginTop: 10 }}>
       {rows.length > 0 && <div style={{ ...LABEL, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
         {t('TOOL REQUESTS', 'CERERI DE INSTRUMENTE')} · {rows.length} {t('awaiting you', 'te așteaptă')}
       </div>}
+      {alikeSaid && <div role="status" style={{ ...note, fontSize: 'var(--n-fs-meta)' }}>{alikeSaid}</div>}
       {rows.slice(0, SHOWN).map((c) => {
         const ref = String(c.ref);
+        const same = alike[ref];
         const shownWhole = whole[ref] !== undefined;
         const unread = !c.review_elsewhere && c.scope_partial && !shownWhole;
         const blocked = c.review_elsewhere || unread;
@@ -135,6 +173,8 @@ export function ToolCardsInbox({ reply, error, onDecided, demo = false }:
                 groupLabel={ro ? `confirmarea aprobării ${ref}` : undefined} disabled={demo || !!busy[ref]} onConfirm={() => decide(ref, true)} />}
               <button className="tool-btn" aria-label={`${t('deny', 'refuză')} ${ref}`} disabled={demo || !!busy[ref]}
                 onClick={(ev) => { if (ev.detail <= 1) decide(ref, false); }}>{t('deny', 'refuză')}</button>
+              {same && <button className="tool-btn" disabled={demo || !!busy[ref]}
+                onClick={(ev) => { if (ev.detail <= 1) denyAlike(ref, same); }}>{t(`deny all ${same.member_ids.length} alike`, `refuză toate cele ${same.member_ids.length} la fel`)}</button>}
             </span>
           </Row>
           <div style={{ ...mono, fontSize: 'var(--n-fs-meta)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 320, overflow: 'auto' }}>
@@ -142,6 +182,9 @@ export function ToolCardsInbox({ reply, error, onDecided, demo = false }:
               : (c.scope || []).map((line, i) => <div key={i}>{line}</div>)}
           </div>
           <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>{expiryLine(c.expires_at, ro)}</div>
+          {same && <div style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--ink-2)' }}>
+            {t(`the same request waits ${same.member_ids.length} times · a yes counts for this one only`, `aceeași cerere așteaptă de ${same.member_ids.length} ori · un da este doar pentru aceasta`)}
+          </div>}
           {blocked && <div role="note" style={{ ...note, fontSize: 'var(--n-fs-meta)', color: 'var(--amber)' }}>
             {c.review_elsewhere ? `${t('to approve it,', 'ca s-o aprobi,')} ${c.review_elsewhere}` : <>
               {t('not all of it is shown', 'nu este arătată toată')}: {c.scope_partial} · {t('read it whole to approve it', 'citește-o întreagă ca s-o aprobi')}{' '}

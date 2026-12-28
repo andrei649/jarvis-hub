@@ -1,9 +1,9 @@
 ---
 summary: Give Nerva the tools of other programs and services, and let other programs ask Nerva, each with only what you allow.
-pages: /v2/console/mcp, /v2/console/integrations, /v2/console/webhooks, /v2/console/hooks, /v2/console/extensions, /v2/console/ui-plugins, /v2/console/channels-config
+pages: /v2/interop, /v2/console/mcp, /v2/console/integrations, /v2/console/webhooks, /v2/console/hooks, /v2/console/extensions, /v2/console/ui-plugins, /v2/console/channels-config
 commands: nerva mcp catalog, nerva mcp install, nerva mcp add, nerva mcp choose, nerva mcp inbound on, nerva webhook subscribe, nerva webhook outbound add, nerva hooks add, nerva extensions consent, nerva channels packages
 settings: llm.tool_loop_enabled, mcp.server_enabled, mcp.exposed_agents, openai_api.enabled, openai_api.rate_limit_per_min, webhooks.receiver_enabled, acquisition.enabled
-variables: NERVA_MCP_HTTP_CLIENT, NERVA_MCP_AUTOCONNECT, NERVA_MCP_ROUTE_TOOLS, NERVA_HOOKS
+variables: NERVA_MCP_HTTP_CLIENT, NERVA_MCP_AUTOCONNECT, NERVA_MCP_ROUTE_TOOLS, NERVA_HOOKS, JARVIS_CORS_ORIGINS
 tests: tests/test_h651_mcp_guide.py, tests/test_h355_mcp_catalog_install.py, tests/test_mcp_trust.py, tests/test_google_sign_in_mail_and_calendar.py, tests/test_spotify_skill.py, tests/test_g12_openai_compat.py, tests/test_h153_webhook_subscriptions.py, tests/test_h479_webhook_transform.py, tests/test_h409_outbound_webhooks.py, tests/test_g17_hooks.py, tests/test_h211_ui_plugins.py, frontend/e2e/ui-plugin-isolation.spec.ts, tests/test_h405_verification_gate.py, tests/test_h091_channel_package.py
 ---
 # Tools from other programs
@@ -19,6 +19,7 @@ Other programs can lend Nerva their tools, and Nerva can answer other programs. 
 - **Reads your Google mail and calendar, and controls Spotify.** Under **Connect → Integrations** you connect one Google account. When you ask about your mail or your agenda, the agent gets the five newest mails or the events of today. To add events, or to play music on Spotify, install the skill **calendar** or **spotify** under **Build → Skills → Import skills** and approve it.
 - **Starts work when another service calls.** A webhook is an address of Nerva. What arrives goes to one agent or workflow; the answer goes to the log, to Telegram or to voice. A small [script of yours](../automations-operations.md#drop-or-rewrite-a-webhooks-deliveries-with-your-own-script) can first rewrite what arrives, or drop it. It needs Docker.
 - **Tells another service when something happens.** Under **Connect → Webhooks → Outbound webhooks** you register an address and choose events, such as a finished answer or tool. Each is a signed message with names, states and ids, never what was said.
+- **Puts a chat box on a web page.** On the first page of **Connect**, open **Put a chat box on a web page**, make one and copy its line into the page. Whoever opens that page can write to Nerva. **withdraw** ends it.
 - **Runs your own program at a moment you choose.** Such a program is called a hook. It runs before or after a tool, when a message arrives or when a turn ends. It can stop a tool, never allow one, and it can hold an answer while the code that was changed is not as you want it.
 - **Takes an extension**: tools and commands in a sealed container. You first read what it declares, and agree to all of it or a part. An extension can also add a [messenger](../EXTENSIONS.md#add-a-messenger-h091): it stays off until you turn it on under **Connect → Channels** or in a terminal (`nerva channels packages` says how), and whoever writes there is a guest whom you let in. Nerva ships none.
 - **Adds a page made by somebody else.** Under **Build → UI plugins** you name a repository on GitHub, read every file of the plugin and ask to install it. After you approve the card on **Decisions** you can open it there. It runs in a sealed frame.
@@ -54,6 +55,7 @@ The test prints the text that the agent would get: "Build failed on main: say in
 - Other programs, the OpenAI way in and extensions are off as shipped. A program that asks over MCP speaks as a guest, with a conversation of its own. For the OpenAI way in you make a key in a terminal; a key for somebody else speaks as a guest too.
 - Google and Spotify first need an app of your own, which you make on their page for developers. You type its client ID and secret under **Integrations**, and then **connect** appears. Nerva sends no mail and saves no draft at Google. Spotify plays only with a Premium account. The tests use stand-ins, not real accounts.
 - A webhook can be reached only by what can reach this computer. A service on the internet needs a public address that you set up.
+- A chat box works only on a page that can reach this computer, and only after you name that page in `JARVIS_CORS_ORIGINS` and restart Nerva.
 - Hooks need an owner token first. You approve each hook with its exact files, and a changed file stops it. Extensions need Docker and `acquisition.enabled`.
 - A UI plugin gets only what its page lists: the look, the language, how many agents there are, how many chats you used today. You can take each of them away. It can still draw something false in its own box, so type no password there. If one makes the window hang, close the window: a plugin never opens by itself.
 

@@ -10,6 +10,7 @@ import { apiDownload } from '../api/client';
 import { showDateTime } from '../clock';
 import { MONO } from '../theme/type';
 import { SortTable } from './sort-table';
+import { RecentTurns } from './recent-turns';
 
 export const INSIGHTS_PATH = '/api/analytics/insights';
 const META: React.CSSProperties = { ...note, fontSize: 'var(--n-fs-meta)' };
@@ -163,6 +164,7 @@ function Monitoring({ found }: { found: { status: string; exported_to?: string; 
       ? <p style={QUIET}>{`These records stay on this computer, except the traces of turns. They go to ${found.exported_to}, as set under observability in Settings.`}</p>
       : <p style={QUIET}>These records stay on this computer. Nerva sends its measurements to no collector.</p>}
     <TraceFile />
+    <RecentTurns />
   </section>;
 }
 

@@ -464,12 +464,15 @@ def shown_card(card: dict) -> dict:
 
 
 async def inbox_rows(orch: Any) -> dict:
-    """The tool cards that wait and the last answers, as :func:`shown_card` rows. Masking many
-    or large requests takes a while, so it runs beside the event loop."""
+    """The tool cards that wait, which of them are one request asked several times, and the last
+    answers, as :func:`shown_card` rows. Masking many or large requests takes a while, so it
+    runs beside the event loop."""
     waiting, done = pending_cards(orch), answered(orch)
+    alike = getattr(_cards(orch), "pending_groups", None)
 
     def rows() -> dict:
         return {"tool_cards": [shown_card(card) for card in waiting],
+                "tool_card_groups": alike() if callable(alike) else [],
                 "answered": [shown_card(card) for card in done]}
 
     return await asyncio.to_thread(rows)

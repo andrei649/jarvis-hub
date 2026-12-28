@@ -5,6 +5,7 @@ import { Icon as Ic, ICONS as IK, Glyph as Gl } from './ui';
 import { installSkill, getAutonomyMode, setAutonomyMode, modeRefusalNote, getNorthStar } from './api/actions';
 import { getToken } from './api/client';
 import { PageSection } from './pages/PageSection';
+import { SiteWidgets } from './panels/site-widgets';
 import { ConfirmAction, RISK_TIER } from './confirm';
 import { isLooser } from './frame/RunningHead';
 import { RUNHEAD_STRINGS } from './frame/frame-strings';
@@ -412,6 +413,7 @@ function InteropMode({ t }){
             <div className="cap-row" key={i}><div><div className="cn">{w.name}</div><div className="cd">{w.surface}</div></div>
               <span className={'cap-tag '+(w.enabled?'allow':'scoped')}>{w.enabled?'LIVE':'OFF'}</span></div>
           ))}</Section>
+          {N.unavailable && <SiteWidgets />}
           {/* H200 — create, switch and delete live in the console's Webhooks panel. */}
           <SubH style={{marginTop:16}}>WEBHOOKS <a href={appUrl('/v2/console/webhooks')} aria-label="manage webhooks" style={{marginLeft:8,fontSize:'var(--n-fs-meta)'}}>manage →</a></SubH>
           {!off.webhooks && N.receiver && N.receiver !== 'on' && (

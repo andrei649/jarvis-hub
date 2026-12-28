@@ -17,7 +17,7 @@ const DAYS = 30;
 type Bridge = { command: string; args: string[]; token_env: string };
 type Inbound = {
   enabled: boolean; token_required: boolean; url: string; chosen: boolean; bridge: Bridge | null;
-  agents: { id: string; offered: boolean; local_only: boolean }[];
+  agents: { id: string; offered: boolean; local_only: boolean }[]; tools?: string[];
 };
 
 /** What the owner types into a program: its address with the token, and the command for one that only starts programs. */
@@ -91,6 +91,8 @@ export function McpInbound({ onToken }: { onToken?: () => void }) {
               </label>
             ))}
           </fieldset>
+          {!!now.tools?.length && <details><summary>What they can call ({now.tools.length})</summary>
+            <p style={{ ...mono, overflowWrap: 'anywhere' }}>{now.tools.join(', ')}</p></details>}
           <form style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '6px 0' }}
             onSubmit={(ev) => { ev.preventDefault(); if (name.trim()) makeToken(); }}>
             <label htmlFor="mcp-client-name">Program</label>

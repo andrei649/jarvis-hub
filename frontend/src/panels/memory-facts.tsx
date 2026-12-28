@@ -3,7 +3,7 @@
    answers the held changes, and joins two names of one person. */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  RECALL_FLOOR, decideHeldFact, loadHeldFacts, loadKnownFacts, mergeNames, rateFact, retractFact, reviewFact,
+  RECALL_FLOOR, addFact, decideHeldFact, loadHeldFacts, loadKnownFacts, mergeNames, rateFact, retractFact, reviewFact,
   reviewMerge, type FactList, type FactReview, type HeldList, type KnownFact, type MergeReview,
 } from '../api/memory-facts';
 import { ConfirmAction, RISK_TIER } from '../confirm';
@@ -86,6 +86,7 @@ export function MemoryFacts() {
   const [name, setName] = useState('');
   const [into, setInto] = useState('');
   const [merge, setMerge] = useState<MergeReview | null>(null);
+  const [stated, setStated] = useState({ subject: '', relation: '', object: '' });
   const live = useRef(true);
   const mergeAsk = useRef(0);        // a review of names that were changed since is dropped
   const renamed = () => { mergeAsk.current += 1; setMerge(null); };
@@ -156,6 +157,26 @@ export function MemoryFacts() {
     </ul>
     {list && list.facts.length === 0 && <p style={small}>No facts yet. They appear as you talk with Nerva.</p>}
     {matching.length > SHOWN && <p style={small}>Showing {SHOWN} of {matching.length}. Filter to find the others.</p>}
+
+    <details style={small}>
+      <summary>Add a fact</summary>
+      <p>Three parts, for example Dana, works at, Acme. It counts as said by you, and replaces the older one, except for what a person can have several of, such as likes or owns.</p>
+      <form style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }} onSubmit={event => { event.preventDefault();
+        const { subject, relation, object } = stated;
+        if (busy || !subject.trim() || !relation.trim() || !object.trim()) return;
+        void act(async () => {
+          const done = await addFact(subject.trim(), relation.trim(), object.trim());
+          setStated({ subject: '', relation: '', object: '' });
+          if (done.pending) return 'It waits for your approval in Long-term memory. Nothing was written yet.';
+          if (!done.fact) return 'Not added yet. It waits for the owner in this list.';
+          return done.closed?.length ? 'Added. It replaces what was true before.' : 'Added.';
+        }); }}>
+        <input aria-label="Who or what" placeholder="Who or what" value={stated.subject} maxLength={512} onChange={event => setStated({ ...stated, subject: event.target.value })} style={{ ...inpS, minWidth: 0, flex: 1 }} />
+        <input aria-label="Relation" placeholder="Relation" value={stated.relation} maxLength={512} onChange={event => setStated({ ...stated, relation: event.target.value })} style={{ ...inpS, minWidth: 0, flex: 1 }} />
+        <input aria-label="What is true" placeholder="What is true" value={stated.object} maxLength={512} onChange={event => setStated({ ...stated, object: event.target.value })} style={{ ...inpS, minWidth: 0, flex: 1 }} />
+        <button type="submit" className="tool-btn" disabled={busy || !stated.subject.trim() || !stated.relation.trim() || !stated.object.trim()}>Add fact</button>
+      </form>
+    </details>
 
     <details style={small}>
       <summary>Two names, one person or thing</summary>

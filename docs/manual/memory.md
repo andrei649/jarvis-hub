@@ -13,7 +13,7 @@ Nerva can carry what you told it into later conversations. You see everything it
 ## What it does
 
 - **Keeps the facts you save.** There are two lists: **User profile** for what is true about you, and **Agent notes** for how you want things done. Each holds up to 20 short facts. With **Cognition master switch** on in Settings, every new conversation starts with them.
-- **Files facts about people and things** that you mention in a chat, with the time it heard them. A new home or employer closes the old one, which stays in the timeline.
+- **Files facts about people and things** that you mention in a chat, with the time it heard them. A new home or employer closes the old one, which stays in the timeline. You can also add one yourself: **Add a fact**, on the page **Memory**.
 - **Shows where a fact comes from**: heard in chat, stated by you, pasted text, a file or another user. A fact that you save with **More → Remember message** under your message leads back to that message.
 - **Asks you when a change is in doubt.** What Nerva would learn from a web page, an attached file or somebody else's message waits for your yes. So does a sentence that would replace a fact you marked **Right**. With write approval on, everything it wants to remember by itself waits.
 - **Corrects and forgets.** Before you retract a fact you see what comes back in its place. A saved fact that you removed can be brought back until that list changes again.

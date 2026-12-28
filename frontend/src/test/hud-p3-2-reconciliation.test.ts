@@ -32,6 +32,54 @@ describe('O26-P3.2 HUD remaining-work reconciliation', () => {
     expect(missingControls).not.toMatch(/Data Spaces assign\/unassign/i);
   });
 
+  it('names nothing as open that is done or ruled out, and pins what makes that true', () => {
+    const read = (...path: string[]) => readFileSync(join(root, ...path), 'utf8');
+    const section = (from: string, to: string) => {
+      const start = hudDoc.indexOf(from);
+      expect(start, from).toBeGreaterThan(0);
+      return hudDoc.slice(start, hudDoc.indexOf(to, start));
+    };
+    const depth = section('## 3. Per', '\n## 4.');
+    const cutover = section('## 8. Cutover', '\n## 9.');
+    const tail = section('**Still open (the tail of TASK', '\n### ');
+    const controls = section('- A2A approval inbox (H16.2', '**Conclusion:**');
+
+    // The meter of local answers: the Trust page counts them.
+    expect(depth).toMatch(/- ✅ \*\*Trust\*\*/);
+    expect(hudDoc).not.toMatch(/needs a locality\/cost summary endpoint/);
+    expect(read('src', 'pages', 'TrustOverview.tsx')).toContain('hub.locality');
+    expect(app).toContain("apiGet<any>('/api/analytics/locality')");
+
+    // The policy of each agent.
+    expect(depth).toMatch(/- ✅ \*\*Autonomy\*\*/);
+    expect(gap).toContain('export function AgentAutonomyPanel()');
+    expect(gap).toContain('setAgentAutonomyMode(');
+
+    // The past view of the memory map, and the ranking that stood beside it.
+    expect(depth).not.toMatch(/remain open\. Relationships/);
+    expect(depth).not.toMatch(/(as-of|decay ranking)[^.]*\bopen\b/i);
+    expect(read('src', 'panels', 'memory-graph.tsx')).toContain('aria-label="Timeline scrubber"');
+    expect(read('src', 'panels', 'memory-neighborhood.tsx')).toContain("from './memory-graph'");
+    expect(read('src', 'api', 'memory-graph.ts')).toContain('/api/kg/facts/as-of?axis=');
+    expect(gap).toContain('/api/memory/decay/ranking?limit=');
+
+    // The suggestions of preference learning.
+    expect(hudDoc).not.toMatch(/still missing[^.]*preference/i);
+    expect(controls).toContain('frontend/src/panels/autonomy-legacy.tsx');
+    expect(read('src', 'panels', 'autonomy-legacy.tsx')).toContain("'/autonomy/preferences/suggestions'");
+
+    // v2 is the page at the root address unless the owner asks for the first one.
+    expect(cutover).not.toMatch(/flip the default|Once verified/i);
+    const index = read('..', 'agents', 'web.py').split('@app.get("/", response_class=HTMLResponse)')[1].split('@app.get(')[0];
+    expect(index).toMatch(/if os\.environ\.get\("JARVIS_HUD", ""\)\.lower\(\) != "v1":\s+v2_html = HERE \/ "v2" \/ "index\.html"/);
+
+    // WhatsApp and further inbox channels: ruled out, so never in the list of what remains.
+    const [remaining, ruledOut] = tail.split('Ruled out on 2026-11-25');
+    expect(remaining).not.toMatch(/WhatsApp|non-v0|inbox channels/i);
+    expect(ruledOut).toContain('WhatsApp');
+    expect(read('..', 'docs', 'decisions', '2026-11-25-nerva-finish-line.md')).toMatch(/Messaging platforms other than Telegram \|[^\n]*removed\. Telegram stays/);
+  });
+
   it('pins the source wiring that makes those doc closures true', () => {
     expect(cockpit).toContain("playTts(text, lang || 'en')");
     expect(cockpit).toContain('voice settings');

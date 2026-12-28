@@ -13,12 +13,12 @@ Nerva reads and looks things up by itself. Before it changes a file, runs a comm
 ## What it does
 
 - **Collects every request in one place.** The list is on **Today** and under **Work → Decisions**. A request says what would happen, who asked, and what happens if you wait. Without an answer nothing runs.
-- **Makes the answer fit the risk.** A request that only reads takes one click on **Sign**, one that can be undone takes two. For the rest you type a word, such as `sign`, `send` or `delete`. You can also press **Edit, then sign**, **Defer** or **Reject**, with a reason that goes back to whoever asked.
+- **Makes the answer fit the risk.** A request that only reads takes one click on **Sign**, one that can be undone takes two. For the rest you type a word, such as `sign`, `send` or `delete`. You can also press **Edit, then sign**, **Defer** or **Reject**, with a reason that goes back to whoever asked. A tool request that waits several times over can be denied in one press, with **deny all … alike**.
 - **Takes answers in a chat too.** `/approve` lists what waits, and a short code approves one request exactly as you read it. There is no way to approve everything at once. `/deny all` refuses everything.
 - **Lets you choose how much waits.** With **Approval mode** on **Auto**, as shipped, the risk of each step decides. With **Ask**, everything that changes something waits. With **Off**, everything waits and Nerva starts nothing of its own. An agent can have a mode of its own, and a room can be stricter than the rest.
 - **Can stop asking for one thing.** Allow one kind of command, for one agent in one folder, until you end it. Or allow file edits in one chat and one folder for 15, 30 or 60 minutes, under **Options** at the message box. For some commands, such as code written on the command line, the request itself offers **Allow this session** and **Allow always**.
 - **Undoes changes to files**, one by one or all that one message led to. It keeps the text from before each edit. You can look at the difference first, and putting it back is a request like any other. A file you changed since is left as it is and named.
-- **Stops at once.** **Stop all agents**, at the top of every page, needs no second click.
+- **Stops at once.** **Stop all agents**, at the top of every page, needs no second click. **Trust → Emergency stop** says who is stopped, since when and why.
 - **Keeps a record.** Each decision, yours or Nerva's, is one line in a chain. **Trust** says **Intact**, or **Broken** when a line no longer fits the one before it.
 
 ## Example
