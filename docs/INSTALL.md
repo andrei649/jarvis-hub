@@ -57,8 +57,8 @@ terminal it ends by running `./start.sh`, which opens the Command Center once
 `nerva setup` asks its questions in the terminal, so it works over SSH. It offers to start Nerva in the
 background, then goes through a model (one on this computer, a download, or a provider with your key), a
 Telegram bot, the tools, how much of Nerva is on and when it must ask you first. It has the model do one
-small task and ends with a table of what works. Enter skips a question, and what you finish is saved at
-once. Later:
+small task and ends with a table of what works. Enter skips a question, or gives the answer in capitals
+(`Y/n`), and what you finish is saved at once. Later:
 
 ```bash
 python scripts/nerva.py setup model      # one part again: model, channels, tools, features or approvals

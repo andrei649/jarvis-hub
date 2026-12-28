@@ -378,8 +378,9 @@ async def _model_snapshot() -> dict:
         "reason": reason,
         "selected_provider": provider,
         "selected_model": selected_model if route_selected else None,
-        # H630: not runnable *now* only because no message has asked for it yet.
-        "loads_on_use": reason == "configured_not_resident"
+        # H630: not proven runnable only because no message has asked for it yet, or because its
+        # server (llama.cpp's, an older LM Studio) lists its models and not what is loaded.
+        "loads_on_use": reason in ("configured_not_resident", "residency_unknown")
                         and first_run.loads_on_use(inventory, provider, selected_model),
         "cloud_configured": cloud_configured,
         # H380: what the provider said about the key (no key, no body).
@@ -421,6 +422,8 @@ def _model_hint(model: dict) -> str | None:
         status = probe.get("status_code")
         hint = template.format(name=name, status=f" (HTTP {status})" if status else "")
         return hint[:1].upper() + hint[1:]
+    if model.get("loads_on_use") and model.get("ready") is None:
+        return f"{model['selected_model']} can be asked: its server does not say whether it is loaded."
     if model.get("loads_on_use"):
         return f"{model['selected_model']} is on this computer and not loaded: it loads with the first message."
     if model.get("ready") is False:

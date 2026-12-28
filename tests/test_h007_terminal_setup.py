@@ -314,6 +314,28 @@ def _asked(fake, step, answers):
     return out.getvalue(), err.getvalue()
 
 
+def test_an_ollama_on_another_computer_of_the_owner_is_offered_and_not_called_silent():
+    """The hub asks only an Ollama on this computer for its own list (downloads stay here)."""
+    address = "http://192.168.1.20:11434"
+    fake = _Fake(model_plan={"ollama": {"present": False, "url": address, "models": [], "reason": "ollama_url_not_loopback"}},
+                 local={"models": [{"id": MODEL, "provider": "ollama", "available": True}], "active": ""},
+                 switch={"ok": True}, funnel={"ok": True})
+    out, _err = _asked(fake, setup_cmd._model, "1\n")
+    assert f"1. {MODEL}  (ollama)" in out and f"{MODEL} answers from now on." in out
+    assert f"Ollama at {address} is on another computer" in out and "does not answer" not in out
+
+
+@pytest.mark.parametrize("ready, said", [(False, "loads with the next message"), (None, "does not say whether it is loaded")])
+def test_a_server_that_lists_the_model_and_does_not_say_what_is_loaded_can_be_asked(ready, said):
+    screen = {"install": {"ready": True}, "wizard": {}, "optional_integrations": [], "starter_outcomes": [],
+              "model": {"ready": ready, "loads_on_use": True, "selected_model": MODEL, "selected_provider": "lm-studio"}}
+    fake = _Fake(command_center=screen, mode={"mode": "auto"}, plugins={"plugins": []})
+    ctx = nerva.Context(environ={}, inp=io.StringIO(), out=io.StringIO(), err=io.StringIO(), client_factory=lambda env: fake)
+    table = setup_cmd._table(ctx)
+    row = next(row for row in table["rows"] if row["name"] == "Model")
+    assert table["ready"] is True and said in row["detail"]
+
+
 def test_when_downloads_are_switched_off_it_names_the_command_to_type_instead():
     fake = _Fake(model_pull={"ok": False, "enabled": False, "status": "disabled"})
     out, _err = _asked(fake, lambda ctx: setup_cmd._download(ctx, "pocket:1b"), "\n")

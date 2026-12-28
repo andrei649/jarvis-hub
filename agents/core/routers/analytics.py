@@ -50,6 +50,15 @@ class AnalyticsEvent(BaseModel):
     session_id: str | None = Field(default=None, max_length=128)
     props: dict | None = Field(default=None)
 
+    @field_validator("name")
+    @classmethod
+    def _no_first_run_step(cls, v):
+        """The first run's steps are read from the same table, and this route asks nobody who
+        they are: a step is recorded, and the first task checked, by its own route (H630)."""
+        if v.startswith("funnel."):
+            raise ValueError("a first-run step is recorded with POST /api/onboarding/funnel")
+        return v
+
     @field_validator("props")
     @classmethod
     def _bound_props(cls, v):

@@ -47,8 +47,8 @@ def register(verbs: Any) -> None:
     setup = verbs.add_parser(
         "setup", help="set up Nerva in this terminal: model, Telegram, tools, a first task, and a check of what works",
         description="Asks one thing after the other and needs no browser, so it works over SSH. Enter skips a question "
-                    "and leaves things as they are. What you finish is saved at once in the running hub; when none runs "
-                    "on this computer it offers to start it. Sections: "
+                    "and leaves things as they are; where one answer is a capital letter, Enter gives that one. What you finish "
+                    "is saved at once in the running hub; when none runs on this computer it offers to start it. Sections: "
                     + "; ".join(f"{name}: {what}" for name, what in SECTIONS.items()) + ".")
     setup.add_argument("section", nargs="?", choices=tuple(SECTIONS), metavar="section",
                        help=f"do only this one: {', '.join(SECTIONS)} (default: all of them)")
@@ -197,20 +197,21 @@ def _can_chat(screen: dict) -> bool:
 # ── model ─────────────────────────────────────────────────────────────────────
 
 
-def _local_models(ctx: Any, held: list) -> tuple[list[dict], str]:
+def _local_models(ctx: Any, held: list | None) -> tuple[list[dict], str]:
     """The models on this computer that answer a message. *held* is what Ollama holds now: the hub
     keeps its list for a few seconds, so one that just arrived is waited for and one that is gone
-    is left out."""
+    is left out. None: Ollama is on another computer, and only the hub's list tells."""
     from agents.core.first_run import can_answer
 
-    held = [str(name) for name in held]
+    holds = {str(name) for name in held or []}
     for _ in range(8):
         found = ctx.client().get("/api/models/local")
         rows = [row for row in found.get("models") or [] if isinstance(row, dict)]
-        if set(held) <= {str(row.get("id")) for row in rows if row.get("available")}:
+        if holds <= {str(row.get("id")) for row in rows if row.get("available")}:
             break
         time.sleep(POLL_SECONDS)
-    return [row for row in rows if can_answer(row) and (row.get("provider") != "ollama" or row["id"] in held)], str(found.get("active") or "")
+    return [row for row in rows if can_answer(row)
+            and (held is None or row.get("provider") != "ollama" or row["id"] in holds)], str(found.get("active") or "")
 
 
 def _model(ctx: Any) -> None:
@@ -219,7 +220,8 @@ def _model(ctx: Any) -> None:
     while True:
         plan = client.get("/api/onboarding/model-plan")
         ollama, advice = plan.get("ollama") or {}, plan.get("recommendation") or {}
-        rows, active = _local_models(ctx, ollama.get("models") or [])
+        elsewhere = ollama.get("reason") == "ollama_url_not_loopback"
+        rows, active = _local_models(ctx, None if elsewhere else ollama.get("models") or [])
         if advice.get("model"):
             ctx.say(f"  For this computer: {_text(advice['model'])}, about {_text(advice.get('approx_gb'))} GB. "
                     f"{_text(advice.get('basis'))}")
@@ -231,6 +233,8 @@ def _model(ctx: Any) -> None:
         if ollama.get("present"):
             letters += "d"
             ctx.say("  d. download a model with Ollama")
+        elif elsewhere:
+            ctx.say(f"  Ollama at {_text(ollama.get('url'))} is on another computer: get its models there, then type l.")
         else:
             ctx.say(f"  Ollama does not answer at {_text(ollama.get('url'))}. To install it, follow "
                     "https://ollama.com/download in another terminal, then type l.")
@@ -557,7 +561,7 @@ def _table(ctx: Any) -> dict:
     named = f"{model.get('selected_model')} ({model.get('selected_provider')})" if model.get("selected_model") else ""
     hint = str((screen.get("wizard") or {}).get("hint") or "")
     if chat and model.get("ready") is not True:
-        named += ", loads with the next message"
+        named += ", loads with the next message" if model.get("ready") is False else "; its server does not say whether it is loaded"
     rows.append(("Model", "ready" if chat else "not ready", named if chat else hint or named))
     done = "test_chat" in _completed(screen)
     rows.append(("First task", "done" if done else "not done", "" if done else "nerva setup --quick runs it"))
@@ -615,7 +619,7 @@ _ASK: dict[str, Callable[[Any], None]] = {"model": _model, "channels": _channels
 def _wizard(ns: argparse.Namespace, ctx: Any) -> bool:
     """Ask the questions. False: the first task was tried and the model did not do it."""
     ctx.client().get(INTEGRATIONS)             # the owner's: another person is turned away before the first question
-    ctx.say("Setting up Nerva. Enter skips a question; what you finish is saved at once. Ctrl-C stops.")
+    ctx.say("Setting up Nerva. Enter skips a question, or gives the answer in capitals; what you finish is saved at once. Ctrl-C stops.")
     if not ns.section and "intro" not in _completed(_screen(ctx)):
         _done(ctx, "intro")
     for name in (ns.section,) if ns.section else _ASK:

@@ -6689,6 +6689,10 @@ export function CommandCenterPanel({ onOpenStep = undefined }: { onOpenStep?: ()
   };
   const done = new Set((wizard.completed) || []);
   const steps = wizard.steps || [];
+  // The step that ends the first run keeps its answer or receipt on the screen until the card is closed.
+  const begun = useRef(false);
+  if (task && !wizard.complete) begun.current = true;
+  const firstRun = begun.current || !wizard.complete;
   return (
     <Card title="COMMAND CENTER" live={asLive(d)}
       sub={d ? `${install.ready ? 'ready' : 'starting'} · ${modelSource}${wizard.complete ? ' · onboarded ✓' : ''}` : null}
@@ -6708,10 +6712,10 @@ export function CommandCenterPanel({ onOpenStep = undefined }: { onOpenStep?: ()
         </span>
       </Row>
       {d && wizard.hint && !model.loads_on_use && <Row><span style={{ color: 'var(--amber)', fontSize: 'var(--n-fs-meta)' }}>⚠ {wizard.hint}</span></Row>}
-      {task && !wizard.complete && <ModelChoice done={done.has('model')} onChosen={reload} onLeave={onOpenStep} />}
-      {task && !wizard.complete && <FirstTask action={task} done={done.has('test_chat')} onDone={reload} />}
-      {task && !wizard.complete && <PostureChoice onChosen={reload} />}
-      {!wizard.complete && <OptionalIntegrations rows={arr(d && d.optional_integrations)} onLeave={onOpenStep} />}
+      {task && firstRun && <ModelChoice done={done.has('model')} onChosen={reload} onLeave={onOpenStep} />}
+      {task && firstRun && <FirstTask action={task} done={done.has('test_chat')} onDone={reload} />}
+      {task && firstRun && <PostureChoice onChosen={reload} />}
+      {firstRun && <OptionalIntegrations rows={arr(d && d.optional_integrations)} onLeave={onOpenStep} />}
       {firstYes && <FirstYes entry={firstYes} onLeave={onOpenStep} />}
       {steps.length > 0 && (
         <Row>

@@ -47,6 +47,7 @@ def run(tmp_path_factory):
         hubs.append(hub)
         seen.before = hub.get(SCREEN)
         seen.claimed = hub.call("POST", FUNNEL, DONE)                   # before anything answered
+        seen.beacon = hub.call("POST", "/api/analytics/event", {"name": "funnel.test_chat.complete"})
         wire.install(CHOSEN)                                            # the owner's own ``ollama pull``
         wire.install(NEWEST)
         wire.installed.append("nomic-embed-text:latest")                # it cannot answer a message
@@ -99,6 +100,8 @@ def test_an_empty_profile_chooses_a_local_model_and_that_model_does_the_first_ta
 def test_the_first_task_counts_as_done_only_when_a_model_reply_is_saved(run):
     for status, said in (run.claimed, run.elsewhere):
         assert (status, said["reason"]) == (409, "no_model_reply"), said
+    # The page-view counter takes a name from anybody and writes to the same table.
+    assert run.beacon[0] == 422 and "/api/onboarding/funnel" in str(run.beacon[1])
     assert run.recorded == (200, {"ok": True, "recorded": "funnel.test_chat.complete"})
     assert "test_chat" not in run.chosen["wizard"]["completed"] and "test_chat" in run.after["wizard"]["completed"]
 

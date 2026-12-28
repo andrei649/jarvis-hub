@@ -78,6 +78,22 @@ describe('the first run on an empty profile', () => {
     expect(within(list).getByRole('link', { name: 'set up Telegram Bot' }).getAttribute('href')).toContain('/v2/console/channels-config');
   });
 
+  it('keeps the answer and the receipt on the screen when they finish the last step', async () => {
+    const now = hub({
+      [SCREEN]: (_body, n) => [200, { ...n.screen, wizard: { ...n.screen.wizard, completed: [...n.completed], complete: n.completed.length === 5 } }],
+      '/api/onboarding/posture': (body) => [200, { ok: true, posture: body.posture, saved: body.posture, audited: true, settings: [
+        { name: 'memory.recall_enabled', before: false, after: true, changed: true, source: 'product.posture:companion_wave1' }] }] });
+    now.screen = HUB.chosen;
+    now.completed.push('intro', 'model', 'autonomy');
+    render(<CommandCenterPanel />);
+    fireEvent.click(within(await part('How much is on')).getByRole('button', { name: 'choose Companion' }));
+    await waitFor(() => expect(now.completed).toHaveLength(4));
+    fireEvent.click(within(await part('Your first task')).getByRole('button', { name: 'do it' }));
+    await screen.findByText(/onboarded ✓/);
+    expect(within(await part('Your first task')).getByLabelText('Answer').textContent).toBe('pocket:1b answers.');
+    expect(within(await part('How much is on')).getByRole('status').textContent).toContain('memory.recall_enabled false → true');
+  });
+
   it('does not call the task done when the hub kept no reply of a model', async () => {
     const now = hub({ [FUNNEL]: (body) => (body.step === 'test_chat' && body.event === 'complete' ? NO_REPLY : null) });
     now.screen = HUB.chosen;

@@ -358,6 +358,28 @@ def test_command_center_requires_the_selected_route_to_be_runnable(client, monke
     assert rejected_sentinel["model"]["ready"] is False
 
 
+def test_a_server_that_lists_the_model_but_not_what_is_loaded_can_do_the_first_task(client, monkeypatch):
+    """H630: llama.cpp's server, and an older LM Studio, answer ``/v1/models`` and nothing about
+    residency. The model stays unproven (``ready`` None), and its first message is not held."""
+    from agents import web
+    from agents.core.routers import onboarding
+
+    async def listed(**kwargs):
+        return {"backend": "lm-studio", "configured_model": "test-local-model", "resident_models": [],
+                "residency_state": "unknown",
+                "providers": [{"name": "lm-studio", "online": True, "residency_state": "unknown"}],
+                "models": [{"id": "test-local-model", "provider": "lm-studio", "available": available, "resident": None}]}
+
+    monkeypatch.setattr(web, "orch", _FakeOrch(), raising=False)
+    monkeypatch.setattr(onboarding, "get_local_model_inventory", listed)
+    for available in (True, False):
+        body = _get(client)
+        assert (body["model"]["ready"], body["model"]["reason"]) == (None, "residency_unknown")
+        assert body["model"]["loads_on_use"] is available
+        assert next(a for a in body["first_actions"] if a["key"] == "first_task")["ready"] is available
+        assert ("does not say whether it is loaded" in body["wizard"]["hint"]) is available
+
+
 def test_model_block_names_why_the_route_is_or_is_not_runnable(client, monkeypatch):
     """H242 (Hermes ``setup.runtime_check``): the strict verdict carries a named reason
     and the route's own provider/model, so a terminal check (``nerva doctor``'s
