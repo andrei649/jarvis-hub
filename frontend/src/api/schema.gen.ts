@@ -7111,6 +7111,150 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ui-plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ui Plugins List */
+        get: operations["ui_plugins_list_api_ui_plugins_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ui-plugins/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ui Plugins Review
+         * @description Read a plugin and answer with all its files. A repository is read at one commit, through the
+         *     kernel's egress gate, on GitHub's hosts only. Nothing is installed and nothing runs.
+         */
+        post: operations["ui_plugins_review_api_ui_plugins_review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ui-plugins/package/{digest}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ui Plugins Package */
+        get: operations["ui_plugins_package_api_ui_plugins_package__digest__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ui-plugins/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ui Plugins Install */
+        post: operations["ui_plugins_install_api_ui_plugins_install_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ui-plugins/{ident}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Ui Plugins Remove */
+        delete: operations["ui_plugins_remove_api_ui_plugins__ident__delete"];
+        options?: never;
+        head?: never;
+        /** Ui Plugins Switch */
+        patch: operations["ui_plugins_switch_api_ui_plugins__ident__patch"];
+        trace?: never;
+    };
+    "/api/ui-plugins/{ident}/open": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Ui Plugins Open */
+        post: operations["ui_plugins_open_api_ui_plugins__ident__open_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ui-plugins/{ident}/read/{fact}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ui Plugins Read */
+        get: operations["ui_plugins_read_api_ui_plugins__ident__read__fact__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ui-plugins/frame/{ticket}/{what}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ui Plugins Frame
+         * @description A document or file of an open frame. The ticket is the credential; no sign-in is read.
+         */
+        get: operations["ui_plugins_frame_ui_plugins_frame__ticket___what__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/skill-projects": {
         parameters: {
             query?: never;
@@ -26445,6 +26589,11 @@ export interface components {
              */
             force: boolean;
         };
+        /** InstallBody */
+        InstallBody: {
+            /** Package Sha256 */
+            package_sha256: string;
+        };
         /** InstallSkillBody */
         InstallSkillBody: {
             /** Name */
@@ -27455,6 +27604,14 @@ export interface components {
             offset?: number | null;
             /** Total Characters */
             total_characters?: number | null;
+        };
+        /**
+         * OpenBody
+         * @description ``base`` is the address the page is on: the frame's policy names it.
+         */
+        OpenBody: {
+            /** Base */
+            base: string;
         };
         /** OperatorPlanBody */
         OperatorPlanBody: {
@@ -29387,6 +29544,21 @@ export interface components {
             /** Title */
             title: string;
         };
+        /**
+         * SwitchBody
+         * @description ``enabled`` for the plugin, or ``permission`` with ``on``.
+         */
+        SwitchBody: {
+            /** Enabled */
+            enabled?: boolean | null;
+            /**
+             * Permission
+             * @default
+             */
+            permission: string;
+            /** On */
+            on?: boolean | null;
+        };
         /** SyncDeviceLabelBody */
         SyncDeviceLabelBody: {
             /** Label */
@@ -30749,6 +30921,32 @@ export interface components {
             target: string;
             /** Expected Revision */
             expected_revision: string;
+        };
+        /**
+         * ReviewBody
+         * @description A repository on GitHub (with a commit, branch or tag, and a folder in it), or a local folder.
+         */
+        agents__core__routers__ui_plugins__ReviewBody: {
+            /**
+             * Repo
+             * @default
+             */
+            repo: string;
+            /**
+             * Ref
+             * @default
+             */
+            ref: string;
+            /**
+             * Path
+             * @default
+             */
+            path: string;
+            /**
+             * Folder
+             * @default
+             */
+            folder: string;
         };
         /** CreateBoardBody */
         agents__core__routers__workshop_studio__CreateBoardBody: {
@@ -42002,6 +42200,288 @@ export interface operations {
             header?: never;
             path: {
                 publication: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ui_plugins_list_api_ui_plugins_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    ui_plugins_review_api_ui_plugins_review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agents__core__routers__ui_plugins__ReviewBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ui_plugins_package_api_ui_plugins_package__digest__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                digest: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ui_plugins_install_api_ui_plugins_install_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ui_plugins_remove_api_ui_plugins__ident__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ident: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ui_plugins_switch_api_ui_plugins__ident__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ident: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SwitchBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ui_plugins_open_api_ui_plugins__ident__open_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ident: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ui_plugins_read_api_ui_plugins__ident__read__fact__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ident: string;
+                fact: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ui_plugins_frame_ui_plugins_frame__ticket___what__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ticket: string;
+                what: string;
             };
             cookie?: never;
         };
