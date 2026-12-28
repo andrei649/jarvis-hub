@@ -60,6 +60,7 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
         run: |
+          brew update --quiet          # a runner's list of formulas can be days old
           brew install tesseract
           installed=$(tesseract --version 2>&1)
           installed=${installed%%$'\n'*}

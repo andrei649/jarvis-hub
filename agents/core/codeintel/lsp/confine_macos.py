@@ -93,17 +93,23 @@ def available() -> bool:
         secret = Path(folder).resolve() / "secret"
         secret.write_text("x", encoding="utf-8")
 
+        said: list[str] = []
+
         def code(*argv: str) -> int:
-            return subprocess.run(  # nosec B603 — absolute binaries, fixed arguments
+            done = subprocess.run(  # nosec B603 — absolute binaries, fixed arguments
                 command(list(argv), read=(), write=(), run=()), stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/", timeout=20, check=False).returncode
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, cwd="/", timeout=20, check=False)
+            said.append(f"{argv[0]} ended with {done.returncode}: {done.stderr.decode(errors='replace').strip()[-200:]}")
+            return done.returncode
 
         try:
             works = code("/bin/cat", "/usr/bin/true") == 0 and code("/bin/cat", str(secret)) != 0
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError) as exc:
             works = False
+            said.append(type(exc).__name__)
     if not works:
-        logger.warning("sandbox-exec does not hold a program on this Mac; no language server will start")
+        logger.warning("sandbox-exec does not hold a program on this Mac; no language server will start (%s)",
+                       "; ".join(said))
     return works
 
 

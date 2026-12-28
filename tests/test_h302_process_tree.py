@@ -81,7 +81,7 @@ async def start(held: Processes, folder, *words, program=PROGRAM, minutes=5) -> 
 
 async def test_what_it_started_ends_with_it_when_it_ends_by_itself(tmp_path):
     held = Processes(tmp_path / "held")
-    record, child = await start(held, tmp_path, "own-group", "sleep=0.5", "exit=3")
+    record, child = await start(held, tmp_path, "own-group", "sleep=3", "exit=3")
     assert alive(record["pid"]) and alive(child) and held.holds(record["pid"])
     ended = await held.wait(record["id"], 30)
     assert (ended["status"], ended["exit_code"]) == ("exited", 3) and ended["said"].endswith("with exit code 3.")

@@ -256,7 +256,8 @@ def test_a_governed_terminal_streams_resizes_and_is_found_again(hub):
     assert "one" not in said and "size" not in said and said.count("two") == 1          # only what was missed
     assert "exit code 0" in again.shows("exit code 0")
     fresh = Page(hub, ident)                                                            # a page that knows nothing
-    assert fresh.shows("exit code 0").count("\none") == 1
+    printed = fresh.shows("exit code 0").count("\none")
+    assert printed >= 1 if os.name == "nt" else printed == 1          # a Windows console repaints after a resize
 
 
 def test_a_line_that_is_refused_runs_nothing_and_leaves_the_terminal_usable(hub):
@@ -484,8 +485,9 @@ def test_more_than_a_terminal_takes_at_once_is_refused_whole_and_not_cut(hub):
     page.shows("name? ")
     page.send(type="input", text="\u0103" * 3000 + "\n")
     until(lambda: any(f["type"] == "refused" and f["reason"] == "typing_too_long" for f in page.frames))
-    page.send(type="input", text="a" * 3999 + "\n")
-    assert "hello " + "a" * 3999 in page.shows("a\nname? ")
+    longest = "a" * (terminal_sessions.TYPED_CHARS - 1)
+    page.send(type="input", text=longest + "\n")
+    assert "hello " + longest in page.shows("a\nname? ")
 
 
 def test_where_the_computer_gives_no_terminal_the_program_still_streams_and_can_be_typed_into(hub, monkeypatch):

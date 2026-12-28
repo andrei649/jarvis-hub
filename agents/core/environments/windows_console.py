@@ -69,6 +69,7 @@ def _kernel() -> Any:
             ("WaitForSingleObject", number, (handle, number)),
             ("GetExitCodeProcess", ctypes.c_int, (handle, pointer)),
             ("TerminateProcess", ctypes.c_int, (handle, number)),
+            ("SetConsoleCtrlHandler", ctypes.c_int, (pointer, ctypes.c_int)),
             ("CloseHandle", ctypes.c_int, (handle,))):
         function = getattr(k, name)
         function.restype, function.argtypes = answer, asked
@@ -134,6 +135,7 @@ class _Console(Terminal):
     def write(self, data: bytes) -> None:
         if data == b"\x04":
             data = b"\x1a\r"                         # the end of the input, as Windows says it
+        data = data.replace(b"\r\n", b"\r").replace(b"\n", b"\r")     # a console ends a line with Enter alone
         done = ctypes.c_uint32()
         with self._lock:
             if self._writes is None or not self._k.WriteFile(self._writes, data, len(data), ctypes.byref(done), None):
@@ -239,6 +241,7 @@ def _create(k: Any, argv: Sequence[str], env: Mapping[str, str], cwd: str | None
         startup.StartupInfo.dwFlags = _USE_STD_HANDLES
         startup.lpAttributeList = ctypes.cast(attributes, ctypes.c_void_p)
         command = ctypes.create_unicode_buffer(subprocess.list2cmdline(argv))
+        k.SetConsoleCtrlHandler(None, False)         # a program inherits "ignore Ctrl+C" from who starts it
         if not k.CreateProcessW(None, command, None, None, False, _EXTENDED | _UNICODE_ENV, _environment(env), cwd,
                                 ctypes.byref(startup), ctypes.byref(created)):
             raise _failed()

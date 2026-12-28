@@ -29,6 +29,7 @@ import logging
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 from collections import deque
@@ -51,7 +52,8 @@ IDLE_SECONDS = 30 * 60
 #: How much of what was shown a terminal keeps, and how much of it one frame carries.
 KEPT_CHARS = 1_000_000
 FRAME_CHARS = 60_000
-TYPED_CHARS = 4_000                # in bytes: the terminal of a program drops what a line has beyond 4,095
+# In bytes. The terminal of a program drops what a line has beyond 4,095 on Linux, and beyond 1,024 on macOS.
+TYPED_CHARS = 1_000 if sys.platform == "darwin" else 4_000
 MINUTES = 60
 _AGAIN_SECONDS = 2.0
 TARGET = "local-host"

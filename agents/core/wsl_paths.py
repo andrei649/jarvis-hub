@@ -11,7 +11,7 @@ from __future__ import annotations
 import functools
 import os
 import re
-from xml.sax.saxutils import escape  # nosec B406 - it writes text, nothing is parsed
+from html import escape
 
 #: A drive path: the letter, a separator, the rest. ``c:`` alone and the drive-relative ``c:name`` stay as they
 #: are (on the Linux side they may be the name of a file).
@@ -114,7 +114,7 @@ def windows_fonts(folder: str | os.PathLike[str], *, wsl: bool | None = None, mo
     with open(path, "w", encoding="utf-8") as handle:
         handle.write('<?xml version="1.0"?>\n<!DOCTYPE fontconfig SYSTEM "fonts.dtd">\n<fontconfig>\n'
                      '  <include ignore_missing="yes">/etc/fonts/fonts.conf</include>\n'
-                     f"  <dir>{escape(fonts)}</dir>\n</fontconfig>\n")
+                     f"  <dir>{escape(fonts, quote=False)}</dir>\n</fontconfig>\n")
     return path
 
 
