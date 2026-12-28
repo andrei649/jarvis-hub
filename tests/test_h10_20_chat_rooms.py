@@ -201,7 +201,8 @@ def test_a_room_keeps_what_an_agent_and_its_child_completed_and_never_what_they_
                        "Nothing from me.")
     path = hub.room()
     said = hub.say(path, "@friday are we booked?")
-    assert said == {"reply": "Both are booked.", "agent": "friday", "mentioned": ["friday"]}
+    # H658: the reply says where it stands in the room's log: after the question and the three tool rows.
+    assert said == {"reply": "Both are booked.", "agent": "friday", "mentioned": ["friday"], "seq": 5}
     assert _OWN in model.turns[1] and _CHILD in model.turns[3]         # the calls really carried them
 
     history = hub.client.get(path + "/history").json()["history"]
@@ -225,7 +226,10 @@ def test_a_room_keeps_what_an_agent_and_its_child_completed_and_never_what_they_
     page = hub.client.get(path + "/log-page").json()
     other = RoomStore(tmp_path / "other.json", host_id="other")
     other.replicate(page["room_id"], page)
-    assert other.history(page["room_id"]) == hub.client.get(path + "/history").json()["history"]
+    mine = hub.client.get(path + "/history").json()["history"]
+    # H658: which message each reply answers is for this hub's readers; the log does not carry it.
+    assert [row.pop("answers") for row in mine if row["role"] == "assistant"] == [1, 6]
+    assert other.history(page["room_id"]) == mine
     kept = hub.orch.rooms.path.read_text(encoding="utf-8")
     for private in (*_OWN.split(), _CHILD, _KEY, _KEY[:20], _KEY[-20:]):
         for place in (prompt, json.dumps(page), kept):

@@ -510,7 +510,8 @@ async def test_a_hub_that_stopped_in_the_middle_leaves_a_discard_that_can_be_tak
 
 async def test_a_branch_that_was_on_the_remote_already_is_not_this_push_to_take_back(project):
     sh(project.repo, "commit", "-qam", "mine")
-    sh(project.repo, "push", "-q", str(project.remote), "work")          # by its address: git notes nothing here
+    sh(project.repo, "push", "-q", str(project.remote), "work")          # by its address, as from another computer
+    sh(project.repo, "update-ref", "-d", "refs/remotes/origin/work")     # which a newer git notes here all the same
     asked = project.do("push")
     task = await project.approve(asked)
     assert "nothing_to_push" in json.dumps(task.result) and not project.receipt(asked["receipt"]["id"])["can_undo"]

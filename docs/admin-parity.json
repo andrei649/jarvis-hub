@@ -551,6 +551,7 @@
     {"route": "POST /api/room-peers/links/{link_id}/call", "what": "call a tool on the target hub through a link", "terminal": "rooms call"},
     {"route": "PUT /api/room-peers/links/{link_id}/chats", "what": "let the hub behind a link answer chats of this hub's bot", "terminal": "rooms chats"},
     {"route": "PUT /api/room-peers/links/{link_id}/follow", "what": "keep a copy of a link's room on this hub", "terminal": "rooms follow"},
+    {"route": "POST /api/room-peers/links/{link_id}/messages", "what": "write in the room behind a link, where an agent answers", "terminal": "rooms say"},
     {"route": "POST /api/room-peers/links/{link_id}/renew", "what": "renew a link's grant", "terminal": "rooms renew"},
     {"route": "POST /api/room-peers/links/{link_id}/sync", "what": "bring that copy up to date now, and settle which hub holds the room", "terminal": "rooms sync"},
     {"route": "DELETE /api/room-peers/members/{membership_id}", "what": "revoke a member: refused from its next call", "terminal": "rooms revoke"},

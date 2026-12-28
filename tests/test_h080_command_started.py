@@ -70,7 +70,9 @@ async def test_quick_alias_enters_registered_target_once_but_quick_exec_does_not
         "shortcut": {"type": "alias", "target": "/ping"},
         "runner": {"type": "exec", "command": "echo fixed"},
     }
-    monkeypatch.setattr(quick_commands.settings_db, "get_value", lambda *_a, **_k: settings)
+    # H219: a quick command also reads which execution target the owner chose, which is none here.
+    monkeypatch.setattr(quick_commands.settings_db, "get_value", lambda category, key, default=None: (
+        settings if (category, key) == ("commands", "quick_commands") else default))
     registry = CommandRegistry()
     registry.register(SlashCommand("ping", "reply", lambda _: "pong"))
 

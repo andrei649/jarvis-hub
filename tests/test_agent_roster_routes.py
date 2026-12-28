@@ -608,7 +608,7 @@ def test_a_room_never_labels_a_reply_as_a_retired_agents(http, hub, env, monkeyp
                                          "default_agent": "friday"}, headers=HDR).json()
     room_id = room.get("id") or room["room"]["id"]
     live = http.post(f"/api/rooms/{room_id}/message", json={"message": "hi"}, headers=HDR).json()
-    assert live == {"reply": "friday answered", "agent": "friday", "mentioned": []}
+    assert live == {"reply": "friday answered", "agent": "friday", "mentioned": [], "seq": 2}   # H658: its place in the log
     assert http.post("/api/admin/agents/friday/retire", json={"confirm": "friday"}, headers=HDR).status_code == 200
     for text in ("hi again", "@friday are you there"):
         got = http.post(f"/api/rooms/{room_id}/message", json={"message": text}, headers=HDR).json()

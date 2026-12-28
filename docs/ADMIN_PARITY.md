@@ -5,8 +5,8 @@ What only the owner may do, on the web pages and with `nerva` in a terminal, and
 two still lacks. Nerva's tests hold this list against the running program: they fail when an
 action is missing here, when a command named here is gone, and when a page no longer has its side.
 
-The hub takes 577 kinds of request that change something and that it takes from the owner alone.
-331 can be made in both places, 224 only on a page and 16 only in a terminal;
+The hub takes 578 kinds of request that change something and that it takes from the owner alone.
+332 can be made in both places, 224 only on a page and 16 only in a terminal;
 6 come from another program or are sent by hand. What a guest may ask for too is not listed.
 
 | Area | Actions | In both | Only on a page | Only in a terminal |
@@ -33,7 +33,7 @@ The hub takes 577 kinds of request that change something and that it takes from 
 | Backup | 6 | 4 | 2 | 0 |
 | Update, restart, uninstall and support | 7 | 5 | 1 | 1 |
 | Profiles and moving in | 6 | 4 | 2 | 0 |
-| Other hubs and devices | 61 | 38 | 20 | 0 |
+| Other hubs and devices | 62 | 39 | 20 | 0 |
 | Code, files and programs | 35 | 8 | 27 | 0 |
 | Browser and desktop control | 16 | 6 | 10 | 0 |
 | Editors and other agent programs | 12 | 3 | 5 | 4 |
@@ -632,6 +632,7 @@ To look, in a terminal: `nerva peers list`, `nerva peers inbox`, `nerva rooms st
 | Call a tool on the target hub through a link | `nerva rooms call` | the hub | yes |
 | Let the hub behind a link answer chats of this hub's bot | `nerva rooms chats` | the hub | yes |
 | Keep a copy of a link's room on this hub | `nerva rooms follow` | the hub | yes |
+| Write in the room behind a link, where an agent answers | `nerva rooms say` | the hub | yes |
 | Renew a link's grant | `nerva rooms renew` | the hub | yes |
 | Bring that copy up to date now, and settle which hub holds the room | `nerva rooms sync` | the hub | yes |
 | Revoke a member: refused from its next call | `nerva rooms revoke` | the hub | yes |
