@@ -32,6 +32,10 @@ SYSTEM_DIRS = ("/usr", "/bin", "/sbin", "/System/Library", "/System/Cryptexes", 
                "/Library/Developer/CommandLineTools", "/opt/homebrew", "/private/var/db/dyld",
                "/private/var/db/timezone", "/private/etc/ssl", "/private/etc/localtime")
 LINKS = ("/etc", "/tmp", "/var")  # nosec B108 — links that macOS has at its root, looked at and not used
+#: Where the owner's files are. ``system.sb`` is Apple's and can allow reading more than a server needs
+#: (on a macOS 15 runner it let a program read a file in the temporary folder), so these are closed again
+#: after it; a folder that is named for the server is opened after that.
+OWNERS = ("/Users", "/Volumes", "/System/Volumes/Data", "/private/var/folders", "/private/tmp", "/private/var/root")
 #: For an install: how names are looked up and certificates are checked.
 NETWORK_FILES = ("/private/etc/resolv.conf", "/private/etc/hosts", "/private/var/run", "/Library/Keychains",
                  "/Library/Preferences/com.apple.networkd.plist", "/Library/Preferences/SystemConfiguration")
@@ -59,6 +63,7 @@ def profile(*, read: Iterable[PurePath], write: Iterable[PurePath], run: Iterabl
         "(version 1)",
         "(deny default)",
         '(import "system.sb")',
+        f"(deny file-read* file-write* {_paths('subpath', OWNERS)})",       # the later rule wins
         "(allow process-fork)",
         "(allow process-info* (target same-sandbox))",
         "(allow signal (target same-sandbox))",

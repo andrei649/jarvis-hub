@@ -258,9 +258,14 @@ def test_the_macos_profile_names_what_may_be_read_written_and_started_and_no_net
     rules = dict(line[1:-1].split(" ", 2)[1:] for line in text.splitlines() if line.startswith("(allow file-") or "process-exec" in line)
     assert '(subpath "/w/with \\"quote\\"")' in text
     assert "/w/with" not in rules["process-exec*"] and '(subpath "/tools")' in rules["process-exec*"]
-    writable = [line for line in text.splitlines() if "file-write* " in line]
+    writable = [line for line in text.splitlines() if line.startswith("(allow") and "file-write* " in line]
     assert writable == ['(allow file-read* file-write* (subpath "/tools/state/x"))']
-    assert '(literal "/w")' in rules["file-read-metadata"] and "Users" not in text
+    assert '(literal "/w")' in rules["file-read-metadata"]
+    assert not [line for line in text.splitlines() if line.startswith("(allow") and "Users" in line]
+    # Apple's base rules can allow more than is named: the owner's folders are closed after them and before any opening.
+    closed = next(line for line in text.splitlines() if line.startswith("(deny file-read* file-write*"))
+    assert '(subpath "/Users")' in closed and '(subpath "/private/var/folders")' in closed
+    assert text.index('(import "system.sb")') < text.index(closed) < text.index("(allow file-read* (subpath")
     install = confine_macos.profile(read=[], write=[], run=[], network=True)
     assert "(allow network-outbound)" in install and "(deny network*)" not in install
 
