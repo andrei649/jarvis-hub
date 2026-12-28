@@ -66,12 +66,12 @@ async def test_post_ack_ledger_failure_cannot_turn_into_plain_fallback(tmp_path,
     original = delivery_ledger.Delivery.finished
     calls = 0
 
-    def fail_first_finish(delivery, ok, outcome=None):
+    def fail_first_finish(delivery, ok, outcome=None, **card):
         nonlocal calls
         calls += 1
         if calls == 1:
             raise OSError('receipt persistence failed after platform ACK')
-        return original(delivery, ok, outcome)
+        return original(delivery, ok, outcome, **card)
 
     monkeypatch.setattr(delivery_ledger.Delivery, 'finished', fail_first_finish)
     orch, _cap, gateway, _server, _ready, _pairing, answers, channel, requests = await native_host(tmp_path)
