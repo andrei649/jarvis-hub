@@ -1,4 +1,5 @@
 import { galleryItemKey, useMediaGallery } from './media-gallery';
+import { ImageOriginDetails } from './panels/image-origin';
 import { opensWith, say as inWords } from './romanian/words';
 import { internalLink } from './base-path';
 /* HUD v2 · P4c — the net-new gap surfaces from the §5b/§5c audit (mirrors v1 tools.js), each one
@@ -5628,6 +5629,7 @@ export function MediaGalleryPanel() {
           <span style={{ ...mono, color: 'var(--accent-light)' }}>{it.kind}</span>
           <span style={{ marginLeft: 'auto', fontSize: 'var(--n-fs-meta)' }}>{it.prompt || it.id}</span></Row>
         {it.available && it.mime ? <BinaryCard item={{ ...it, mime: it.mime, size: it.size ?? 0, agent: it.agent ?? '', pinned: !!it.pinned }} refresh={reload} /> : it.available === false && <small>File missing or unsupported for delivery.</small>}
+        {it.artifact_id && <ImageOriginDetails artifact={it.artifact_id} />}
       </div>)}
       {hasMore && <button className="tool-btn" disabled={loading} onClick={more}>{items.length ? 'Load more' : 'Continue search'}</button>}
       {e && <button className="tool-btn" disabled={loading} onClick={hasMore ? more : reload}>Retry gallery</button>}

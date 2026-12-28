@@ -315,7 +315,7 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
                       "cloud_image_unavailable", "enforced_mediation_unavailable",
                       "credential_not_configured", "configuration_changed",
                       "approved_payload_changed", "prompt_screening_refused",
-                      "provider_routing_changed", "provider_routing_invalid"),
+                      "provider_routing_changed", "provider_routing_invalid", "cancelled_by_owner"),
     "mcp.mutating": (),
     # host.control — the hub's own restart asked for in the HUD (H160): its card, the stops and
     # the control gate are read before anything stops. Model control and keep-awake run at
@@ -339,12 +339,13 @@ _REFUSALS_BY_KIND: dict[str, tuple[str, ...]] = {
     # changed), ``local_guard_failed`` / ``kernel_error`` (the kernel raised or gave no
     # verdict). ``gpu_busy`` (H515) is a deferral: a local model was answering, nothing was
     # attempted. A model that would not unload (``gpu_unload_failed``) and an image program
-    # that does not answer (``image_program_unavailable``) are failures.
+    # that does not answer (``image_program_unavailable``) are failures. A picture that the
+    # owner cancelled (``cancelled_by_owner``, H598) says nothing about the capability.
     "tool.rpc": ("image_task_required", "tool_not_allowed", "permission_revoked",
                  "approval_class_mismatch", "approval_tool_mismatch", "trusted_execution_required", "kernel_denied",
                  "cloud_worker_required", "approved_payload_changed", "backend_binding_changed",
                  "mediation_execution_required", "local_image_disabled", "kernel_required",
-                 "heavy_features_paused", "gpu_busy"),
+                 "heavy_features_paused", "gpu_busy", "cancelled_by_owner"),
     "repo.sync": (),
     # session.loop_tick — a /loop wakeup is a turn, never an autonomy-worker task.
     "session.loop_tick": (),
@@ -3347,6 +3348,23 @@ class AutonomyWorker:
         for group_id in result.group_ids:
             await self._push_promoted_group(group_id)
         return result
+
+    async def withdraw(self, task_id: int, *, by: str, reason: str) -> Task:
+        """Take back a request that has not begun, waiting or approved (H598). It is not the
+        owner's "no" to what was asked: no denial is counted and no preference learned."""
+        from .queue import TaskApprovalExpired
+
+        try:
+            task, group_id = self.queue.withdraw(task_id, by=by, reason=reason)
+        except TaskApprovalExpired as exc:
+            await self._consume_committed_expiry(exc.batch)
+            raise
+        if self.approval_judge is not None:
+            self.approval_judge.clear_pending(task_id)
+        self._audit("autonomy.withdrawn", task, f"by {by}: {reason}")
+        self._reconcile_waiting_run(task)
+        await self._push_promoted_group(group_id)
+        return task
 
     async def apply_decision(
         self, task_id: int, action: str, decided_by: str = "user", payload: dict = None,

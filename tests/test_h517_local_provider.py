@@ -38,7 +38,9 @@ def test_explicit_default_without_comfy_checkpoint(tmp_path):
     status = configuration_status(environment())
     assert status['backend'] == 'studio' and status['configured'] and status['reachable'] is None
     assert status['backends'] == [{'id': 'studio', 'models': ['image-v1'], 'protocol': 'openai_images',
-                                   'edit': False, 'max_references': 0, 'upscale': []}]
+                                   'edit': False, 'max_references': 0, 'upscale': [],
+                                   'controls': {'create': {side: {'min': 64, 'max': 1024, 'step': 64}
+                                                           for side in ('width', 'height')}}}]
 
 
 async def test_valid_native_post_writes_opaque_artifact_once(tmp_path):

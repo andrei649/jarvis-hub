@@ -144,7 +144,8 @@ async def test_registered_default_pure_status_signed_approval_one_post_and_readb
         assert status["backend"] == "studio" and status["edit"] is False
         row = next(row for row in status["backends"] if row["id"] == "studio")
         assert row == {"id": "studio", "models": ["paint-v1"], "protocol": "openai_images",
-                       "edit": False, "max_references": 0, "upscale": []}
+                       "edit": False, "max_references": 0, "upscale": [],
+                       "controls": {"create": {side: {"min": 64, "max": 1024, "step": 64} for side in ("width", "height")}}}
         task_id = await propose(rig, client)
         await rig.worker.tick()
         assert rig.requests == []

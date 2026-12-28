@@ -253,6 +253,7 @@ class GpuHandoff:
         self._has_card = False
         self._gone: list[Loaded] = []
         self._telling: asyncio.Task | None = None
+        self._giving_back: asyncio.Task | None = None
         self._started = 0.0
         self.receipt: dict[str, Any] = {}
 
@@ -368,11 +369,16 @@ class GpuHandoff:
     async def _finish(self, *, wait: bool = True) -> None:
         """Give everything back. It is not cut short with the task it runs for: a picture that
         was cancelled still leaves the chat model loaded, and its cancellation is not held up."""
-        task = asyncio.create_task(self._give_back())
+        task = self._giving_back = asyncio.create_task(self._give_back())
         _going_on.add(task)
         task.add_done_callback(_going_on.discard)
         if wait:
             await asyncio.shield(task)
+
+    async def given_back(self) -> None:
+        """Wait for what a cancelled picture gives back meanwhile (:meth:`_finish`)."""
+        if self._giving_back is not None:
+            await asyncio.shield(self._giving_back)
 
     async def _give_back(self) -> None:
         try:

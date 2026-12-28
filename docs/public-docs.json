@@ -60,6 +60,7 @@
     {"slug": "pictures-in", "title": "Pictures and files you send", "path": "docs/INBOUND_MEDIA.md", "group": "Guides"},
     {"slug": "local-images", "title": "Make pictures on this computer", "path": "docs/LOCAL_IMAGE_SETUP.md", "group": "Guides"},
     {"slug": "cloud-images", "title": "Make pictures with a service", "path": "docs/cloud-image-generation.md", "group": "Guides"},
+    {"slug": "image-settings", "title": "Settings for pictures", "path": "docs/IMAGE_CONTROLS.md", "group": "Guides"},
     {"slug": "video", "title": "Make a video", "path": "docs/video-generation.md", "group": "Guides"},
     {"slug": "local-models", "title": "Models on this computer", "path": "docs/local-models.md", "group": "Guides"},
     {"slug": "model-fallbacks", "title": "When a model fails", "path": "docs/model-fallbacks.md", "group": "Guides"},

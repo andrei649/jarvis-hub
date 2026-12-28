@@ -199,6 +199,12 @@ def normalize_options(prompt, options, config):
     return result
 
 
+def _controls(protocol):
+    from .image_controls import local
+
+    return local(protocol)
+
+
 def _capabilities(protocol):
     return {'edit': protocol == 'comfyui', 'max_references': 4 if protocol == 'comfyui' else 0,
             'upscale': [2] if protocol == 'comfyui' else []}
@@ -217,4 +223,4 @@ def configuration_status(env=None):
             'reason': 'not_probed' if config else 'disabled', 'reachable': None,
             'local': True, 'approval_required': True, **_capabilities(protocol),
             'backends': [{'id': provider.name, 'models': list(provider.models), 'protocol': provider.protocol,
-                          **_capabilities(provider.protocol)} for provider in providers.list('image')]}
+                          **_capabilities(provider.protocol), 'controls': _controls(provider.protocol)} for provider in providers.list('image')]}

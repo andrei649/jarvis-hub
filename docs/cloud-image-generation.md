@@ -14,7 +14,9 @@ leads back to the picture without asking the service again.
 | OpenRouter | `OPENROUTER_API_KEY` | yes |
 | Krea | `KREA_API_KEY` | no; up to ten pictures as examples of a style |
 | xAI | `XAI_API_KEY` | yes |
-| DeepInfra | `DEEPINFRA_API_KEY`, and the list of its models, which you fetch once with a yes | where that list says so |
+| DeepInfra | `DEEPINFRA_API_KEY`, and the list of its models, which you fetch once with a yes | no |
+
+[Settings for pictures](IMAGE_CONTROLS.md) lists what each service and model takes, and the page has a field for each.
 
 A service answers only when three more things hold: the Action Kernel is on, task mediation is enforced
 (`JARVIS_ACTION_KERNEL=1`, `JARVIS_TASK_MEDIATION=enforce`), and the system profile allows heavy features. When
@@ -23,9 +25,8 @@ request.
 
 A program sends an authenticated request to `POST /api/media/generate` with `kind: "image"`, `cloud: true` and
 `prompt`. `backend` names the service (`openai` when it is left out, `openai-codex`, `fal`, `openrouter`, `krea`,
-`xai`, `deepinfra`) and `model` one of the models that `GET /api/media` lists for it. For OpenAI, `size` is
-`1024x1024` (default), `1536x1024` or `1024x1536`, and `quality` is `low` (default), `medium` or `high`. Options that a
-service does not know are refused, and so is an address of your own.
+`xai`, `deepinfra`) and `model` one of the models that `GET /api/media` lists for it, each with its settings under
+`controls`. Options that a service does not know are refused, and so is an address of your own.
 
 Known secrets in the exact prompt are screened through the existing broker before queue persistence and again before dispatch. A changed result or failed screening refuses the request; it never silently rewrites the approved prompt.
 
@@ -35,6 +36,8 @@ The admin-guarded `GET /api/media/generation-tasks/{id}` returns the existing im
 
 With `JARVIS_MEDIA_CATALOG=1`, completion adds one stable cloud catalog record, readable and exportable through the existing gallery. Catalog finalization may recover locally after interruption; it never repeats a provider call. A finalized record intentionally removed from the catalog is not recreated by polling. With catalog opt-in off at completion, no catalog prompt record is created.
 
-A crash, cancellation, timeout or uncertain provider response after dispatch is not automatically replayed: the durable attempt marker preserves uncertainty. Queue completion alone is not proof of a usable image. A new generation requires a new explicit request and approval; do not delete attempt records to retry an ambiguous submission. Error responses omit provider exception text and response bodies.
+**Cancel this picture** takes back a request that waits or is approved, and then nothing is sent or charged. A request that the provider already has is not taken back there: Nerva closes the connection and does not fetch or keep the picture, and the page says that it may still be charged. A cancelled Krea job is not offered for **Resume saved job**. When a picture did not come, **Ask again with the same settings** makes a new request with an approval of its own. **How this was made** tells the provider, model, words, settings, sources and approval of a picture. The same three are `POST …/cancel`, `POST …/again` and `GET …/provenance` under `/api/media/generation-tasks/{id}`, for the owner only.
 
-Verification used an injected HTTP transport and isolated test storage, including actual guarded routes, signed worker approval, generated-artifact retrieval and ZIP export. No live or billed provider call was made. `python scripts/media_acceptance.py --no-local --provider openai` is the live test: it asks for one paid picture, waits for your yes under **Work → Decisions**, and checks the file that comes back. The cloud HUD uses the same guarded API and artifact reader; watching stops observation only. Gallery recording remains opt-in.
+A refusal by the provider is shown as failed, and so is a provider that could not be reached at all, where nothing was sent. A crash, timeout or uncertain provider response after dispatch is not automatically replayed: the durable attempt marker preserves uncertainty. Queue completion alone is not proof of a usable image. A new generation requires a new explicit request and approval; do not delete attempt records to retry an ambiguous submission. Error responses omit provider exception text and response bodies.
+
+Verification used an injected HTTP transport and isolated test storage, including actual guarded routes, signed worker approval, generated-artifact retrieval and ZIP export. No live or billed provider call was made. `python scripts/media_acceptance.py --no-local --provider openai` is the live test: it asks for one paid picture, waits for your yes under **Work → Decisions**, and checks the file that comes back. The cloud HUD uses the same guarded API and artifact reader; **Stop watching** stops observation only. Gallery recording remains opt-in.

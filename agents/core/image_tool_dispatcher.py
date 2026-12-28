@@ -192,7 +192,7 @@ class ImageToolDispatcher:
             except (ValueError, TypeError):
                 raise ToolRPCValidationError('unsupported_cloud_image_option') from None
             return {'cloud': True, 'backend': 'fal', 'prompt': body['prompt'], **{
-                key: body[key] for key in _FAL_OPTIONS - {'backend'} if key in body
+                key: body[key] for key in _FAL_OPTIONS - {'backend'} if key in body and body[key] != []
             }}
         if args.get('backend') == 'openai-codex':
             if set(args) - {'cloud', 'prompt', 'backend', 'model', 'size', 'references'}:
@@ -203,7 +203,7 @@ class ImageToolDispatcher:
                 })
             except (ValueError, TypeError):
                 raise ToolRPCValidationError('unsupported_cloud_image_option') from None
-            return {'cloud': True, 'backend': 'openai-codex', **body}
+            return {'cloud': True, 'backend': 'openai-codex', **{key: value for key, value in body.items() if value != []}}
         if set(args) - {'cloud', 'prompt', 'backend', 'model', 'size', 'quality', 'references'}:
             raise ToolRPCValidationError('unsupported_cloud_image_option')
         if args.get('backend', 'openai') != 'openai':

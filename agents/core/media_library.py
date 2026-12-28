@@ -300,6 +300,8 @@ def gallery_page(root=None, *, generated=False, attached=False, q='', kind='', l
                 path = catalog_path(row['id'], root, records=records)
                 header, size = _read_bytes(path, 4096, header_only=True)
                 public.update(mime=_mime_hint(header), size=size, available=True, validation='on_download')
+                if row['kind'] == 'image' and re.fullmatch('[0-9a-f]{32}', path.stem):
+                    public['artifact_id'] = path.stem       # H598: its origin is read by this
             except (ValueError, OSError):
                 pass
         else:

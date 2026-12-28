@@ -14,17 +14,21 @@ import stat
 from collections.abc import Mapping
 from pathlib import Path
 
+from . import image_cancel, image_origin
 from .autonomy.queue import MediationStateUnavailable
 from .env_config import env_str
 from .llm.gpu_handoff import NotHandedOver
 from .media_backends.comfyui import (
     _HISTORY_ERROR_MARKER,
     _HISTORY_ERROR_REASON,
+    _PROMPT_REFUSED_MARKER,
+    _PROMPT_REFUSED_REASON,
     ComfyUIBackend,
     ComfyUIConfig,
     ImageEditRegion,
     ImageGenerationError,
     _ComfyHistoryError,
+    _ComfyPromptRefused,
     artifact_bytes,
     checked_region_box,
     validate_png,
@@ -122,6 +126,14 @@ def _write_exclusive(path, value):
             os.close(fd)
 
 
+def record_path(task, suffix):
+    """The durable record *suffix* of one image task: ``proposal``, ``attempt`` or ``cancel``."""
+    nonce = task.payload["args"]["_binding"]["nonce"]
+    if type(task.id) is not int or task.id <= 0 or not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{32}", nonce):
+        raise ImageGenerationError("invalid_binding")
+    return data_path("media", "image_approvals", f"{task.id}-{nonce}.{suffix}")
+
+
 class LocalImageRuntime:
     def __init__(self, *, queue, approved_task, authorizer, enqueue, handoff=None):
         # H515: ``handoff(program=, job=)`` gives the graphics card from the chat model to one
@@ -170,11 +182,7 @@ class LocalImageRuntime:
         return _digest({"backend": config.fingerprint(), "registry": registry_fingerprint(), "runtime": _SOURCE_SHA})
 
     def _record_path(self, task, suffix):
-        binding = task.payload["args"]["_binding"]
-        nonce = binding["nonce"]
-        if type(task.id) is not int or task.id <= 0 or not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{32}", nonce):
-            raise ImageGenerationError("invalid_binding")
-        return data_path("media", "image_approvals", f"{task.id}-{nonce}.{suffix}")
+        return record_path(task, suffix)
 
     def preflight(self, args):
         try:
@@ -250,6 +258,8 @@ class LocalImageRuntime:
             and persisted.payload.get("args") == args
         ):
             raise ImageGenerationError("approval_binding_invalid")
+        if image_cancel.marked(self._record_path(persisted, "cancel")) is not None:
+            raise ImageGenerationError(image_cancel.CANCELLED)
         proposal = self._record_path(persisted, "proposal")
         try:
             oversized = proposal.stat().st_size > 1024
@@ -289,6 +299,37 @@ class LocalImageRuntime:
         return persisted
 
     async def execute(self, args):
+        """One approved picture, which the owner can stop (H598)."""
+        task = self._approved_task()
+        try:
+            marker = self._record_path(task, "cancel")
+        except (ImageGenerationError, AttributeError, KeyError, TypeError):
+            return await self._make(args, {})           # it refuses this, and says why
+        begun = {}
+
+        def ending():
+            if begun.get("program") is not None:
+                begun["program"].stopping()
+
+        return await image_cancel.stoppable(marker, self._make(args, begun), on_stop=ending,
+                                            ended=lambda: self._cancelled(task, begun))
+
+    async def _cancelled(self, task, begun):
+        """What the task keeps: whether the image program had the job, and whether it ended it."""
+        program, handoff = begun.get("program"), begun.get("handoff")
+        sent = self._record_path(task, "attempt").exists() and (program is None or program.sent)
+        stopped = await program.stop(self._STOP_SECONDS) if sent and program is not None else not sent
+        result = {"ok": False, "reason": image_cancel.CANCELLED, "sent": sent, "stopped": stopped}
+        if handoff is not None:
+            await handoff.given_back()                  # the chat model comes back also after a cancel
+            if handoff.receipt:
+                result["handoff"] = handoff.receipt
+        return result
+
+    #: How long the image program may take to end a job: it looks for a stop between two steps.
+    _STOP_SECONDS = 10.0
+
+    async def _make(self, args, begun):
         from .action_origin import current_action_origin
         from .kernel import Action, Verdict
         from .media_catalog import default_catalog_if_enabled
@@ -355,7 +396,7 @@ class LocalImageRuntime:
                 return False, reason
 
         # One instance per picture: it also knows whether its job is over when the card goes back.
-        program = ComfyUIBackend(config) if isinstance(config, ComfyUIConfig) else None
+        program = begun["program"] = ComfyUIBackend(config) if isinstance(config, ComfyUIConfig) else None
 
         async def comfyui(prompt, opts):
             nonlocal reason, detail, provider_response_failed
@@ -367,9 +408,13 @@ class LocalImageRuntime:
                 provider = resolve_provider(args)
                 if provider is None or provider.config(args) != config:
                     raise ImageGenerationError("backend_binding_changed")
-                return await provider.generate(config, prompt, opts, guard=recheck,
+                sources = image_origin.sources(opts, config.output_root)
+                made = await provider.generate(config, prompt, opts, guard=recheck,
                                                backend_factories={"comfyui": lambda _config: program,
                                                                   "openai_images": LocalOpenAIImageBackend})
+                image_origin.write(made["artifact_id"], sha256=made.get("sha256"), task=task, where="local",
+                                   provider=provider.name, model=provider.selected_model(args), sources=sources)
+                return made
             except ImageGenerationError as exc:
                 # A governance gate that declined after the request completed withholds
                 # a generated image: ``withheld_after_generation``, its cause in
@@ -381,12 +426,15 @@ class LocalImageRuntime:
                     provider_response_failed = _RESPONSE_FAILURE_MARKER
                 elif type(exc) is _ComfyHistoryError and exc.reason == _HISTORY_ERROR_REASON:
                     provider_response_failed = _HISTORY_ERROR_MARKER
+                elif type(exc) is _ComfyPromptRefused and exc.reason == _PROMPT_REFUSED_REASON:
+                    provider_response_failed = _PROMPT_REFUSED_MARKER
                 raise
 
         comfyui.__name__ = args.get("backend", env_str("JARVIS_LOCAL_IMAGE_DEFAULT_BACKEND", "comfyui"))
         manager = MediaGenManager(backends={"image": comfyui}, agent=task.agent,
                                   local_guard=guard, catalog=default_catalog_if_enabled())
         handoff = self._handoff(program=program, job=str(task.id)) if self._handoff is not None else None
+        begun["handoff"] = handoff
         try:
             if handoff is None:
                 result = await manager.generate("image", args["prompt"], opts=options)

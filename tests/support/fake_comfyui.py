@@ -1,6 +1,6 @@
 """A ComfyUI of the shape Nerva talks to, on 127.0.0.1 over a real socket.
 
-It answers ``/upload/image``, ``/prompt``, ``/history/{id}``, ``/view``, ``/queue`` and ``/free`` as
+It answers ``/upload/image``, ``/prompt``, ``/history/{id}``, ``/view``, ``/queue``, ``/interrupt`` and ``/free`` as
 ``server.py`` of ComfyUI does (read 2026-12-27): ``/free`` answers with no body, and before the
 memory is free. A job draws a PNG: a new picture in one colour, or an edit in which every point of
 the uploaded picture is changed. *memory* is where its model goes while a job needs it: an object
@@ -32,6 +32,11 @@ class FakeComfyUI:
         self.finish = threading.Event()         # cleared, a job stays in the queue
         self.finish.set()
         self.lose_answer = False                # the job is taken and the connection breaks
+        self.refuse = False                     # the job names a model file that is not there
+        self.deaf = False                       # it takes a stop and goes on
+        self.answer_after = threading.Event()   # cleared, the number of a job is held back
+        self.answer_after.set()
+        self.stopped: set[str] = set()
         self.forget_job = False                 # the job goes and leaves no result, as after a restart of ComfyUI
         outer = self
 
@@ -68,12 +73,28 @@ class FakeComfyUI:
                     outer.uploads[name] = parts["image"]
                     outer.log.append("upload")
                     return self._send(200, json.dumps({"name": name, "subfolder": "", "type": "input"}).encode())
+                if self.path == "/interrupt":           # ends whatever runs, or only the job that is named
+                    asked = json.loads(raw or b"{}").get("prompt_id")
+                    outer.log.append(f"interrupt {asked}")
+                    if not outer.deaf and outer.running and asked in (None, outer.running[0]):
+                        outer.stopped.add(outer.running[0])
+                    return self._send(200, b"", "application/octet-stream")
+                if self.path == "/queue":
+                    gone = json.loads(raw)["delete"]
+                    outer.log.append(f"delete {gone}")
+                    outer.stopped.update(name for name in gone if name in outer.running[1:])
+                    return self._send(200, b"", "application/octet-stream")
+                if self.path == "/prompt" and outer.refuse:
+                    outer.log.append("refused")
+                    return self._send(400, json.dumps({"error": {"type": "prompt_outputs_failed_validation"},
+                                                       "node_errors": {"4": {}}}).encode())
                 if self.path == "/prompt":
                     name = str(uuid.uuid4())
                     outer.log.append("prompt")
                     outer.prompts.append(json.loads(raw)["prompt"])
                     outer.running.append(name)
                     threading.Thread(target=outer.run, args=(name, outer.prompts[-1]), daemon=True).start()
+                    outer.answer_after.wait(20)
                     if outer.lose_answer:
                         self.close_connection = True
                         return self.connection.shutdown(socket.SHUT_RDWR)
@@ -92,7 +113,14 @@ class FakeComfyUI:
 
     def run(self, name: str, graph: dict) -> None:
         """One job, start to end."""
-        self.finish.wait(30)
+        for _ in range(3000):
+            if self.finish.wait(0.01) or name in self.stopped:
+                break
+        if name in self.stopped:
+            self.history[name] = {"outputs": {}, "status": {"status_str": "error", "completed": False, "messages": [
+                ["execution_interrupted", {"prompt_id": name}]]}}
+            self.log.append("stopped")
+            return self.running.remove(name)
         if self.forget_job:
             return self.running.remove(name)
         messages = [["execution_start", {"prompt_id": name}]]

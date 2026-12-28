@@ -2716,6 +2716,13 @@ class TaskQueue:
         )
         return task
 
+    def withdraw(self, task_id: int, *, by: str, reason: str) -> tuple[Task, str | None]:
+        """Close a request that has not begun, approved ones included, in one step against the
+        worker that may be claiming it. Any other state raises."""
+        return self.transition_with_group(
+            task_id, TaskStatus.REJECTED, decided_by=by, decision="withdrawn",
+            result={"status": "refused", "reason": reason}, withdraw=True)
+
     def transition_with_group(
         self,
         task_id: int,
@@ -2728,6 +2735,7 @@ class TaskQueue:
         expected_status: TaskStatus | None = None,
         expected_execution_sha256: str | None = None,
         kernel_answer: KernelIntakeEvidence | None = None,
+        withdraw: bool = False,
     ) -> tuple[Task, str | None]:
         """Settle and capture private promotion identity, including a singleton, atomically."""
         # Execution passes result only; a successful human decision explicitly
@@ -2756,7 +2764,8 @@ class TaskQueue:
                     or self.execution_fingerprint(task) != expected_execution_sha256
                 ):
                     raise TaskQueueError(f'task execution changed (task {task_id})')
-                if new_status not in _TRANSITIONS.get(cur_status, set()):
+                taken_back = withdraw and cur_status == TaskStatus.APPROVED and new_status == TaskStatus.REJECTED
+                if new_status not in _TRANSITIONS.get(cur_status, set()) and not taken_back:
                     raise TaskQueueError(
                         f"illegal transition {cur_status.value} → {new_status.value} (task {task_id})"
                     )
@@ -3790,6 +3799,8 @@ class TaskQueue:
                 # write whose reply was lost as something that did not happen.
                 lost = str(task.result.get('error')).startswith('MCPBridgeError: mcp_write_outcome_unknown')
                 item['outcome'] = 'outcome_unknown' if lost else 'execution_failed'
+            if isinstance(task.result, dict) and task.result.get('reason') == 'cancelled_by_owner':
+                item['outcome'] = 'cancelled_by_owner'       # H598: not a "no" to the request, and not a failure
             deadline = normalize_approval_deadline(task.approval_deadline_at)
             expired_at = normalize_approval_deadline(task.expired_at)
             if deadline is not None:

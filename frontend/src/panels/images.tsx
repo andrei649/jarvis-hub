@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Card, asLive, codeS, taS } from '../panel-kit';
 import { appUrl } from '../base-path';
-import { imageStatus, proposeCloudImage, proposeKreaResume, proposeKreaEnhance, proposeDeepInfraRefresh, cloudOptionsValid, type CloudImageOptions, type CloudImageProviderId, type CloudImageQuality, proposeImage, imageTask, imageBlob, editValid, type ImageCapability, type ImageTask, type ImageRegion } from '../api/images';
+import { imageStatus, proposeCloudImage, proposeKreaResume, proposeKreaEnhance, proposeDeepInfraRefresh, cloudOptionsValid, type CloudImageOptions, type CloudImageProviderId, type CloudImageQuality, proposeImage, imageTask, imageBlob, editValid, cancelImage, proposeImageAgain, chosenControls, ImageNotDone, type ImageCapability, type ImageControls, type ImageTask, type ImageRegion } from '../api/images';
+import { ImageControlFields } from './image-controls';
+import { ImageOriginDetails } from './image-origin';
 import { ImageRegionEditor } from './image-region';
 
 const cloudLabels: Record<CloudImageProviderId, string> = {
@@ -14,7 +16,13 @@ const stateText: Record<ImageTask['state'], string> = {
   failed: 'Provider response failed; no usable image was verified. Check this task before proposing another.',
   rejected: 'Proposal rejected.', deferred: 'Proposal deferred.', refused: 'Execution refused.',
   uncertain: 'Result uncertain. Check the task before making another proposal; generation may have started.',
+  cancelling: 'Cancelling…', cancelled: 'Cancelled.',
 };
+/** Still going, so it can be stopped; and over without a picture, so it can be asked for again. */
+const underWay: ImageTask['state'][] = ['awaiting_approval', 'queued', 'generating', 'deferred'];
+const noPicture: ImageTask['state'][] = ['failed', 'refused', 'rejected', 'cancelled', 'uncertain'];
+const without = (controls: ImageControls | undefined, own: string[]): ImageControls =>
+  Object.fromEntries(Object.entries(controls ?? {}).filter(([name]) => !own.includes(name)));
 const errorText = (error: any) => error?.code === 'auth'
   ? 'Owner authentication required. Set the current owner credentials, then check again.'
   : 'Image status or saved bytes unavailable. Check again when the connection is restored.';
@@ -60,6 +68,7 @@ export function ImagesPanel() {
   const [regionOptIn, setRegionOptIn] = useState(false);
   const [region, setRegion] = useState<ImageRegion | null>(null);
   const [verifiedRegionHash, setVerifiedRegionHash] = useState<string | null>(null);
+  const [typed, setTyped] = useState<Record<string, string>>({});
   const [existingId, setExistingId] = useState('');
   const [submitted, setSubmitted] = useState<string | null>(()=>requestedTask() ? "" : null);
   const [taskId, setTaskId] = useState<number | null>(requestedTask);
@@ -68,12 +77,14 @@ export function ImagesPanel() {
   const [readVersion, setReadVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [refusal, setRefusal] = useState('');          // the hub's own sentence about a press it did not carry out
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [enhanceSource,setEnhanceSource] = useState<{taskId:number; artifact:NonNullable<ImageTask['artifact']>; url:string}|null>(null);
   const [enhanceAttempted,setEnhanceAttempted] = useState(false);
   const epoch = useRef(0);
   const submitting = useRef<AbortController | null>(null);
   const continuationSource = useRef<number|null>(null);
+  const askedAgain = useRef<number|null>(null);
   const enhanceSourceRef = useRef<{taskId:number; artifact:NonNullable<ImageTask['artifact']>; url:string}|null>(null);
   const revokedUrls = useRef(new Set<string>());
   const releaseUrl = (url:string) => { if (!revokedUrls.current.has(url)) { revokedUrls.current.add(url); URL.revokeObjectURL(url); } };
@@ -111,7 +122,7 @@ export function ImagesPanel() {
           if (controller.signal.aborted) return;
           ownedUrl = URL.createObjectURL(blob);
           setImageUrl(ownedUrl); setMessage('Saved image ready.');
-        } else if (['awaiting_approval', 'queued', 'generating'].includes(next.state)) {
+        } else if (['awaiting_approval', 'queued', 'generating', 'cancelling'].includes(next.state)) {
           if (++reads < 120) timer = setTimeout(poll, 1500);
           else setMessage('Automatic watching paused. Check status to continue; the server task may continue.');
         }
@@ -128,7 +139,9 @@ export function ImagesPanel() {
   const editing = mode === 'edit' && canEdit;
   const canRegion = configuration?.configured === true && mode === 'edit' && selectedBackend?.protocol === 'comfyui'
     && selectedBackend.edit === true && extras.length === 0 && !upscale;
-  const selection = { ...(backend ? {backend} : {}), ...(model ? {model} : {}), ...(upscale && canUpscale ? {upscale:2} : {}) };
+  const localControls = without(editing ? selectedBackend?.controls?.edit : selectedBackend?.controls?.create, ['upscale', 'strength']);
+  const localChosen = chosenControls(localControls, typed);
+  const selection = { ...(localChosen ?? {}), ...(backend ? {backend} : {}), ...(model ? {model} : {}), ...(upscale && canUpscale ? {upscale:2} : {}) };
   const edit = editing ? { ...(extras.length ? {references:[reference.trim(), ...extras]} : {reference:reference.trim()}), strength, ...selection,
       ...(regionOptIn && region ? {region} : {}) }
     : Object.keys(selection).length ? selection : null;
@@ -143,19 +156,23 @@ export function ImagesPanel() {
   const kreaStyleGuided = cloudProvider?.id === 'krea' && cloudCapability?.style_guided === true;
   const kreaRefs = kreaStyleUrls.split(/\r?\n/).map(ref => ref.trim()).filter(Boolean);
   const cloudQuality = !cloudCatalogSeen || (cloudProvider?.id === 'openai' && selectedCloudModel === 'gpt-image-1.5');
+  const modelControls = selectedCloudModel ? cloudProvider?.controls?.[selectedCloudModel] : undefined;
+  const cloudControls = without(cloudEditing ? modelControls?.edit : modelControls?.create,
+    ['size', 'creativity', ...(cloudQuality || cloudProvider?.id === 'xai' ? ['quality', 'resolution'] : [])]);
+  const cloudChosen = chosenControls(cloudControls, typed);
   const cloudOptions: CloudImageOptions | null = cloudProvider && selectedCloudModel
     ? cloudProvider.id === 'krea'
-      ? {size, backend:'krea', model:selectedCloudModel, creativity:kreaCreativity,
+      ? {size, backend:'krea', model:selectedCloudModel, creativity:kreaCreativity, ...(cloudChosen ?? {}),
         ...(kreaUseStyle ? {image_style_references:kreaRefs} : {})}
       : cloudProvider.id === 'xai'
         ? {size,backend:'xai',model:selectedCloudModel,
           ...(selectedCloudModel === 'grok-imagine-image-2.0' ? {quality:xaiQuality} : {}),
           ...(cloudEditing ? {references:cloudRefs} : {resolution:xaiResolution})}
-      : {size, backend:cloudProvider.id, model:selectedCloudModel, ...(cloudQuality ? {quality} : {}),
+      : {size, backend:cloudProvider.id, model:selectedCloudModel, ...(cloudChosen ?? {}), ...(cloudQuality ? {quality} : {}),
         ...(cloudEditing ? {references:cloudRefs} : {})} : cloudCatalogSeen ? null : {size, quality};
   const configured = provider === 'cloud' ? cloudCatalogSeen ? cloudProvider?.enabled && cloudProvider.configured
     : configuration?.cloud?.configured : configuration?.configured;
-  const submittable = !!configured && !!prompt.trim() && (provider === 'cloud'
+  const submittable = !!configured && !!prompt.trim() && (provider === 'cloud' ? cloudChosen : localChosen) !== null && (provider === 'cloud'
     ? cloudOptionsValid(cloudOptions) && (cloudMode !== 'edit' || cloudCanEdit)
       && (!cloudEditing || cloudRefs.length <= (cloudCapability?.max_reference_images ?? 0))
       && (!kreaUseStyle || (kreaStyleGuided && kreaRefs.length <= (cloudCapability?.max_style_references ?? 0)))
@@ -185,7 +202,7 @@ export function ImagesPanel() {
     if (enhanceSourceRef.current) releaseUrl(enhanceSourceRef.current.url);
     enhanceSourceRef.current = null; setEnhanceSource(null); setEnhanceAttempted(false);
     rememberTask(null); setSubmitted(null); setBusy(false); setTaskId(null); setTask(null);
-    setWatching(false); setImageUrl(null); setMessage('');
+    setWatching(false); setImageUrl(null); setMessage(''); setRefusal('');
   };
   const check = () => { setWatching(true); setReadVersion(value => value + 1); };
   const resumeSavedJob = async () => {
@@ -205,6 +222,42 @@ export function ImagesPanel() {
       setMessage(error?.code === 'auth' ? errorText(error) : error?.code === 'refused'
         ? 'Continuation refused. Check the saved job and configuration.'
         : 'Continuation response lost or unclear. Check the Decision Inbox; do not queue it again.');
+    } finally { if (epoch.current === current) { submitting.current = null; setBusy(false); } }
+  };
+  const cancelPicture = async () => {
+    if (!taskId || !task || !underWay.includes(task.state) || submitting.current) return;
+    const controller = new AbortController(); submitting.current = controller;
+    const current = epoch.current;
+    setBusy(true); setRefusal(''); setMessage(stateText.cancelling);
+    try {
+      const next = await cancelImage(taskId, controller.signal);
+      if (epoch.current !== current) return;
+      setTask(next); setMessage(stateText[next.state]);
+      setWatching(next.state === 'cancelling'); setReadVersion(value => value + 1);
+      window.dispatchEvent(new Event('nerva:image-proposed'));
+    } catch (error) {
+      if (epoch.current !== current) return;
+      if (error instanceof ImageNotDone) { setRefusal(error.message); setWatching(true); setReadVersion(value => value + 1); }
+      else setMessage((error as any)?.code === 'auth' ? errorText(error)
+        : 'The hub did not answer whether it was cancelled. Check status.');
+    } finally { if (epoch.current === current) { submitting.current = null; setBusy(false); } }
+  };
+  const askAgain = async () => {
+    if (!taskId || !task || !noPicture.includes(task.state) || askedAgain.current === taskId || submitting.current) return;
+    askedAgain.current = taskId;
+    const controller = new AbortController(); submitting.current = controller;
+    const current = epoch.current;
+    setBusy(true); setRefusal(''); setMessage('Submitting one proposal…');
+    try {
+      const id = await proposeImageAgain(taskId, controller.signal);
+      if (epoch.current !== current) return;
+      rememberTask(id); setTaskId(id); setTask(null); setWatching(true);
+      window.dispatchEvent(new Event('nerva:image-proposed'));
+    } catch (error) {
+      if (epoch.current !== current) return;
+      if (error instanceof ImageNotDone) { askedAgain.current = null; setRefusal(error.message); setMessage(stateText[task.state]); }
+      else setMessage((error as any)?.code === 'auth' ? errorText(error)
+        : 'Proposal response lost or unclear. Check the Decision Inbox before making another proposal; it may already exist.');
     } finally { if (epoch.current === current) { submitting.current = null; setBusy(false); } }
   };
   const enhanceSavedImage = async () => {
@@ -282,6 +335,7 @@ export function ImagesPanel() {
           onChange={e=>setKreaCreativity(e.target.value as typeof kreaCreativity)}>
           {['raw','low','medium','high'].map(v=><option key={v}>{v}</option>)}
         </select></label>}
+        <ImageControlFields controls={cloudControls} typed={typed} onType={(name, value) => setTyped(old => ({...old, [name]:value}))} />
         {kreaStyleGuided && <label><input aria-label="Use style references" type="checkbox" checked={kreaUseStyle}
           onChange={e=>{setKreaUseStyle(e.target.checked); if (!e.target.checked) setKreaStyleUrls('');}} />Use style references for generation</label>}
       </div>}
@@ -302,6 +356,7 @@ export function ImagesPanel() {
         </select></label>
       </div>}
       {provider === "local" && canUpscale && <label><input aria-label="2× bicubic upscale" type="checkbox" checked={upscale} disabled={regionOptIn} onChange={e => setUpscale(e.target.checked)} />2× bicubic upscale</label>}
+      {provider === 'local' && <ImageControlFields controls={localControls} typed={typed} onType={(name, value) => setTyped(old => ({...old, [name]:value}))} />}
       <label style={{ display: 'block', marginTop: 10 }}>Image prompt
         <textarea aria-label="Image prompt" value={prompt} maxLength={4000} required style={{ ...taS, minHeight: 100 }}
           onChange={event => setPrompt(event.target.value)} />
@@ -335,8 +390,9 @@ export function ImagesPanel() {
           <input aria-label="Change strength" type="range" min={1} max={100} value={strength}
             onChange={event => setStrength(Number(event.target.value))} style={{ width: '100%' }} />
         </label>
-        <div style={{ fontSize: 'var(--n-fs-meta)', margin: '5px 0' }}>Keeps the reference's own size · 20 steps · random seed · local service only</div>
-      </> : provider === 'local' ? <div style={{ fontSize: 'var(--n-fs-meta)', margin: '5px 0' }}>{selectedBackend?.protocol === 'openai_images' ? '512 × 512 · local service only' : '512 × 512 · 20 steps · random seed · local service only'}</div> : null}
+        <div style={{ fontSize: 'var(--n-fs-meta)', margin: '5px 0' }}>Keeps the reference's own size{Object.keys(localChosen ?? {}).length ? '' : ' · 20 steps · random seed'} · local service only</div>
+      </> : provider === 'local' ? <div style={{ fontSize: 'var(--n-fs-meta)', margin: '5px 0' }}>{Object.keys(localChosen ?? {}).length ? 'Settings left empty take their default · local service only'
+        : selectedBackend?.protocol === 'openai_images' ? '512 × 512 · local service only' : '512 × 512 · 20 steps · random seed · local service only'}</div> : null}
       <button className="tool-btn" type="submit" disabled={!submittable}>{(provider === 'local' ? editing : cloudEditing)
         ? 'Propose edit' : provider === 'cloud' && cloudProvider?.id === 'krea' && kreaUseStyle
           ? 'Propose style-guided image' : 'Propose image'}</button>
@@ -356,10 +412,14 @@ export function ImagesPanel() {
       {submitted && <p style={{ fontSize: 'var(--n-fs-label)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{submitted}</p>}
       {taskId && <p style={{ fontSize: 'var(--n-fs-label)' }}>Task {taskId}</p>}
       <div role="status" aria-live="polite" style={{ fontSize: 'var(--n-fs-label)', margin: '8px 0' }}>{message}</div>
+      {refusal && <p role="alert" style={{ fontSize: 'var(--n-fs-label)' }}>{refusal}</p>}
       {task?.note && <p style={{ fontSize: 'var(--n-fs-label)', overflowWrap: 'anywhere' }}>{task.note}</p>}
       <a href={appUrl("/v2/console/decision-inbox")} style={{ color: 'var(--accent-light)' }}>Open Decision Inbox</a>
       {taskId && <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
         <button className="tool-btn" onClick={check}>Check status</button>
+        {task && underWay.includes(task.state) && <button className="tool-btn" disabled={busy} onClick={cancelPicture}>Cancel this picture</button>}
+        {task && noPicture.includes(task.state) && <button className="tool-btn" disabled={busy || askedAgain.current === taskId}
+          onClick={askAgain}>Ask again with the same settings</button>}
         {task?.resume_available === true && ['uncertain','generating'].includes(task.state) && <button className="tool-btn"
           disabled={busy || continuationSource.current === taskId} onClick={resumeSavedJob}>Resume saved job</button>}
         {task?.state === 'ready' && task.enhance_available === true && imageUrl && !enhanceAttempted && <button className="tool-btn"
@@ -368,6 +428,10 @@ export function ImagesPanel() {
           setWatching(false); setMessage('Watching stopped; the server task may continue.');
         }}>Stop watching</button>}
       </div>}
+      {task && noPicture.includes(task.state) && <p style={{ fontSize: 'var(--n-fs-meta)' }}>
+        {task.state === 'uncertain' ? 'Asking again is a second request: the first may still finish, and may be charged. ' : ''}
+        It waits for your yes like the first. For another service or other settings, choose New proposal.</p>}
+      {taskId && task && task.state !== 'cancelling' && <ImageOriginDetails task={taskId} />}
       {enhanceSource && <figure style={{margin:'12px 0'}}>
         <p>Original image · task {enhanceSource.taskId}</p>
         <img src={enhanceSource.url} alt="Original image" width={enhanceSource.artifact.width} height={enhanceSource.artifact.height}

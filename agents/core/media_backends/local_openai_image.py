@@ -142,5 +142,7 @@ class LocalOpenAIImageBackend:
                 return save_artifact(config.output_root, png, *dimensions, guard=withheld)
         except TimeoutError:
             raise ImageGenerationError('generation_timeout_submission_may_continue') from None
+        except (httpx.ConnectError, httpx.ConnectTimeout):      # no connection, so nothing was sent
+            raise ImageGenerationError('image_program_unavailable') from None
         except httpx.HTTPError:
             raise ImageGenerationError('submission_unknown') from None

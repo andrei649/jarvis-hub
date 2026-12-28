@@ -90,7 +90,8 @@ owner under its normal profile. The loop itself remains subject to its existing
 enable setting. Inbound and unattended tool profiles do not gain actuation by
 default. HUD V2 also offers **Build → Images** for the instance owner:
 write the exact prompt, choose **Propose image**, then approve that task in the existing
-Decision Inbox. Images uses 512 × 512, 20 steps and a seed chosen at proposal time.
+Decision Inbox. Images uses 512 × 512, 20 steps and a seed chosen at proposal time, unless you
+type other values ([all settings](IMAGE_CONTROLS.md)).
 The Inbox displays the prompt and settings; changing a bound image proposal requires
 rejecting it and making a fresh proposal. Other task editing is unchanged.
 
@@ -100,6 +101,7 @@ returns only validated state and artifact metadata. A successful task is fetched
 header-authenticated PNG transport, then previewed/downloaded from a revocable browser
 blob URL; credentials, host paths and backend URLs are not put into links. Reads are
 bounded and abortable. **Stop watching** stops observation; the server job may continue.
+**Cancel this picture** stops the picture itself (below).
 A lost proposal response is uncertain and is never automatically resubmitted.
 
 Closing the Console or refreshing clears its prompt/task state and preview. Use
@@ -165,11 +167,35 @@ Missing/unwritable records fail closed. Do not delete these records to retry a
 task: create and approve a new proposal after reconciling ComfyUI's job history.
 
 The runtime allows 120 seconds total, with bounded individual requests and
-response sizes. It never retries submission. After timeout, cancellation, a
-lost response or a crash, ComfyUI may still finish its job; Nerva preserves the
-consumed marker and reports uncertainty. It does not call ComfyUI's global
-interrupt endpoint, which could cancel someone else's work. Finished artifacts
-that were not retrieved by Nerva need owner reconciliation in ComfyUI.
+response sizes. It never retries submission. After a timeout, a lost response or a
+crash, ComfyUI may still finish its job; Nerva preserves the consumed marker and
+reports uncertainty. Finished artifacts that were not retrieved by Nerva need owner
+reconciliation in ComfyUI. When no connection to ComfyUI could be made, or ComfyUI
+refused the job (a model file that is not there), nothing is running, and the page says so.
+
+## Cancel, ask again, and where a picture comes from
+
+**Cancel this picture** (`POST /api/media/generation-tasks/{task_id}/cancel`, owner only) takes
+back a request that waits or is approved. It does not count as your refusal of what was asked.
+For a picture being made, Nerva writes a marker beside the approval first; every check of the
+picture reads it, also after a restart and in another process. Then it looks in ComfyUI's
+queue for the job it sent. A waiting job is taken out (`POST /queue`). A running one is ended with
+`POST /interrupt`, which names the job; an older ComfyUI ignores the name and ends what runs at
+that moment. Nerva sends it only after the queue listed this job as the running one, and looks up to
+ten seconds whether the job is gone. When it is not, or the job's number was never known, the page
+says that ComfyUI did not confirm it. The picture is not kept in any case, but a file that
+ComfyUI had already saved stays in ComfyUI's own output folder. A configured local images API has no
+way to end a job: Nerva closes the connection. The chat model is loaded again after that, as
+after any picture. A picture that was made before you pressed is kept, and the answer says so.
+
+**Ask again with the same settings** (`…/again`) copies the request of a task that ended without a
+picture into a new one, with an approval of its own. Nothing is sent by pressing it.
+
+**How this was made** (`…/provenance`, or `GET /api/media/generated/{artifact_id}/provenance`) tells
+the words, service, model, settings, sources with their SHA-256, who asked, and who approved when.
+`media/image_origin` keeps one record for each picture, with ids, names and digests; the words stay in
+the task. A record that is missing, damaged or for other bytes is not used: the answer then says
+that the origin was not recorded.
 
 History/JSON is bounded to 1 MiB, image bytes to 16 MiB. HTTP compression is
 refused. PNG framing, CRC, bounded pixel decompression, dimensions and scanlines

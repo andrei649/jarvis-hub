@@ -131,7 +131,7 @@ async def test_codex_never_sends_bytes_different_from_approved_digest(codex, mon
     original = cloud_image_runtime._reference_bytes
 
     def changed_only_at_upload(root, refs):
-        if inspect.currentframe().f_back.f_code.co_name == "execute":
+        if inspect.currentframe().f_back.f_code.co_name == "_make":          # the attempt itself
             return [png((1536, 1024))]
         return original(root, refs)
 

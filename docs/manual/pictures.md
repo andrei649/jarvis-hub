@@ -4,7 +4,7 @@ pages: /v2/chat, /v2/console/images, /v2/console/screen-reflex, /v2/console/medi
 commands: nerva config env-path
 settings: llm.tool_loop_enabled, llm.gpu_handoff
 variables: NERVA_VLM_BACKEND, NERVA_VLM_MODEL, NERVA_LOCAL_IMAGE_GENERATION, NERVA_COMFYUI_CHECKPOINT, NERVA_MEDIA_CATALOG, NERVA_VIDEO_PROVIDER
-tests: frontend/src/test/composer-images.test.tsx, frontend/src/test/screen-reflex-panel.test.tsx, frontend/src/test/images-panel.test.tsx, tests/test_h520_image_ingest.py, tests/test_image_generation_api_flow.py, tests/test_image_edit.py, tests/test_h515_gpu_handoff.py, tests/test_h312_media_acceptance.py, tests/test_cloud_image.py, tests/test_hermes_video_generation.py
+tests: frontend/src/test/composer-images.test.tsx, frontend/src/test/screen-reflex-panel.test.tsx, frontend/src/test/images-panel.test.tsx, tests/test_h520_image_ingest.py, tests/test_image_generation_api_flow.py, tests/test_image_edit.py, tests/test_h598_image_control.py, frontend/src/test/images-control.test.tsx, tests/test_h515_gpu_handoff.py, tests/test_h312_media_acceptance.py, tests/test_cloud_image.py, tests/test_hermes_video_generation.py
 ---
 # Pictures and videos
 
@@ -18,6 +18,9 @@ Nerva can look at a picture or at your screen and answer questions about it, whe
 - **Makes pictures on this computer** with ComfyUI, or with a service: OpenAI, FAL, OpenRouter, Krea, xAI or DeepInfra.
 - **Makes room on the graphics card.** For a picture made on this computer, Nerva unloads the chat model of LM Studio or Ollama and loads it again after. A chat question asked meanwhile waits, and the answer says how long. With a card that holds both, switch off `llm.gpu_handoff`.
 - **Changes a picture that it made.** You say what should be different and how much, or draw a rectangle so that only that part changes.
+- **Stops when you say so.** **Cancel this picture** works while a request waits, is approved or is being made. ComfyUI ends the job. A provider that already has the request may still charge for it, and the page says so.
+- **Says how a picture was made.** Under each one, **How this was made** shows your words, the service and model, the settings, the pictures it started from, and when you approved it.
+- **Lets you ask again.** When a picture did not come, one button makes the same request once more. It waits for your yes like the first.
 - **Orders a short video** from FAL, xAI or DeepInfra, when you ask for one in a chat. The card that waits for your yes names the seconds and the most it can cost.
 - **Asks before each one.** You approve the exact text and size, and one yes makes one picture or video.
 
@@ -51,10 +54,12 @@ To check the whole way at once, run `python scripts/media_acceptance.py`. It ask
 
 - Without a model that can see, Nerva says "Vision model unavailable" and does not send the picture. As shipped none is set.
 - Making pictures and videos is off as shipped. Nerva installs neither ComfyUI nor a model, and a graphics card with too little memory gives an error, not a picture. The model has to be a single `.safetensors` file; those that come in several parts do not work.
-- A picture made on this computer has 512 by 512 points. The box **2× bicubic upscale** doubles that, without adding detail.
+- A picture made on this computer has 512 by 512 points unless you type a width and a height, up to 1024. The box **2× bicubic upscale** doubles that, without adding detail.
 - A picture may have up to 4 MB in a chat. Damaged and moving pictures and HEIC photos from a phone are refused, with the reason.
 - The screen is read only by a model on this computer. The key works while a page of Nerva is in front, not in other programs, and the browser asks each time what to show.
 - Only pictures that Nerva made can be changed, not your own photos. Changing one part needs ComfyUI.
+- A cancelled picture stays cancelled: one that still comes from the service is not fetched. An older ComfyUI can only end the job that it runs at that moment.
+- For a picture from before this was kept, **How this was made** says what was not recorded.
 - A service needs a key, signed approvals (`NERVA_TASK_MEDIATION=enforce`) and usually money. It gets your text, and for a change also the picture. The making of pictures and videos with services was tested with stand-ins, never with a real account.
 - A video may have up to 16 MB. No video is made on this computer. You choose the service under **Connect → Integrations** with **use for videos**, and switch on `llm.tool_loop_enabled`: a video can be ordered only in a chat.
 - The gallery lists new pictures only with `NERVA_MEDIA_CATALOG=1`. Without it, download each picture while the page shows it.
@@ -64,5 +69,6 @@ To check the whole way at once, run `python scripts/media_acceptance.py`. It ask
 
 - [Make pictures on this computer](../LOCAL_IMAGE_SETUP.md)
 - [Make pictures with a service](../cloud-image-generation.md)
+- [Settings for pictures](../IMAGE_CONTROLS.md): what each service and model takes
 - [Make a video](../video-generation.md): keys, prices, what can go wrong
 - [Pictures and files you send](../INBOUND_MEDIA.md): photos and videos from Telegram

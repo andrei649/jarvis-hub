@@ -8,6 +8,9 @@ Extracted from the `agents/web.py` god-object. Covers the user-guarded surface:
 - `GET  /api/media`          — supported media kinds + wired backends
 - `POST /api/media/generate` — governed media generation
 
+and the owner's view of one picture's task (admin-guarded): its state, `…/cancel`, `…/again` and
+`…/provenance`.
+
 No module-global singleton is owned by these routes. The live orchestrator is
 read at REQUEST time via `get_orch()` (the `/api/media/generate` handler needs
 `orch.autonomy_queue`), so the test suite's `monkeypatch.setattr(web, "orch", ...)`
@@ -23,10 +26,12 @@ from fastapi import Path as PathParam
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field, SkipValidation
 
+from agents.core import image_control
 from agents.core.app_state import get_orch
 from agents.core.desktop_drivers import driver_for_host
 from agents.core.env_config import env_flag
-from agents.core.image_generation_view import ImageTaskView, project_image_task
+from agents.core.image_generation_view import ImageTaskView
+from agents.core.image_origin import ImageProvenance
 from agents.core.image_source import SMALLER_NOTICE, admit
 from agents.core.media_backends.comfyui import ImageEditRegion
 from agents.core.routers._deps import admin_guard, user_guard
@@ -603,15 +608,10 @@ async def media_generated_artifact(artifact_id: str):
     execution may admit a 4K download through its private, exact-pixel proof;
     that exception does not broaden generation or edit-reference limits.
     """
-    from agents.core.media_backends.comfyui import ImageGenerationError, artifact_bytes
-    from agents.core.paths import data_path
+    from agents.core.media_backends.comfyui import ImageGenerationError
 
     try:
-        runtime = getattr(get_orch(), 'cloud_images', None)
-        reader = getattr(runtime, 'read_artifact', None)
-        data = reader(artifact_id) if callable(reader) else None
-        if data is None:
-            data = artifact_bytes(artifact_id, data_path("media", "generated"))
+        data = image_control.picture(get_orch(), artifact_id)
     except ImageGenerationError:
         return nocache_json({"ok": False, "reason": "artifact_not_found"}, status_code=404)
     return Response(data, media_type="image/png", headers={
@@ -651,21 +651,80 @@ def media_catalog(
             response_model=ImageTaskView)
 async def media_generation_task(task_id: int = PathParam(..., ge=1, le=2**63 - 1)):
     """Owner-only image state/artifact metadata; excludes raw payload, results and paths."""
+    found, error = _image_task(task_id)
+    return error if error is not None else nocache_json(found.view().model_dump())
+
+
+def _image_task(task_id):
+    """``(task, None)``, or ``(None, the answer)`` when there is no such image task."""
     from agents.core.routers._component import require_component
-    _, queue, error = require_component("autonomy_queue", "image task state not available")
+
+    orch, _queue, error = require_component("autonomy_queue", "image task state not available")
+    if error is not None:
+        return None, error
+    try:
+        found = image_control.find(orch, task_id)
+    except image_control.NotDone as exc:
+        return None, nocache_json({"error": exc.words}, status_code=exc.status)
+    if found is None:
+        return None, nocache_json({"error": "image task not found"}, status_code=404)
+    return found, None
+
+
+def _not_done(exc):
+    return shown_json({"ok": False, "reason": exc.reason, "error": exc.words}, status_code=exc.status)
+
+
+@router.post("/api/media/generation-tasks/{task_id}/cancel", dependencies=[Depends(admin_guard)],
+             response_model=ImageTaskView, responses={409: {"description": "Nothing left to stop"}})
+async def media_generation_cancel(task_id: int = PathParam(..., ge=1, le=2**63 - 1)):
+    """Stop one picture, waiting, approved or being made. The answer is its state afterwards."""
+    found, error = _image_task(task_id)
     if error is not None:
         return error
-    task = queue.get(task_id)
-    if task is None or type(task.id) is not int or task.id < 1 or task.id != task_id:
-        return nocache_json({"error": "image task not found"}, status_code=404)
-    from agents.core.cloud_image_runtime import matches
-    if matches(task):
-        runtime = getattr(get_orch(), 'cloud_images', None)
-        if runtime is None:
-            return nocache_json({'error': 'cloud image runtime unavailable'}, status_code=503)
-        return nocache_json(runtime.project(task).model_dump())
-    if (task.kind not in {"toolrpc.image_generate", "tool.rpc"}
-            or not isinstance(task.payload, dict) or task.payload.get("tool") != "image_generate"
-            or (task.kind == "tool.rpc" and task.payload.get("target") != "image_generate")):
-        return nocache_json({"error": "image task not found"}, status_code=404)
-    return nocache_json(project_image_task(task).model_dump())
+    try:
+        return nocache_json((await image_control.cancel(found, by="admin")).view().model_dump())
+    except image_control.NotDone as exc:
+        return _not_done(exc)
+
+
+@router.post("/api/media/generation-tasks/{task_id}/again", dependencies=[Depends(admin_guard)], status_code=202,
+             responses={202: {"description": "A new proposal waits for approval"}, 409: {"description": "Not over, or already made"}})
+async def media_generation_again(task_id: int = PathParam(..., ge=1, le=2**63 - 1)):
+    """Ask once more, with the same words and settings, for a picture that did not come. It is a new
+    request with an approval of its own; nothing is sent by this."""
+    found, error = _image_task(task_id)
+    if error is not None:
+        return error
+    try:
+        proposed = await image_control.propose_again(found)
+    except image_control.NotDone as exc:
+        return _not_done(exc)
+    return nocache_json({"ok": False, "reason": "approval_required", "task_id": proposed}, status_code=202)
+
+
+@router.get("/api/media/generation-tasks/{task_id}/provenance", dependencies=[Depends(admin_guard)],
+            response_model=ImageProvenance)
+async def media_generation_provenance(task_id: int = PathParam(..., ge=1, le=2**63 - 1)):
+    """Who asked for this picture, with which words, settings, service and sources, and who approved."""
+    found, error = _image_task(task_id)
+    return error if error is not None else _provenance(found=found)
+
+
+@router.get("/api/media/generated/{artifact_id}/provenance", dependencies=[Depends(admin_guard)],
+            response_model=ImageProvenance)
+async def media_generated_provenance(artifact_id: str):
+    """The same for a picture by its id. A picture without a record says so; nothing is guessed."""
+    from agents.core.routers._component import require_component
+
+    _orch, _queue, error = require_component("autonomy_queue", "image task state not available")
+    return error if error is not None else _provenance(artifact_id=artifact_id)
+
+
+def _provenance(**which):
+    from agents.core.media_backends.comfyui import ImageGenerationError
+
+    try:
+        return shown_json(image_control.provenance(get_orch(), **which).model_dump())
+    except ImageGenerationError:
+        return nocache_json({"ok": False, "reason": "artifact_not_found"}, status_code=404)

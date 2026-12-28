@@ -26,6 +26,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .. import image_cancel
 from ..archive_safe import _fsync_dir
 from ..env_config import truthy
 
@@ -34,6 +35,8 @@ _READ_CHUNK_BYTES = 64 * 1024
 _DIGEST_SIDECAR_MAX_BYTES = 128
 _HISTORY_ERROR_REASON = "generation_failed"
 _HISTORY_ERROR_MARKER = "comfyui_history_error_v1"
+_PROMPT_REFUSED_REASON = "image_program_refused"
+_PROMPT_REFUSED_MARKER = "comfyui_prompt_refused_v1"
 
 
 class ImageGenerationError(ValueError):
@@ -47,6 +50,14 @@ class _ComfyHistoryError(ImageGenerationError):
 
     def __init__(self):
         super().__init__(_HISTORY_ERROR_REASON)
+
+
+class _ComfyPromptRefused(ImageGenerationError):
+    """ComfyUI answered the job with 400: it checks a job before it queues it, so there is none.
+    Most often the model file that the job names is not in ComfyUI."""
+
+    def __init__(self):
+        super().__init__(_PROMPT_REFUSED_REASON)
 
 
 class ImageWithheldAfterGeneration(ImageGenerationError):
@@ -528,6 +539,7 @@ class ComfyUIBackend:
         # *unfinished*: a hub that was ended may have left a job there.
         self._job = "sent" if unfinished else ""
         self._prompt_id = None
+        self._stopping = False          # the owner cancelled: learn the job's number before it ends
 
     @property
     def address(self):
@@ -573,6 +585,41 @@ class ComfyUIBackend:
                         return
                     await asyncio.sleep(self.config.poll_interval)
 
+    @property
+    def sent(self):
+        """Whether a job of this instance reached ComfyUI, or may have."""
+        return bool(self._job)
+
+    def stopping(self):
+        self._stopping = True
+
+    async def stop(self, seconds):
+        """End this instance's own job, and no other: ComfyUI's ``/interrupt`` alone ends whatever
+        runs. True once ComfyUI does not list it any more, or when no job was ever sent."""
+        if self._job in ("", "over"):
+            return True
+        if self._prompt_id is None:
+            return False
+        told = set()
+        with contextlib.suppress(TimeoutError, httpx.HTTPError, ImageGenerationError):
+            async with asyncio.timeout(seconds), self._dial_comfyui() as client:
+                while True:
+                    queue = await self._request(client, "GET", "/queue")
+                    place = next((name for name in ("queue_running", "queue_pending")
+                                  if any(isinstance(row, list) and self._prompt_id in row[:2]
+                                         for row in queue.get(name) or ())), None)
+                    if place is None:
+                        self._job = "over"
+                        return True
+                    if place not in told:       # it can go from waiting to running in between
+                        told.add(place)
+                        if place == "queue_running":
+                            await client.post(self._url("/interrupt"), json={"prompt_id": self._prompt_id})
+                        else:
+                            await client.post(self._url("/queue"), json={"delete": [self._prompt_id]})
+                    await asyncio.sleep(self.config.poll_interval)
+        return False
+
     async def release(self):
         """Have ComfyUI unload its models and free their memory, once the job at hand is over.
         It answers with nothing, and before the memory is free."""
@@ -588,6 +635,8 @@ class ComfyUIBackend:
             if 300 <= response.status_code < 400:
                 raise ImageGenerationError("redirect_refused")
             if response.status_code != 200:
+                if response.status_code == 400 and path == "/prompt":
+                    raise _ComfyPromptRefused()
                 raise ImageGenerationError("backend_http_error")
             if binary and response.headers.get("content-type", "").split(";")[0].lower() != "image/png":
                 raise ImageGenerationError("invalid_image")
@@ -639,6 +688,8 @@ class ComfyUIBackend:
                 files={"image": ("nerva-reference.png", data, "image/png")},
                 data={"type": "input", "subfolder": "", "overwrite": "false"},
             )
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            raise ImageGenerationError("image_program_unavailable") from None
         except httpx.HTTPError:
             # The /prompt rule applies here too: a POST whose outcome we cannot
             # observe is never retried, not even after a restart.
@@ -649,6 +700,24 @@ class ComfyUIBackend:
                 or body.get("subfolder") not in {"", None} or body.get("type") != "input"):
             raise ImageGenerationError("invalid_response")
         return name
+
+    async def _submit(self, client, graph):
+        """Send the job. When the owner cancels during it, its answer is still waited for: only its
+        number tells which job of ComfyUI's to end."""
+        sending = asyncio.ensure_future(self._request(client, "POST", "/prompt", json={"prompt": graph}))
+        try:
+            return await asyncio.shield(sending)
+        except asyncio.CancelledError:
+            if self._stopping:
+                with contextlib.suppress(httpx.HTTPError, ImageGenerationError, TimeoutError):
+                    number = (await asyncio.wait_for(sending, 10)).get("prompt_id")
+                    if isinstance(number, str) and re.fullmatch(r"[A-Za-z0-9-]{1,80}", number):
+                        self._job, self._prompt_id = "running", number
+            raise
+        finally:
+            if not sending.done():
+                sending.cancel()
+                await asyncio.wait([sending])
 
     async def generate(self, prompt, options, *, guard=None):
         self.config.fingerprint()
@@ -668,7 +737,13 @@ class ComfyUIBackend:
                     reference_name = [await self._upload(client, data) for data in references] or None
                     self._job = "sent"
                     try:
-                        submitted = await self._request(client, "POST", "/prompt", json={"prompt": _workflow(self.config, prompt, opts, reference_name, reference_size)})
+                        submitted = await self._submit(client, _workflow(self.config, prompt, opts, reference_name, reference_size))
+                    except (httpx.ConnectError, httpx.ConnectTimeout):
+                        self._job = ""          # no connection was made, so nothing was sent
+                        raise ImageGenerationError("image_program_unavailable") from None
+                    except _ComfyPromptRefused:
+                        self._job = ""
+                        raise
                     except httpx.HTTPError:
                         # A response timeout cannot tell us whether ComfyUI queued
                         # the job. Never retry POST, including after restart.
@@ -770,6 +845,8 @@ def save_artifact(output_root, data, width, height, *, prompt_id=None, guard=Non
         _fsync_dir(output_root)
         if guard is not None:
             guard()
+        if not image_cancel.publishing():
+            raise ImageGenerationError(image_cancel.CANCELLED)
         png_link_attempted = True
         os.link(temporary, destination)
         published = True
