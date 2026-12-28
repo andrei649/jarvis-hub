@@ -12,6 +12,7 @@ import threading
 import time
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from agents.core.voice import mic, pipeline, wake_word
@@ -144,8 +145,9 @@ def test_the_first_sentence_is_heard_while_the_rest_is_still_being_written_and_e
     assert all(after["from"] >= before["to"] for before, after in zip(clips, clips[1:], strict=False))
 
 
-@pytest.mark.parametrize("echo, delay_s, loudness", [(0.5, 0.12, 0.5), (1.5, 0.4, 0.95)])
-def test_its_own_voice_in_the_microphone_does_not_stop_the_reply_and_a_person_over_it_does(host, echo, delay_s, loudness):
+@pytest.mark.parametrize("echo, delay_s, loudness, within", [(0.5, 0.12, 0.5, 1.2), (1.5, 0.4, 0.95, 2.4)])
+def test_its_own_voice_in_the_microphone_does_not_stop_the_reply_and_a_person_over_it_does(
+        host, echo, delay_s, loudness, within):
     host.room.echo, host.room.delay_s = echo, delay_s
     ask(host)
     until(lambda: host.room.played)
@@ -153,5 +155,132 @@ def test_its_own_voice_in_the_microphone_does_not_stop_the_reply_and_a_person_ov
     assert host.room.busy() and host.room.played[0]["to"] - host.room.played[0]["from"] == pytest.approx(6.0)
     began = host.room.talk(speech(3.0, pitch=210, loudness=loudness, seed=60))
     until(lambda: not host.room.busy())
-    assert 0 < host.room.played[0]["to"] - began < 2.4
+    assert 0 < host.room.played[0]["to"] - began < within
     assert len(host.room.played) == 1
+
+
+# ── H611: what is said over the answer ───────────────────────────────────────
+
+
+def set_talk_over(monkeypatch, value: str) -> None:
+    from agents.core import settings_db
+
+    read = settings_db.get_value
+    monkeypatch.setattr(settings_db, "get_value", lambda category, key, default=None: value if (category, key) == (
+        "voice", "talk_over") else read(category, key, default))
+
+
+def talk_over(host, seconds: float = 1.5):
+    """A person talks over the first sentence, once the room is known. Their voice."""
+    until(lambda: host.room.played)
+    wait(host, 3.0)
+    said = speech(seconds, pitch=210, loudness=0.6, seed=61)
+    host.room.talk(said)
+    return said
+
+
+def stops_written(host) -> list[dict]:
+    return [row["metadata"] for row in host.orch.intent_log.list(200) if row["action"] == "chat.stop"]
+
+
+def test_talking_over_the_answer_stops_its_turn_and_the_new_question_is_heard_from_its_first_word(host):
+    before = len(stops_written(host))
+    host.asked.append("only the last one please")
+    ask(host)
+    said = talk_over(host)
+    until(lambda: host.model.ended)
+    assert host.model.ended == ["stopped"]
+    until(lambda: len(host.recordings) == 2)
+    # The first tenth of a second of what the person said stands in the recording, loud and clear.
+    start, heard = said[800:2400], host.recordings[1]
+    match = np.correlate(heard, start, "valid")
+    assert match.max() > 0.8 * float(start @ start)
+    host.model.go_on.set()
+    until(lambda: len(host.model.calls) == 2 and host.model.ended[1:] == ["finished"])
+    assert "only the last one please" in host.model.calls[1]["prompt"]
+    until(lambda: not host.channel.pipeline._exchanges)
+    assert not [words for words in host.spoken if "Stopped" in words]
+    assert host.spoken[:2] == ["The harbour opened in 1909.", "The harbour opened in 1909."]
+    stops = stops_written(host)[before:]
+    assert [(stop["surface"], stop["stopped"], stop["held"]) for stop in stops] == [("voice", 1, False)]
+
+
+def test_set_to_quiet_only_the_voice_stops_and_the_question_waits_for_the_end_of_the_answer(host, monkeypatch):
+    set_talk_over(monkeypatch, "quiet")
+    host.asked.append("only the last one please")
+    ask(host)
+    talk_over(host)
+    until(lambda: not host.room.busy())
+    wait(host, 4.0)
+    assert host.model.ended == [] and len(host.model.calls) == 1
+    host.model.go_on.set()
+    until(lambda: len(host.model.calls) == 2)
+    until(lambda: len(host.spoken) > 1)
+    assert host.model.ended[0] == "finished" and host.spoken[1] == "The harbour opened in 1909."
+
+
+def test_set_to_off_the_answer_is_said_to_its_end(host, monkeypatch):
+    set_talk_over(monkeypatch, "off")
+    ask(host)
+    talk_over(host)
+    wait(host, 2.0)
+    assert host.room.busy() and len(host.recordings) == 1
+
+
+def test_the_wake_word_in_its_own_voice_starts_no_recording(host):
+    ask(host)
+    until(lambda: host.room.played)
+    given = len(host.room.listened)
+    host.room.wakes.append(host.room.now + 1.0)           # what the model would say of "Jarvis" from the loudspeaker
+    wait(host, 5.0)
+    assert host.room.busy() and len(host.room.listened) == given and len(host.recordings) == 1
+    host.room.wakes.clear()
+    host.model.go_on.set()
+    until(lambda: not host.channel.pipeline._exchanges)
+    wait(host, 2.0)
+    assert len(host.room.listened) > given                # and it listens again afterwards
+    assert host.room.opened == 1
+
+
+def test_what_it_was_just_saying_is_no_question_when_it_comes_back_as_a_transcript(host):
+    host.asked.append("the harbor opened in 1909")
+    ask(host)
+    talk_over(host)
+    until(lambda: len(host.recordings) == 2)
+    until(lambda: not host.channel.pipeline._exchanges)
+    assert len(host.model.calls) == 1
+
+
+def test_an_announcement_can_be_talked_over_and_what_was_said_is_answered(host):
+    host.asked[:] = ["how late is the next one"]
+    future = host.client.portal.start_task_soon(host.channel.send, "The ferry of six o'clock was cancelled.")
+    talk_over(host)
+    assert future.result(timeout=20)
+    until(lambda: host.model.calls)
+    assert "how late is the next one" in host.model.calls[0]["prompt"]
+
+
+def test_an_announcement_waits_for_somebody_who_is_talking_and_is_still_made(host):
+    host.asked[:] = ["how late is the next one"]
+    send = host.client.portal.start_task_soon
+    first = send(host.channel.send, "The ferry of six o'clock was cancelled.")
+    talk_over(host, 2.5)
+    until(lambda: not host.room.busy())
+    second = send(host.channel.send, "The bell in the harbour rings at eight.")
+    until(lambda: len(host.recordings) == 1)
+    assert len(host.room.played) == 1                      # nothing was said into their sentence
+    host.model.go_on.set()
+    assert first.result(timeout=20) and second.result(timeout=20)
+    at = host.spoken.index("The bell in the harbour rings at eight.")
+    assert f"clip-{at + 1}.wav" in [clip["path"].rsplit("/", 1)[-1] for clip in host.room.played]
+
+
+def test_a_microphone_given_up_in_the_middle_of_a_sentence_keeps_nothing_of_it(host):
+    host.room.wakes.append(host.room.now)
+    until(lambda: host.channel.pipeline._recording is not None)
+    host.room.talk(speech(3.0, pitch=210, loudness=0.4, seed=50))
+    wait(host, 1.0)
+    pipeline_now = host.channel.pipeline
+    host.call(host.channel.stop)
+    until(lambda: not pipeline_now._exchanges)
+    assert host.recordings == [] and host.model.calls == []

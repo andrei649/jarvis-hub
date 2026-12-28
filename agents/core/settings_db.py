@@ -426,6 +426,8 @@ DEFAULTS: list[dict[str, Any]] = [
     dict(category="voice",   key="mic_surfaces",     value=["hud", "mobile"],    label="Surfaces allowed to open a microphone (hud, mobile; add host for the hub's always-on wake word)", kind="tags", opts=["host", "hud", "mobile"]),
     # H222 — the hub's own window that says so (agents/core/voice/cue.py).
     dict(category="voice",   key="mic_cue",          value=True,                 label="Show a small sign on this computer's screen, in front of every window, while a microphone is open", kind="toggle"),
+    # H611 — the hub's own microphone and loudspeaker. A page has its own switch (Voice settings, BARGE-IN).
+    dict(category="voice",   key="talk_over",        value="stop",               label="What talking over an answer does on the hub's own loudspeaker (stop: ends the answer; quiet: only the voice stops and the answer is written to its end; off: nothing)", kind="select", opts=["stop", "quiet", "off"]),
     dict(category="voice",   key="sentence_streaming", value=False,               label="Sentence-level TTS streaming (H5.16) — speak the reply sentence-by-sentence so audio starts sooner", kind="toggle"),
     dict(category="voice",   key="dictation_cleanup", value=False,                label="Dictation cleanup (0.24) — strip fillers/stutters + spoken punctuation from STT transcripts", kind="toggle"),
     dict(category="voice",   key="stt_echo_transcripts", value=False,             label="Echo voice-note transcripts on chat channels (H071) — say back what was heard before answering it", kind="toggle"),

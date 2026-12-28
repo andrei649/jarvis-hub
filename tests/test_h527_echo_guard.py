@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from agents.core.voice.echo_guard import EchoGuard
+from agents.core.voice.echo_guard import EchoGuard, is_own_speech
 
 SHARED = json.loads((Path(__file__).parents[1] / "frontend/src/test/barge-cases.json").read_text(encoding="utf-8"))
 
@@ -32,3 +32,9 @@ def test_the_guard_says_how_late_and_how_loud_its_own_voice_comes_back():
     guard = EchoGuard()
     barge_at(SHARED["cases"][0], guard)
     assert guard.delay_ms == 120 and 0.4 < guard.echo < 0.8
+
+
+@pytest.mark.parametrize("transcript, own", SHARED["own_speech"])
+def test_what_nerva_was_saying_is_told_from_what_a_person_says_in_its_words(transcript, own):
+    """H611: the same answers as ``isOwnSpeech`` in the browser."""
+    assert is_own_speech(transcript, SHARED["spoken"]) is own

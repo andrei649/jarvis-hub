@@ -49,6 +49,8 @@ class LiveTurn:
     session_id: str
     task: asyncio.Task
     turn_id: str | None = None
+    #: The channel it answers on, when a channel started it.
+    surface: str = ""
     interrupted: bool = False
     interrupt_consumed: bool = False
     #: It holds its conversation's lease. Before that it only waits behind another turn.
@@ -71,7 +73,8 @@ class TurnIdInUse(ValueError):
     """The actor already has a live request with this client-chosen id."""
 
 
-def register(actor: str | None, session_id: str | None, turn_id: str | None = None) -> LiveTurn | None:
+def register(actor: str | None, session_id: str | None, turn_id: str | None = None, *,
+             surface: str = "") -> LiveTurn | None:
     task = asyncio.current_task()
     if not actor or task is None:
         return None
@@ -79,7 +82,7 @@ def register(actor: str | None, session_id: str | None, turn_id: str | None = No
     turns = _live.setdefault(actor, set())
     if clean_id is not None and any(turn.turn_id == clean_id for turn in turns):
         raise TurnIdInUse("turn_id_in_use")
-    turn = LiveTurn(actor, str(session_id or ""), task, clean_id)
+    turn = LiveTurn(actor, str(session_id or ""), task, clean_id, surface)
     turns.add(turn)
     return turn
 
@@ -176,6 +179,13 @@ def answering(session: str) -> list[LiveTurn]:
 def stop(turns: list[LiveTurn]) -> int:
     """End *turns* and nothing else: their conversation is not paused."""
     return len(_cancel(turns))
+
+
+def stop_on(surface: str) -> list[LiveTurn]:
+    """Stop the turns that answer on *surface*, for a channel with one place and one person at a time
+    (the hub's loudspeaker, H611). Those stopped."""
+    return _cancel([turn for turns in tuple(_live.values()) for turn in tuple(turns)
+                    if surface and turn.surface == surface and _stoppable(turn)])
 
 
 def running(actor: str | None) -> int:

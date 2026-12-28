@@ -13,6 +13,9 @@ Levels are the root mean square of a slice of sound, 0 to 1. Pure: no audio devi
 """
 from __future__ import annotations
 
+import math
+import re
+import unicodedata
 from collections import deque
 
 #: Over-talk must last this long (a cough or a door is shorter) before it stops Nerva.
@@ -33,7 +36,7 @@ RINGS = 0.7
 #: Room for echo above the loudest that came back so far.
 MARGIN = 1.5
 #: The share of the margin that already counts as "maybe somebody": the recording starts there.
-EARLY = 0.7
+EARLY = 0.85
 #: Sound that follows Nerva's own this closely is Nerva, however loud (the volume was turned up).
 FOLLOWS = 0.85
 _WINDOW = 75            # 3 s of slices, to find the delay
@@ -177,4 +180,30 @@ class EchoGuard:
         return max(_alike(heard, [played[step] for _, played in recent]) for step in steps)
 
 
-__all__ = ["BARGE_MS", "EchoGuard", "FLOOR", "STEP_MS"]
+def _words(text: str) -> list[str]:
+    plain = "".join(ch for ch in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(ch))
+    return re.findall(r"[^\W_]+", plain)
+
+
+def is_own_speech(transcript: str, spoken: list[str]) -> bool:
+    """Whether *transcript* is Nerva hearing itself (H611): four words or more that stand, in order and
+    nearly all of them, in what it was just saying. Fewer can be an answer that takes up its words
+    ("the second one"), and those are the person's. ``isOwnSpeech`` in ``voice.ts`` is its twin."""
+    said, own = _words(transcript), _words(" ".join(spoken))
+    enough = math.ceil(len(said) * 0.8)
+    if len(said) < 4 or len(own) < len(said) * 0.8:
+        return False
+    stretch = math.ceil(len(said) * 1.3)
+    for start in range(int(len(own) - len(said) * 0.8) + 1):
+        part = own[start:start + stretch]
+        row = [0] * (len(part) + 1)
+        for word in said:
+            before, row = row, [0]
+            for at, other in enumerate(part, start=1):
+                row.append(before[at - 1] + 1 if word == other else max(before[at], row[at - 1]))
+        if row[-1] >= enough:
+            return True
+    return False
+
+
+__all__ = ["BARGE_MS", "EchoGuard", "FLOOR", "STEP_MS", "is_own_speech"]

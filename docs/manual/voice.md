@@ -2,9 +2,9 @@
 summary: Say what you want instead of typing it, and hear the answer.
 pages: /v2/chat, /v2/console/channels-config, /v2/console/support-voice
 commands: nerva channels test, nerva channels activate, nerva config set
-settings: voice.stt_model_size, voice.stt_language, voice.tts_voice, voice.local_only, voice.dictation_cleanup, voice.mic_surfaces, voice.mic_cue, general.wake_words, voice.persona_voice_consent
+settings: voice.talk_over, voice.stt_model_size, voice.stt_language, voice.tts_voice, voice.local_only, voice.dictation_cleanup, voice.mic_surfaces, voice.mic_cue, general.wake_words, voice.persona_voice_consent
 variables: XTTS_SERVER_URL, NERVA_VOICE_COMMANDS
-tests: frontend/src/test/voice.test.tsx, frontend/src/test/voice-stream-speak.test.tsx, frontend/src/test/voice-early-speech.test.tsx, tests/test_h527_host_voice.py, tests/test_local_speech_packages.py, tests/test_voice_stt.py, tests/test_h613_piper_command_voice.py, tests/test_h247_mic_lease.py, tests/test_h222_cue_window.py, tests/test_h109_voice_round_trip.py, tests/test_learning_state_and_phone_mic.py
+tests: frontend/src/test/voice.test.tsx, frontend/src/test/voice-stream-speak.test.tsx, frontend/src/test/voice-early-speech.test.tsx, frontend/src/test/voice-talk-over.test.tsx, frontend/src/test/voice-barge-cancel.test.tsx, tests/test_h527_host_voice.py, tests/test_local_speech_packages.py, tests/test_voice_stt.py, tests/test_h613_piper_command_voice.py, tests/test_h247_mic_lease.py, tests/test_h222_cue_window.py, tests/test_h109_voice_round_trip.py, tests/test_learning_state_and_phone_mic.py
 ---
 # Voice
 
@@ -16,7 +16,10 @@ The **Voice** button under a chat turns what you say into a message and reads th
 - **Recognises speech without a service**, with the program `faster-whisper`. The recording is deleted as soon as it is text.
 - **Reads the answer aloud while it is still being written**, sentence by sentence, without code and formatting. The voice comes from a speech program on your computer, from a service, or from the browser itself.
 - **Is quiet when you want it.** Press **Voice** again and the reading stops; the text still arrives.
-- **Lets you interrupt it.** Talk over the answer and the reading stops within about a second. Nerva compares what the microphone hears with what it is saying, so its own voice from the loudspeaker does not stop it. **BARGE-IN** switches this off.
+- **Lets you interrupt it.** Talk over the answer and the reading stops within about a second. Nerva compares what the microphone hears with what it is saying, so its own voice from the loudspeaker does not stop it. With **BARGE-IN** you choose what happens then:
+  - **STOP**, as shipped: the answer is not written any further, and what you say is your next question.
+  - **QUIET**: the answer is written to its end in the chat; what you say is sent after it.
+  - **OFF**: nothing stops it but the **Voice** button.
 - **Wakes when it is called.** With **WAKE WORD** on, an open page starts to listen when you say "hey Nerva" or "hey Jarvis".
 - **Listens without a page**, if you allow it: the microphone of the computer that Nerva runs on, always waiting for its wake word.
 - **Shows who has the microphone.** Only one page or program uses a microphone at a time. **Voice settings…** names it, with **pause** and **stop**.
@@ -52,10 +55,11 @@ nerva config set voice.local_only true
 - The voices of `edge-tts`, ElevenLabs and Fish Audio are services: the text of the answer goes to them. Kokoro and Piper speak on this computer; Kokoro speaks only English. A voice that can sound like a real person (ElevenLabs, Fish Audio, XTTS) is replaced by an ordinary one until you switch `voice.persona_voice_consent` on and approve a card for exactly that voice, under **Settings → Voice support**.
 - A page on another device gets the microphone only over `https`. On a page, LANG set to **AUTO** follows the language of the page. Voice notes are taken for Romanian until you change `voice.stt_language`.
 - **WAKE WORD** uses the speech recognition of the browser, which may send the sound to the maker of the browser. Not every browser has it.
-- The computer's own microphone stays closed until you add `host` to `voice.mic_surfaces`. It needs `openwakeword` with its models, `pyaudio`, and `pygame` to play the answer. These models know "hey Jarvis" and not "Nerva", and what follows is always taken for Romanian.
+- The computer's own microphone stays closed until you add `host` to `voice.mic_surfaces`. It needs `openwakeword` with its models, `pyaudio`, and `pygame` to play the answer. It can be talked over too; `voice.talk_over` says what that does (`stop`, `quiet` or `off`). These models know "hey Jarvis" and not "Nerva", and what follows is always taken for Romanian.
 - The sign needs a desktop. Where Nerva runs without one, or the sign cannot be drawn, **Voice settings…** says so and why. With several monitors it is on the main one. The microphone button of the Galaxy page has no sign: it listens to one sentence, and only the browser marks its tab. A microphone of another computer or a phone has no such sign there: a browser marks the tab, and on Windows the desktop app only says it when you point at its icon next to the clock.
+- Stopping an answer does not undo a step that has already begun. An action that waits for your approval keeps waiting.
 - To interrupt a loud loudspeaker you have to be louder than it is at the microphone. In the first second of the first answer Nerva still learns how the room sounds. With SPEAK set to **LOCAL** the browser speaks and Nerva cannot tell how loud, so you have to raise your voice.
-- Interrupting is tested with made-up voices, in a browser whose microphone hears its own loudspeaker. Your own microphone and room are not: **Voice settings…** shows after an answer how soon it was heard and how loud Nerva's voice comes back.
+- Interrupting is tested with made-up voices, in a browser whose microphone hears its own loudspeaker. Your own microphone and room are not. **Voice settings…** shows after an answer how soon it was heard and how loud Nerva's voice comes back.
 
 ## More
 

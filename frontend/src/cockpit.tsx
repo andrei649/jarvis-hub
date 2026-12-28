@@ -876,7 +876,8 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
   const needsHttps = !!voice && voice.supported === false && micNeedsHttps();
   const label = voice && voice.error ? (needsHttps ? talkStrings(lang).voiceNeedsHttpsFull : voice.error)
     : voice && voice.status==='interrupted' ? 'interrupted — listening…'
-    : voice && voice.status==='listening' ? (voice.bargeInterrupted ? 'barge-in interrupted · listening…' : 'listening…')
+    : voice && voice.waiting ? 'heard you · waiting for the last answer to end…'
+    : voice && voice.status==='listening' ? (voice.heardItself ? 'heard only itself · listening…' : voice.bargeInterrupted ? 'barge-in interrupted · listening…' : 'listening…')
     : voice && voice.status==='transcribing' ? 'transcribing…'
     : voice && voice.status==='speaking' ? 'speaking…' : 'voice on';
   const row = (lbl,node) => (
@@ -1421,10 +1422,11 @@ function InputBar({ chatWindow, composerDraft, onReconnectNow, missingChat, onSu
                 {row('MODE', <Seg cur={cfg.mode} opts={[{v:'hands-free',l:'HANDS-FREE'},{v:'ptt',l:'PUSH-TO-TALK'}]} on={(v)=>onCfg({mode:v})} />)}
                 {row('SPEAK', <Seg cur={cfg.tts} opts={[{v:'server',l:'SERVER'},{v:'browser',l:'LOCAL'},{v:'off',l:'OFF'}]} on={(v)=>onCfg({tts:v})} />)}
                 {row('LANG', <Seg cur={cfg.lang} opts={[{v:'auto',l:'AUTO'},{v:'ro',l:'RO'},{v:'en',l:'EN'}]} on={(v)=>onCfg({lang:v})} />)}
-                {row('BARGE-IN', <Seg cur={cfg.talkOver||'stop'} opts={[{v:'stop',l:'ON'},{v:'off',l:'OFF'}]} on={(v)=>onCfg({talkOver:v})} />)}
+                {row('BARGE-IN', <Seg cur={cfg.talkOver||'stop'} opts={[{v:'stop',l:'STOP'},{v:'quiet',l:'QUIET'},{v:'off',l:'OFF'}]} on={(v)=>onCfg({talkOver:v})} />)}
                 {cfg.talkOver!=='off' && cfg.tts!=='off' && <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>{cfg.tts==='browser'
                   ? 'talk over the reply to interrupt it. The local voice cannot be told from yours, so speak up'
                   : 'talk over the reply to interrupt it; Nerva’s own voice in the microphone does not'}</div>}
+                {cfg.talkOver==='quiet' && <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>the answer is still written to its end; what you said is sent after it</div>}
                 {voice && voice.measured && voice.measured.firstSoundMs!==null && <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>{`last reply: heard ${(voice.measured.firstSoundMs/1000).toFixed(1)} s after its first words`}</div>}
                 {voice && voice.measured && voice.measured.echo!==null && <div style={{marginTop:4,color:'var(--ink-2)',fontSize:'var(--n-fs-meta)'}}>{`its own voice in the microphone: ${Math.round(voice.measured.echo*100)} %`}{voice.measured.delayMs!==null && `, ${voice.measured.delayMs} ms later`}</div>}
                 {row('WAKE WORD', <Seg cur={cfg.wake||'off'} opts={[{v:'off',l:'OFF'},{v:'on',l:'ON'}]} on={(v)=>onCfg({wake:v})} />)}

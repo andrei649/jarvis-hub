@@ -51,7 +51,7 @@ class SpokenDraft:
         self._fed = 0                              # how much of the sayable text the sentences have had
         self._sentences = SentenceAggregator()
         self._to_say: asyncio.Queue[str | None] = asyncio.Queue()
-        self._clips: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1)
+        self._clips: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue(maxsize=1)
         self._tasks: list[asyncio.Task] = []
         self._said: list[str] = []                 # the sentences handed on, as they stand in the reply
         self._heard = 0
@@ -65,6 +65,11 @@ class SpokenDraft:
     @property
     def started(self) -> bool:
         return bool(self._tasks)
+
+    @property
+    def being_written(self) -> bool:
+        """It has begun to be heard and its text goes on."""
+        return self.started and not self.finished
 
     async def refresh(self, _status: str) -> bool:
         return False                               # a status line is for the eyes
@@ -103,15 +108,16 @@ class SpokenDraft:
                 logger.warning("a sentence of the reply could not be spoken (%s)", type(exc).__name__)
                 continue
             if clip:
-                await self._clips.put(clip)
+                await self._clips.put((clip, words))
         await self._clips.put(None)
 
     async def _play(self) -> None:
         with self._pipeline.replying():
-            while (clip := await self._clips.get()) is not None:
+            while (made := await self._clips.get()) is not None:
+                clip, words = made
                 if self.cut:
                     discard_clip(clip)
-                elif await self._pipeline.say(clip):
+                elif await self._pipeline.say(clip, words):
                     self._heard += 1
                 else:
                     self._heard += 1
@@ -154,8 +160,8 @@ class SpokenDraft:
         for task in self._tasks:
             task.cancel()
         while not self._clips.empty():
-            if clip := self._clips.get_nowait():
-                discard_clip(clip)
+            if made := self._clips.get_nowait():
+                discard_clip(made[0])
 
 
 __all__ = ["SpokenDraft", "sayable_so_far"]

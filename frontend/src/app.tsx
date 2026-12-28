@@ -254,7 +254,7 @@ function App({ floating = false }: {
   // backend data + honest empty states; ON → fills the seeded demo corpus.
   const [demo, setDemo] = useDemoMode();
   // Voice preferences (persisted): mode = hands-free | ptt; tts = server | browser | off;
-  // lang = auto | ro | en; talkOver = stop | off (what talking over a reply does; a new key, because every page saved barge: off without being asked); wake = off | on
+  // lang = auto | ro | en; talkOver = stop | quiet | off (what talking over a reply does; a new key, because every page saved barge: off without being asked); wake = off | on
   const [voiceCfg, setVoiceCfg] = useState(() => { const d = { mode: 'hands-free', tts: 'server', lang: 'auto', talkOver: 'stop', wake: 'off' }; try { return { ...d, ...JSON.parse(localStorage.getItem('hud.voice') || '{}') }; } catch { return d; } });
   const setVoice = (patch) => setVoiceCfg((c) => ({ ...c, ...patch }));
 
@@ -839,6 +839,7 @@ function App({ floating = false }: {
   // H5.16: runTurn is defined before useVoice (which takes runTurn as onTurn), so
   // the token->TTS forward goes through a ref, assigned right after the hook runs.
   const voiceRef = useRef(null);
+  const voiceTurn = useRef<number | null>(null);   // the last spoken question's turn, to stop when it is talked over
   /** Draws the saved conversation once the hub has the whole of a reply this page lost. */
   const lostReplies = useRef<Array<{ session: string; question: string; askedAt: number }>>([]);
   const showSavedReplies = useCallback(async () => {
@@ -883,6 +884,7 @@ function App({ floating = false }: {
     const submission=source==='typed' && !resumed ? lastTypedSubmit.current : null;
     const samePrincipal=()=>recipientPrincipal()===principal;
     latestTextTurn.current=id;
+    if(source==='voice')voiceTurn.current=id;
     setCurrentOutcome(null); setUnanswered(null);
     timers.current.forEach(clearTimeout); timers.current = [];
     const ctl = new AbortController();
@@ -1471,10 +1473,11 @@ function App({ floating = false }: {
     setCurrentOutcome(null);
     timers.current.forEach(clearTimeout);timers.current=[];setThinking(null);
   },[]);
-  const stopTextTurn=useCallback((id:number)=>{
+  /** *talkedOver*: the owner says the next thing already, so nothing is held back for them (H611). */
+  const stopTextTurn=useCallback((id:number,talkedOver=false)=>{
     const turn=textTurns.current.get(id);
     if(!turn || turn.stopping)return;
-    if (holdFollowups) holdAfterStop.current = true;
+    if (holdFollowups && !talkedOver) holdAfterStop.current = true;
     turn.stopping=true;
     turn.attachNow();   // only a page that reads a reply can end it for certain
     if(questionTurn.current===id){questionTurn.current=null;setQuestion(null);}
@@ -1493,7 +1496,7 @@ function App({ floating = false }: {
       turn.markStop(confirmed);
     };
     turn.stopTimeout=window.setTimeout(()=>{interrupt.abort();finish(turn.stopConfirmed===true);},2500);
-    const stop = (signal?: AbortSignal) => postStop(turn.wireTurnId, turn.admin, signal).then(result => {
+    const stop = (signal?: AbortSignal) => postStop(turn.wireTurnId, turn.admin, signal, !talkedOver).then(result => {
       if (result.held) hubHeldNow.current.refresh();
       return result.stopped;
     });
@@ -1782,7 +1785,8 @@ function App({ floating = false }: {
       session: list.session, instance: list.instance, samePrincipal: () => recipientPrincipal() === principal, originTurn: -1 }) === true;
   }, [activeId, thinking, reconnectingTurns, submit]);
   // Hands-free voice loop: mic → local Whisper → runTurn → speak the reply, repeat.
-  const voice = useVoice({ lang: voiceCfg.lang === 'auto' ? lang : voiceCfg.lang, mode: voiceCfg.mode, ttsSource: voiceCfg.tts, micMuted: trust.mic === 'off', barge: voiceCfg.talkOver !== 'off', wakeWord: voiceCfg.wake === 'on', onTurn: (text:string)=>runTurn(text,'voice') });
+  const voice = useVoice({ lang: voiceCfg.lang === 'auto' ? lang : voiceCfg.lang, mode: voiceCfg.mode, ttsSource: voiceCfg.tts, micMuted: trust.mic === 'off', barge: voiceCfg.talkOver !== 'off', wakeWord: voiceCfg.wake === 'on', onTurn: (text:string)=>runTurn(text,'voice'),
+    onInterrupt: voiceCfg.talkOver === 'quiet' ? undefined : () => { if (voiceTurn.current !== null) stopTextTurn(voiceTurn.current, true); } });
   useListeningIndicator(demo, voice.active && voice.micLive !== false, voice.standby);   // H222: the tray and the title say so
   voiceRef.current = voice;
 

@@ -51,6 +51,11 @@ class VoiceChannel(ChannelAdapter):
         self.pipeline: Optional[VoicePipeline] = None
         self._listening: Optional[asyncio.Task] = None
 
+    #: Ends the turn whose answer is being said (H611); ``Orchestrator.stop_spoken_turn``.
+    stop_turn: Optional[Callable] = None
+    _draft: Optional[SpokenDraft] = None
+    _stopping: Optional[asyncio.Task] = None
+
     #: The hub's own pipeline, as a microphone lease (H247).
     SURFACE = "host:hub"
     #: How long a start waits for the first word about the microphone, or for the pipeline to fail.
@@ -86,6 +91,7 @@ class VoiceChannel(ChannelAdapter):
         """Open the microphone and listen, beside whatever else the hub does."""
         first_word = asyncio.Event()
         pipeline = self.pipeline = VoicePipeline(on_transcription=self.handle_transcription)
+        pipeline.on_interrupt = self._talked_over
         detector = getattr(pipeline, "detector", None)
         if detector is not None:
             detector.on_state = functools.partial(self._microphone, pipeline, first_word)
@@ -170,7 +176,7 @@ class VoiceChannel(ChannelAdapter):
         if not audio_path:
             return SendResult.failed("unknown", "speech_failed")
         try:
-            await self.pipeline.say(audio_path)
+            await self.pipeline.announce(audio_path, message)
         except Exception as e:
             # A part of it may have been heard, so it is never spoken again by itself.
             logger.error(f"Voice send error: {e}")
@@ -181,7 +187,18 @@ class VoiceChannel(ChannelAdapter):
         """The reply said while it is written; None when this hub cannot speak."""
         if not self.pipeline or not self.pipeline.tts:
             return None
-        return SpokenDraft(self.pipeline, begun=_said)
+        self._draft = SpokenDraft(self.pipeline, begun=_said)
+        return self._draft
+
+    def _talked_over(self, stop: bool) -> None:
+        """Somebody talks over what is being said: no more of it is, and with *stop* an answer that is
+        still being written ends (H611)."""
+        draft = self._draft
+        if draft is None or not draft.started:
+            return
+        draft.cut = True                     # now: the turn can end before the sound does, with words of its own
+        if stop and draft.being_written and callable(self.stop_turn):
+            self._stopping = asyncio.create_task(self.stop_turn(), name="stop-spoken-turn")
 
     def session_key(self, options: dict):
         # One microphone, one conversation.

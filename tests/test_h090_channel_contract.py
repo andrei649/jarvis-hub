@@ -130,7 +130,7 @@ class _Speech:
             raise self.fails_to_speak
         return self.clip
 
-    async def say(self, clip, _words=""):
+    async def announce(self, clip, _words=""):
         self.played.append(clip)
         if self.fails_to_play:
             raise self.fails_to_play

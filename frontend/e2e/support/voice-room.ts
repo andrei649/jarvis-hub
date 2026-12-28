@@ -38,7 +38,8 @@ export function voiceWav(seconds: number, pitch: number, loudness: number, { mar
 }
 export const MARK_HZ = 1000;
 
-export type Room = { person(wav: Buffer): Promise<void>; close(): void };
+/** `person` says when the sound began (epoch, ms). */
+export type Room = { person(wav: Buffer): Promise<number>; close(): void };
 
 export async function furnish(page: Page, { echo = 0.5, delay = 0.12 } = {}): Promise<Room> {
   if (PULSE) return pulseRoom(page);
@@ -70,6 +71,7 @@ export async function furnish(page: Page, { echo = 0.5, delay = 0.12 } = {}): Pr
       const voice = ac.createBufferSource();
       voice.buffer = await ac.decodeAudioData(new Uint8Array(bytes).buffer);
       voice.connect(microphone); voice.start();
+      return Date.now();
     };
   }, { echo, delay });
   return { person: (wav) => page.evaluate((bytes) => (window as any).__person(bytes), [...wav]), close: () => {} };
@@ -94,6 +96,7 @@ async function pulseRoom(page: Page): Promise<Room> {
       const file = path.join(folder, `person-${spoken++}.wav`);
       writeFileSync(file, wav);
       spawn('paplay', ['--device=nerva_room', '--latency-msec=30', file], { stdio: 'ignore' });
+      return Date.now();
     },
     close: () => { pactl('unload-module', microphone); pactl('unload-module', sink); rmSync(folder, { recursive: true, force: true }); },
   };

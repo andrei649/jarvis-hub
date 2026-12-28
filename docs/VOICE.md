@@ -2,7 +2,7 @@
 
 > How voice works end-to-end, what is real vs. scaffolded, and how to extend it.
 > Module index: [ARCHITECTURE.md](ARCHITECTURE.md) §3
-> Delivered: PR #162 (browser loop + settings), PR #164 (barge-in), H527 (its own voice does not interrupt it).
+> Delivered: PR #162 (browser loop + settings), PR #164 (barge-in), H527 (its own voice does not interrupt it), H611 (talking over an answer stops it and is heard).
 
 ---
 
@@ -87,8 +87,8 @@ What a press does during a reply:
 
 ### Frontend hook (`frontend/src/voice.ts`)
 
-`useVoice({ lang, mode, ttsSource, micMuted, barge, wakeWord, onTurn })` →
-`{ supported, wakeSupported, caps, status, error, transcript, level, active, micLive, busy, sounding, reading, measured, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak }`.
+`useVoice({ lang, mode, ttsSource, micMuted, barge, wakeWord, onTurn, onInterrupt })` →
+`{ supported, wakeSupported, caps, status, error, transcript, level, active, micLive, busy, sounding, reading, waiting, heardItself, measured, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak }`.
 
 - **Capture + VAD:** `getUserMedia({audio:{echoCancellation,noiseSuppression,autoGainControl}})`,
   an `AnalyserNode` computes mic RMS. `recordUtterance()` stops on trailing silence
@@ -116,6 +116,15 @@ What a press does during a reply:
   there the bar is higher and the first second only teaches. Talk while Nerva works in silence stops nothing.
   The switch `talkOver` is on by default. Settings saved before December 2026 hold `barge: "off"`, which every page
   wrote without being asked; it is not read any more.
+- **What is said over the reply** is recorded from the first sound that may be somebody (about a tenth of a second
+  after they began), so their question is in it. `onInterrupt` stops the turn that is still being written, through the
+  same request as the Stop button (`POST /chat/interrupt` with that turn's id): the hub ends it, records the stop, keeps
+  what was on the page as interrupted text, and a step that has already begun may still finish. Unlike the Stop button it
+  holds no later messages back. The next question is sent once the old turn has ended. With `talkOver: "quiet"` there is no
+  `onInterrupt`: the old turn ends by itself and the question waits for that (`waiting`). In push-to-talk mode talking over
+  a reply stops it and records nothing.
+- **Its own words are no question.** A transcript of four words or more that is nearly all, in order, what Nerva was saying
+  until 1.5 s before the recording is dropped, and the page says "heard only itself" (`isOwnSpeech`).
 
 ### Settings (persisted in `localStorage['hud.voice']`)
 
@@ -126,7 +135,7 @@ Edited via the ⚙ popover next to the mic (`cockpit.tsx: InputBar`):
 | `mode` | `hands-free` \| `ptt` | `hands-free` | Continuous loop vs. push-to-talk. |
 | `tts` | `server` \| `browser` \| `off` | `server` | `server` = the `/tts` chain (your **cloned** voice *only if XTTS is configured*, else edge); `browser` = local `speechSynthesis`. |
 | `lang` | `auto` \| `ro` \| `en` | `auto` | `auto` follows the HUD language. |
-| `talkOver` | `stop` \| `off` | `stop` | What talking over a reply does (**BARGE-IN**). |
+| `talkOver` | `stop` \| `quiet` \| `off` | `stop` | What talking over a reply does (**BARGE-IN**). |
 | `wake` | `off` \| `on` | `off` | Opt-in browser `SpeechRecognition` standby for `"hey jarvis"` / `"hey nerva"`. |
 
 The mic respects `JARVIS_MIC_MUTED` (surfaced via `/api/trust/status` → `trust.mic`): when the
@@ -164,7 +173,9 @@ A reply is said while the model writes it (`agents/core/voice/early_speech.py`):
 while the one before it plays, and what was said is not said again. `channels.streaming_replies` off, or
 `streaming: false` for `voice` in `llm.channel_overrides`, makes it wait for the whole reply. The hub's microphone has one
 listener at a time (`pipeline.py`): the recorder while somebody speaks, `echo_guard.py` while Nerva does, the wake word
-otherwise. `echo_guard.py` is the twin of `barge-detector.ts` and both are held to `frontend/src/test/barge-cases.json`.
+otherwise, so "Jarvis" from the loudspeaker wakes nobody. Talking over an answer stops its turn
+(`Orchestrator.stop_spoken_turn`, recorded as `chat.stop`), and what was said, with the second before it, is the next
+question. `voice.talk_over` set to `quiet` stops only the voice, `off` nothing. An announcement can be talked over too. `echo_guard.py` is the twin of `barge-detector.ts` and both are held to `frontend/src/test/barge-cases.json`.
 
 | File | Purpose | Optional dep |
 |------|---------|--------------|
@@ -287,8 +298,8 @@ the fully-local `speechSynthesis` fallback — same honest degradation as the vo
 | `/api/voice/stt` logic | ✅ | `tests/test_voice_stt.py` mocks `HAS_WHISPER` + `_stt_engine` (no model load). |
 | Whisper transcription (real) | ❌ | Needs `faster-whisper` + model download + CPU/GPU. |
 | Browser playback, recorder, early speech, barge-in over its own echo | ✅ | `npx playwright test -c playwright.voice.config.ts` in `frontend/`: a real Chromium whose microphone hears what the page plays, delayed and without an echo canceller, and the real hub with a slow model. The speech engines are stand-ins and the voices are synthetic. With `NERVA_VOICE_ROOM=pulse` on Linux the sound goes out through a PulseAudio playback device and comes back through a recording device. |
-| Your microphone, loudspeaker and room | ❌ | **Verify on your workstation** (`OWNER_TASKS.md`, Live-mic validation). |
-| Server-side pipeline: early speech, echo, barge-in | ✅ | `tests/test_h527_host_voice.py`: the real hub with stand-ins for the sound libraries, in one simulated room. |
+| Your microphone, loudspeaker and room | ❌ | **Try it on your workstation:** ask for something long. Say nothing, and it must be read to its end; talk over it, and it must stop within about a second. |
+| Server-side pipeline: early speech, echo, barge-in, its own wake word | ✅ | `tests/test_h527_host_voice.py`: the real hub with stand-ins for the sound libraries, in one simulated room. |
 | Server-side wake-word model + real sound card | ❌ | Needs hardware. |
 | Wyoming protocol framing | ✅ | `tests/test_h12_4_wyoming.py` (offline). |
 

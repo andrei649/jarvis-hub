@@ -14,7 +14,13 @@ import { appUrl } from './base-path';
    You can talk over a spoken reply to interrupt it. Nerva's own voice in the microphone does not:
    barge-detector.ts compares what the microphone hears with what plays (H527). The browser's own
    voice cannot be measured, so there you have to speak up. With barge-in off, tap the mic to cut a
-   reply short. Covered by jsdom tests with mocked audio and, in a real browser whose microphone
+   reply short.
+
+   What is said over the reply is recorded from its first words, and stops the answer that is still
+   being written too (`onInterrupt`, H611) unless the owner wants only silence. A transcript that is
+   what Nerva was just saying is no question.
+
+   Covered by jsdom tests with mocked audio and, in a real browser whose microphone
    hears its own playback, by e2e/voice-barge.spec.ts; your own room is yours to try. */
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { getToken } from './api/client';
@@ -30,10 +36,14 @@ const SILENCE_MS = 1100;     // trailing silence (after speech) that ends an utt
 const SPEECH_RMS = 0.025;    // mic RMS treated as "speaking"
 const MAX_UTTER_MS = 15000;  // hard cap per utterance
 const WAIT_SPEECH_MS = 7000; // give up a turn if no speech after listening starts
+const TURN_ENDS_MS = 50;     // the page draws the end of an answer before it takes the next question
 const HOLD_MAX_MS = 60000;   // hard cap while a talk button is held: the hold, not a pause, ends it
 const HOLD_SILENT_RMS = 0.008; // a held recording that never got this loud holds no speech (quiet speech does)
 const RECORDER_STOP_MS = 3000; // how long a stopped recorder gets to deliver before we go on without its event
 const LEVEL_MS = 20;         // how finely the loudness of a clip is known
+const MAYBE_MS = 500;        // a recording begun for a sound that is over again is thrown away after this
+const MAYBE_MAX_MS = 2000;   // and it never holds more of Nerva's own voice than this
+const OWN_WORDS_MS = 1500;   // how long after a sentence its words may still come back as a transcript
 const EAR_TAIL_MS = 600;     // after a sound ends, how long talking still interrupts the reply
 
 /** Whether a transcript is an engine sentinel rather than speech: exactly `[silence]`, or
@@ -46,6 +56,29 @@ export function isSttSentinel(text: unknown): boolean {
   return t.endsWith(']') && (t.startsWith('[STT error') || t.startsWith('[STT unavailable'));
 }
 
+/** Whether *transcript* is Nerva hearing itself: four words or more that stand, in order and nearly
+    all of them, in what it was just saying. Fewer can be an answer that takes up its words ("the
+    second one"), and those are the person's. */
+export function isOwnSpeech(transcript: string, spoken: string[]): boolean {
+  const words = (text: string) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/[\p{L}\p{N}]+/gu) ?? [];
+  const said = words(transcript), own = words(spoken.join(' '));
+  if (said.length < 4 || own.length < said.length * 0.8) return false;
+  // The longest row of *said* found in order inside a stretch of *own* of about its length.
+  const stretch = Math.ceil(said.length * 1.3);
+  for (let from = 0; from === 0 || from + said.length * 0.8 <= own.length; from++) {
+    const part = own.slice(from, from + stretch);
+    let row = new Array(part.length + 1).fill(0);
+    for (const word of said) {
+      const next = [0];
+      for (let i = 1; i <= part.length; i++) next[i] = word === part[i - 1] ? row[i - 1] + 1 : Math.max(row[i], next[i - 1]);
+      row = next;
+    }
+    if (row[part.length] >= Math.ceil(said.length * 0.8)) return true;
+  }
+  return false;
+}
+
+type Recording = { rec: any; chunks: any[]; from: number };
 type Playing = { clip: any; levels: number[] | null | undefined };
 
 /** How loud a decoded clip is, one level (root mean square of 40 ms) for every LEVEL_MS. */
@@ -91,7 +124,7 @@ function browserSpeak(text, lang, cancelled) {
   });
 }
 
-export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server', micMuted = false, barge = false, wakeWord = false, onTurn }: { lang?: string; mode?: string; ttsSource?: string; micMuted?: boolean; barge?: boolean; wakeWord?: boolean; onTurn?: (...args: any[]) => any } = {}) {
+export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server', micMuted = false, barge = false, wakeWord = false, onTurn, onInterrupt }: { lang?: string; mode?: string; ttsSource?: string; micMuted?: boolean; barge?: boolean; wakeWord?: boolean; onTurn?: (...args: any[]) => any; onInterrupt?: () => void } = {}) {
   const supported = typeof navigator !== 'undefined'
     && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)
     && typeof window !== 'undefined' && 'MediaRecorder' in window;
@@ -134,6 +167,12 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   // What plays now, for the ear: its loudness over time, null when nobody can say (the browser's own
   // voice, a clip that does not decode), undefined while that is being worked out.
   const playsRef = useRef<null | Playing>(null);
+  const onInterruptRef = useRef(onInterrupt); onInterruptRef.current = onInterrupt;   // somebody talks over the reply
+  const leaveTurnRef = useRef<null | (() => void)>(null);  // stops waiting for the answer that is still being written
+  const overRef = useRef<Recording | null>(null);          // what is, or may be, somebody talking over the reply
+  const spokenRef = useRef<Array<{ words: string; until: number }>>([]);   // what Nerva said last; until = 0: it says it now
+  const [heardItself, setHeardItself] = useState(false);   // the last thing heard was Nerva's own words
+  const [waiting, setWaiting] = useState(false);           // your next question waits for the end of the last answer
   const earRef = useRef(new BargeDetector());              // what it learned of this room stays from reply to reply
   // The last reply's own figures, for the voice settings: null until there is one.
   const [measured, setMeasured] = useState<null | { firstSoundMs: number | null; echo: number | null; delayMs: number | null }>(null);
@@ -199,6 +238,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     // First, and unconditionally: the meter stops here, not on an event we hope for.
     if (levelIvRef.current) { clearInterval(levelIvRef.current); levelIvRef.current = null; }
     dropLease();                         // H247: every end of the loop gives the microphone back
+    dropOver();
     try { if (recRef.current && recRef.current.state !== 'inactive') recRef.current.stop(); } catch { /* */ }
     try { if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop()); } catch { /* */ }
     try { if (acRef.current) acRef.current.close(); } catch { /* */ }
@@ -230,11 +270,14 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   function soundEnds(done) {
     if (endSoundRef.current !== done) return;
     endSoundRef.current = null; playsRef.current = null; setSounding(false);
+    for (const said of spokenRef.current) said.until ||= Date.now();
   }
+
+  function nowSays(words: string) { spokenRef.current = [...spokenRef.current.slice(-9), { words, until: 0 }]; }
 
   // Play one audio buffer to completion (or until cancelled). Sets audioRef so the
   // barge-in / cancelSpeak path can pause it. Resolves on end/error/cancel — never rejects.
-  function playAudioBlob(blob, isCancelled) {
+  function playAudioBlob(blob, isCancelled, words = '') {
     return new Promise((resolve) => {
       if (isCancelled && isCancelled()) return resolve(null);
       let url;
@@ -243,6 +286,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       audioRef.current = a;
       const done = () => { try { URL.revokeObjectURL(url); } catch { /* */ } soundEnds(done); resolve(null); };
       a.onended = done; a.onerror = done;
+      nowSays(words);
       endSoundRef.current = done;
       const plays: Playing = playsRef.current = { clip: a, levels: undefined };
       if (bargeRef.current && acRef.current) {
@@ -259,6 +303,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       const done = () => { soundEnds(done); resolve(null); };
       endSoundRef.current = done;
       playsRef.current = { clip: null, levels: null };
+      nowSays(text);
       if (!isCancelled() && typeof window !== 'undefined' && 'speechSynthesis' in window) soundStarts();
       browserSpeak(text, langRef.current, isCancelled).then(done);
     });
@@ -289,34 +334,63 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
     if (!bargeRef.current || !anRef.current) return () => {};
     const ear = earRef.current;
     ear.rest();
-    let soundedAt = 0;
+    let soundedAt = 0; let maybeAt = 0;
     const iv = setInterval(() => {
       const now = Date.now();
       if (playsRef.current) soundedAt = now;
-      if (now - soundedAt > EAR_TAIL_MS) { ear.rest(); return; }
+      if (now - soundedAt > EAR_TAIL_MS) { ear.rest(); dropOver(); return; }
       const own = ownLevel();
-      if (own === undefined || ear.hear(now, rms(), own) !== 'barge') return;
+      if (own === undefined) return;
+      const heard = ear.hear(now, rms(), own);
+      if (heard) maybeAt = now;
+      // The recorder starts at the first sound that may be somebody, so that their first words are in it.
+      if (heard && !overRef.current && modeRef.current !== 'ptt') overRef.current = openRecorder();
+      else if (!heard && overRef.current && (now - maybeAt > MAYBE_MS || now - overRef.current.from > MAYBE_MAX_MS)) dropOver();
+      if (heard !== 'barge') return;
       setBargeInterrupted(true);
       setStat('interrupted');
+      const over = overRef.current; overRef.current = null;
       if (cancelSpeakRef.current) cancelSpeakRef.current();
+      overRef.current = over;
+      if (onInterruptRef.current) onInterruptRef.current();
+      if (leaveTurnRef.current) leaveTurnRef.current();
     }, STEP_MS);
+    let open = true;
     return () => {
+      if (!open) return;         // what somebody says over the reply outlives it
+      open = false;
       clearInterval(iv);
+      dropOver();
       if (ear.echo !== null) setMeasured((m) => ({ firstSoundMs: m?.firstSoundMs ?? null, echo: ear.echo, delayMs: ear.delayMs }));
     };
   }
 
+  /** A recorder that has started, or null when this browser gives none. */
+  function openRecorder(): Recording | null {
+    const stream = streamRef.current; if (!stream) return null;
+    const chunks = [];
+    try {
+      const m = pickMime(); const rec = m ? new MediaRecorder(stream, { mimeType: m }) : new MediaRecorder(stream);
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+      rec.start();
+      return { rec, chunks, from: Date.now() };
+    } catch { return null; }
+  }
+
+  function dropOver() {
+    const over = overRef.current; overRef.current = null;
+    if (!over) return;
+    try { over.rec.ondataavailable = null; if (over.rec.state !== 'inactive') over.rec.stop(); } catch { /* */ }
+  }
+
   // record ONE utterance → Blob | null. Its end is a pause (VAD), or finish() for a held button;
   // a recording ended by hand in which the meter never heard speech is dropped.
-  function recordUtterance(live) {
+  // *over*: what somebody began to say over the reply, with the recorder that already has it.
+  function recordUtterance(live, over: Recording | null = null) {
     return new Promise((resolve) => {
-      const stream = streamRef.current; if (!stream) return resolve(null);
-      const chunks = [];
-      let rec;
-      try { const m = pickMime(); rec = m ? new MediaRecorder(stream, { mimeType: m }) : new MediaRecorder(stream); }
-      catch { return resolve(null); }
+      const opened = over ?? openRecorder(); if (!opened) return resolve(null);
+      const { rec, chunks } = opened;
       recRef.current = rec;
-      rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
       const hold = holdRef.current;
       let byHand = hold; let metered = false; let peak = 0;
       const sample = () => {
@@ -339,7 +413,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       };
       endRecRef.current = end;
       rec.onstop = settle;
-      const t0 = Date.now(); let speechAt = 0; let lastVoice = 0;
+      const t0 = opened.from; let speechAt = over ? t0 : 0; let lastVoice = over ? Date.now() : 0;
       const iv = setInterval(() => {
         const lv = sample(); setLevel(lv);
         const now = Date.now();
@@ -349,7 +423,6 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
         if (ended || !live()) { try { if (rec.state !== 'inactive') rec.stop(); } catch { /* */ } }
       }, 60);
       levelIvRef.current = iv;
-      try { rec.start(); } catch { settle(); }
     });
   }
 
@@ -369,15 +442,23 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   }
 
   async function listenOnce(live) {
+    const over = overRef.current; overRef.current = null;
+    const from = over ? over.from : Date.now();
     setError(null); setStat('listening'); setTranscript('');
     let blob = null;
-    try { blob = await recordUtterance(live); } catch { /* */ }
+    try { blob = await recordUtterance(live, over); } catch { /* */ }
     if (!live()) return '';
     setLevel(0);
     // A held recording is over (let go, or the cap): the microphone has no more to hear.
     if (holdRef.current || endingRef.current) { endingRef.current = true; releaseStream(); }
     setStat('transcribing'); setBusy(true);
-    try { return await transcribe(blob); }
+    try {
+      const text = await transcribe(blob);
+      const lately = spokenRef.current.filter((said) => !said.until || said.until > from - OWN_WORDS_MS).map((said) => said.words);
+      const own = isOwnSpeech(text, lately);
+      setHeardItself(own);
+      return own ? '' : text;
+    }
     catch (e) { if (!live()) return ''; setBusy(false); setError(String((e && e.message) || e)); setStat('error'); activeRef.current = false; setActive(false); releaseStream(); return ''; }
   }
 
@@ -406,7 +487,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
         // the whole-reply /tts path below. 'streamed' means we already played the audio.
         const streamed = await streamTts(
           text, langRef.current,
-          (frame) => playAudioBlob(new Blob([frame.audio as BlobPart], { type: 'audio/mpeg' }), () => cancelled) as Promise<void>,
+          (frame) => playAudioBlob(new Blob([frame.audio as BlobPart], { type: 'audio/mpeg' }), () => cancelled, frame.text) as Promise<void>,
           { headers: tok(), cancelled: () => cancelled },
         );
         if (!cancelled && streamed !== 'streamed' && streamed !== 'cancelled') {
@@ -417,7 +498,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
               // the hub found nothing to say (H526): silence, not a fallback voice
             } else if (res.ok) {
               const blob = await res.blob();
-              if (!cancelled) await playAudioBlob(blob, () => cancelled);
+              if (!cancelled) await playAudioBlob(blob, () => cancelled, text);
             } else {
               await playBrowserVoice(text, () => cancelled);  // local fallback, no network
             }
@@ -495,7 +576,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
           if (!res.ok) { session.failed = true; return; }
           const blob = await res.blob();
           if (session.cancelled) return;
-          await playAudioBlob(blob, () => session.cancelled);
+          await playAudioBlob(blob, () => session.cancelled, spoken);
         }
         if (!session.cancelled) {
           session.spoke = true;
@@ -539,6 +620,7 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
   async function loop(gen: number, initialTranscript?: string) {
     const live = () => activeRef.current && gen === startGenRef.current;
     let seeded = typeof initialTranscript === 'string' ? initialTranscript.trim() : '';
+    let earlier: Promise<unknown> | null = null;   // an answer that was talked over and has not ended yet
     while (live()) {
       handedRef.current = false;
       const text = seeded ? seeded : await listenOnce(live);
@@ -547,15 +629,33 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
       if (!text) setBusy(false);
       else {
         setTranscript(text);
+        if (earlier) {      // it is being stopped, or written to its end; one conversation takes one question at a time
+          setWaiting(true);
+          await earlier; earlier = null;
+          setWaiting(false);
+          await new Promise((next) => setTimeout(next, TURN_ENDS_MS));
+          if (!live()) break;
+        }
         let reply = '';
         // H5.16: open a streaming-speak session BEFORE the turn so token deltas
         // can be spoken as they arrive (app.tsx forwards them via pushSpeakDelta).
         beginSpeakStream();
         if (ttsRef.current !== 'off') setStat('speaking');
         handedRef.current = true; setBusy(true); refusedRef.current = '';
-        try { reply = (onTurnRef.current && (await onTurnRef.current(text))) || ''; } catch { /* */ }
+        const turn = (async () => { try { return (onTurnRef.current && (await onTurnRef.current(text))) || ''; } catch { return ''; } })();
+        let leaveNow = () => {};
+        const left = new Promise<null>((leave) => { leaveNow = () => leave(null); });
+        leaveTurnRef.current = leaveNow;
+        const answer = await Promise.race([turn, left]);
+        if (leaveTurnRef.current === leaveNow) leaveTurnRef.current = null;
         if (!live()) break;
         setBusy(false);
+        if (answer === null) {      // talked over while it was being written: hear them now, it ends by itself
+          speakStreamRef.current = null; earlier = turn;
+          if (modeRef.current === 'ptt') break;
+          continue;
+        }
+        reply = answer;
         const streamed = await endSpeakStream();
         if (!live()) break;
         // Hands-free just listens again; a sentence said on purpose must not vanish without a word.
@@ -802,5 +902,5 @@ export function useVoice({ lang = 'ro', mode = 'hands-free', ttsSource = 'server
 
   useEffect(() => () => { startGenRef.current++; activeRef.current = false; if (cancelSpeakRef.current) cancelSpeakRef.current(); releaseStream(); }, []);
 
-  return { supported, wakeSupported, caps, status, error, transcript, level, active, micLive, standby, busy, sounding, reading, bargeInterrupted, measured, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak, pushSpeakDelta, micHolder, takeOver };
+  return { supported, wakeSupported, caps, status, error, transcript, level, active, micLive, standby, busy, sounding, reading, bargeInterrupted, heardItself, waiting, measured, start, stop, finish, discard, refuse, toggle, speak, cancelSpeak, pushSpeakDelta, micHolder, takeOver };
 }

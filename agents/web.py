@@ -754,13 +754,14 @@ def _build_web_channel(gateway) -> WebChannel:
     return channel
 
 
-def _build_voice_channel(gateway) -> VoiceChannel:
+def _build_voice_channel(orch, gateway) -> VoiceChannel:
     """The voice channel with the wake words set now (H118)."""
     from agents.core.settings_db import get_value
 
     gateway.register_channel("voice")
     channel = VoiceChannel(handler=gateway.route, wake_words=get_value("general", "wake_words", ["jarvis", "hub"]))
     channel.pre_turn_interrupt = gateway.pre_lane_interrupt
+    channel.stop_turn = orch.stop_spoken_turn
     return channel
 
 
@@ -964,7 +965,7 @@ async def lifespan(application: FastAPI):
     )
 
     build_web = functools.partial(_build_web_channel, gateway)
-    build_voice = functools.partial(_build_voice_channel, gateway)
+    build_voice = functools.partial(_build_voice_channel, orch, gateway)
     if web_enabled:
         await orch.register_channel(build_web())
     else:

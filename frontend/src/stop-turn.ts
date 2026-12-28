@@ -9,10 +9,12 @@ const AGAIN_MS = 3_000;
 /** The hub keeps a reply nobody reads for at most an hour (channels.web_detached_seconds). */
 const GIVE_UP_MS = 3_600_000;
 
-export async function postStop(turnId: string, admin: boolean, signal?: AbortSignal): Promise<{ stopped: boolean; held: boolean }> {
+/** `hold`: what is written there afterwards waits until it is sent by hand. Somebody who talks over an
+    answer has the next message ready, so theirs does not (H611). */
+export async function postStop(turnId: string, admin: boolean, signal?: AbortSignal, hold = true): Promise<{ stopped: boolean; held: boolean }> {
   const ask = (body: Record<string, unknown>) => apiFetchOnce('/chat/interrupt', { method: 'POST', body, admin, signal });
-  let response = await ask({ turn_id: turnId, hold: true });
-  if (response.status === 422) response = await ask({ turn_id: turnId });   // a hub from before the hold
+  let response = await ask({ turn_id: turnId, ...(hold ? { hold: true } : {}) });
+  if (hold && response.status === 422) response = await ask({ turn_id: turnId });   // a hub from before the hold
   if ([502, 503, 504].includes(response.status)) throw new Error('unreachable');   // a proxy in front of the hub
   if (!response.ok) throw new HubRefusal(String(response.status));
   const answer = await response.json();

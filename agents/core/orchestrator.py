@@ -3254,6 +3254,18 @@ class Orchestrator:
         return self._interrupt_for_channel_source(
             source, cross_channel=shares_conversation(self.get_setting, source), principal=principal)
 
+    async def stop_spoken_turn(self) -> int:
+        """H611: somebody talks over the answer on the hub's loudspeaker. Its turn ends as by ``/stop``,
+        and is recorded as one; nothing is held, since the next message is already being said."""
+        from . import code_interruptions
+
+        stopped = turn_interrupts.stop_on("voice")
+        for session in {session for turn in stopped for session in turn.sessions}:
+            code_interruptions.interrupt(session)
+            await held_input.record(self, "chat.stop", session=session, surface="voice", stopped=len(stopped),
+                                    held=False)
+        return len(stopped)
+
     def _interrupt_for_channel_source(self, source: SessionSource, *, cross_channel: bool, principal=None) -> bool:
         from . import code_interruptions
         from .channels.session import build_session_key
@@ -3848,7 +3860,7 @@ class Orchestrator:
             if waiting is not None:
                 turn_sign.ended(turn_sign.WAITING)
                 return waiting.text
-            live = turn_interrupts.register(f"channel:{self.session_id}", self.session_id)
+            live = turn_interrupts.register(f"channel:{self.session_id}", self.session_id, surface=channel)
             if live is not None:
                 live.began, live.asker = True, current_principal().sender or ""
             text = entry.text

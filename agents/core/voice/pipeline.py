@@ -19,7 +19,7 @@ from typing import Callable, Optional
 from agents.core.paths import data_path
 
 from . import listening
-from .echo_guard import STEP_MS, EchoGuard
+from .echo_guard import STEP_MS, EchoGuard, is_own_speech
 from .stt import STTEngine
 from .tts import TTSEngine, discard_clip
 from .wake_word import WakeWordDetector
@@ -55,6 +55,7 @@ class Utterance:
     """What one person says, from the first frame to a pause."""
 
     def __init__(self, before: bytes = b"", *, started: bool = False) -> None:
+        self.began = now()
         self.frames = [before] if before else []
         self.started = started
         self.done = asyncio.Event()
@@ -75,14 +76,18 @@ class Utterance:
 
 
 class VoicePipeline:
-    #: Called at once when somebody talks over the reply.
-    on_interrupt: Callable[[], None] | None = None
+    #: Called at once when somebody talks over the reply: whether the answer itself is to end too.
+    on_interrupt: Callable[[bool], None] | None = None
     _recording: Utterance | None = None      # what somebody says right now
     _interruption: Utterance | None = None   # ... when it began over Nerva's voice; the next thing to answer
     _speaking = 0
     _exchanges = 0
     _rings_until = 0.0
     _guard: EchoGuard | None = None
+    _talk_over = "stop"
+    _voice: asyncio.Lock | None = None       # one sound at a time
+    _said: tuple[tuple[str, float], ...] = ()    # what Nerva said last, and until when
+    _heard_from = float("inf")
     _playing: tuple[list[float] | None, Callable[[], float]] | None = None
 
     def __init__(self, on_transcription: Callable = None):
@@ -104,6 +109,10 @@ class VoicePipeline:
 
     def stop(self):
         self._running = False
+        if self._recording is not None:           # the microphone is given up: what it was hearing is not kept
+            self._recording.frames, self._recording.started = [], False
+            self._recording.done.set()
+            self._recording = None
         self.detector.stop()
         listening.set_state(listening.HUB, "off")
         logger.info("Voice pipeline stopped")
@@ -122,10 +131,12 @@ class VoicePipeline:
         try:
             while True:
                 listening.set_state(listening.HUB, "listening")
-                if not await self._answer_one(await self._what_was_said()) or self._interruption is None:
+                await self._answer_one(await self._what_was_said())
+                if self._interruption is None:
                     return
         finally:
             self._exchanges -= 1
+            self._interruption = None
             listening.set_state(listening.HUB, "armed" if self.detector.running else "off")
 
     async def _what_was_said(self) -> Optional[str]:
@@ -134,29 +145,32 @@ class VoicePipeline:
             return await self._record_audio()
         return await self._recorded(interruption)
 
-    async def _answer_one(self, audio_path: Optional[str]) -> bool:
-        """Answer one recording. False when nobody said anything."""
+    async def _answer_one(self, audio_path: Optional[str]) -> None:
+        """Answer one recording, if somebody said something in it."""
         if not audio_path:
-            return False
+            return
         async with listening.holding(listening.HUB, "thinking"):
             try:
                 text = await self.stt.transcribe_async(audio_path)
             finally:
                 discard_clip(audio_path)    # what the microphone heard is kept as text or not at all
             if not text or text == "[silence]":
-                return False
+                return
 
+            if is_own_speech(text, [words for words, until in self._said if until > self._heard_from - RINGS_S]):
+                logger.info("The microphone heard only what Nerva was saying")
+                return
             logger.info(f"STT: {text}")
             response = await self.on_transcription(text) if self.on_transcription else None
             audio_out = await self.tts.speak(response) if response else None
         if audio_out:
-            await self.say(audio_out)
-        return True
+            await self.say(audio_out, response)
 
     # ── one microphone ───────────────────────────────────────────────────────────
 
     def _take(self, pcm: bytes) -> bool:
-        """A frame of the open microphone, before the wake word is looked for in it. True: it was ours."""
+        """A frame of the open microphone, before the wake word is looked for in it. True: it was ours,
+        and "Jarvis" from the loudspeaker wakes nobody."""
         if self._recording is not None:
             self._recording.add(pcm)
             if self._recording.done.is_set():
@@ -168,6 +182,8 @@ class VoicePipeline:
         return now() < self._rings_until
 
     def _beside_own_voice(self, pcm: bytes) -> None:
+        if self._talk_over == "off":
+            return
         if self._guard is None:
             self._guard, self._before = EchoGuard(), deque(maxlen=int(BEFORE_S * 1000 / STEP_MS))
         at_ms, step = now() * 1000, int(RATE * STEP_MS / 1000) * 2
@@ -180,7 +196,7 @@ class VoicePipeline:
                 self._recording = self._interruption = Utterance(b"".join(self._before), started=True)
                 self._before.clear()
                 if self.on_interrupt is not None:
-                    self.on_interrupt()
+                    self.on_interrupt(self._talk_over == "stop")
 
     def _own_level(self, ago_ms: float) -> float | None:
         """How loud Nerva was *ago_ms* (0 or less) from now; None when it plays and nobody can say."""
@@ -196,16 +212,32 @@ class VoicePipeline:
     def replying(self):
         """Nerva speaks, silences between two sentences included."""
         self._speaking += 1
-        if self._guard is not None and self._speaking == 1:
-            self._guard.rest()
+        if self._speaking == 1:
+            from ..settings_db import get_value
+            self._talk_over = get_value("voice", "talk_over", "stop")
+            if self._guard is not None:
+                self._guard.rest()
         try:
             yield
         finally:
             self._speaking -= 1
             self._rings_until = now() + RINGS_S
 
-    async def say(self, path: str) -> bool:
-        """Play a clip. False when somebody talked over it, or over what came just before it."""
+    async def say(self, path: str, words: str = "") -> bool:
+        """Play a clip of *words* of an answer. False when somebody talked over it, or over what came
+        just before it: then it is not played."""
+        if self._voice is None:
+            self._voice = asyncio.Lock()
+        async with self._voice:
+            return await self._say(path, words)
+
+    async def announce(self, path: str, words: str = "") -> None:
+        """Play a clip that belongs to no answer, once whoever talks now has been heard out."""
+        while self._interruption is not None or self._recording is not None:
+            await asyncio.sleep(LOOK_S)
+        await self.say(path, words)
+
+    async def _say(self, path: str, words: str) -> bool:
         if self._interruption is None and self._recording is not None:
             await self._until_over(self._recording)     # somebody who said the wake word is heard out first
         if self._interruption is not None:
@@ -213,7 +245,11 @@ class VoicePipeline:
             return False
         with self.replying():
             async with listening.holding(listening.HUB, "speaking"):
-                await self._play_audio(path)
+                self._said = (*self._said[-9:], (str(words), float("inf")))
+                try:
+                    await self._play_audio(path)
+                finally:
+                    self._said = (*self._said[:-1], (str(words), now()))
         if self._interruption is None:
             return True
         if not self._exchanges:                   # an announcement: nobody waits for the answer to it
@@ -245,6 +281,7 @@ class VoicePipeline:
     async def _recorded(self, said: Utterance) -> Optional[str]:
         """Wait until *said* is over, then write it down. Returns temp path."""
         await self._until_over(said)
+        self._heard_from = said.began
         return self._write(said.frames) if said.started else None
 
     @staticmethod
