@@ -779,6 +779,15 @@ def iter_tar_bytes(data: bytes, *, max_file_bytes: int) -> Iterator[tuple[tarfil
             yield member, stream.read(max_file_bytes + 1) if stream is not None else None
 
 
+def zip_names_and_member(data: bytes, member: str, *, max_bytes: int) -> tuple[set[str], bytes]:
+    """The names in a zip held in memory, and the bytes of *member* when it says it is smaller
+    than *max_bytes* (else ``b""``). Nothing is written; a broken zip raises as ``zipfile`` does."""
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        names = set(archive.namelist())
+        small = member in names and archive.getinfo(member).file_size < max_bytes
+        return names, archive.read(member) if small else b""
+
+
 def _zip_kind(info: zipfile.ZipInfo) -> str:
     mode = (info.external_attr >> 16) & 0xFFFF
     ftype = stat.S_IFMT(mode)

@@ -17,12 +17,12 @@ from __future__ import annotations
 import codecs
 import io
 import re
-import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .archive_safe import zip_names_and_member
 from .local_docs import DOC_EXTS, page_ranges
 
 #: What Nerva reads, in the words every refusal and the tool's own description use.
@@ -150,11 +150,8 @@ def why_unreadable(suffix: str, data: bytes) -> str:
             reader = pypdf.PdfReader(io.BytesIO(data))
             locked = reader.is_encrypted and not reader.decrypt("")
         elif suffix in ZIPPED:
-            with zipfile.ZipFile(io.BytesIO(data)) as archive:
-                names = set(archive.namelist())
-                locked = "META-INF/rights.xml" in names or (
-                    "META-INF/manifest.xml" in names and archive.getinfo("META-INF/manifest.xml").file_size < 1_000_000
-                    and b"encryption-data" in archive.read("META-INF/manifest.xml"))
+            names, manifest = zip_names_and_member(data, "META-INF/manifest.xml", max_bytes=1_000_000)
+            locked = "META-INF/rights.xml" in names or b"encryption-data" in manifest
         else:
             return ""
     except Exception:  # noqa: BLE001 - a file too damaged to say why
