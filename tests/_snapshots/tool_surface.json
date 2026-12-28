@@ -2062,7 +2062,7 @@
         "handler_ref": null,
         "limitations": ""
       },
-      "description": "Look after a program that terminal_run left running in the background (background_minutes): list them, read what one printed, wait until it ends or answers on its port, or stop it with all it started. Read with after=next from the last answer to get only what is new. To start one again, ask terminal_run for the same command.",
+      "description": "Look after a program that terminal_run left running in the background (background_minutes): list them, read what one printed, wait until it ends or answers on its port, or stop it with all it started. Read with after=next from the last answer to get only what is new. One on an SSH target goes on while this hub is off or its machine does not answer; unreachable says so, and then nothing is known of it. To start one again, ask terminal_run for the same command.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2685,7 +2685,7 @@
         "handler_ref": null,
         "limitations": "The action is not reversible when the tool declares no rollback."
       },
-      "description": "Run one bounded shell command on a named governed target. For a build, a server or another program that takes longer than ten minutes, give background_minutes: it goes on while you do other work, and the process tool reads, waits for and stops it.",
+      "description": "Run one bounded shell command on a named governed target. For a build, a server or another program that takes longer than ten minutes, give background_minutes: it goes on while you do other work, and the process tool reads, waits for and stops it. On an SSH target it goes on also when this hub is off or the connection is lost.",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -2711,7 +2711,13 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 1440,
-            "description": "Keep it running in the background, on this computer only, for at most this long."
+            "description": "Keep it running in the background for at most this long, on this computer or an SSH target."
+          },
+          "background_output_mb": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024,
+            "description": "With background_minutes: end it once it printed more than this (64 on an SSH target when absent)."
           },
           "ready_port": {
             "type": "integer",

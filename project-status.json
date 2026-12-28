@@ -222,10 +222,10 @@
       "status": "🟡 partial (owner) 2026-12-25. The landing page can be hosted alone and its numbers are true (c51af096; `tests/test_o26_p3_6_landing_page.py`). The footage command records every take of the 60-second script but the title cards, a real approved action among them (2f3198cf), and has lines for PowerShell (a63332a1; `tests/test_hud_footage_runner.py`). Nobody has run it on a real Windows PC yet. The film is not cut and the page is not published: [the owner's steps](docs/OWNER_TASKS.md#step-film). *Earlier:* 🟡 **partial (owner, 2026-08-28)** — landing half moving; the 60s demo cut is the remaining piece. Not a 1.0 blocker (GTM, not proof)"
     }
   ],
-  "routes": 1417,
+  "routes": 1424,
   "tests": {
-    "backend": 59933,
-    "frontend": 7281,
+    "backend": 60471,
+    "frontend": 7765,
     "mobile": 534
   },
   "version": "1.0.0"

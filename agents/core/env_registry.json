@@ -966,6 +966,27 @@
    "required_when": "",
    "doc": "scripts/gen_env_registry.py"
   },
+  "NERVA_CHAT_EDITOR": {
+   "aliases": [
+    "JARVIS_CHAT_EDITOR"
+   ],
+   "namespace": "hub",
+   "type": "text",
+   "default": null,
+   "default_rule": "none: `nerva chat -i` runs its own line editor",
+   "default_varies": false,
+   "applies": {
+    "feature": "Command line",
+    "when": "you use nerva",
+    "platform": "any",
+    "takes_effect": "the next time the command runs",
+    "set_in": "the process environment only"
+   },
+   "section": "",
+   "purpose": "`readline`: run `nerva chat -i` on GNU readline, or on what the system has, and not on its own line editor.",
+   "required_when": "",
+   "doc": "scripts/gen_env_registry.py"
+  },
   "NERVA_CHAT_HISTORY": {
    "aliases": [
     "JARVIS_CHAT_HISTORY"
