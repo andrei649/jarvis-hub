@@ -391,6 +391,7 @@ class NousAuthService:
     def poll_login(self, profile: str, login_id: str) -> dict[str, Any]:
         outcome: dict[str, Any] | None = None
         error: NousAuthError | None = None
+        searched: str | None = None               # who searched before an account that is now replaced
         with self.store.transaction(profile) as state:
             pending = state.get("pending")
             if not isinstance(pending, dict) or not secrets.compare_digest(str(pending.get("login_id", "")), str(login_id)):
@@ -427,7 +428,12 @@ class NousAuthService:
                         if not token or usable_inference_token(candidate, now=now) != token:
                             error = NousAuthError("unusable_token")
                         else:
+                            from . import nous_gateway
+
+                            before = nous_gateway.searched_through(state)
                             self._replace_tokens(state, payload, portal, client_id, now)
+                            if nous_gateway.searched_through(state) is None:
+                                searched = before
                             state.pop("pending", None)
                             outcome = {"state": "complete"}
                     else:
@@ -451,6 +457,8 @@ class NousAuthService:
             raise error
         if outcome is None:
             raise NousAuthError("temporarily_unavailable")
+        if searched is not None:                  # H041: another account does not inherit the web search
+            nous_gateway.give_back_search(searched)
         return outcome
 
     def _replace_tokens(

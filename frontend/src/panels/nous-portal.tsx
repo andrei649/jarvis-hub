@@ -204,7 +204,7 @@ export function NousPortal({ onChanged }: { onChanged?: () => void } = {}) {
           </>}
         </>}
         <p style={quiet}>{s.tools}</p>
-        {s.allowed && s.sign_in === 'ok' && <NousPortalTools onChanged={() => { void load(); onChanged?.(); }} />}
+        {((s.allowed && s.sign_in === 'ok') || !!s.places.tools?.length || s.places.proxy) && <NousPortalTools onChanged={() => { void load(); onChanged?.(); }} />}
         <button className="tool-btn" aria-expanded={!!usage} disabled={!!busy} onClick={showUsage}>{usage ? 'hide what used it' : 'what used it'}</button>
         {usage && <UsageTable usage={usage} more={button('older', 'show older', () => void showOlder(usage))} />}
       </div>}

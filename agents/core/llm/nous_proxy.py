@@ -105,8 +105,20 @@ def _payload(body: dict[str, Any], model: str, stream: bool) -> dict[str, Any]:
         raise ProxyRefused(404, "model_not_found", f"This account is set up for {model}; no other model can be asked here")
     if not isinstance(body.get("messages"), list) or not body["messages"]:
         raise ProxyRefused(400, "invalid_request", "\"messages\" must be a list with at least one message")
-    return {**{name: body[name] for name in body if name in FIELDS}, "model": model, "stream": stream,
-            "tags": list(nous_portal.TAGS), **({"stream_options": {"include_usage": True}} if stream else {})}
+    tools = body.get("tools")
+    if tools is not None and not (isinstance(tools, list) and all(
+            isinstance(tool, dict) and tool.get("type") in ("function", "custom") for tool in tools)):
+        # Any other kind is run, and billed, by the company; the daily limit does not know its price.
+        raise ProxyRefused(400, "unsupported_tool", "Only tools that the program itself runs (type \"function\" or "
+                                                    "\"custom\") can be asked for here")
+    payload = {**{name: body[name] for name in body if name in FIELDS}, "model": model, "stream": stream,
+               "tags": list(nous_portal.TAGS), **({"stream_options": {"include_usage": True}} if stream else {})}
+    try:
+        json.dumps(payload, ensure_ascii=False, allow_nan=False).encode()
+    except (ValueError, RecursionError):
+        raise ProxyRefused(400, "invalid_request", "The request holds half a character or a number that JSON does not "
+                                                   "have, so it cannot be sent on") from None
+    return payload
 
 
 def _clean(text: Any) -> str:

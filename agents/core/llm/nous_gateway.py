@@ -113,7 +113,8 @@ def terms(part: str, auth: NousAuthService | None = None) -> list[str]:
     if part == SEARCH:
         return [
             f"What is sent: the words of every web search, with your sign-in, to Nous Research at {host} and to Firecrawl "
-            "behind it. That includes searches that a scheduled task or Nerva's own research makes.",
+            "behind it. That includes the searches of a scheduled task and of Nerva's own look for new technology. Research "
+            "for a new skill keeps to your own SearXNG, and a guest with a key of its own to that service.",
             "What it replaces: the search service you use now, until you turn this off or choose another one.", cost, never]
     return [
         f"What is sent: the address of each page that the tool web_extract reads, with your sign-in, to Nous Research at "
@@ -309,8 +310,18 @@ def turn_off(part: str) -> str:
 
 def search_before() -> str:
     """Who searched before the gateway did."""
-    found = turned_on_parts().get(SEARCH, {}).get("before")
+    return _before(turned_on_parts().get(SEARCH, {}))
+
+
+def _before(row: dict[str, Any]) -> str:
+    found = row.get("before")
     return found if isinstance(found, str) else ""
+
+
+def searched_through(state: dict[str, Any]) -> str | None:
+    """Who searched before the gateway did, while the record *state* has web search turned on; else None."""
+    row = _parts(nous_portal._portal(state)).get(SEARCH)
+    return None if row is None else _before(row)
 
 
 # ── what the page and the terminal show ───────────────────────────────────────────
@@ -516,4 +527,4 @@ async def read_page(url: str, full_chars: int) -> Any:
 
 __all__ = ["CATALOGUE", "EXTRACT", "GatewayFailed", "GatewayRefused", "NAME", "OFFERED", "PLUGIN", "PROXY", "SEARCH", "Tool",
            "address", "ask", "check_turn", "give_back_search", "not_for", "overview", "problem", "read_page", "require",
-           "routed", "search", "search_before", "terms", "turn_off", "turn_on", "turned_on", "turned_on_parts"]
+           "routed", "search", "search_before", "searched_through", "terms", "turn_off", "turn_on", "turned_on", "turned_on_parts"]

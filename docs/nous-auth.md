@@ -132,7 +132,7 @@ a chat model is not needed.
 
 | Tool | With the portal | Without it |
 |---|---|---|
-| `web_search` | every web search: a model's, a scheduled task's and Nerva's own research | the service you chose ([web search](WEB_SEARCH.md)) |
+| `web_search` | every web search: a model's, a scheduled task's and Nerva's own look for new technology. Not: research for a new skill (your own SearXNG), a guest with a key of its own | the service you chose ([web search](WEB_SEARCH.md)) |
 | `web_extract` | the pages that this tool reads. An address on this computer or in your network is not sent | this computer opens the page |
 
 - The words of the search, or the address of the page, go with your sign-in to
@@ -146,7 +146,7 @@ a chat model is not needed.
   With `JARVIS_STRICT_LOCAL`, in safe mode and while the emergency stop is on, nothing is sent.
 - The portal bills these requests. Nerva knows no price for them, so the daily cloud limit does not count them.
   `nerva portal tools` says how many there were, and the Network page lists them.
-- If you sign in to another account, both are off again.
+- If you sign in to another account, both are off again, and the searches go back to the service you had before.
 
 Pictures, speech, the browser and the cloud terminal are in the portal's list too. Nerva does not send those there.
 They use your own keys or this computer. Nerva also does not register its desktop as an app at the portal.
@@ -169,11 +169,12 @@ nerva portal proxy                                                  # how it sta
 In the program, set the base URL to `http://127.0.0.1:8080/v1/nous` (the address of your hub, plus `/v1/nous`)
 and the key to that `nrv-…` key. It can ask `GET /models` and `POST /chat/completions`, streamed or whole.
 
-- Only a program on this computer with an *owner* key gets an answer. A guest key is refused.
+- Only a program on this computer with an *owner* key gets an answer. A guest key is refused. A hub in Docker may see
+  the programs of its host as another computer, and refuses them then.
 - Only the model you chose can be asked.
 - Nerva passes the messages, the tools the program describes and the settings of the answer on. It adds no memory
   and no instructions, and runs no tool. It leaves out other fields, such as `user` and `metadata`; the answer's
-  header `X-Nerva-Left-Out` names them.
+  header `X-Nerva-Left-Out` names them. A tool that the company would run itself, such as its own web search, is refused.
 - The rules of a chat with this account hold here too: `llm.chat_cloud_models`, `llm.cloud_fallback`,
   the daily limit, `JARVIS_STRICT_LOCAL`, safe mode and the emergency stop. `nerva portal usage` lists each request
   as `proxy`.

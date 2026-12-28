@@ -50,6 +50,21 @@ describe('Nous Portal for chat in Integrations', () => {
     expect(calls.filter((c) => c.path.startsWith(PORTAL) && c.method === 'POST').map((c) => c.path)).toEqual([`${PORTAL}/allow`]);
   });
 
+  it.each([['the sign-in ended', { ...ready, step: 'sign_in', sign_in: 'ended' }],
+    ['the text changed', { ...ready, step: 'allow', allowed: false, terms_changed: true, model: null }]])(
+    'still turns off what was turned on when %s', async (_why, now) => {
+      const tool = { id: 'web_search', title: 'Web search', partner: 'Firecrawl', offered: true, state: 'portal', uses: 'Nous Portal',
+        on: true, terms: ['What is sent.'], revision: 'c'.repeat(64), terms_changed: false, why: 'the sign-in has ended', calls: 1 };
+      const hosted = { page: 'https://portal.example/', tools: [tool], proxy: { ...tool, id: 'proxy', on: false, why: '', path: '/v1/nous', api_on: true, owner_keys: 1 } };
+      const calls = hub({ now: { ...now, places: { ...places, tools: ['web_search'], proxy: false } } }, () => reply(hosted));
+      render(<IntegrationsPanel />);
+      const card = await line();
+      await within(card).findByRole('button', { name: 'withdraw' });
+      press(card, /details|set up/);
+      fireEvent.click(await within(card).findByRole('button', { name: 'turn off Web search' }));
+      await waitFor(() => expect(calls.filter((c) => c.method === 'POST')).toEqual([{ path: `${PORTAL}/tools/web_search`, method: 'POST', body: { on: false } }]));
+    });
+
   it('asks again before a dear model is set, and names its price', async () => {
     const state = { now: { ...ready, step: 'model', model: null } as any };
     const dear = { ...MODEL, id: 'vendor/huge-9', input: 50, output: 400 };

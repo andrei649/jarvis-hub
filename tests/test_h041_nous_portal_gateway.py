@@ -366,9 +366,14 @@ async def test_another_account_does_not_inherit_the_tools_or_the_proxy(web, hub)
     await proxy_on(web, hub)
     await web.sign_in()                                              # the same account again
     assert (await web.get())["places"]["tools"] == ["web_extract"] and (await web.get())["places"]["proxy"] is True
+    integration_keys.set_choice("JARVIS_WEB_BACKEND", "tavily")
+    await tool(web, "web_search")
     web.fake.subject = "account-two"
     await web.sign_in()
     assert (await web.get())["places"]["tools"] == [] and (await web.get())["places"]["proxy"] is False
+    search = (await web.get(TOOLS))["tools"][0]                      # searches go back to who had them
+    assert (search["state"], search["why"]) == ("direct", "")
+    assert (await call(hub, "web_search", {"query": "old boats"}))["backend"] == "tavily" and gateway(web) == []
 
 
 # ── the proxy ────────────────────────────────────────────────────────────────
@@ -457,9 +462,12 @@ async def test_the_portals_refusal_is_passed_on_without_the_sign_in_and_one_turn
     web.fake.refuse_answers = 1
     renewed = await web.http.post("/v1/nous/chat/completions", headers=web.key, json=ASK)
     assert renewed.status_code == 200 and len(web.fake.renewals) == 1
-    for body, status in (({**ASK, "model": DEAR}, 404), ({"model": MODEL}, 400), ({**ASK, "stream": "yes"}, 400)):
+    hosted = {**ASK, "tools": [{"type": "function", "function": {"name": "a"}}, {"type": "openrouter:web_search"}]}
+    half = {**ASK, "messages": [{"role": "user", "content": "half a pair \ud800"}]}
+    for body, status in (({**ASK, "model": DEAR}, 404), ({"model": MODEL}, 400), ({**ASK, "stream": "yes"}, 400),
+                         (hosted, 400), ({**ASK, "tools": "all"}, 400), (half, 400)):
         web.fake.seen.clear()
-        assert (await web.http.post("/v1/nous/chat/completions", headers=web.key, json=body)).status_code == status
+        assert (await web.http.post("/v1/nous/chat/completions", headers=web.key, content=json.dumps(body))).status_code == status, body
         assert web.fake.seen == []
 
 
