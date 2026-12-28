@@ -429,8 +429,9 @@ def test_every_event_of_the_shared_catalogue_can_be_heard(hub, feed):
         EXTENSION_EVENTS.emit(event, **{name: smart.get(name, "x") for name in names})
     hub.post("/chat", json={"message": "hello"})
     _until(lambda: {json.loads(r.body)["event"] for r in feed.got} == {*FIELDS, "message.received", "turn.completed"})
-    [turn] = [json.loads(r.body)["data"] for r in feed.got if json.loads(r.body)["event"] == "message.received"][-1:]
-    assert turn["chars"] == 5 and "hello" not in " ".join(r.body.decode() for r in feed.got)
+    # A turn of an earlier test may still be ending on this worker: find ours among what was heard.
+    turns = [json.loads(r.body)["data"] for r in feed.got if json.loads(r.body)["event"] == "message.received"]
+    assert 5 in [turn["chars"] for turn in turns] and "hello" not in " ".join(r.body.decode() for r in feed.got)
     assert made["events"] == [row["event"] for row in hub.get(PATH).json()["events"]]
 
 

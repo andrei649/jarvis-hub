@@ -276,6 +276,9 @@ _NUMBERS_NOT_FORCED = {
     # (agents/core/openai_api/policy.py:enabled), so no cap can widen anything there.
     "openai_api.rate_limit_per_min", "openai_api.max_concurrent", "openai_api.max_request_kb",
     "openai_api.max_input_chars",
+    # H282: the export itself is forced off (observability.trace_export_enabled), so its share and its
+    # length send nothing. The pause that ends a spoken sentence is timing only.
+    "observability.trace_export_sample_rate", "observability.trace_export_max_chars", "voice.silence_ms",
 }
 
 

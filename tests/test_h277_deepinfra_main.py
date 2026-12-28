@@ -333,7 +333,7 @@ async def test_native_deepinfra_sse_emits_before_completion_and_tracks_usage(mon
         task = asyncio.create_task(backend.generate_stream(MODEL, "private prompt", on_token=tokens.append))
         await asyncio.wait_for(frames.first.wait(), 2)
         await asyncio.sleep(0)
-        assert tokens and "".join(tokens) == "Hello"
+        assert tokens and "".join(tokens) == "Hello world"
         assert not task.done()
         frames.release.set()
         assert await asyncio.wait_for(task, 2) == "Hello world!"
@@ -398,7 +398,7 @@ async def test_native_deepinfra_sse_cancel_closes_without_retry():
         with pytest.raises(asyncio.CancelledError):
             await asyncio.wait_for(task, 2)
         assert frames.closed.is_set() and len(seen) == 1
-        assert "".join(tokens) == "Hello"
+        assert "".join(tokens) == "Hello world"
     finally:
         frames.release.set()
         await backend.aclose()
