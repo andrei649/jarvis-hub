@@ -155,7 +155,7 @@ def test_a_message_is_marked_as_received_while_another_is_answered_and_a_cancel_
     first, second = {"message_id": 70001, "text": "go on about rivers"}, {"message_id": 70002, "text": "and lakes?"}
     before = len(hub.calls)
     # "typing" is sent beside the answer, so under load it can arrive after the first words.
-    calls = hub.send(first, lambda c: signs(c, 70001) == [SEEN] and said(c, "comes.") and "sendChatAction" in methods(c))
+    calls = hub.send(first, lambda c: signs(c, 70001) == [SEEN] and said(c, "comes.") and any(m == "sendChatAction" for m, *_ in c))
     assert "sendChatAction" in [method for method, *_ in calls]
     assert [method for method in methods(calls) if "Message" in method and "Reaction" not in method] == [
         "sendMessage", "editMessageText"], "one message that grows"
