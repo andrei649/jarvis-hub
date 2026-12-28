@@ -14,6 +14,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -157,17 +158,25 @@ def _as_version_one(i) -> None:
 def test_an_update_killed_while_it_installs_packages_is_named_and_repaired_and_then_goes_through(install):
     i = install
     proc = i.start("scripts/update_repair.py", "--update", "--stash")
-    until = time.monotonic() + 120
+    wrote: list[str] = []
+    reader = threading.Thread(target=lambda: wrote.append(proc.stdout.read()), daemon=True)
+    reader.start()                                # an unread pipe (4 KB on Windows) would stop the updater
+    until, record = time.monotonic() + 120, None
     while proc.poll() is None and time.monotonic() < until:
         record = _record(i)
         if record and record.get("phase") == "fast_forwarded" and record.get("helper"):
             break
         time.sleep(0.005)
-    assert proc.poll() is None, proc.communicate()[0]
+    if proc.poll() is not None or not (record and record.get("helper")):
+        proc.kill()
+        reader.join(30)
+        raise AssertionError(f"the updater was not caught while it installs packages: {record}\n{''.join(wrote)}")
     _kill(record["runner"])                       # the updater, then the pip it had started
     if exec_cache._pid_alive(record["helper"]["pid"], record["helper"]["start"]):
         _kill(record["helper"])
-    said, _ = proc.communicate(timeout=60)
+    proc.wait(timeout=60)
+    reader.join(60)
+    said = "".join(wrote)
     assert proc.returncode != 0 and "installing" not in said.splitlines()[-1]
     assert _run(i.work, "rev-parse", "HEAD", env=i.env) == i.second
 
