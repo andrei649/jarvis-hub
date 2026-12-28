@@ -557,6 +557,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/preferences/appearance/theme": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Theme Get */
+        get: operations["theme_get_api_preferences_appearance_theme_get"];
+        /**
+         * Theme Put
+         * @description Keep the owner's theme and show it. 422 says which value or pair of colours to change.
+         */
+        put: operations["theme_put_api_preferences_appearance_theme_put"];
+        post?: never;
+        /** Theme Delete */
+        delete: operations["theme_delete_api_preferences_appearance_theme_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/chat/stream/resume": {
         parameters: {
             query?: never;
@@ -22922,6 +22944,98 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/terminal/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Terminals */
+        get: operations["list_terminals_api_terminal_sessions_get"];
+        put?: never;
+        /** Open Terminal */
+        post: operations["open_terminal_api_terminal_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/terminal/sessions/{session_id}/lines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Line
+         * @description 202 with the request that waits for its yes; 200 for a line that starts nothing.
+         */
+        post: operations["submit_line_api_terminal_sessions__session_id__lines_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/terminal/sessions/{session_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop Program */
+        post: operations["stop_program_api_terminal_sessions__session_id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/terminal/sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Close Terminal */
+        delete: operations["close_terminal_api_terminal_sessions__session_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/terminal/ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Terminal Ticket
+         * @description A ticket that opens a terminal's socket once, within 30 seconds (H159).
+         */
+        post: operations["terminal_ticket_api_terminal_ticket_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/migration/sources": {
         parameters: {
             query?: never;
@@ -24713,6 +24827,8 @@ export interface components {
             scheme?: string | null;
             /** Density */
             density?: string | null;
+            /** Layout */
+            layout?: string | null;
             /** Motion */
             motion?: string | null;
             /** Scanline */
@@ -24721,6 +24837,8 @@ export interface components {
             dotgrid?: string | null;
             /** Lang */
             lang?: string | null;
+            /** Own Theme */
+            own_theme?: string | null;
         };
         /** ApplyBody */
         ApplyBody: {
@@ -27137,6 +27255,21 @@ export interface components {
             /** Expected Current */
             expected_current: string;
         };
+        /** LineBody */
+        LineBody: {
+            /** Line */
+            line: string;
+            /**
+             * Typed Input
+             * @default false
+             */
+            typed_input: boolean;
+            /**
+             * Minutes
+             * @default 60
+             */
+            minutes: number;
+        };
         /** LinkBody */
         LinkBody: {
             /** Parent Id */
@@ -27955,14 +28088,6 @@ export interface components {
             /** Total Characters */
             total_characters?: number | null;
         };
-        /**
-         * OpenBody
-         * @description ``base`` is the address the page is on: the frame's policy names it.
-         */
-        OpenBody: {
-            /** Base */
-            base: string;
-        };
         /** OperatorPlanBody */
         OperatorPlanBody: {
             /** Goal */
@@ -28015,6 +28140,31 @@ export interface components {
              * @default
              */
             name: string;
+        };
+        /**
+         * OwnerTheme
+         * @description The owner's theme (agents/core/owner_theme.py judges every value).
+         */
+        OwnerTheme: {
+            /** Name */
+            name: string;
+            /** Base */
+            base: string;
+            /** Colours */
+            colours?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** Fonts */
+            fonts?: {
+                [key: string]: string;
+            };
+            /**
+             * Shape
+             * @default theme
+             */
+            shape: string;
         };
         /** PairingCodeBody */
         PairingCodeBody: {
@@ -30207,6 +30357,12 @@ export interface components {
              */
             as_of: string;
         };
+        /** ThemeSave */
+        ThemeSave: {
+            theme: components["schemas"]["OwnerTheme"];
+            /** Replaces */
+            replaces?: string | null;
+        };
         /** TimelineEntryCreate */
         TimelineEntryCreate: {
             /**
@@ -31340,6 +31496,29 @@ export interface components {
             /** Expected Revision */
             expected_revision: string;
         };
+        /** OpenBody */
+        agents__core__routers__terminal__OpenBody: {
+            /** Cwd */
+            cwd?: string | null;
+            /**
+             * Cols
+             * @default 80
+             */
+            cols: number;
+            /**
+             * Rows
+             * @default 24
+             */
+            rows: number;
+        };
+        /**
+         * OpenBody
+         * @description ``base`` is the address the page is on: the frame's policy names it.
+         */
+        agents__core__routers__ui_plugins__OpenBody: {
+            /** Base */
+            base: string;
+        };
         /**
          * ReviewBody
          * @description A repository on GitHub (with a commit, branch or tag, and a folder in it), or a local folder.
@@ -32103,6 +32282,90 @@ export interface operations {
                 "application/json": components["schemas"]["AppearancePatch"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    theme_get_api_preferences_appearance_theme_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    theme_put_api_preferences_appearance_theme_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ThemeSave"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    theme_delete_api_preferences_appearance_theme_delete: {
+        parameters: {
+            query: {
+                id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -42872,7 +43135,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["OpenBody"];
+                "application/json": components["schemas"]["agents__core__routers__ui_plugins__OpenBody"];
             };
         };
         responses: {
@@ -67577,6 +67840,178 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_terminals_api_terminal_sessions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    open_terminal_api_terminal_sessions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["agents__core__routers__terminal__OpenBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_line_api_terminal_sessions__session_id__lines_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LineBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_program_api_terminal_sessions__session_id__stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    close_terminal_api_terminal_sessions__session_id__delete: {
+        parameters: {
+            query?: {
+                running?: "" | "stop" | "leave";
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    terminal_ticket_api_terminal_ticket_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

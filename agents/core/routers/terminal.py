@@ -201,7 +201,7 @@ async def _hear(ws: WebSocket, held: Terminals, session: Session, page: object, 
             return
         await admin_guard(request)
         if session.page is not page:
-            return
+            raise _Closed(TAKEN)
         try:
             frame = json.loads(message.get("text") or "") if len(message.get("text") or "") <= _MAX_FRAME else None
             kind = frame.get("type") if isinstance(frame, dict) else None

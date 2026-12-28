@@ -403,7 +403,60 @@ def test_what_is_typed_when_nobody_allowed_it_is_refused(hub):
     until(lambda: any(f["type"] == "refused" and f["reason"] == "typing_not_approved" for f in page.frames))
 
 
-@pytest.mark.parametrize("line", ["bash", "/bin/sh -i", "env bash", "bash --norc", "pwsh -NoLogo", "cmd.exe"])
+def edit(hub, card, *, drop=(), **args):
+    """Change the request in the Decision Inbox, which sends the whole of it back. It then waits for a yes again."""
+    payload = dict(hub.orch.autonomy_queue.get(card).payload)
+    payload = {key: value for key, value in payload.items() if key not in drop} | {"args": {**payload["args"], **args}}
+    answer = hub.client.post(f"/autonomy/tasks/{card}/decision", headers=OWNER, json={"action": "edit", "payload": payload})
+    assert answer.status_code == 200 and answer.json()["task"]["status"] == "blocked", answer.text
+
+
+def test_a_request_changed_in_approvals_shows_in_the_terminal_as_it_will_run(hub):
+    ident = hub.open()
+    page = Page(hub, ident)
+    card = hub.asked(ident, f"{RUN} before")
+    page.is_now("waiting")
+    edit(hub, card, command=f"{RUN} after", background_minutes=7)
+    until(lambda: page.state["line"]["command"].endswith("after"))
+    assert page.state["line"]["minutes"] == 7
+    hub.decide(card)
+    page.shows("exit code 0")
+    assert "\nafter" in page.plain() and "\nbefore" not in page.plain()
+
+
+def test_a_request_changed_into_a_shell_that_takes_what_is_typed_does_not_run(hub):
+    ident = hub.open()
+    page = Page(hub, ident)
+    card = hub.asked(ident, f"{RUN} ask", typed_input=True)
+    edit(hub, card, command="bash")
+    task = hub.decide(card)
+    assert "shell_for_typing" in json.dumps(task.result) and hub.orch.processes.of_task(card) is None
+    page.is_now("idle")
+
+
+def test_a_request_changed_into_one_that_no_terminal_runs_does_not_run(hub):
+    ident = hub.open()
+    page = Page(hub, ident)
+    card = hub.asked(ident, f"{RUN} short")
+    edit(hub, card, background_minutes=None)
+    task = hub.decide(card)
+    assert "terminal_changed" in json.dumps(task.result)
+    page.is_now("idle")
+    assert "\nshort" not in page.shows("Nothing ran.")
+
+
+def test_a_request_taken_from_its_terminal_leaves_that_free_and_does_not_claim_that_nothing_runs(hub):
+    ident = hub.open()
+    page = Page(hub, ident)
+    card = hub.asked(ident, f"{RUN} elsewhere")
+    edit(hub, card, drop=(terminal_sessions.KEY,))
+    page.is_now("idle")
+    assert "no longer belongs to this terminal" in page.shows("Approvals") and "Nothing ran" not in page.plain()
+    hub.client.post(f"/autonomy/tasks/{card}/decision", headers=OWNER, json={"action": "reject"})
+
+
+@pytest.mark.parametrize("line", ["bash", "/bin/sh -i", "env bash", "bash --norc", "pwsh -NoLogo", "cmd.exe", "env -u HOME bash",
+                                  "sudo -u root bash", "env -C /tmp -u HOME bash", "bash /dev/stdin"])
 def test_a_bare_shell_that_takes_what_is_typed_is_refused(hub, line):
     ident = hub.open()
     answer = hub.line(ident, line, typed_input=True)
@@ -421,6 +474,18 @@ def test_a_key_the_hub_holds_and_a_command_on_the_floor_are_not_typed_into_a_pro
     page.send(type="input", text="rm -rf /\n")
     until(lambda: any(f["type"] == "refused" and f["reason"] == "hardline_denied" for f in page.frames))
     assert "hello" not in page.plain()
+
+
+def test_more_than_a_terminal_takes_at_once_is_refused_whole_and_not_cut(hub):
+    """A terminal keeps 4,095 bytes of a line and drops the rest; a letter may take several."""
+    ident = hub.open()
+    page = Page(hub, ident)
+    hub.run(ident, f"{RUN} ask", typed_input=True)
+    page.shows("name? ")
+    page.send(type="input", text="\u0103" * 3000 + "\n")
+    until(lambda: any(f["type"] == "refused" and f["reason"] == "typing_too_long" for f in page.frames))
+    page.send(type="input", text="a" * 3999 + "\n")
+    assert "hello " + "a" * 3999 in page.shows("a\nname? ")
 
 
 def test_where_the_computer_gives_no_terminal_the_program_still_streams_and_can_be_typed_into(hub, monkeypatch):
@@ -494,6 +559,18 @@ def test_the_page_that_came_last_holds_the_terminal_and_the_other_is_told(hub):
     assert first.closed.code == 4409
     second.is_now("idle")
     assert second.closed is None
+
+
+def test_a_page_that_asks_for_something_after_another_took_the_terminal_is_told_too(hub, monkeypatch):
+    """Without the reason it would connect again and take the terminal back."""
+    monkeypatch.setattr(terminal, "_LOOK_SECONDS", 60)                # so that what the page sends is what finds it out
+    ident = hub.open()
+    page = Page(hub, ident)
+    page.is_now("idle")
+    terminal_sessions.of(hub.orch).get(ident).page = object()
+    page.send(type="resize", cols=90, rows=30)
+    until(lambda: page.closed)
+    assert page.closed.code == 4409
 
 
 def test_closing_asks_what_becomes_of_a_program_that_still_runs(hub):

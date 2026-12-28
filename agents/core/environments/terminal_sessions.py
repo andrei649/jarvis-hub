@@ -51,7 +51,7 @@ IDLE_SECONDS = 30 * 60
 #: How much of what was shown a terminal keeps, and how much of it one frame carries.
 KEPT_CHARS = 1_000_000
 FRAME_CHARS = 60_000
-TYPED_CHARS = 4_000
+TYPED_CHARS = 4_000                # in bytes: the terminal of a program drops what a line has beyond 4,095
 MINUTES = 60
 _AGAIN_SECONDS = 2.0
 TARGET = "local-host"
@@ -91,7 +91,8 @@ SAID = {
     "raw_credential_refused": "This holds a key the hub keeps, so it was not passed on.",
     "hardline_denied": "The terminal never runs this command, so it was not passed on to the program.",
     "typing_too_fast": "The program does not read what is typed. Part of it was not passed on.",
-    "typing_too_long": f"At most {TYPED_CHARS} characters can be typed at once.",
+    "typing_too_long": f"At most {TYPED_CHARS} characters can be typed at once. One with an accent counts as two or more.",
+    "terminal_changed": "The request was changed into one that a terminal does not run. Submit the line again.",
     "executable_not_found": "There is no such program on this computer.",
     "executable_not_permitted": "This file may not be run as a program.",
     "breaker_open": "The hub has stopped a loop and asks for nothing more. Close its breaker under Trust, Loop breaker.",
@@ -118,12 +119,15 @@ def _bare_shell(argv: list[str]) -> bool:
     while words and _program(words[0]) in _AROUND:
         words = words[1:]
         while words and (words[0].startswith("-") or "=" in words[0] or re.fullmatch(r"[\d.]+[smhd]?", words[0])):
-            words = words[1:]
+            option, words = words[0].startswith("-") and "=" not in words[0], words[1:]
+            if option and len(words) > 1 and _program(words[0]) not in _SHELLS | _AROUND and (
+                    words[1].startswith("-") or _program(words[1]) in _SHELLS | _AROUND):
+                words = words[1:]                                 # what the option is given: env -u NAME sh
     if not words or _program(words[0]) not in _SHELLS:
         return False
     while words and _program(words[0]) in _SHELLS:                # busybox sh
         words = words[1:]
-    return not words or words[0].startswith(("-", "+")) or re.fullmatch(r"/[A-Za-z?]", words[0]) is not None
+    return not words or words[0].startswith(("-", "+", "/dev/")) or re.fullmatch(r"/[A-Za-z?]", words[0]) is not None
 
 
 def _program(word: str) -> str:
@@ -452,6 +456,10 @@ class Terminals:
         if line is None or line.get("process_id") or not line.get("task_id"):
             return
         task = self._orch.autonomy_queue.get(line["task_id"])
+        if task is not None and not self._as_asked_now(session, task.payload):
+            session.line, session.typed = None, False
+            session.say("\x1b[33mThis request was changed in Approvals and no longer belongs to this terminal.")
+            return
         status = str(getattr(task, "status", "") or "gone")
         line["approved"] = status in ("approved", "running")
         if status == "approved" and session.page is not None:
@@ -460,6 +468,23 @@ class Terminals:
             return
         self._ended(session, {"rejected": "You did not approve it.", "expired": "Nobody answered in time."}.get(
             status, "The request ended without an answer." if status == "gone" else f"The request ended ({status})."))
+
+    @staticmethod
+    def _as_asked_now(session: Session, payload: Any) -> bool:
+        """Show the waiting line as its request stands: it may have been changed in Approvals, and a yes given here
+        is a yes to that. False when it was taken from this terminal."""
+        from agents.core.autonomy.terminal_risk import classify
+
+        facts = payload.get(KEY) if isinstance(payload, Mapping) else None
+        if not isinstance(facts, Mapping) or facts.get("terminal") != session.id:
+            return False
+        args, line = payload.get("args"), session.line or {}
+        args = args if isinstance(args, Mapping) else {}
+        session.typed = facts.get("typing") == TYPING
+        if args.get("command") != line.get("command"):
+            line.update(command=str(args.get("command") or ""), risk=classify(str(args.get("command") or ""))["summary"])
+        line.update(cwd=args.get("cwd") or session.cwd, minutes=args.get("background_minutes"))
+        return True
 
     def _start_now(self, line: dict[str, Any]) -> None:
         """Its yes was given, and somebody looks at the terminal: run it now, not at the worker's next round, which
@@ -494,7 +519,7 @@ class Terminals:
             raise TerminalRefused("nothing_runs")
         if not session.typed:
             raise TerminalRefused("typing_not_approved")
-        if len(text) > TYPED_CHARS:
+        if len(text.encode("utf-8", "replace")) > TYPED_CHARS:
             raise TerminalRefused("typing_too_long")
         boundary = getattr(self._orch, "credential_boundary", None)
         if boundary is not None and boundary.holds_known_value(text):
@@ -524,11 +549,14 @@ class Terminals:
         session = self._sessions.get(facts.get("terminal")) if isinstance(facts, Mapping) else None
         if session is None or session.line is None or session.line.get("task_id") != task.id or session.line.get("starts"):
             raise TerminalRefused("terminal_closed")
-        args = payload.get("args") or {}
-        session.typed = facts.get("typing") == TYPING
-        # What was approved, should it have been changed on its card.
-        session.line = {**session.line, "command": args.get("command"), "cwd": args.get("cwd") or session.cwd,
-                        "minutes": args.get("background_minutes"), "starts": True}
+        self._as_asked_now(session, payload)           # what was approved, should it have been changed on its card
+        args = payload["args"] if isinstance(payload.get("args"), Mapping) else {}
+        why = "terminal_changed" if args.get("target") != TARGET or args.get("background_minutes") is None else (
+            "shell_for_typing" if session.typed and _bare_shell(parse_argv(session.line["command"])[0] or []) else "")
+        if why:
+            self._ended(session, SAID[why])
+            raise TerminalRefused(why)
+        session.line = {**session.line, "starts": True}
         return Run(self, session)
 
 
