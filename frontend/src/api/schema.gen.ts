@@ -26104,6 +26104,8 @@ export interface components {
             lang?: string | null;
             /** Own Theme */
             own_theme?: string | null;
+            /** Tips */
+            tips?: string | null;
         };
         /** ApplyBody */
         ApplyBody: {

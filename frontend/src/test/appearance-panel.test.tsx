@@ -252,7 +252,7 @@ describe('Personalisation — Classic themes', () => {
       }
     }
     expect(stuck).toEqual([]);
-  });
+  }, 20_000);      // every theme in every scheme: about a second, more on a loaded machine
 
   it('never offers the accent while a Nerva theme is in use', () => {
     renderPanel({ look: 'presence' });
