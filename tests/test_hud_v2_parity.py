@@ -382,6 +382,25 @@ def test_jarvis_os_is_an_explicit_native_hud_and_mobile_gap():
             assert route in doc
 
 
+# Desktop changes that had no line in the ledger of the phone app, found on 2026-12-25 (H18.10). Each put
+# a new control or a new reading on a page: the eight that the row names, then those of its second list.
+LEDGER_WAS_MISSING = (
+    "H118", "H162", "H261", "H363", "H451", "H467", "H496", "H502",
+    "D41", "H206", "H248", "H253", "H272", "H300", "H369", "H390", "H395", "H415", "H452", "H550", "H583", "H673",
+)
+
+
+def test_each_desktop_change_found_without_one_has_its_line_in_the_phone_apps_ledger():
+    """The owner froze the phone app on 2026-11-25: a change of the desktop is not ported, it gets a dated line."""
+    ledger = (REPO / "mobile/PARITY.md").read_text(encoding="utf-8").splitlines()
+    # an entry of its own: the ids stand in its heading, and the same line says that the app is frozen
+    named = [re.match(r"\*\*\d{4}-\d\d-\d\d \(([^()]+)\):\*\* \S.*\bmobile: frozen, 2026-11-25\.?$", line) for line in ledger]
+    have = {one for entry in named if entry for one in re.split(r"[\s,·/]+", entry[1])}
+    assert "H663" in have, "the entries of the ledger are no longer read"
+    missing = [one for one in LEDGER_WAS_MISSING if one not in have]
+    assert not missing, f"no line with 'mobile: frozen, 2026-11-25' in mobile/PARITY.md for: {missing}"
+
+
 def _assert_console_registration(source: str, group: str, component: str):
     metadata = (REPO / "frontend/src/console-routes.ts").read_text(encoding="utf-8")
     match = re.search(r"CONSOLE_PANELS\s*=\s*(\[.*?\])\s*as const", metadata, re.S)

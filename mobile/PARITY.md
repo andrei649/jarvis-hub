@@ -224,6 +224,10 @@ Obsidian copy when the same vault is available locally.
 > opencode, Gemini, Antigravity) applies it. Net effect: **browser developments automatically
 > become iOS/Android tasks** instead of silently drifting.
 
+Since 2026-11-25 the phone app is frozen ([decision](../docs/decisions/2026-11-25-nerva-finish-line.md)).
+A desktop change that puts a new control or a new reading on a page gets one line at the end of this file,
+in the same PR: `**date (ID):** what it is. mobile: frozen, 2026-11-25.` Nothing is ported.
+
 Legend — **mobile**: ✅ shipped · 🟡 partial · ⬜ not started · ➖ not applicable on mobile.
 
 ### ANDREI OS gaps (2026-11-17, post-merge #1370 review)
@@ -608,6 +612,67 @@ remain open, so the partial rows below do not become shipped. Details and source
 > ➖ are intentionally desktop-only (e.g. eval/benchmark dashboards) or machine-facing infra
 (e.g. the `/healthz`·`/readyz` probes a load balancer / systemd / Docker calls, not a phone) —
 note *why* if you add one.
+
+## Desktop changes that got their line late (written 2026-12-28)
+
+The phone app is frozen since 2026-11-25, so none of these is ported. Each line has the date of its change.
+
+**2026-12-08 (SW-01):** the bottom bar of the desktop names the profile and the version of Nerva that runs, and warns of an old tab or of code on disk that waits for a restart (`GET /api/status/runtime`). mobile: frozen, 2026-11-25.
+**2026-12-08 (SW-03):** the desktop chat stops one reply and leaves the others running, keeps the text of a message that the hub refused, and marks a reply whose connection ended early. mobile: frozen, 2026-11-25.
+**2026-12-09 (chat windows):** a desktop chat opens in a window of its own; **Open a saved chat** and **Branch this chat** change only that window; what could not be saved stays on the page as **Text to keep**, and a correction whose arrival is not sure is shown for review. mobile: frozen, 2026-11-25.
+**2026-12-09 (work in a chat):** the desktop chat has **Background work** for one task of a saved conversation, a recurring instruction for the conversation, and the scheduled jobs (`/sessions/background`, `/sessions/{session_id}/background`, `/sessions/{session_id}/heartbeat`). mobile: frozen, 2026-11-25.
+**2026-12-09 (jobs):** the desktop Jobs page shows the state of the scheduler, the missed runs, the kept runs of every job (`GET /api/jobs/runs`), what reached each destination (`GET /api/jobs/deliveries`) with the text that was not sent, and the jobs and changes that a chat proposed (`POST /api/jobs/proposals/{proposal_id}`). mobile: frozen, 2026-11-25.
+**2026-12-09 (goals):** the desktop Company Room offers **add task completion check** where a goal says how it is verified. mobile: frozen, 2026-11-25.
+**2026-12-09 (sessions):** the desktop Sessions page filters by source, tool calls and read status (`GET /sessions/page`), copies a conversation up to a chosen message, moves one between projects (`/sessions/{session_id}/branch`, `PUT /sessions/{session_id}/project`), and turns the pages of a search. mobile: frozen, 2026-11-25.
+**2026-12-09 (chats from Hermes):** **Move chats from Hermes** on the desktop Sessions page reviews a report, chooses a Workshop project and gives the command to run; the page itself imports nothing. mobile: frozen, 2026-11-25.
+**2026-12-09 (profiles):** **Profiles** at the top of the desktop opens another local profile in a tab of its own (`GET /api/admin/local-profiles`). mobile: frozen, 2026-11-25.
+**2026-12-09 (local models):** the desktop compares local models by provider, context and memory, orders the local models that answer when the first cannot, and chooses the model of each background task (`/api/admin/local-fallbacks`, `/api/admin/task-models`). mobile: frozen, 2026-11-25.
+**2026-12-09 (daily spend):** the desktop Provider Quota page lists what each model call of a day cost (`GET /api/llm/daily-spend`). mobile: frozen, 2026-11-25.
+**2026-12-09 (memory):** the desktop keeps an editable fact in the profile apart from search memory, holds what a model would write until the owner decides, and lists what a removal takes with it before it is approved. mobile: frozen, 2026-11-25.
+**2026-12-09 (skills):** the desktop chat takes up to five skills in an order the owner sets, and the Marketplace shows the kept versions of a skill and the files changed here. mobile: frozen, 2026-11-25.
+**2026-12-09 (backups):** the desktop Backup page downloads an archive and verifies one by its name (`GET /api/admin/backup/download`, `POST /api/admin/backup/verify`). mobile: frozen, 2026-11-25.
+**2026-12-09 (Workshop):** a correction written on a Workshop task goes back to the desktop chat it belongs to, for review before it is sent. mobile: frozen, 2026-11-25.
+**2026-12-24 (D08, D41):** the desktop MCP page shows beside each server where it is from, the scopes and the account of its sign-in, its health with the last failure and the price of its calls, and says when a server does not support ping. mobile: frozen, 2026-11-25.
+**2026-12-24 (H162):** an owner token kept in the browser keeps the desktop page open, with the sign-in screen behind a corner control, and a backup is downloaded with that token or a session through a ticket that works once (`POST /api/backup/download`). mobile: frozen, 2026-11-25.
+**2026-12-24 (H206):** the desktop memory map keeps an edit or a deletion over a restart, says when a change could not be written down, and lists the properties of an entity that it leaves as they are. mobile: frozen, 2026-11-25.
+**2026-12-24 (H248):** the desktop Settings page names the value that the selected posture puts in effect beside the one that is saved. mobile: frozen, 2026-11-25.
+**2026-12-24 (H253):** the desktop Backup page names the key that opens a new backup, which the owner has to keep, and offers no download of an archive that is not encrypted. mobile: frozen, 2026-11-25.
+**2026-12-24 (H261):** the desktop Model Setup and Model Panel choose the local server of a background task, and show to which provider, model and address a failed one was sent, when and why (`/api/admin/task-models`, `/api/model/auxiliary`). mobile: frozen, 2026-11-25.
+**2026-12-24 (H272):** a credential setting on the desktop takes `{{secret:NAME}}` instead of the key itself, and the Secrets page says so. mobile: frozen, 2026-11-25.
+**2026-12-24 (H300):** a stopped desktop chat that is opened again says of each tool call that needed a yes whether it still waits, never ran or was started. mobile: frozen, 2026-11-25.
+**2026-12-24 (H363):** the desktop Integrations page has **check the cache discount** for a Claude route (`POST /api/admin/integrations/proof` with `cache`), and Daily spend shows the tokens read from the provider's cache and written to it. mobile: frozen, 2026-11-25.
+**2026-12-24 (H369):** the desktop Integrations page shows the higher price that a vendor asks for a long request, and says when the list of models and prices is old. mobile: frozen, 2026-11-25.
+**2026-12-24 (H390):** the desktop Context meter shows the last compaction of a conversation and whether its record is unchanged, and the chat says what stood in for a summary. mobile: frozen, 2026-11-25.
+**2026-12-24 (H395):** what is written in the desktop chat after **Stop** waits, unsent, until the hub has answered the Stop. mobile: frozen, 2026-11-25.
+**2026-12-24 (H394, H415):** the desktop chat says under a reply why no whole answer came and what to do about it. mobile: frozen, 2026-11-25.
+**2026-12-24 (H451):** the desktop Jobs page names the process that owns the scheduler of the profile, how that was proved and its last heartbeat. mobile: frozen, 2026-11-25.
+**2026-12-24 (H452):** the desktop Jobs page marks what will stop a job before it starts, such as a missing script or folder, and says how to repair it. mobile: frozen, 2026-11-25.
+**2026-12-24 (H467):** a card on the desktop board has **Terminate run** and **Stop the worker and reassign**, and a stopped one says after how many failed attempts and by whose limit (`POST /api/kanban/runs/{run_id}/terminate`, `reclaim_first` in `POST /api/kanban/tasks/{task_id}/reassign`). mobile: frozen, 2026-11-25.
+**2026-12-24 (H496):** the desktop Posture page keeps a key of its own for one guest and removes it (`PUT`/`DELETE /api/security/guest-credentials`). mobile: frozen, 2026-11-25.
+**2026-12-24 (H502):** the desktop MCP page names a variable in a server's saved entry that cannot be delivered, with the reason, and takes it out of the entry. mobile: frozen, 2026-11-25.
+**2026-12-24 (H550):** the desktop MCP page says in words why a sign-in at a server failed. mobile: frozen, 2026-11-25.
+**2026-12-24 (H583):** before a picture is sent to a cloud model, the desktop chat says when the owner's OpenRouter limits do not hold for the chosen provider. mobile: frozen, 2026-11-25.
+**2026-12-24 (H673):** the desktop Context meter says how much the model reads at once, where that number comes from, and marks it **estimated** when nobody reported it. mobile: frozen, 2026-11-25.
+**2026-12-24 (microphone):** a desktop page opened over plain http says that the microphone needs HTTPS and opens the steps, and the Support Voice page says why speech recognition or Kokoro did not load. mobile: frozen, 2026-11-25.
+**2026-12-24 (accounts):** the desktop's connected accounts say when a Google sign-in lacks a permission, or which variables have to be set first, and renew a sign-in (`POST /api/oauth/refresh`). mobile: frozen, 2026-11-25.
+**2026-12-24 (approvals):** the desktop's approval cards say in words what more kinds of request do, among them invitations of a room, a deleted or renamed file, a restore and an update that is rolled back. mobile: frozen, 2026-11-25.
+**2026-12-24 (readings):** the desktop shows the time to the first accepted action, the evidence behind a node of the System Map, the date of each news item, a skill that changed after its approval, the look of the Ledger in the Design Manifest, and a job whose default channel cannot receive its result. mobile: frozen, 2026-11-25.
+**2026-12-24 (model download):** the desktop Model Setup page shows a model download that waits for the owner's yes, or that was accepted and has not started. mobile: frozen, 2026-11-25.
+**2026-12-24 (finished file):** the desktop Publish Readiness page reads the size and length of a chosen file in the browser and says whether its package is ready; nothing is uploaded (`POST /api/creative/publish/package`). mobile: frozen, 2026-11-25.
+**2026-12-25 (H118):** a channel that was turned off and still runs is named on the desktop Channels page, and its switch stops it (`POST /api/admin/channels/{channel_id}/deactivate`). mobile: frozen, 2026-11-25.
+**2026-12-25 (H495):** Nerva Workspace refuses a text that holds a masked value out of its place, and says to type the value again. mobile: frozen, 2026-11-25.
+**2026-12-25 (H646, H669):** the desktop Context meter says how many of the names, numbers, dates, files and links of a conversation were in its last request, and what in that request differed from the one before. mobile: frozen, 2026-11-25.
+**2026-12-27 (H013):** the desktop Restart / Update page shows who asked for the last restart and which process answers since. mobile: frozen, 2026-11-25.
+**2026-12-27 (counting):** Today's receipt on the desktop marks a task that ended without doing its work as **not counted**. mobile: frozen, 2026-11-25.
+**2026-12-27 (what a card keeps):** the desktop says on the card of a file change that the old copy is kept, names on the Backup page what a backup leaves out and what the last restore did not bring back, and shows the provider limits on the card of a picture made through OpenRouter. mobile: frozen, 2026-11-25.
+**2026-12-27 (Nous Portal):** **show older** lists the requests of the account back to the first one of the period (`before` in `GET /api/admin/nous-portal/usage`). mobile: frozen, 2026-11-25.
+**2026-12-28 (H405):** the line under a desktop reply says when code that was changed in the conversation is not checked, and which check failed. mobile: frozen, 2026-11-25.
+**2026-12-28 (H479):** a hook on the desktop Webhooks page takes a Python script that drops or rewrites its deliveries (`transform`). mobile: frozen, 2026-11-25.
+**2026-12-28 (H623):** the desktop Restart / Update page says how this copy of Nerva was installed and gives the commands that update it. mobile: frozen, 2026-11-25.
+**2026-12-28 (T-0.24):** the talk key of the desktop pages is Ctrl+Shift+M (Cmd+Shift+M on a Mac), and the floating window says what it does. mobile: frozen, 2026-11-25.
+**2026-12-28 (rooms):** the desktop Rooms page deletes a room, or this hub's copy of a room that another hub holds (`DELETE /api/rooms/{room_id}`), and the Comms page says why a file of a reply was not sent. mobile: frozen, 2026-11-25.
+**2026-12-28 (moved text):** unsent text brought from another desktop window keeps the agent it was written to, and the chat asks who gets it when the message box holds words for another agent. mobile: frozen, 2026-11-25.
+**2026-12-28 (what a model setting does):** the desktop says what a saved provider key alone sends, that **set default** also fixes the server, which models were unloaded for a load, and that remote MCP servers are switched off before it asks to start one. mobile: frozen, 2026-11-25.
 
 ## When you add a NEW hub endpoint
 
