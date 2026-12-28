@@ -16,6 +16,9 @@
 - The first page of Nerva (`/v1`) names the files that came with a reply, and says why another one was not sent.
 - Under a Telegram conversation, the Comms page names more of what it does not list: a picture or a place that Nerva could not read, a `/deny` that was not accepted, a pairing link, and an answer that was stopped midway.
 - An extension update that breaks part way leaves a whole version installed, also when the hub stops in the middle: the one from before keeps running, and the card's result names it. `nerva extensions rollback boats`, or **go back to** on Build → Extensions, brings back an earlier version that Nerva kept.
+- `docs/examples/extensions/tide_notes` is a whole extension to copy and change, with the way from its folder to an approval card.
+- An extension that hangs on the events it watches no longer takes the events of the other extensions. `nerva extensions show` and Build → Extensions say how often one failed.
+- When an update of an extension breaks part way, the version from before stays installed and keeps running, and the result of the card says so. When the hub itself stops in the middle, one whole version is there after the restart. `nerva extensions rollback boats`, or **go back to** on Build → Extensions, brings back an earlier version that Nerva kept.
 - The publisher of a pack of extensions can sign it, and `nerva extensions pack install --publisher KEY` takes only a pack that he signed and that nobody changed. The approval card and `nerva extensions show` name the key.
 - `nerva extensions pack export --installed boats --files` copies installed extensions beside the pack, so that the same set can be installed on another computer without a network.
 - Going back to an earlier version of an acquired skill whose files were damaged is refused. Before, Nerva found nothing to restore and removed the version that was running.

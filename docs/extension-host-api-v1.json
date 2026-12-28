@@ -176,6 +176,7 @@
     "event_field_characters": 200,
     "event_seconds": 60,
     "events_in_flight": 64,
+    "events_in_flight_each": 16,
     "run_seconds": 30,
     "memory_mb": 128,
     "processes": 32

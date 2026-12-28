@@ -36,6 +36,7 @@ import logging
 import threading
 import time
 import uuid
+from collections import Counter
 from typing import Any
 
 from .manifest import EVENTS
@@ -56,14 +57,17 @@ FIELDS: dict[str, tuple[str, ...]] = {
 SMART_EVENTS = frozenset({"approval.smart.requested", "approval.smart.decided"})
 MAX_FIELD_CHARS = 200
 MAX_PENDING = 64
+#: Of those, what one extension may hold: one that hangs does not take the events of the others.
+MAX_PENDING_EACH = 16
 DELIVERY_TIMEOUT_SECONDS = 60.0
 
 
 class _Reservation:
     """One admission slot, released at most once on any completion path."""
 
-    def __init__(self, bus: ExtensionEventBus) -> None:
+    def __init__(self, bus: ExtensionEventBus, extension_id: str) -> None:
         self.bus = bus
+        self.extension_id = extension_id
         self.released = False
 
     def release(self, *, dropped: bool = False) -> None:
@@ -72,6 +76,7 @@ class _Reservation:
                 return
             self.released = True
             self.bus._reserved -= 1
+            self.bus._held[self.extension_id] -= 1
             if dropped:
                 self.bus.dropped += 1
 
@@ -84,6 +89,10 @@ class ExtensionEventBus:
         self.runtime = runtime
         self._clock = clock
         self._max_pending = max(1, int(max_pending))
+        self._max_each = min(self._max_pending, MAX_PENDING_EACH)
+        self._held: Counter[str] = Counter()
+        #: extension id -> what its observer did not take since the hub started, for the owner to see.
+        self.trouble: dict[str, dict] = {}
         self._timeout = max(0.001, float(timeout))
         self._sequence = itertools.count(1)
         self._pending: set[asyncio.Task] = set()
@@ -185,18 +194,39 @@ class ExtensionEventBus:
         try:
             async with asyncio.timeout(self._timeout):
                 await self.runtime.observe(extension_id, event, payload)
-        except Exception:
-            # An observer's failure is its own. It is logged and it ends there.
+        except Exception as exc:
+            # An observer's failure is its own. It is logged and counted, and it ends there.
             logger.info("extension %s did not observe %s", extension_id, event, exc_info=True)
+            reason = "extension_timeout" if isinstance(exc, TimeoutError) else getattr(exc, "reason", None)
+            self._note(extension_id, "failed", reason if isinstance(reason, str) else "extension_failed")
 
-    def _reserve(self) -> _Reservation | None:
+    def _note(self, extension_id: str, what: str, reason: str) -> None:
+        """Count it against the package that runs now, so that a new version starts from nothing."""
+        active = getattr(self.runtime, "active", None)
+        try:
+            package = next((row.package_hash for row in active() if row.manifest.id == extension_id), None) if active else None
+        except Exception:
+            package = None
+        with self._admission_lock:
+            row = self.trouble.get(extension_id)
+            if row is None or (package is not None and row["package_hash"] != package):
+                row = self.trouble[extension_id] = {"package_hash": package, "failed": 0, "dropped": 0, "reason": ""}
+            row[what] += 1
+            row["reason"] = reason
+
+    def _reserve(self, extension_id: str) -> _Reservation | None:
         """Count callbacks waiting on the loop as well as tasks already running."""
         with self._admission_lock:
-            if self._reserved >= self._max_pending:
+            full = self._reserved >= self._max_pending or self._held[extension_id] >= self._max_each
+            if full:
                 self.dropped += 1
-                return None
-            self._reserved += 1
-            return _Reservation(self)
+            else:
+                self._reserved += 1
+                self._held[extension_id] += 1
+        if full:
+            self._note(extension_id, "dropped", "too_many_events_waiting")
+            return None
+        return _Reservation(self, extension_id)
 
     def _count_dropped(self, count: int) -> None:
         with self._admission_lock:
@@ -273,7 +303,7 @@ class ExtensionEventBus:
             self._count_dropped(len(targets))
             return report
         for extension_id in targets:
-            reservation = self._reserve()
+            reservation = self._reserve(extension_id)
             if reservation is None:
                 report["dropped"] += 1
                 continue
@@ -390,5 +420,5 @@ def _outbound(event: str, fields: dict) -> None:
 EXTENSION_EVENTS = _BoundBus()
 
 
-__all__ = ["DELIVERY_TIMEOUT_SECONDS", "EXTENSION_EVENTS", "FIELDS", "MAX_PENDING",
+__all__ = ["DELIVERY_TIMEOUT_SECONDS", "EXTENSION_EVENTS", "FIELDS", "MAX_PENDING", "MAX_PENDING_EACH",
            "ExtensionEventBus", "prepare_smart_event_fields"]

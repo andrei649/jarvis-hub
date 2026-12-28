@@ -137,7 +137,7 @@ describe('Installed extensions', () => {
 
   it('goes back to a version that Nerva kept, by both hashes, and names the publisher', async () => {
     const PUBLISHER = '9'.repeat(64);
-    let state = { ...detail, provenance: { kind: 'pack', publisher: PUBLISHER } };
+    let state = { ...detail, provenance: { kind: 'pack', publisher: PUBLISHER }, observer: { failed: 3, dropped: 1, reason: 'extension_failed' } };
     const calls = hub({ [`GET ${PACKAGES_PATH}`]: { packages: [boats], leftovers: [] }, get [`GET ${PACKAGES_PATH}/boats`]() { return state; },
       [`POST ${PACKAGES_PATH}/boats/rollback`]: { ok: true, restored: 'boats', version: '1.1.0', from_version: '1.2.0', consent: 'changed' } });
     render(<ExtensionPackages />);
@@ -145,6 +145,7 @@ describe('Installed extensions', () => {
     const row = within(await screen.findByRole('region', { name: 'Installed extension boats' }));
     expect(await row.findByText(PUBLISHER)).toBeTruthy();
     expect(row.queryByText(/does not check who wrote it/)).toBeNull();
+    expect(row.getByText(/failed on 3 events, and 1 were left out/)).toBeTruthy();
     fireEvent.click(row.getByRole('button', { name: 'Go back to boats 1.1.0' }));
     expect(sent(calls, 'POST', 'rollback')).toEqual([]);
     state = { ...detail, version: '1.1.0' };

@@ -17,8 +17,14 @@ from typing import Any
 
 from . import descriptors
 from .manifest import _NAME as NAME
-from .submission import SubmissionError, _audit, close_requests, forget_descriptors, waiting_cards
-from .submission import settled_broker
+from .submission import (
+    SubmissionError,
+    _audit,
+    close_requests,
+    forget_descriptors,
+    settled_broker,
+    waiting_cards,
+)
 
 logger = logging.getLogger("jarvis.extensions.lifecycle")
 
@@ -177,7 +183,17 @@ def show(acquisition: Any, ident: str, orch: Any = None) -> dict:
             "versions": [{"version": item.version, "package_hash": item.package_hash, "status": item.status,
                           "installed_at": item.installed_at}
                          for item in broker.packages.list_records(include_retained=True) if item.name == ident],
-            "needed_by": needed_by(broker, ident)}
+            "observer": _observer(record), "needed_by": needed_by(broker, ident)}
+
+
+def _observer(record: Any) -> dict | None:
+    """What the installed package did not take of its events since the hub started; None when all is well."""
+    from .events import EXTENSION_EVENTS
+
+    row = (EXTENSION_EVENTS.bus.trouble if EXTENSION_EVENTS.bus else {}).get(record.name)
+    if row is None or row["package_hash"] != record.package_hash:
+        return None
+    return {key: row[key] for key in ("failed", "dropped", "reason")}
 
 
 def files(acquisition: Any, ident: str) -> dict:

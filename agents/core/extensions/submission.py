@@ -525,8 +525,9 @@ def provenance_line(source: dict) -> str:
     """Where a package came from, for the card. Only the hub itself writes the kinds it fetched
     (:data:`_PROVENANCE_KINDS` are the ones a request may name)."""
     if signed_by := source.get("publisher"):
-        where = provenance_line({key: value for key, value in source.items() if key != "publisher"})
-        return f"signed by the publisher whose key you named, {signed_by}, which this hub checked; {where}"
+        rest = {key: value for key, value in source.items() if key != "publisher"}
+        return (f"signed by the publisher whose key you named, {signed_by}, which this hub checked"
+                + ("" if rest == {"kind": "pack"} else f"; {provenance_line(rest)}"))
     if source.get("kind") not in {"git", "catalog"}:
         return "owner-asserted, not verified: " + ", ".join(f"{k}={v}" for k, v in sorted(source.items()))
     listed = f", as {source['entry']} of your source {source['source']}" if source["kind"] == "catalog" else ""

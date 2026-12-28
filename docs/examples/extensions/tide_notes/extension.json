@@ -1,0 +1,12 @@
+{
+  "manifest_version": 1,
+  "api_version": 1,
+  "id": "tide_notes",
+  "version": "1.0.0",
+  "capabilities": ["tools", "commands", "events.observe"],
+  "tools": ["turns"],
+  "commands": ["tide_note"],
+  "command_requires_args": ["tide_note"],
+  "events": ["tool.completed"],
+  "requires": {"extensions": {}, "python": {}}
+}

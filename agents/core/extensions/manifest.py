@@ -196,7 +196,7 @@ def _channels(value, extension: str) -> tuple[ChannelDeclaration, ...]:
 
 
 def parse_manifest(value) -> ExtensionManifest:
-    if (not isinstance(value, dict) or not REQUIRED_FIELDS <= set(value)
+    if (not isinstance(value, dict) or not set(value) >= REQUIRED_FIELDS
             or set(value) - REQUIRED_FIELDS - OPTIONAL_FIELDS):
         raise ManifestError("invalid_manifest_fields")
     if type(value["manifest_version"]) is not int or value["manifest_version"] != MANIFEST_VERSION:

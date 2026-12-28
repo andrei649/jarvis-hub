@@ -59,6 +59,7 @@ def contract() -> dict:
             "event_field_characters": events.MAX_FIELD_CHARS,
             "event_seconds": int(events.DELIVERY_TIMEOUT_SECONDS),
             "events_in_flight": events.MAX_PENDING,
+            "events_in_flight_each": events.MAX_PENDING_EACH,
             "run_seconds": int(sandbox["timeout_seconds"]),
             "memory_mb": sandbox["memory_mb"],
             "processes": sandbox["pids_limit"],

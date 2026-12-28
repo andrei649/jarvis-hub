@@ -306,6 +306,9 @@ extension cannot forge a result by printing one.
 
 ## Install an author's extension (H566)
 
+[`docs/examples/extensions/tide_notes`](examples/extensions/tide_notes/README.md) is a whole extension to start
+from: a tool, a command, an observer and tests, without a line of Nerva's code.
+
 An author ships a folder with three files — `extension.json` (the descriptor),
 `main.py` (`register()` plus `call`, `command`, `on_event` and/or `channel` for what it declares)
 and `test_extension.py` (a unittest module that calls a handler and asserts). Or a
@@ -450,10 +453,10 @@ of the package, marked revoked, the entries of the audit log, and keys you gave 
 
 ### When an update goes wrong (H571)
 
-An install or an update that breaks part way is finished or taken back at once: the full version before it stays or
-comes back, and the result of the card says which one is installed. When the hub itself went away in the middle, the
-next look at the extensions, or the next install, does the same. No version is ever half in place, and the version
-that ran goes on running when the update did not go through.
+An update that breaks part way is finished, or taken back at once. Taken back means that the version from before is
+installed as it was and goes on running, and the result of the card names it. When the hub itself went away in the
+middle, the next look at the extensions, or the next install, does the same: either the old version is there or the
+new one, whole. Activate it again after that.
 
 An update that went through and that you do not want can be undone, because Nerva keeps earlier versions:
 
@@ -581,7 +584,8 @@ bus. Their absence remains a functional gap, not an active scope exclusion.
 | **Nothing comes back** | the delivery script prints no envelope, and `observe` reads the exit code and not one byte of output — there is no channel for a veto, an injection, an identity or an escalation, so none is filtered out |
 | **Fixed fields** | original events carry tiny summaries; guardian events add explicitly declared, force-scanned command/description excerpts; unknown fields are refused |
 | **Never blocks** | `emit` builds the payload, picks observers and returns; delivery runs on its own task, from the loop thread or a worker thread |
-| **Bounded** | queued callbacks and running tasks share `MAX_PENDING` slots, reserved before scheduling; excess deliveries are dropped and counted — a wedged observer costs a counter, never the chat |
+| **Bounded** | queued callbacks and running tasks share `MAX_PENDING` slots (64), reserved before scheduling; excess deliveries are dropped and counted — a wedged observer costs a counter, never the chat |
+| **Its failure is its own** | one extension holds at most 16 of those slots, so one that hangs does not take the events of the others; `nerva extensions show` says how often it failed or was left out since the hub started |
 
 ### Events and exactly what they carry
 

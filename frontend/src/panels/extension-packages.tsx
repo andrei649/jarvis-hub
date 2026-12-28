@@ -22,6 +22,7 @@ type Consent = { consent: string; added_declarations?: string[]; removed_declara
 type Pkg = { id: string; version: string; status: string; package_hash: string; signed: boolean; active: boolean; consent: Consent; provenance: Source | null; waiting_card: number | null };
 type Capability = { id: string; title: string; risk: string; granted?: boolean };
 type Detail = Pkg & {
+  observer?: { failed: number; dropped: number; reason: string } | null;
   source_sha256: string; descriptor: Record<string, unknown> | null; callable_tools: string[]; callable_commands: string[];
   declared: null | { capabilities: Capability[]; tools: string[]; commands: string[]; events: string[]; channels: string[]; event_risks: { event: string; risk: string }[] };
   versions: { version: string; package_hash: string; status: string }[]; needed_by: string[];
@@ -116,6 +117,8 @@ function DetailView({ of, busy, onAgree, onActivate, onWithdraw, onBack }: { of:
     <div style={wrap}>{of.signed ? t('Signed by this hub', 'Semnată de acest hub') : t('Not what this hub signed', 'Nu este ce a semnat acest hub')} · sha256 <span style={mono}>{of.package_hash}</span></div>
     {kept.length > 0 && <Row><span>{t('Other versions kept', 'Alte versiuni păstrate')}:</span>{kept.map((row) => <ConfirmAction key={row.package_hash} tier={RISK_TIER.REVERSIBLE}
       label={t(`go back to ${row.version}`, `revino la ${row.version}`)} ariaLabel={`${t('Go back to', 'Revino la')} ${of.id} ${row.version}`} disabled={busy} onConfirm={() => onBack(row.version, row.package_hash)} />)}</Row>}
+    {of.observer && <div role="note">{t(`Since the hub started it failed on ${of.observer.failed} events, and ${of.observer.dropped} were left out because too many waited for it`,
+      `De la pornirea hubului a eșuat la ${of.observer.failed} evenimente, iar ${of.observer.dropped} au fost lăsate deoparte, fiindcă prea multe o așteptau`)} (<span style={mono}>{of.observer.reason}</span>). {t('Nothing else waited for it.', 'Nimic altceva nu a așteptat-o.')}</div>}
     {of.needed_by.length > 0 && <div>{t('Needed by', 'Necesară pentru')}: <span style={mono}>{of.needed_by.join(', ')}</span></div>}
     {!of.declared ? <div role="note">{t('It was installed before Nerva kept descriptors, so what it asked for is not shown. Agree and activate it in a terminal, with its extension.json file.',
       'A fost instalată înainte ca Nerva să păstreze descriptorii, deci nu se vede ce a cerut. Acceptați-o și activați-o într-un terminal, cu fișierul ei extension.json.')}</div> : <>
@@ -205,7 +208,7 @@ export function ExtensionPackages() {
           return t(`${row.id} is active.`, `${row.id} este activă.`);
         })}
         onBack={(version, hash) => run(async () => {
-          const back = await apiPost<{ version: string; consent: string | null }>(`${PACKAGES_PATH}/${row.id}/rollback`, { package_hash: open.package_hash, to: hash }, { admin: true });
+          const back = await apiPost<{ version: string; consent: string | null }>(`/api/plugins/extension-packages/${row.id}/rollback`, { package_hash: open.package_hash, to: hash }, { admin: true });
           await show(row.id);
           return back.consent === 'granted'
             ? t(`${row.id} ${version} is installed again. It runs after you activate it.`, `${row.id} ${version} este instalată din nou. Rulează după ce o activați.`)

@@ -231,6 +231,9 @@ def _say_one(ctx, found: dict) -> None:
             for item in ((found.get("consent") or {}).get(name) or []) if changed else []:
                 ctx.say(f"    {sign} {_plain(item, 400)}")
     callable_now = [*found.get("callable_tools", []), *(f"/{name}" for name in found.get("callable_commands", []))]
+    if trouble := found.get("observer"):
+        ctx.say(f"  Since the hub started it failed on {int(trouble['failed'])} events and {int(trouble['dropped'])} were left out "
+                f"because too many waited for it (last: {_plain(trouble['reason'], 64)}). Nothing else waited for it.")
     ctx.say(f"  Callable now: {_plain(', '.join(callable_now), 4000) or 'nothing'}")
     earlier = [row for row in found.get("versions") or [] if row.get("package_hash") != found["package_hash"]]
     if earlier:
