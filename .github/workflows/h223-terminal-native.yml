@@ -68,5 +68,5 @@ jobs:
           counts = {key: int(suite.get(key, '-1')) for key in ('tests', 'failures', 'errors', 'skipped')}
           print('H223 native JUnit:', counts)
           signals = 4 if os.name == 'nt' else 0
-          assert counts['tests'] >= 34 and counts['skipped'] == signals and counts['failures'] == counts['errors'] == 0
+          assert counts['tests'] >= 38 and counts['skipped'] == signals and counts['failures'] == counts['errors'] == 0
           PY

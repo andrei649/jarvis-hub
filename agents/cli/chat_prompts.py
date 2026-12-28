@@ -281,10 +281,10 @@ def _answer_secret(ctx, client, question: dict, read_secret: Callable[[str], str
         _say(ctx, "declined; nothing was stored")
         return "cancelled"
     try:
-        status, _ = _post(client, "/api/secrets/broker", {"name": name, "value": value})
+        status, said = _post(client, "/api/secrets/broker", {"name": name, "value": value})
     finally:
         value = ""  # noqa: F841 — drop the only local reference as soon as it is sent
-    if status in _AWAY:
+    if status in _AWAY and said != "secret broker not available":      # that one is the hub's own refusal
         return _unreached(ctx, f"the value of {name}")
     if status != 200:
         _post(client, path, {"cancel": True})
@@ -590,9 +590,9 @@ def decide_queued(ctx, pending_ids: list[Any], *, listed_at: str = "/autonomy/ap
                "d": "defer", "defer": "defer"}
     for index, task_id in enumerate(ids):
         task = cards.get(task_id)
-        if task is None:
+        if task is None or (unsettled is not None and task.get("status") == "deferred"):
             if unsettled is not None:            # a chat that stays open names what became of it
-                _say(ctx, f"#{task_id} no longer waits for a decision: it was decided, or its time ran out")
+                _say(ctx, f"#{task_id} no longer waits for a decision: it was decided or put off, or its time ran out")
             continue
         render_card(ctx, task)
         choice = None
@@ -615,8 +615,9 @@ def decide_queued(ctx, pending_ids: list[Any], *, listed_at: str = "/autonomy/ap
         elif status in (401, 403):
             _say(ctx, f"#{task_id} not decided: only the owner can; it stays queued")
         elif status in _AWAY:
-            _say(ctx, f"#{task_id}: the hub cannot be reached; your decision may not have arrived. "
-                      "`nerva approvals` lists it while it still waits")
+            more = f"{len(ids) - index - 1} more approval(s) not shown. " if ids[index + 1:] else ""
+            _say(ctx, f"#{task_id}: the hub cannot be reached; your decision may not have arrived. {more}"
+                      "`nerva approvals` lists what still waits")
             if unsettled is not None:
                 unsettled.extend(ids[index:])
             break                                # nor would the next card get there

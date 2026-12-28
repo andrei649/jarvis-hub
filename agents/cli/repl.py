@@ -133,6 +133,8 @@ STOP_RETRY_SECONDS = 300.0
 STOP_RETRY_EVERY = 2.0
 #: H223: how long a reply that another reader seems to have is asked for again.
 REATTACH_WAIT_SECONDS = 5.0
+#: The cards that wait. The plain list ends after a hundred; this one also has those put off, left out here.
+CARDS = "/autonomy/approvals?postponed=true"
 #: What an ``@`` can name (``agents.core.context_refs``): a file, the working diff, a web page.
 REFERENCE_KINDS = ("@file:", "@diff", "@url:")
 #: Tab asks the hub for a word or for ``@file:`` paths with this budget; an unreachable hub is not
@@ -1297,6 +1299,7 @@ class Repl:
                 break
             if time.monotonic() >= until:              # a terminal the hub still believes in, or a page
                 self.say("a reply is being written here and another window reads it; it is kept in the conversation")
+                self.offer_approvals()
                 return True
             time.sleep(0.2)
         self.say(f"{'the reply came' if turn.get('done') is True else 'the hub is still writing the reply'}"
@@ -1325,12 +1328,12 @@ class Repl:
         if "x-user-token" in sent and "x-admin-token" not in sent:
             return                       # not the owner's: the hub would only refuse, and note it as a wrong sign-in
         try:
-            listing = client.get("/autonomy/approvals")
+            listing = client.get(CARDS)
         except HubError:                 # an older hub, or none: the cards stay where they are
             return
         rows = listing.get("pending") if isinstance(listing, dict) else None
         ids = [row["id"] for row in rows if isinstance(row, dict) and type(row.get("id")) is int
-               and row.get("asked_in_chat") == session] if isinstance(rows, list) else []
+               and row.get("asked_in_chat") == session and row.get("status") != "deferred"] if isinstance(rows, list) else []
         with self._lock:
             if generation != self._generation:
                 return
@@ -1966,7 +1969,7 @@ class Repl:
                     again = {**payload, "again": True} if result == UNREACHED else None
                 else:
                     unsettled: list[int] = []
-                    decide_queued(self.ctx, payload, unsettled=unsettled)
+                    decide_queued(self.ctx, payload, listed_at=CARDS, unsettled=unsettled)
                     again = unsettled or None
             except KeyboardInterrupt:
                 self.say("(skipped)")

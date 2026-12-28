@@ -14,7 +14,7 @@ import pytest
 from agents.cli import chat_prompts
 from agents.cli.client import HubClient, HubError, HubUnavailable
 from agents.core import chat_reconnect, settings_db
-from tests.terminal_chat_rig import OWNER, Chat, Model, served, tool
+from tests.terminal_chat_rig import OWNER, Chat, Model, served, tool, until
 from tests.test_h177_reconnect_replay import Relay
 from tests.test_h224_terminal_interaction import FakeHub, _repl
 
@@ -232,6 +232,49 @@ def test_a_decision_nobody_confirmed_is_offered_again_only_while_the_card_waits(
     repl.answer_asks()
     assert "#7 no longer waits for a decision" in err.getvalue()
     assert not repl.asks and sum(call[0] == "POST" for call in hub.calls) == 1
+
+
+def test_a_card_behind_a_hundred_others_is_offered_and_not_said_to_be_decided(tmp_path, monkeypatch):
+    """The plain list ends after a hundred cards. The longer one also has those put off, which are decided here."""
+    put_off = {"id": 3, "status": "deferred", "asked_in_chat": "sess_1"}
+    card = {"id": 107, "status": "blocked", "title": "write", "kind": "tool.file_write", "asked_in_chat": "sess_1"}
+    repl, hub, err = answering(tmp_path, monkeypatch, {}, "\n")
+    monkeypatch.setattr(hub, "get", lambda path: {"pending": [put_off, card] if "postponed=true" in path else [put_off]})
+    repl._offer_approvals("sess_1", 0)
+    assert list(repl.asks) == [("approvals", [107], None)]
+    repl.asks[0] = ("approvals", [3, 107], None)
+    repl.answer_asks()
+    assert "#3 no longer waits for a decision" in err.getvalue()
+    assert "#107 no longer waits" not in err.getvalue() and "#107 stays queued" in err.getvalue()
+
+
+def test_an_approval_is_offered_also_while_another_window_reads_the_reply(tmp_path, monkeypatch):
+    turn = {"turn_id": "c" * 32, "session_instance": "one", "attached": True}
+    repl, _hub, err = answering(tmp_path, monkeypatch, {
+        ("GET", "/chat/stream/live"): {"turns": [turn]},
+        ("GET", "/autonomy/approvals"): {"pending": [{"id": 7, "asked_in_chat": "sess_1"}]}}, "")
+    assert repl.go_on_reading() is True
+    until(lambda: repl.asks)
+    assert list(repl.asks) == [("approvals", [7], None)] and "another window reads it" in err.getvalue()
+
+
+def test_a_single_question_names_the_cards_it_could_not_show_any_more(tmp_path, monkeypatch):
+    repl, _hub, err = answering(tmp_path, monkeypatch, {
+        ("GET", "/autonomy/approvals"): {"pending": [{"id": 7}, {"id": 8}]},
+        ("POST", "/autonomy/tasks/7/decision"): AWAY}, "a\na\n")
+    chat_prompts.decide_queued(repl.ctx, [7, 8])
+    assert "1 more approval(s) not shown" in err.getvalue()
+
+
+def test_a_hub_that_cannot_keep_keys_is_not_called_out_of_reach(tmp_path, monkeypatch):
+    asked = {"id": "b" * 32, "kind": "secret", "name": "WEATHER_API_KEY", "question": "for the forecast"}
+    repl, hub, err = answering(tmp_path, monkeypatch, {
+        ("POST", "/api/secrets/broker"): HubError(503, "secret broker not available")}, "")
+    repl.ctx.secret_reader = lambda _prompt: "sunny-value"
+    repl.asks.append(("question", asked, "sess_1"))
+    repl.answer_asks()
+    assert "not stored: the hub refused (HTTP 503)" in err.getvalue() and not repl.asks
+    assert any(call[2] == {"cancel": True} for call in hub.calls)               # the turn goes on without it
 
 
 def test_an_approval_of_another_conversation_or_for_another_person_is_not_offered(tmp_path, monkeypatch):
