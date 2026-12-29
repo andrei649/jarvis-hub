@@ -201,6 +201,8 @@ def booted(home: Path, *, row: dict, known_hosts: str, image: str = IMAGE, ssh: 
 
 @contextlib.contextmanager
 def booted_with_stand_ins(home: Path, **settings):
+    from agents.core.sandbox import Sandbox
+
     ctl = home / "ctl"
     (ctl / "bin").mkdir(parents=True)
     for path, text in ((home / "ssh", SSH.format(ctl=ctl)),
@@ -210,6 +212,9 @@ def booted_with_stand_ins(home: Path, **settings):
     key = home / "identity"
     key.write_text("the-private-key-stays-here", encoding="ascii")
     row = {"user": "me", "hostname": "far.test", "roots": ["/"], "identity_file": str(key)}
-    with booted(home, row=row, known_hosts="far.test ssh-ed25519 AAAAfirst\n", ssh=str(home / "ssh"), **settings) as hub:
-        hub.ctl, hub.row = ctl, row
-        yield hub
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Sandbox, "_check_docker", lambda self: False)
+        patch.setattr(Sandbox, "_check_wasmtime", lambda self: False)
+        with booted(home, row=row, known_hosts="far.test ssh-ed25519 AAAAfirst\n", ssh=str(home / "ssh"), **settings) as hub:
+            hub.ctl, hub.row = ctl, row
+            yield hub
